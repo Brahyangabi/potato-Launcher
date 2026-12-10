@@ -214,10 +214,12 @@ jobs:
             eml/gen.log
           retention-days: 14
 
-      # A release asset is a plain public URL, which is what the launcher needs to
-      # download a finished build. Guessable tags keep the download link stable.
+      # Every build gets published, whatever branch it came from: the artifact zip
+      # needs a token to download, a release asset does not, and the launcher only
+      # ever gets a plain URL. Tags are guessable (client-<run number>) so a
+      # finished build has a stable address.
       - name: Publish the built client
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        if: always() && !cancelled()
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
