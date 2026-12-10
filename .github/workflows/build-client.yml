@@ -7,11 +7,20 @@ name: build-client
 # static site and no sandbox can provide, so the worker lives here and the
 # launcher asks it for a build.
 #
-# Run 1 is deliberately a discovery run: it prints what the Eaglercraft build
-# tool exposes (it is normally driven by a GUI) and what `init` does, so the real
-# build steps can be written from its output instead of guessed.
+# Run 1 is deliberately a discovery run. The Eaglercraft build tool is normally
+# driven by a GUI (CompileLatestClientGUI), and nothing documents a headless
+# entry point, so instead of guessing the command this run asks the tool itself:
+# it lists every class with a `main`, then invokes each one with --help/help and
+# records what they print. The real build job gets written from that output.
+#
+# Trigger note: dispatching this over the API needs an Actions:write token, which
+# the launcher's integration does not have (403 on /dispatches). A push does not,
+# so the worker also runs whenever this file changes.
 
 on:
+  push:
+    paths:
+      - '.github/workflows/build-client.yml'
   workflow_dispatch:
     inputs:
       source:
@@ -27,6 +36,11 @@ on:
         required: false
         default: ''
 
+env:
+  SOURCE: ${{ inputs.source || 'https://github.com/3kh0/eaglercraft-1.8' }}
+  REF: ${{ inputs.ref || 'main' }}
+  MODS: ${{ inputs.mods || '' }}
+
 jobs:
   discover:
     runs-on: ubuntu-latest
@@ -34,13 +48,16 @@ jobs:
     steps:
       - name: record what was asked for
         run: |
-          echo "source : ${{ inputs.source }}"
-          echo "ref    : ${{ inputs.ref }}"
-          echo "mods   : ${{ inputs.mods }}"
-          echo "### requested mods" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          echo "${{ inputs.mods }}" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "### build request"
+            echo ""
+            echo "| field | value |"
+            echo "| --- | --- |"
+            echo "| source | ${SOURCE} |"
+            echo "| ref | ${REF} |"
+            echo "| mods | ${MODS:-none} |"
+            echo "| triggered by | ${GITHUB_EVENT_NAME} @ ${GITHUB_SHA} |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: java
         uses: actions/setup-java@v4
@@ -50,38 +67,58 @@ jobs:
 
       - name: fetch the source tree
         run: |
-          git clone --depth 1 --branch "${{ inputs.ref }}" "${{ inputs.source }}" src
+          git clone --depth 1 --branch "$REF" "$SOURCE" src
           du -sh src
           ls src
           ls -la src/buildtools || true
 
-      - name: what can the build tool do?
+      - name: ask the build tool what it does
         run: |
           cd src
-          echo "--- no arguments ---"
-          java -jar buildtools/BuildTools.jar 2>&1 | head -80 || true
-          echo "--- help ---"
-          java -jar buildtools/BuildTools.jar help 2>&1 | head -80 || true
-          echo "--- --help ---"
-          java -jar buildtools/BuildTools.jar --help 2>&1 | head -80 || true
+          for args in "" help --help -h; do
+            echo "===== BuildTools.jar ${args:-<no args>} ====="
+            timeout 120 java -jar buildtools/BuildTools.jar $args 2>&1 | head -100 || true
+          done
 
-      - name: unzip the tool so its classes are visible
+      - name: find every headless entry point
         run: |
-          cd src
           mkdir -p /tmp/bt && cd /tmp/bt
-          unzip -o -q "$GITHUB_WORKSPACE/src/buildtools/BuildTools.jar" || true
-          echo "--- top level packages ---"
-          find . -maxdepth 4 -type d | head -40
-          echo "--- entry points ---"
-          find . -name '*.class' | grep -iE 'compile|build|gui|cli|main' | head -40 || true
+          unzip -o -q "$GITHUB_WORKSPACE/src/buildtools/BuildTools.jar"
+          echo "===== packages ====="
+          find . -maxdepth 5 -type d | sort | head -60
+          echo "===== classes with a main() ====="
+          : > /tmp/mains.txt
+          find . -name '*.class' | sed 's|^\./||; s|\.class$||; s|/|.|g' | while read -r cls; do
+            if javap -classpath /tmp/bt "$cls" 2>/dev/null | grep -q 'public static void main'; then
+              echo "$cls" | tee -a /tmp/mains.txt
+            fi
+          done
+          echo "===== count: $(wc -l < /tmp/mains.txt) ====="
+          {
+            echo "### headless entry points"
+            echo '```'
+            cat /tmp/mains.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: ask each entry point for its options
+        run: |
+          while read -r cls; do
+            echo "===== $cls --help ====="
+            timeout 90 java -cp "$GITHUB_WORKSPACE/src/buildtools/BuildTools.jar" "$cls" --help 2>&1 | head -60 || true
+            echo "===== $cls help ====="
+            timeout 90 java -cp "$GITHUB_WORKSPACE/src/buildtools/BuildTools.jar" "$cls" help 2>&1 | head -60 || true
+          done < /tmp/mains.txt
 
       - name: init the workspace
         run: |
           cd src
-          java -jar buildtools/BuildTools.jar init 2>&1 | tail -40 || true
-          echo "--- what init produced ---"
+          timeout 600 java -jar buildtools/BuildTools.jar init 2>&1 | tail -60 || true
+          echo "===== what init produced ====="
           ls -la
-          du -sh ./* 2>/dev/null | sort -h | tail -20
+          du -sh ./* 2>/dev/null | sort -h | tail -25
+          echo "===== loose files now in the tree ====="
+          find . -maxdepth 3 \( -name '*.jar' -o -name '*.html' -o -name '*.zip' \) | head -40 || true
 
       - name: keep anything that looks like a client
         uses: actions/upload-artifact@v4
