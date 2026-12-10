@@ -437,10 +437,28 @@
     }
 
     toast('Fetching ' + build.name + '…');
+    pushDownload(build, 0);
     fetch(build.assetUrl)
       .then(function (res) {
         if (!res.ok) throw new Error('HTTP ' + res.status);
-        return res.blob();
+        var total = Number(res.headers.get('content-length')) || 0;
+        if (!res.body || !res.body.getReader || !total) return res.blob();
+
+        // A 115 MB build takes a while: read it in chunks so the notification can
+        // show real progress instead of a spinner that looks stuck.
+        var reader = res.body.getReader();
+        var chunks = [];
+        var got = 0;
+        var pump = function () {
+          return reader.read().then(function (step) {
+            if (step.done) return new Blob(chunks, { type: 'text/html' });
+            chunks.push(step.value);
+            got += step.value.length;
+            pushDownload(build, Math.min(99, Math.round((got / total) * 100)));
+            return pump();
+          });
+        };
+        return pump();
       })
       .then(function (blob) {
         if (!/html/i.test(blob.type || '') && blob.size < 1000) throw new Error('not the build');
@@ -449,6 +467,7 @@
       })
       .then(function () {
         window._pendingBuildMeta = null;
+        pushDownload(build, 100);
         toast('Added to Custom builds: ' + build.name);
       })
       .catch(function () {
@@ -467,6 +486,15 @@
     if (!entry) return;
     var before = JSON.stringify(notifs);
     notifs = M.upsertNotification(notifs, entry);
+    if (JSON.stringify(notifs) === before) return;
+    save(M.NOTIFS_KEY, notifs);
+    renderBell();
+    if (notificationsOpen()) renderNotifications();
+  }
+
+  function pushDownload(build, percent) {
+    var before = JSON.stringify(notifs);
+    notifs = M.upsertNotification(notifs, M.downloadNotificationFor(build, percent));
     if (JSON.stringify(notifs) === before) return;
     save(M.NOTIFS_KEY, notifs);
     renderBell();

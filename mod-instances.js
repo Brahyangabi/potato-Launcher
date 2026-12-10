@@ -237,6 +237,26 @@
     };
   }
 
+  /**
+   * The download of a finished build has its own notification: it is the second
+   * wait, and it is the one the user sits through with the tab open.
+   */
+  function downloadNotificationFor(build, percent) {
+    var p = Math.max(0, Math.min(100, Math.round(percent || 0)));
+    return {
+      id: 'download-' + build.id,
+      title: p >= 100
+        ? 'Your instance finished downloading!'
+        : 'Downloading ' + build.name + ' — ' + p + '%',
+      body: p >= 100
+        ? build.name + ' is in Custom builds.'
+        : 'Saving it into this browser (about ' + Math.round((build.size || 115 * 1024 * 1024) / 1048576) + ' MB).',
+      kind: p >= 100 ? 'success' : 'progress',
+      buildId: build.id,
+      actionUrl: ''
+    };
+  }
+
   /* ---------------- warnings shown before the build ---------------- */
 
   var WARNINGS = [
@@ -280,6 +300,7 @@
     defaultName: defaultName,
 
     upsertNotification: upsertNotification,
+    downloadNotificationFor: downloadNotificationFor,
     unreadCount: unreadCount,
     notificationFor: notificationFor
   };

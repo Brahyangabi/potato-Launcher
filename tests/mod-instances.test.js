@@ -197,6 +197,20 @@ const M = load();
   check('a running state always refreshes',
     M.notificationFor({ id: 'x1', name: 'n', state: 'running' }, 'running', 50) !== null);
 
+  const dl = M.downloadNotificationFor({ id: 'x1', name: 'Potato Client' }, 42);
+  check('the download notification shows a percentage', dl.title.includes('42%'), dl.title);
+  check('the download notification is per build', dl.id === 'download-x1');
+  const dlDone = M.downloadNotificationFor({ id: 'x1', name: 'Potato Client' }, 100);
+  check('the finished download says so',
+    dlDone.title === 'Your instance finished downloading!', dlDone.title);
+  check('the finished download points at Custom builds',
+    /Custom builds/.test(dlDone.body));
+  const over = M.downloadNotificationFor({ id: 'x', name: 'n' }, 250);
+  check('download progress is clamped, not absurd',
+    !/250/.test(over.title) && over.title === 'Your instance finished downloading!', over.title);
+  const under = M.downloadNotificationFor({ id: 'x', name: 'n' }, -20);
+  check('negative progress is clamped', /0%/.test(under.title), under.title);
+
   const failed = M.notificationFor({ id: 'x1', name: 'n', state: 'failure', runUrl: 'https://r/1' }, 'running', 100);
   check('failure links to the run', failed.actionUrl === 'https://r/1');
   check('failure is an error kind', failed.kind === 'error');
