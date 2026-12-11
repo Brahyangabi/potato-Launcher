@@ -175,6 +175,21 @@ for a client packed before that mark existed, the largest script in the document
 megabyte. A document with no such script is written whole, as it came, and the report says which of
 the three happened (`game written: split by its id, …`).
 
+Where that script *ends* is not "at the first `</script`", and the `fabricjs-15` client is the
+reason. That tag predates PR #54, which taught the packer to escape `</script` inside the game, so
+the game in the published file really does contain `</script` in its own source. Cutting at the
+first one hands V8 half a script, and V8 has said so, in three different transports, with the same
+sentence: `missing ) after argument list`. The end of a script is followed by markup or by nothing;
+a `</script` inside the game is followed by JavaScript. That is the test, and it costs one scan.
+Because the cut is then an inference rather than a fact, the payload is compiled (`new Function`)
+before it reaches the frame: if it does not compile the page steps to the next structural end (up to
+four times) and, failing that, says so with the tail of the text in the sentence — rather than
+leaving the browser to print `Uncaught SyntaxError` into a console nobody is reading. The report
+counts the `</script` sequences it stepped over.
+
+A client rebuilt from `main` is packed *with* the escaping, needs none of this, and takes the first
+branch.
+
 Because a cached page and a fixed page look identical in a bug report, the deploy stamps the page:
 `static.yml` replaces `__BUILD__` in the deployed copy with the commit and time, and the report's
 first line is `build: …`. The stack trace of a stale page also shows it — line numbers that do not

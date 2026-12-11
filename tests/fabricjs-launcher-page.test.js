@@ -221,6 +221,82 @@ function fakeMount() {
       window.fabricjsPage.detail(result).split('\n')[0]);
   }
 
+  /* the published client predates the packer's escaping: the game's own source has </script in it */
+  {
+    const { window } = makeContext();
+    const written = [];
+    const appended = [];
+    const payload = 'var a = 1;\nvar tag = "</script>";\nfunction f(x) { return x; }\n';
+    const client = '<html><body><script id="fabricjs-game" type="text/javascript">' + payload +
+      '</script><script>startGame();</script></body></html>';
+    const mount = {
+      contentWindow: {
+        document: {
+          open() {}, write(text) { written.push(text); }, close() {},
+          createElement(tag) { return { tag, id: '', type: '', textContent: '' }; },
+          head: { appendChild(node) { appended.push(node); } }
+        },
+        addEventListener() {}
+      }
+    };
+    const api = {
+      boot: options => Promise.resolve({
+        html: options.html, spliced: [], missing: [], installed: [], pending: [],
+        patched: [], patchErrors: [], refused: [], skipped: [], waiting: [],
+        mods: [], hook: { $fj() {} }, start: () => []
+      }),
+      sidecar: (text) => ({ sites: new Map(), text })
+    };
+    const result = await window.fabricjsPage.load({
+      api, mount, clientText: client, namesText: '{"classes":{}}', spansText: null,
+      jars: [new Uint8Array([1])], timeoutMs: 20
+    });
+
+    check('a </script in the game does not end the game', appended.length === 1 &&
+      appended[0].textContent === payload, appended.length ? JSON.stringify(appended[0].textContent.slice(-30)) : 'nothing');
+    check('and the report counts the ones it stepped over',
+      /1 literal <\/script/.test(window.fabricjsPage.detail(result)) ||
+        /1 literal <\/script/.test(result.summary.join(' ')),
+      window.fabricjsPage.detail(result).split('\n').slice(0, 3).join(' | '));
+    check('the suffix still starts at the real end of the script, so startGame() is still markup',
+      written.length === 2 && /startGame/.test(written[1]) && !/startGame/.test(appended[0].textContent),
+      written.map(w => w.length).join(','));
+  }
+
+  /* and when a </script in the game is followed by markup, the next end is tried */
+  {
+    const { window } = makeContext();
+    const appended = [];
+    const payload = 'var a = "</script><b>";\nvar ok = 1;\n';
+    const client = '<html><body><script id="fabricjs-game" type="text/javascript">' + payload +
+      '</script><script>startGame();</script></body></html>';
+    const mount = {
+      contentWindow: {
+        document: {
+          open() {}, write() {}, close() {},
+          createElement(tag) { return { tag, id: '', type: '', textContent: '' }; },
+          head: { appendChild(node) { appended.push(node); } }
+        },
+        addEventListener() {}
+      }
+    };
+    const api = {
+      boot: options => Promise.resolve({
+        html: options.html, spliced: [], missing: [], installed: [], pending: [],
+        patched: [], patchErrors: [], refused: [], skipped: [], waiting: [],
+        mods: [], hook: { $fj() {} }, start: () => []
+      }),
+      sidecar: (text) => ({ sites: new Map(), text })
+    };
+    const result = await window.fabricjsPage.load({
+      api, mount, clientText: client, namesText: '{"classes":{}}', spansText: null,
+      jars: [new Uint8Array([1])], timeoutMs: 20
+    });
+    check('a </script followed by markup is not the end if the cut does not compile',
+      appended.length === 1 && appended[0].textContent === payload,
+      appended.length ? JSON.stringify(appended[0].textContent.slice(-20)) : 'nothing');
+  }
+
   /* a client packed before the marker existed: the largest script is still the game */
   {
     const { window } = makeContext();
