@@ -190,6 +190,14 @@ counts the `</script` sequences it stepped over.
 A client rebuilt from `main` is packed *with* the escaping, needs none of this, and takes the first
 branch.
 
+The page's own script is subject to the same rule, and has now been cut by it twice — once by a
+literal `</script` in its code, once by one followed by a space in a sentence written for a human
+(`'… literal </script sequence'`). The second cut ended the script inside `summarise()`, so the
+buttons defined below it were never wired and the page **rendered the rest of its own source as
+text**. The test suite now scans `fabricjs.html` with the tokenizer's rule and asserts that the
+inline script runs all the way to its last line (`})();`), which is what makes the difference
+between "the page is broken" and "the page has an explanation in it".
+
 Because a cached page and a fixed page look identical in a bug report, the deploy stamps the page:
 `static.yml` replaces `__BUILD__` in the deployed copy with the commit and time, and the report's
 first line is `build: …`. The stack trace of a stale page also shows it — line numbers that do not

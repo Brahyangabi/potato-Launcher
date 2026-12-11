@@ -45,6 +45,27 @@ check('the sidecar input takes several mod jars', /id="mods"[^>]*multiple/.test(
 const inline = /<script>([\s\S]*?)<\/script>/.exec(html);
 check('the page has one inline script', !!inline, inline && `${inline[1].length} bytes`);
 
+/* A `</script` inside the page's own code ends the script element — the tokenizer does not care
+ * that it sits in a comment or a string — and every line after it is rendered as text. That has
+ * happened twice: once with a literal `</script`, and once with one followed by a space inside a
+ * sentence written for a human. The second cut the page at detail(), so the buttons defined below
+ * were never wired and the page showed the rest of its own source. The scan below is the tokenizer's
+ * rule (script data end tag name followed by a delimiter), and the assertion is that the script runs
+ * all the way to its own last line. */
+{
+  const open = html.indexOf('<script>');
+  const from = open + '<script>'.length;
+  const delim = /<\/script[\t\n\f\r />]/gi;
+  delim.lastIndex = from;
+  const close = delim.exec(html);
+  check('the page has an inline script that the tokenizer can close', !!close,
+    close ? `${close.index}` : 'no </script found');
+  const inside = close ? html.slice(from, close.index) : '';
+  check('the page\'s script runs to its own last line, so nothing below it is rendered as text',
+    inside.trim().endsWith('})();') && inside.includes('window.fabricjsPage'),
+    `${inside.length} bytes, ends with ${JSON.stringify(inside.trim().slice(-12))}`);
+}
+
 function element(id) {
   const el = {
     id, files: [], textContent: '', className: '', hidden: false, disabled: false,
