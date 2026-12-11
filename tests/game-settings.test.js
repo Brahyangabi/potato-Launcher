@@ -81,6 +81,18 @@ const OPTIONS = [
   'key_key.attack:-100'
 ].join('\n');
 
+/* the same file from a client that stores binds as names — the 26.2 line, and modern Minecraft */
+const NAMED_OPTIONS = [
+  'version:4189',
+  'gamma:0.5',
+  'renderDistance:8',
+  'resourcePacks:[]',
+  'key_key.attack:key.mouse.left',
+  'key_key.use:key.mouse.right',
+  'key_key.jump:key.keyboard.space',
+  'key_key.forward:key.keyboard.w'
+].join('\n');
+
 (async () => {
 
 /* ---------- the file, line by line ---------- */
@@ -481,6 +493,105 @@ const OPTIONS = [
     /GameSettings\.resume[\s\S]{0,300}never block a launch/.test(script));
   check('the tab says the change survives the client being closed',
     /survives it being closed/.test(fs.readFileSync(path.join(ROOT, 'settings.js'), 'utf8')));
+}
+
+/* ---------- keybinds are not always numbers ----------
+ *
+ * Reported, verbatim: "Could not write the options: key_key.attack is a whole number: \"key.mouse.left\"".
+ * The value was already right for that client. What was wrong was the launcher's idea that a bind is
+ * a number: the 26.2 line writes the name it uses in its own file, and the whole Apply was refused
+ * over one perfectly valid value.
+ */
+{
+  store.clear();
+  await gzipToStorage('_eaglercraftX', NAMED_OPTIONS);
+
+  check('a bind stored as a name is recognised as one',
+    GS.isNamedKey('key.mouse.left') && GS.isNamedKey('key.mouse.left\n'.trim()) &&
+    !GS.isNamedKey('-100') && !GS.isNamedKey('57'));
+  check('and the client\u2019s own name is what gets written back',
+    GS.formatFieldValue('key_key.attack', 'key.mouse.left') === 'key.mouse.left');
+  check('a value that is not a key name is refused, by key',
+    (() => { try { GS.formatFieldValue('key_key.attack', 'not a key'); return false; }
+      catch (e) { return /key_key\.attack/.test(e.message) && /key name/.test(e.message); } })());
+
+  /* what the button reads: the name, in words */
+  check('a named bind reads as a key a person recognises',
+    GS.keyLabel('key.mouse.left') === 'Mouse 1' && GS.keyLabel('key.mouse.right') === 'Mouse 2' &&
+    GS.keyLabel('key.keyboard.left.shift') === 'Left shift' && GS.keyLabel('key.keyboard.space') === 'Space',
+    [GS.keyLabel('key.mouse.left'), GS.keyLabel('key.keyboard.left.shift')].join(' / '));
+  check('function keys and the keypad are named, not left as tokens',
+    GS.keyLabel('key.keyboard.f5') === 'F5' && GS.keyLabel('key.keyboard.keypad.3') === 'Num 3',
+    GS.keyLabel('key.keyboard.f5') + ' / ' + GS.keyLabel('key.keyboard.keypad.3'));
+
+  /* what a press turns into, in each convention */
+  check('a press becomes the name a modern client stores',
+    GS.clientKeyName({ code: 'KeyW' }) === 'key.keyboard.w' &&
+    GS.clientKeyName({ code: 'Space' }) === 'key.keyboard.space' &&
+    GS.clientKeyName({ code: 'ShiftLeft' }) === 'key.keyboard.left.shift' &&
+    GS.clientKeyName({ code: 'Digit4' }) === 'key.keyboard.4',
+    [GS.clientKeyName({ code: 'KeyW' }), GS.clientKeyName({ code: 'ShiftLeft' })].join(' / '));
+  check('a code the browser did not name is not guessed', GS.clientKeyName({ code: '' }) === null &&
+    GS.clientKeyName({}) === null);
+  check('a mouse press becomes the name a modern client stores',
+    GS.clientMouseName(0) === 'key.mouse.left' && GS.clientMouseName(1) === 'key.mouse.right' &&
+    GS.clientMouseName(2) === 'key.mouse.middle' && GS.clientMouseName(4) === 'key.mouse.5',
+    GS.clientMouseName(0) + ' / ' + GS.clientMouseName(4));
+
+  /* the panel: a name-style bind gets a name-style button, and a press writes a name */
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM('<!doctype html><body><div id="ingame-fields"></div></body>');
+  sandbox.document = dom.window.document;
+  await GS.mount();
+  const host = dom.window.document.getElementById('ingame-fields');
+  const attack = host.querySelector('[data-key="key_key.attack"]');
+  check('the attack bind reads "Mouse 1" on a client that stores names',
+    !!attack && attack.textContent === 'Mouse 1', attack && attack.textContent);
+  check('and is marked as a name, so a press is written as one', attack.dataset.kind === 'key-name',
+    attack.dataset.kind);
+
+  attack.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { code: 'KeyF', keyCode: 70, bubbles: true, cancelable: true }));
+  check('pressing F on a name client stores a name, not a keycode',
+    attack.dataset.code === 'key.keyboard.f', attack.dataset.code);
+  check('and the button says which key it is', attack.textContent === 'F', attack.textContent);
+
+  attack.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  dom.window.document.dispatchEvent(new dom.window.MouseEvent('mousedown', { button: 1, bubbles: true, cancelable: true }));
+  check('right-clicking binds the right mouse button', attack.dataset.code === 'key.mouse.right',
+    attack.dataset.code);
+
+  /* the Apply that used to die: a name written into a client that reads numbers is refused for that
+     client, and everything else in the same Apply still lands */
+  store.clear();
+  await gzipToStorage('_eaglercraftX', OPTIONS);          /* numeric binds */
+  const mixed = await GS.apply({ gamma: '0.75', 'key_key.attack': 'key.mouse.left' }, { versionId: '1.8.8' });
+  check('one value a client cannot read does not take the Apply down with it', mixed.written.length === 1,
+    JSON.stringify(mixed));
+  check('the value it could read was written',
+    (await GS.readNamespace('_eaglercraftX')).options.get('gamma') === '0.75');
+  check('and the one it could not was named, with the reason',
+    mixed.written[0].refused.length === 1 && mixed.written[0].refused[0].key === 'key_key.attack' &&
+    /stores keycodes/.test(mixed.written[0].refused[0].reason),
+    JSON.stringify(mixed.written[0].refused));
+  check('the client\u2019s own bind is untouched', (await GS.readNamespace('_eaglercraftX')).options.get('key_key.attack') === '-100');
+
+  /* and the other way round: a keycode into a client that stores names */
+  store.clear();
+  await gzipToStorage('_eaglercraftX', NAMED_OPTIONS);
+  const other = await GS.apply({ 'key_key.jump': '57' }, { versionId: '1.8.8' });
+  check('a keycode into a name client is refused, with the reason that fits',
+    other.written.length === 0 && other.skipped.some(entry => /stores key names/.test(entry.reason)),
+    JSON.stringify(other.skipped));
+  check('and its file is not touched', (await GS.readNamespace('_eaglercraftX')).options.get('key_key.jump') === 'key.keyboard.space');
+
+  /* a name client takes a name, end to end */
+  store.clear();
+  await gzipToStorage('_eaglercraftX', NAMED_OPTIONS);
+  const wrote = await GS.apply({ 'key_key.attack': 'key.keyboard.f' }, { versionId: '1.8.8' });
+  check('a name client takes a named bind', wrote.written.length === 1 &&
+    (await GS.readNamespace('_eaglercraftX')).options.get('key_key.attack') === 'key.keyboard.f',
+    JSON.stringify(wrote));
 }
 
 /* ---------- the styles follow the theme ---------- */

@@ -203,7 +203,11 @@ async function applyIngameSettings() {
            text is the answer to "why did this one fail before", and it is one word on screen */
         const names = result.written.map(entry => entry.ns.replace(/^_/, '') +
             (entry.format && entry.format !== 'gzip' ? ' (' + entry.format + ')' : '')).join(', ');
-        const why = result.skipped.map(entry => entry.ns.replace(/^_/, '') + ' (' + entry.reason + ')').join(', ');
+        /* a value this one client could not take is named with it, not dropped on the floor */
+        const refused = result.written.reduce((all, entry) =>
+            all.concat((entry.refused || []).map(r => entry.ns.replace(/^_/, '') + ' ' + r.key + ': ' + r.reason)), []);
+        const why = result.skipped.map(entry => entry.ns.replace(/^_/, '') + ' (' + entry.reason + ')')
+            .concat(refused).join(', ');
         if (status) {
             status.textContent = result.written.length
                 ? 'Saved to ' + names + (why ? ' — not ' + why : '') +
