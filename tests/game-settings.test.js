@@ -75,7 +75,10 @@ const OPTIONS = [
   'clouds:true',
   'maxFps:120',
   'resourcePacks:["vanilla","potato"]',
-  'somethingThisModuleHasNeverHeardOf:42'
+  'somethingThisModuleHasNeverHeardOf:42',
+  'key_key.jump:57',
+  'key_key.forward:17',
+  'key_key.attack:-100'
 ].join('\n');
 
 (async () => {
@@ -153,18 +156,19 @@ const OPTIONS = [
   /* the text itself, not wrapped in anything */
   store.set('_eaglercraft_1.12.g', OPTIONS);
   const plain = await GS.readNamespace('_eaglercraft_1.12');
-  check('a settings file stored as text is read as text', plain.present && plain.format === 'text',
+  check('a settings file stored as text is read as text', plain.present && plain.format === 'raw-text',
     plain.format + ' ' + (plain.error || ''));
   check('with its values', plain.options.get('gamma') === '0.5' && plain.options.get('ao') === 'true');
   await GS.apply({ gamma: '0.7' }, { versionId: '1.12.2' });
   const plainAfter = await GS.readNamespace('_eaglercraft_1.12');
-  check('and it is written back in the container it came in', plainAfter.format === 'text' &&
-    plainAfter.options.get('gamma') === '0.7', plainAfter.format);
+  check('and it is written back as text, not as base64 of text', plainAfter.format === 'raw-text' &&
+    plainAfter.options.get('gamma') === '0.7' && /\n/.test(store.get('_eaglercraft_1.12.g')),
+    plainAfter.format);
 
   /* base64 of the text, no compression */
   store.set('_eaglercraft_1.21.g', Buffer.from(OPTIONS, 'utf8').toString('base64'));
   const b64text = await GS.readNamespace('_eaglercraft_1.21');
-  check('base64 of plain options is recognised too', b64text.present && b64text.format === 'text',
+  check('base64 of plain options is recognised too', b64text.present && b64text.format === 'base64-text',
     b64text.format + ' ' + (b64text.error || ''));
 
   /* raw deflate: no magic number, so it has to be tried */
@@ -280,8 +284,10 @@ const OPTIONS = [
     /--gs-fill:\s*0\.00%/.test(ranges.find(r => r.dataset.key === 'fov').getAttribute('style')),
     ranges.find(r => r.dataset.key === 'fov').getAttribute('style'));
 
+  const toggleKeys = GS.FIELDS.filter(f => f.kind === 'toggle').map(f => f.key);
   check('toggles are switches, not sliders',
-    host.querySelectorAll('input[type="checkbox"]').length === GS.FIELDS.filter(f => f.kind === 'toggle').length);
+    [...host.querySelectorAll('input[type="checkbox"]')]
+      .filter(box => toggleKeys.includes(box.dataset.key)).length === toggleKeys.length);
 
   /* the value beside a slider follows the slider, and says when it is no longer the saved one */
   const gammaBox = ranges.find(r => r.dataset.key === 'gamma');
@@ -303,6 +309,124 @@ const OPTIONS = [
   check('but its control still reflects the client\u2019s own default', bobbingBox.checked === true);
 }
 
+/* ---------- everything else the client saved ----------
+ *
+ * The question "what are more settings we have access to?" has one honest answer: whatever that
+ * client put in its own options.txt. So the file is enumerated, not curated — the handful worth a
+ * slider stay on top, the rest is editable and typed by what the client wrote.
+ */
+{
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM('<!doctype html><body><div id="ingame-fields"></div></body>');
+  sandbox.document = dom.window.document;
+  store.clear();
+  await gzipToStorage('_eaglercraftX', OPTIONS);
+  await GS.mount();
+  const host = dom.window.document.getElementById('ingame-fields');
+  const sections = [...host.querySelectorAll('details.gs-more')];
+  const titles = sections.map(box => box.querySelector('summary').textContent);
+
+  check('the rest of the file gets its own section, counted', titles.some(t => /^Keybinds \(3\)$/.test(t)),
+    titles.join(' | '));
+  check('and the leftovers get one too',
+    titles.some(t => /^Everything else this client saved \(2\)$/.test(t)), titles.join(' | '));
+  check('version and the pack list are not offered for editing',
+    ![...host.querySelectorAll('[data-key]')].some(el => /^(version|resourcePacks)$/.test(el.dataset.key)));
+
+  /* a leftover is typed by what the client wrote: bool is a switch, a number is a number */
+  const mouseInvert = host.querySelector('[data-key="invertYMouse"]');
+  check('a leftover boolean is a switch, already set the way the client had it',
+    !!mouseInvert && mouseInvert.type === 'checkbox' && mouseInvert.checked === false);
+  const leftover = host.querySelector('[data-key="somethingThisModuleHasNeverHeardOf"]');
+  check('a leftover number is a number input', !!leftover && leftover.type === 'number' &&
+    leftover.value === '42');
+  check('an unknown key is still editable and keeps its own name as the label',
+    !!leftover && leftover.closest('.gs-row').querySelector('.gs-label').textContent ===
+      'somethingThisModuleHasNeverHeardOf');
+
+  /* keybinds: the id is the client's, the label is a person's, the number is LWJGL's */
+  const jump = host.querySelector('[data-key="key_key.jump"]');
+  check('a keybind is a button, not a text box', !!jump && jump.tagName === 'BUTTON');
+  check('it shows the key the client has bound', jump.textContent === 'Space', jump.textContent);
+  check('and keeps the client\u2019s own number beside it',
+    jump.dataset.code === '57' && jump.closest('.gs-row').querySelector('.gs-state').textContent === '57');
+  check('the bind is named the way a person reads it',
+    jump.closest('.gs-row').querySelector('.gs-label').textContent === 'Jump');
+  check('every bind in the file became a row',
+    [...host.querySelectorAll('.gs-more .gs-row')].filter(row => row.querySelector('[data-kind="key"]')).length === 3);
+
+  /* the attack bind is a mouse button, stored the way the client stores it */
+  const attack = host.querySelector('[data-key="key_key.attack"]');
+  check('a mouse bind reads as a mouse button', attack.textContent === 'Mouse 1' && attack.dataset.code === '-100',
+    attack.textContent + ' / ' + attack.dataset.code);
+
+  /* press a key: the browser says 87, the client stores 17 */
+  jump.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  check('clicking a bind asks for a key', jump.classList.contains('is-listening') &&
+    jump.textContent === 'press a key…', jump.textContent);
+  const press = new dom.window.KeyboardEvent('keydown', { keyCode: 87, bubbles: true, cancelable: true });
+  dom.window.document.dispatchEvent(press);
+  check('the key pressed is stored as the client\u2019s code, not the browser\u2019s',
+    jump.dataset.code === '17', jump.dataset.code);
+  check('and the button names it', jump.textContent === 'W', jump.textContent);
+
+  /* escape leaves it alone */
+  const forward = host.querySelector('[data-key="key_key.forward"]');
+  forward.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { keyCode: 27, bubbles: true, cancelable: true }));
+  check('escape cancels a rebind', forward.dataset.code === '17' && forward.textContent === 'W',
+    forward.dataset.code + ' ' + forward.textContent);
+
+  /* a key the client has no code for is refused rather than written as the browser's number */
+  forward.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { keyCode: 999, bubbles: true, cancelable: true }));
+  check('a key the client has no code for is not written', forward.dataset.code === '17', forward.dataset.code);
+  dom.window.document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { keyCode: 27, bubbles: true, cancelable: true }));
+
+  /* collecting: binds come from the button, the rest from their controls */
+  const patch = GS.collect();
+  check('the patch carries the binds as numbers', patch['key_key.jump'] === '17' &&
+    patch['key_key.attack'] === '-100', patch['key_key.jump'] + ' / ' + patch['key_key.attack']);
+  check('and the leftovers as their own values', patch.invertYMouse === 'false' &&
+    patch.somethingThisModuleHasNeverHeardOf === '42');
+
+  /* writing them: the same line-preserving writer, so nothing else moves */
+  const wrote = await GS.apply(patch, { versionId: '1.8.8' });
+  check('a rebind is written into the file', wrote.written.length === 1, JSON.stringify(wrote.skipped));
+  const after = await GS.readNamespace('_eaglercraftX');
+  check('the client reads its new jump bind', after.options.get('key_key.jump') === '17',
+    after.options.get('key_key.jump'));
+  check('and every line the client had is still there, in place',
+    OPTIONS.split('\n').filter(line => !line.startsWith('key_key.jump:'))
+      .every(line => after.text.split('\n').includes(line)) &&
+    /somethingThisModuleHasNeverHeardOf:42/.test(after.text) &&
+    /resourcePacks:\["vanilla","potato"\]/.test(after.text));
+
+  /* a value typed wrong is refused by name instead of being coerced */
+  let threw = null;
+  try { GS.formatFieldValue('somethingThisModuleHasNeverHeardOf', 'lots'); } catch (e) { threw = e.message; }
+  check('a whole number that is not one is refused, by key', !!threw && /whole number/.test(threw), threw);
+  check('and a value with a line break in it cannot smuggle in a second setting',
+    (() => { try { GS.formatFieldValue('invertYMouse', 'false\ngamma:1'); return false; } catch (e) { return /line break/.test(e.message); } })());
+}
+
+/* ---------- the key tables are the client's, not the browser's ---------- */
+{
+  check('a letter maps to the client\u2019s LWJGL code, not the browser\u2019s ASCII',
+    GS.clientKeyFor(65) === 30 && GS.clientKeyFor(87) === 17, GS.clientKeyFor(65) + ' / ' + GS.clientKeyFor(87));
+  check('space is 57 and escape is 1, as the client counts them',
+    GS.clientKeyFor(32) === 57 && GS.clientKeyFor(27) === 1);
+  check('an arrow is 200, not 38', GS.clientKeyFor(38) === 200, GS.clientKeyFor(38));
+  check('a code the client has no key for is null, not a guess', GS.clientKeyFor(999) === null);
+  check('the name shown comes from the client\u2019s own table',
+    GS.keyLabel(57) === 'Space' && GS.keyLabel(30) === 'A' && GS.keyLabel(200) === 'Up', GS.keyLabel(57));
+  check('an unbound bind reads as None', GS.keyLabel(0) === 'None');
+  check('a mouse bind reads as a mouse button', GS.keyLabel(-100) === 'Mouse 1' && GS.keyLabel(-99) === 'Mouse 2');
+  check('binds are named from their id, hotbar included',
+    GS.keybindLabel('key_key.sneak') === 'Sneak' && GS.keybindLabel('key_key.hotbar.3') === 'Hotbar 3' &&
+    GS.keybindLabel('key_key.someForkThing') === 'SomeForkThing');
+}
+
 /* ---------- the styles follow the theme ---------- */
 {
   const css = fs.readFileSync(path.join(ROOT, 'settings.css'), 'utf8');
@@ -315,6 +439,11 @@ const OPTIONS = [
   check('and it has a focus ring in the theme colour', /:focus-visible[\s\S]{0,120}accent-glow/.test(block));
   check('the value beside a changed control is the accent\u2019s brighter half',
     /\.is-dirty\s*\{[^}]*var\(--accent-hi/.test(block));
+
+  check('the keybind button has a listening state in the accent colour',
+    /\.gs-key\.is-listening[\s\S]{0,200}var\(--accent-hi/.test(block));
+  check('and the extra sections are the page\u2019s own disclosure, not a raw <details>',
+    /\.gs-more-sum::-webkit-details-marker\s*\{\s*display:\s*none/.test(block));
 
   const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   check('the apply button is the launcher\u2019s primary button',
