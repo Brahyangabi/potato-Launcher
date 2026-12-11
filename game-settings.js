@@ -135,13 +135,30 @@ const GameSettings = (function () {
     const field = FIELD_BY_KEY[key];
     const text = String(value == null ? '' : value).trim();
     if (!field) {
-      const kind = DYNAMIC_KINDS[key];
+      /* the shape is taken from the value being written, not from whatever client was read last:
+         a bind is a keycode in one client and a name in another, and the value says which it is.
+         Whether the *target* client can read that convention is apply()'s business, where the file
+         it is about to write into is in hand. */
+      const kind = /^key_/.test(key)
+        ? (isNamedKey(text) ? 'key-name' : 'key')
+        : (DYNAMIC_KINDS[key] || inferKind(text, false));
       if (/[\r\n]/.test(text)) throw new Error(key + ' cannot contain a line break');
       if (kind === 'bool') return /^(true|1|yes|on)$/i.test(text) ? 'true' : 'false';
+      if (kind === 'key-name') {
+        /* whatever convention this client reads, it will not read something with a space in it */
+        if (!isNamedKey(text)) {
+          throw new Error(key + ' is a key name such as key.keyboard.space: "' + text + '"');
+        }
+        return text;
+      }
       if (kind === 'int' || kind === 'key') {
         const whole = Number(text);
         if (!isFinite(whole) || Math.round(whole) !== whole) {
-          throw new Error(key + ' is a whole number: "' + text + '"');
+          /* for a bind, "is a whole number" was the message that started all this: what it should
+             have said is both of the things a bind can legitimately be */
+          throw new Error(key + (kind === 'key'
+            ? ' is a key name such as key.keyboard.space, or a whole keycode: '
+            : ' is a whole number: ') + '"' + text + '"');
         }
         return String(Math.round(whole));
       }
@@ -322,10 +339,34 @@ const GameSettings = (function () {
          just these keys is what the client reads, and it fills the rest from its defaults */
       const patched = client.options;
       let changed = 0;
+      const refused = [];
       for (const key of Object.keys(patch)) {
+        const value = patch[key];
         const before = patched.get(key);
-        patched.set(key, patch[key]);
-        if (patched.get(key) !== before) changed++;
+        /* A keybind is a number in one client and a name in another (`-100` against
+           `key.mouse.left`). Writing one convention into a client that reads the other is a bind
+           that client cannot parse, so it is refused for that client and said out loud — while
+           every other value in the same Apply still lands. */
+        if (before !== null && /^key_/.test(key) && isNamedKey(before) !== isNamedKey(value)) {
+          refused.push({
+            key,
+            reason: isNamedKey(before)
+              ? 'this client stores key names, not keycodes'
+              : 'this client stores keycodes, not key names'
+          });
+          continue;
+        }
+        try {
+          patched.set(key, value);
+          if (patched.get(key) !== before) changed++;
+        } catch (e) {
+          /* one value the client cannot take is one value, not the whole Apply */
+          refused.push({ key, reason: e && e.message ? e.message : String(e) });
+        }
+      }
+      if (!changed && refused.length) {
+        skipped.push({ ns, reason: refused.map(r => r.key + ': ' + r.reason).join('; '), refused });
+        continue;
       }
       if (!changed && client.present) {
         /* nothing changed, so nothing is written — but a note from an earlier write that the client
@@ -342,7 +383,7 @@ const GameSettings = (function () {
         /* and written down, so a client that is running right now and saves its own copy on the way
            out does not take this change with it */
         remember(ns, Object.assign({}, patch), text);
-        written.push({ ns, changed, format: client.format, kept: true });
+        written.push({ ns, changed, format: client.format, kept: true, refused });
       } catch (e) {
         skipped.push({ ns, reason: 'could not save (' + (e && e.message ? e.message : e) + ')' });
       }
@@ -393,7 +434,49 @@ const GameSettings = (function () {
     210: "Insert", 211: "Delete"
   };
 
+  /* Not every client stores a keybind as a number. The 26.2 line stores the name it uses in its own
+     settings file — `key.mouse.left`, `key.keyboard.space` — which is the same convention modern
+     Minecraft uses. Reading one of those as a number is what produced "key_key.attack is a whole
+     number: "key.mouse.left"": the launcher refused to write a value that was perfectly valid for
+     that client, and took the whole Apply down with it. */
+  const isNamedKey = value => /^key\.[a-z0-9_.]+$/i.test(String(value == null ? '' : value).trim());
+
+  const NAMED_KEY_WORDS = {
+    'left.shift': 'Left shift', 'right.shift': 'Right shift',
+    'left.control': 'Left ctrl', 'right.control': 'Right ctrl',
+    'left.alt': 'Left alt', 'right.alt': 'Right alt',
+    'left.super': 'Left super', 'right.super': 'Right super',
+    'page.up': 'Page up', 'page.down': 'Page down', 'caps.lock': 'Caps lock',
+    'num.lock': 'Num lock', 'scroll.lock': 'Scroll lock', 'print.screen': 'Print screen',
+    'backspace': 'Backspace', 'enter': 'Enter', 'space': 'Space', 'escape': 'Escape',
+    'tab': 'Tab', 'up': 'Up', 'down': 'Down', 'left': 'Left', 'right': 'Right',
+    'insert': 'Insert', 'delete': 'Delete', 'home': 'Home', 'end': 'End', 'pause': 'Pause',
+    'apostrophe': "'", 'grave': '`', 'minus': '-', 'equal': '=', 'comma': ',',
+    'period': '.', 'slash': '/', 'backslash': '\\', 'semicolon': ';',
+    'left.bracket': '[', 'right.bracket': ']'
+  };
+
+  function namedKeyLabel(value) {
+    const text = String(value).trim();
+    const mouse = /^key\.mouse\.(.+)$/i.exec(text);
+    if (mouse) {
+      const button = mouse[1].toLowerCase();
+      return 'Mouse ' + (button === 'left' ? '1' : button === 'right' ? '2' : button === 'middle' ? '3' : button);
+    }
+    if (/^key\.keyboard\.(.+)$/i.test(text)) {
+      const tail = /^key\.keyboard\.(.+)$/i.exec(text)[1].toLowerCase();
+      if (NAMED_KEY_WORDS[tail]) return NAMED_KEY_WORDS[tail];
+      if (/^f\d{1,2}$/.test(tail)) return tail.toUpperCase();
+      if (/^keypad\.(\d)$/.test(tail)) return 'Num ' + /^keypad\.(\d)$/.exec(tail)[1];
+      if (/^\d$/.test(tail)) return tail;
+      return tail.charAt(0).toUpperCase() + tail.slice(1);
+    }
+    if (text === 'key.unknown' || text === '') return 'None';
+    return text;
+  }
+
   function keyLabel(code) {
+    if (isNamedKey(code)) return namedKeyLabel(code);
     const number = Number(code);
     if (!isFinite(number)) return String(code);
     if (number === 0) return 'None';
@@ -407,6 +490,45 @@ const GameSettings = (function () {
     const mapped = DOM_KEY_TO_CLIENT[domCode];
     if (mapped === undefined) return null;
     return mapped;
+  }
+
+  /* the same press, as the name a modern client stores: `event.code` is the physical key, which is
+     what a keybind is — the letter under the finger, not the character it types */
+  const CODE_NAMES = {
+    Space: 'space', Enter: 'enter', NumpadEnter: 'keypad.enter', Escape: 'escape', Tab: 'tab',
+    Backspace: 'backspace', Delete: 'delete', Insert: 'insert', Home: 'home', End: 'end',
+    PageUp: 'page.up', PageDown: 'page.down', ArrowUp: 'up', ArrowDown: 'down',
+    ArrowLeft: 'left', ArrowRight: 'right', CapsLock: 'caps.lock', NumLock: 'num.lock',
+    ScrollLock: 'scroll.lock', PrintScreen: 'print.screen', Pause: 'pause',
+    ShiftLeft: 'left.shift', ShiftRight: 'right.shift', ControlLeft: 'left.control',
+    ControlRight: 'right.control', AltLeft: 'left.alt', AltRight: 'right.alt',
+    MetaLeft: 'left.super', MetaRight: 'right.super', ContextMenu: 'menu',
+    Minus: 'minus', Equal: 'equal', BracketLeft: 'left.bracket', BracketRight: 'right.bracket',
+    Backslash: 'backslash', Semicolon: 'semicolon', Quote: 'apostrophe', Comma: 'comma',
+    Period: 'period', Slash: 'slash', Backquote: 'grave',
+    NumpadAdd: 'keypad.add', NumpadSubtract: 'keypad.subtract', NumpadMultiply: 'keypad.multiply',
+    NumpadDivide: 'keypad.divide', NumpadDecimal: 'keypad.decimal'
+  };
+
+  /* a press as `key.keyboard.…` / `key.mouse.…`; null when the browser did not say which key */
+  function clientKeyName(event) {
+    const code = String((event && event.code) || '');
+    const named = CODE_NAMES[code];
+    if (named) return 'key.keyboard.' + named;
+    if (/^Key[A-Z]$/.test(code)) return 'key.keyboard.' + code.slice(3).toLowerCase();
+    if (/^Digit\d$/.test(code)) return 'key.keyboard.' + code.slice(5);
+    if (/^Numpad\d$/.test(code)) return 'key.keyboard.keypad.' + code.slice(6);
+    if (/^F\d{1,2}$/.test(code)) return 'key.keyboard.' + code.toLowerCase();
+    return null;
+  }
+
+  function clientMouseName(button) {
+    const number = Number(button);
+    if (number === 0) return 'key.mouse.left';
+    if (number === 1) return 'key.mouse.right';
+    if (number === 2) return 'key.mouse.middle';
+    if (number >= 3 && number <= 6) return 'key.mouse.' + (number + 1);
+    return null;
   }
 
   const KEYBIND_LABELS = {
@@ -432,7 +554,7 @@ const GameSettings = (function () {
 
   /* a row for a control that is not one of FIELDS: same shape, inferred kind */
   function inferKind(saved, isKey) {
-    if (isKey) return 'key';
+    if (isKey) return isNamedKey(saved) ? 'key-name' : 'key';
     const text = String(saved);
     if (/^(true|false)$/i.test(text)) return 'bool';
     if (/^-?\d+$/.test(text)) return 'int';
@@ -473,7 +595,7 @@ const GameSettings = (function () {
       control.type = 'button';
       control.className = 'gs-key';
       control.dataset.key = key;
-      control.dataset.kind = 'key';
+      control.dataset.kind = kind;
       control.dataset.code = String(saved);
       control.textContent = keyLabel(saved);
       bindCapture(control);
@@ -526,18 +648,23 @@ const GameSettings = (function () {
         button.classList.add('is-set');
         button.closest('.gs-row').querySelector('.gs-state').textContent = String(code);
       };
+      const named = button.dataset.kind === 'key-name';
       const onKey = event => {
         event.preventDefault();
         event.stopPropagation();
         if (event.keyCode === 27) { finish(null); return; }              /* Escape leaves it */
-        const code = clientKeyFor(event.keyCode);
-        if (code === null) return;                                       /* not a key this client has */
-        finish(code);
+        /* written back in the convention this client already uses: a name for a client that stores
+           names, the client's own keycode for one that stores numbers */
+        const value = named ? clientKeyName(event) : clientKeyFor(event.keyCode);
+        if (value === null) return;                                      /* not a key this client has */
+        finish(value);
       };
       const onMouse = event => {
         event.preventDefault();
         event.stopPropagation();
-        finish(-100 + event.button);
+        const value = named ? clientMouseName(event.button) : (-100 + event.button);
+        if (value === null) return;
+        finish(value);
       };
       document.addEventListener('keydown', onKey, true);
       document.addEventListener('mousedown', onMouse, true);
@@ -735,7 +862,7 @@ const GameSettings = (function () {
 
   return {
     FIELDS, FIELD_BY_KEY, keyLabel, keybindLabel, clientKeyFor, containerName, DYNAMIC_KINDS,
-    pending, resume, remember, forget, PENDING_KEY,
+    pending, resume, remember, forget, PENDING_KEY, isNamedKey, clientKeyName, clientMouseName,
     parse, formatFieldValue,
     namespaceFor, savedNamespaces, readNamespace, writeNamespace,
     read, apply, mount, collect,
