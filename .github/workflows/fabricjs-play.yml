@@ -1,0 +1,195 @@
+name: fabricjs-play
+
+# The client, running, with a mod in it — in a browser nobody is sitting in front of.
+#
+# Everything up to now has measured the client without running it: build-fabricjs compiles it and
+# counts markers, measure-fabricjs reads names.json and spans.tsv against the jars. Neither can
+# answer the question the launcher page actually asks — does this jar, spliced into this game, boot
+# and play without throwing. That question has only ever been answered by a person in front of a
+# browser, one screenshot at a time.
+#
+# This runs it instead. It downloads the newest client the build published, serves the checkout,
+# opens fabricjs.html with `?client=`, fills the pickers with the name table and the jars in this
+# repository, presses Run, and then writes down what the page said: the verdict, the report, every
+# console line, every uncaught error, and screenshots at intervals while the client runs.
+#
+# The interesting part is where that evidence goes. Artifacts need to be downloaded; the report and
+# the screenshots are committed to a `fabricjs-run` branch instead, so a file like that can be read
+# straight out of git — which is how a run gets inspected without anybody spending 160 MB of mobile
+# data on it.
+#
+# What it cannot do: judge. Chromium here renders through SwiftShader, so this answers "does it
+# load, does it throw, does it get to the menu" and not "does this feel right". --do presses keys and
+# clicks the client's canvas so a menu can be walked; a world with food in the hotbar is not a
+# script, it is a project.
+#
+# Started by a push that touches .github/fabricjs-play, or by hand.
+
+on:
+  push:
+    paths:
+      - '.github/fabricjs-play'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to run (empty = the newest fabricjs-* release)'
+        required: false
+        default: ''
+      jar:
+        description: 'Jar(s) to install, as a shell glob in this checkout'
+        required: false
+        default: '*appleskin-fabric-mc26.2*.jar'
+      wait:
+        description: 'Milliseconds to let the client run after it loads'
+        required: false
+        default: '30000'
+      steps:
+        description: 'Space-separated --do steps, e.g. "wait:5000 press:Enter shot:menu"'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  play:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PORT: '8099'
+      OUT: out/run
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install what the driver needs
+        run: |
+          set -o pipefail
+          npm ci --no-audit --no-fund
+          # pinned to nothing on purpose: playwright's browser download is version-matched to the
+          # package, so a pin here just breaks whenever the runner image moves
+          npm install --no-save --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+
+      - name: Which client, and which mod
+        id: which
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ] && [ -f .github/fabricjs-play ]; then
+            TAG="$(sed -n 's/^run:[[:space:]]*//p' .github/fabricjs-play | head -1)"
+          fi
+          if [ -z "$TAG" ] || [ "$TAG" = 'latest' ]; then
+            TAG="$(gh release list --limit 40 --json tagName -q '[.[] | select(.tagName | startswith("fabricjs-"))][0].tagName')"
+          fi
+          test -n "$TAG" || { echo "::error::no fabricjs-* release to run"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "client release: $TAG"
+
+      - name: Download that client
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          mkdir -p /tmp/rel out
+          gh release download '${{ steps.which.outputs.tag }}' \
+            -p 'client-*.zip' -p names.json -p spans.tsv -p fabricjs.bundle.js -D /tmp/rel
+          ls -l /tmp/rel
+          # the zip is the client directory, so unpacking it is the whole staging step here
+          unzip -q /tmp/rel/client-*.zip -d out
+          test -f out/client/classes.js || {
+            echo "::error::the release carries no client directory (out/client/classes.js) — a client built before the directory change cannot be run this way"
+            exit 1; }
+          cp /tmp/rel/names.json /tmp/rel/spans.tsv out/
+          cp /tmp/rel/fabricjs.bundle.js out/
+          echo "client: $(wc -c < out/client/classes.js) bytes of game, $(wc -c < out/client/index.html) of template"
+          echo "table: $(wc -c < out/names.json) names, $(wc -l < out/spans.tsv) spans"
+
+      - name: Can these jars load at all — no browser
+        id: measure
+        run: |
+          set -o pipefail
+          mkdir -p "$OUT"
+          node tools/fabricjs/loader/measure.js --names out/names.json --spans out/spans.tsv $(ls *.jar) \
+            | tee "$OUT/measure.txt"
+          # The cheap answer first. A mixin whose target the client never builds cannot be wrapped
+          # by any browser, so this decides in ten seconds what the run below would show in ten
+          # minutes — and the browser only ever confirms it.
+          BAD="$(grep -Eo '[1-9][0-9]* (out of reach|refused)' "$OUT/measure.txt" || true)"
+          if [ -n "$BAD" ]; then
+            echo "::error::a jar in this checkout cannot load: $BAD (see out/run/measure.txt)"
+            exit 1
+          fi
+          echo "every mixin in every jar has a target, and nothing the client would serve is missing"
+
+      - name: Serve the checkout
+        run: |
+          set -o pipefail
+          nohup node tools/fabricjs/page/serve.js --root . --port "$PORT" > /tmp/serve.log 2>&1 &
+          for i in $(seq 1 50); do
+            grep -q READY /tmp/serve.log && break
+            sleep 0.2
+          done
+          grep -q READY /tmp/serve.log || { echo "::error::the server never became ready"; cat /tmp/serve.log; exit 1; }
+          curl -sI "http://127.0.0.1:$PORT/out/client/classes.js" | head -3
+
+      - name: Play
+        id: play
+        run: |
+          set -o pipefail
+          JAR="${{ github.event.inputs.jar }}"
+          JAR="${JAR:-*appleskin-fabric-mc26.2*.jar}"
+          JARS=$(ls $JAR 2>/dev/null || true)
+          test -n "$JARS" || { echo "::error::no jar matches '$JAR' in this checkout"; ls *.jar; exit 1; }
+          echo "installing: $JARS"
+          ARGS=""
+          for j in $JARS; do ARGS="$ARGS --jar $j"; done
+          STEPS=""
+          for s in ${{ github.event.inputs.steps }}; do STEPS="$STEPS --do $s"; done
+          node tools/fabricjs/page/play.js \
+            --base "http://127.0.0.1:$PORT" \
+            --client out/client/ \
+            --names out/names.json \
+            --spans out/spans.tsv \
+            --out "$OUT" \
+            --wait "${{ github.event.inputs.wait || '30000' }}" \
+            $ARGS $STEPS | tee /tmp/play.log
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fabricjs-play-${{ steps.which.outputs.tag || 'run' }}
+          path: out/run
+          if-no-files-found: warn
+
+      - name: Put the report where it can be read
+        if: always()
+        run: |
+          set -o pipefail
+          {
+            echo "## fabricjs-play — ${{ steps.which.outputs.tag }}"
+            echo '```'
+            sed -n '1,40p' /tmp/play.log 2>/dev/null || echo "(the run produced no log)"
+            echo '```'
+            [ -f "$OUT/report.txt" ] && { echo '### what the page said'; echo '```'; head -40 "$OUT/report.txt"; echo '```'; }
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # A branch, force-pushed, because this is evidence about the last run and not history.
+          git config user.name  'fabricjs-play'
+          git config user.email 'fabricjs-play@users.noreply.github.com'
+          git add -f "$OUT"
+          git commit -m "run: ${{ steps.which.outputs.tag }} with $(ls *.jar | grep -ci appleskin) apple(skin) jar(s)" --quiet || echo "nothing changed"
+          git push --force origin HEAD:refs/heads/fabricjs-run
+          echo "read it with: git fetch origin fabricjs-run && git show FETCH_HEAD:out/run/report.txt"
+
+      - name: Stop the server
+        if: always()
+        run: pkill -f 'page/serve.js' || true

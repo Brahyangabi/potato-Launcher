@@ -217,6 +217,41 @@ the client in the frame shows `calls that reached the client: sub(5,1)`, which i
 and not a log line. `tests/fabricjs-launcher-page.test.js` runs exactly that, in Node, with the
 real bundle and the real jar, so the demo is a check rather than a screenshot.
 
+### Running it without a person
+
+`tools/fabricjs/page/serve.js` serves the checkout over HTTP — the page fetches its bundle and its
+client by relative URL, and a `file://` origin behaves differently from the deployed page in ways
+that matter (blob URLs, workers, fetch). `tools/fabricjs/page/play.js` then drives it with Playwright:
+`fabricjs.html?client=out/client/` for the client, the pickers for the table and the jars, the Run
+button for the launch. The page's own inputs are pickers and a script cannot fill a `webkitdirectory`
+one, which is what `?client=` is for.
+
+    node tools/fabricjs/page/serve.js --port 8099 &
+    node tools/fabricjs/page/play.js --base http://127.0.0.1:8099 --client out/client/ \
+        --names out/names.json --spans out/spans.tsv --jar appleskin-fabric-mc26.2-3.0.10.jar \
+        --out out/run --wait 30000 --shots 4 --do wait:5000 --do press:Enter --do shot:menu
+
+It writes `run.json` (verdict, report, every console line, every uncaught error, the frame's own
+complaints), `console.txt`, `report.txt` and screenshots at intervals. `--do` walks a menu: `wait:`,
+`click:x,y` (inside the client's frame, where a player's clicks land), `press:`, `shot:`.
+
+`.github/workflows/fabricjs-play.yml` is that in a workflow: it downloads the newest client the build
+published, installs Chromium, serves, runs, and commits the report and the screenshots to a
+`fabricjs-run` branch — so the evidence can be read out of git instead of downloaded as an artifact.
+
+What it answers: does this jar splice, boot and survive — does the client throw, refuse a handler,
+fail to build a class the mod wraps. What it does not: how it feels. Chromium there draws through
+SwiftShader, and a world with food in the hotbar is a project, not a script.
+
+Half of that question needs no browser at all, so the workflow asks it first and refuses to spend ten
+minutes before it has the ten-second answer: `loader/measure.js` against the release's own table and
+sidecar, with a non-zero `out of reach` or `refused` failing the job before Chromium starts.
+`tests/fabricjs-appleskin.test.js` runs the same reading in `npm test`, and pins AppleSkin's verdict
+as it stands: **10 of 10 mixins honourable, 0 fabric members refused**, the unresolved classes being
+its optional integrations (Configured, JEI, REI) rather than anything it draws with. `unresolved`
+means this table cannot answer; `refused` means the client will not serve it; only the second decides
+whether a mod can load.
+
 ## Measured against a real build
 
 `fabricjs-15` (client 161,753,735 B — down from 337 MB, because the packer inlined `classes.js`

@@ -487,8 +487,62 @@
     return { templateText: await template.text(), codeText: await game.text(), files: packs };
   }
 
+  /* A client served next to this page, addressed by URL: `?client=out/client/`.
+   *
+   * A folder picker cannot be filled by a script, so the headless run in
+   * .github/workflows/fabricjs-play.yml — a browser nobody is sitting in front of — has no way to
+   * hand the page its files. A URL it can type. Everything after this is the same three things the
+   * folder gives: the template, the game, the packs the template names. */
+  async function urlSources(base, fetchImpl) {
+    var get = fetchImpl || window.fetch;
+    var root = String(base || '').replace(/\/?$/, '/');
+    var read = function (name) {
+      return get(root + name, { cache: 'no-store' }).then(function (response) {
+        if (!response.ok) throw new Error(root + name + ' is not there (' + response.status + ')');
+        return response;
+      });
+    };
+    var templateText = await (await read('index.html')).text();
+    var codeText;
+    try {
+      codeText = await (await read('classes.js')).text();
+    } catch (e) {
+      throw new Error(root + ' has no classes.js — that file is the game, and the marked call sites ' +
+        'are in it (' + (e && e.message ? e.message : e) + ')');
+    }
+    var packs = new Map();
+    var names = [];
+    /* quoted or not: the template names its packs inside script strings, and a tag that names one
+     * as an attribute is the same pack. A name in a comment costs one 404 here and nothing else. */
+    var named = /([\w-]+\.epk)(\?[^"'\s<>]*)?/gi;
+    var hit;
+    while ((hit = named.exec(templateText)) !== null) {
+      if (names.indexOf(hit[1]) < 0) names.push(hit[1]);
+    }
+    for (var i = 0; i < names.length; i++) {
+      try {
+        var response = await read(names[i]);
+        packs.set(names[i], new Uint8Array(await response.arrayBuffer()));
+      } catch (e) { /* the template still names it, and frameDocument reports it as missing */ }
+    }
+    return { templateText: templateText, codeText: codeText, files: packs, base: root };
+  }
+
+  /* `?client=<url>` — the client to load without a folder being picked, or null */
+  function clientUrl() {
+    var search = String((window.location && window.location.search) || '');
+    var found = /[?&]client=([^&]*)/.exec(search);
+    return found ? decodeURIComponent(found[1]) : null;
+  }
+
+  /* where the client comes from: the URL in the query string, or the folder that was picked */
+  function sourcesFor() {
+    var url = clientUrl();
+    return url ? urlSources(url) : folderSources($('folder').files);
+  }
+
   function ready() {
-    var folder = $('folder').files;
+    var folder = clientUrl() || $('folder').files;
     var names = $('names').files[0];
     var mods = Array.prototype.slice.call($('mods').files);
     var ok = !!(folder && folder.length && names && mods.length);
@@ -553,6 +607,8 @@
     verdict.className = '';
     verdict.textContent = 'Reading the jar and splicing the client…';
     report.hidden = true;
+    window.fabricjsPage = window.fabricjsPage || {};
+    window.fabricjsPage.result = null;
 
     try {
       var jars = [];
@@ -562,7 +618,7 @@
       }
       $('stage').style.display = 'block';
 
-      var sources = await folderSources($('folder').files);
+      var sources = await sourcesFor();
       var result = await load({
         templateText: sources.templateText,
         codeText: sources.codeText,
@@ -577,6 +633,7 @@
       verdict.className = result.booted.refused.length || result.booted.patchErrors.length ? 'bad' : 'ok';
       report.hidden = false;
       report.textContent = detail(result);
+      window.fabricjsPage.result = result;
 
       /* a hook whose class the client has not built yet lands later — when a world loads and the
        * game builds its HUD. The page says so when it happens instead of leaving a stale `wrapped 0`. */
@@ -594,12 +651,17 @@
       verdict.className = 'bad';
       verdict.textContent = e && e.message ? e.message : String(e);
       report.hidden = true;
+      window.fabricjsPage = window.fabricjsPage || {};
+      window.fabricjsPage.result = { error: e && e.message ? e.message : String(e) };
     } finally {
       button.disabled = false;
     }
   });
 
-  window.fabricjsPage = { load: load, summarise: summarise, detail: detail, demoSources: demoSources };
+  window.fabricjsPage = {
+    load: load, summarise: summarise, detail: detail, demoSources: demoSources,
+    urlSources: urlSources, sourcesFor: sourcesFor, clientUrl: clientUrl, result: null
+  };
 })();
 </script>
 </body>
