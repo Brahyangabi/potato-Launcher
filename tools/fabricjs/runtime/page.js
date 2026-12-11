@@ -175,7 +175,14 @@ function boot(options) {
   } = options;
 
   if (!html) throw new Error('fabricjs: boot needs the client HTML');
-  const marks = spans.check(html);
+  /* a marker glued to a division (`//*@s12*` with no space) is a line comment, and the line is
+     gone. Repair it
+     before anything reads it: the build should not write them, and a client already built with
+     them is still a client somebody wants to run. */
+  const repaired = spans.repairGlued(html);
+  if (repaired.count) log('fabricjs: repaired ' + repaired.count + ' marker(s) glued to a division');
+  const source = repaired.text;
+  const marks = spans.check(source);
   if (!marks.ok && sidecar) {
     throw new Error(`fabricjs: the client carries no usable call markers, so nothing can be spliced: ${marks.error || 'none found'}`);
   }
@@ -286,7 +293,7 @@ function boot(options) {
   /** splice every installed site, in one pass, and hand back the client's new text */
   const ids = installed.map(i => i.site);
   // the name spliced into the client; the page installs the hook under it before the client runs
-  const splicedHtml = ids.length ? spans.rewrite(html, ids, { hook: options.hookName || '$fj' }) : html;
+  const splicedHtml = ids.length ? spans.rewrite(source, ids, { hook: options.hookName || '$fj' }) : source;
 
   /**
    * Apply the method hooks. Called by start() and safe to call twice: the second call is a
@@ -360,7 +367,8 @@ function boot(options) {
   let retryTimer = null;
 
   return {
-    html: splicedHtml.source || html,
+    html: splicedHtml.source || source,
+    repaired: repaired.count,
     /** what the source layer answered, per mod: the members the table lost but the game decides */
     answeredFromSource: loaded.flatMap(m => (m.fromSource || []).map(a => ({ mod: m.mod && m.mod.id, ...a }))),
     spliced: splicedHtml.rewritten || [],

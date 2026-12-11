@@ -85,14 +85,18 @@ async function main(argv) {
   const bundleMod = require('../runtime/bundle');
   const api = bundleMod.load(bundleMod.build().code);
 
-  const game = fs.readFileSync(gamePath, 'utf8');
+  const asBuilt = fs.readFileSync(gamePath, 'utf8');
+  /* markers the build wrote against a division: repaired here so a client that already shipped
+     with them can still be run, and counted so the build bug stays visible */
+  const repair = api.spans ? api.spans.repairGlued(asBuilt) : { text: asBuilt, count: 0 };
+  const game = repair.text;
   const names = JSON.parse(fs.readFileSync(namesPath, 'utf8'));
   const sidecar = fs.existsSync(spansPath) ? api.sidecar(fs.readFileSync(spansPath, 'utf8')) : null;
   const jarBuffers = jars.map(j => new Uint8Array(fs.readFileSync(path.resolve(j))));
 
   const report = {
     game: { bytes: Buffer.byteLength(game), markers: (game.match(MARKER) || []).length },
-    fileParses: false, fileError: null, fileLine: null, glued: 0, gluedAt: null,
+    fileParses: false, fileError: null, fileLine: null, glued: 0, gluedAt: null, repaired: repair.count,
     spliced: 0, markersLeft: 0, length: 0, parses: false, error: null, regions: [], mixed: 0
   };
 
@@ -109,9 +113,9 @@ async function main(argv) {
   }
   /* `//*@s123*` is a marker glued to a division: the `//` starts a line comment and swallows the
    * rest of the line. It is the signature of a marker written without a space in front of it. */
-  const glued = game.match(/\/\/\*@s\d+\*\//g) || [];
+  const glued = asBuilt.match(/\/\/\*@s\d+\*\//g) || [];
   report.glued = glued.length;
-  if (glued.length) report.gluedAt = game.indexOf(glued[0]);
+  if (glued.length) report.gluedAt = asBuilt.indexOf(glued[0]);
 
   let booted;
   try {
@@ -162,7 +166,9 @@ async function main(argv) {
     if (report.glued) {
       console.log('glued    ' + report.glued + ' marker(s) written against a division: `//*@s…*` is a' +
         ' line comment, and the rest of that line is gone');
-      const around = report.gluedAt === null ? '' : game.slice(Math.max(0, report.gluedAt - 80), report.gluedAt + 90);
+      console.log('repaired ' + report.repaired + ' of them with one space, so this client can run —' +
+        ' the build has to stop writing markers against a division');
+      const around = report.gluedAt === null ? '' : asBuilt.slice(Math.max(0, report.gluedAt - 80), report.gluedAt + 90);
       if (around) console.log('         …' + around.replace(/\n/g, '\\n') + '…');
     }
     console.log('spliced  ' + report.spliced + ' site(s), ' + report.markersLeft + ' markers left, ' +

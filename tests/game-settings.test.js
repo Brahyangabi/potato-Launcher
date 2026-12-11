@@ -427,6 +427,62 @@ const OPTIONS = [
     GS.keybindLabel('key_key.someForkThing') === 'SomeForkThing');
 }
 
+/* ---------- a change that has to survive the client's own save ----------
+ *
+ * Asked for directly: "can you make it so its saveable even while ingame?" A running client keeps
+ * its options in memory and writes them back when it saves, so a write that lands mid-session is
+ * written over on the way out. The write is therefore also recorded, with the exact text it
+ * produced; the next launch compares and puts it back if something overwrote it.
+ */
+{
+  store.clear();
+  await gzipToStorage('_eaglercraftX', OPTIONS);
+
+  const wrote = await GS.apply({ gamma: '0.9' }, { versionId: '1.8.8' });
+  check('a write is written down, with the text it produced',
+    wrote.written.length === 1 && !!GS.pending()._eaglercraftX &&
+    typeof GS.pending()._eaglercraftX.text === 'string', JSON.stringify(GS.pending()));
+  check('and it is the text that is in storage',
+    GS.pending()._eaglercraftX.text === (await GS.readNamespace('_eaglercraftX')).text);
+
+  check('nothing is put back when the file still holds the change',
+    (await GS.resume()).length === 0 && Object.keys(GS.pending()).length === 0);
+
+  /* the client saves its own in-memory copy on the way out, over the launcher's change */
+  await gzipToStorage('_eaglercraftX', OPTIONS);
+  await GS.apply({ gamma: '0.9' }, { versionId: '1.8.8' });   /* the write made while it was running */
+  await gzipToStorage('_eaglercraftX', OPTIONS);              /* and the client's save an hour later */
+  const restored = await GS.resume();
+  check('a client that saved over the change has it put back', restored.join(',') === '_eaglercraftX',
+    restored.join(','));
+  check('with the value that was asked for', (await GS.readNamespace('_eaglercraftX')).options.get('gamma') === '0.9',
+    (await GS.readNamespace('_eaglercraftX')).options.get('gamma'));
+  check('and the rest of the file is the client\u2019s, not a launcher default',
+    (await GS.readNamespace('_eaglercraftX')).options.get('somethingThisModuleHasNeverHeardOf') === '42');
+
+  /* it stays written down until a launch finds the file untouched, because the client may save
+     again before it exits */
+  check('the note stays while the file could still be overwritten', !!GS.pending()._eaglercraftX);
+  check('a second resume right after finds it intact and clears the note',
+    (await GS.resume()).length === 0 && !GS.pending()._eaglercraftX);
+
+  /* a blob that cannot be read is never rewritten, note or no note */
+  store.clear();
+  store.set('_eaglercraft_1.12.g', 'this is not options at all');
+  GS.remember('_eaglercraft_1.12', { gamma: '0.4' }, 'whatever was written');
+  check('an unreadable blob is left exactly as it was', (await GS.resume()).length === 0 &&
+    store.get('_eaglercraft_1.12.g') === 'this is not options at all');
+
+  /* the launch path runs it before the client reads anything */
+  const script = fs.readFileSync(path.join(ROOT, 'script.js'), 'utf8');
+  check('the launch puts pending changes back before opening the client',
+    /GameSettings\.resume\(\)[\s\S]{0,1500}window\.open/.test(script));
+  check('and never blocks a launch over it',
+    /GameSettings\.resume[\s\S]{0,300}never block a launch/.test(script));
+  check('the tab says the change survives the client being closed',
+    /survives it being closed/.test(fs.readFileSync(path.join(ROOT, 'settings.js'), 'utf8')));
+}
+
 /* ---------- the styles follow the theme ---------- */
 {
   const css = fs.readFileSync(path.join(ROOT, 'settings.css'), 'utf8');
