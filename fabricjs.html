@@ -206,7 +206,11 @@
       startError: startError,
       bootstrapped: bootstrapped,
       sizes: sizes,
-      written: { mode: written.mode, by: written.by, skipped: written.skipped, bytes: written.bytes },
+      written: {
+        mode: written.mode, by: written.by, skipped: written.skipped, bytes: written.bytes,
+        tried: written.tried, unverified: written.unverified, ends: written.ends,
+        rest: written.rest, head: written.head
+      },
       /** what the frame itself reported: a script that did not parse says so here, not in a throw */
       frameErrors: frameErrors,
       summary: summarise(booted, started, startError, {
@@ -252,33 +256,31 @@
      * step to the next structural end and try again. The published client needs this: its game
      * really does contain `</script` inside its own source, because it was packed before the
      * packer escaped them. */
-    var payload = html.slice(region.body, region.end);
+    /* Try the ends in that order, compiling each: a cut game is not JavaScript, and a cut made
+     * inside the template is markup, so the only candidate that compiles is the one the packer
+     * wrote. Anything else is a file whose end this page cannot find, and then the first candidate
+     * is used anyway and said to be unverified — the frame is the judge, not this guess. */
+    var order = region.ends.slice();
+    if (!order.length) order = [scriptEnd(html, region.body).end];
+    var chosen = order[0];
     var complaint = null;
-    {
-      var at = region.end + 8;
-      var attempts = 0;
-      for (;;) {
-        complaint = compiles(payload);
-        if (!complaint || attempts >= 4) break;
-        attempts++;
-        var next = scriptEnd(html, at);
-        if (next.end < 0 || next.end <= region.end) break;
-        region.end = next.end;
-        region.skipped += next.skipped;
-        payload = html.slice(region.body, region.end);
-        at = next.end + 8;
-      }
-      if (complaint) {
-        return {
-          mode: 'split', by: region.by, skipped: region.skipped, bytes: payload.length,
-          error: new Error('the game\'s script does not compile (' + complaint + '); after ' +
-            (attempts + 1) + ' attempt(s) it still ends with ' +
-            JSON.stringify(payload.slice(-120)) + '. The file was packed before the packer escaped ' +
-            '</script, so the end of the game is a guess this page has now exhausted.')
-        };
-      }
+    var tried = 0;
+    var deadline = Date.now() + 25000;
+    for (var i = 0; i < order.length && tried < 8; i++) {
+      var attempt = html.slice(region.body, order[i]);
+      tried++;
+      complaint = compiles(attempt);
+      chosen = order[i];
+      if (!complaint) break;
+      if (Date.now() > deadline) break;
     }
-
+    var payload = html.slice(region.body, chosen);
+    region.end = chosen;
+    var unverified = complaint;
+    /* how many `</script` sequences the game itself contains — the ones that used to end it */
+    var inside = 0;
+    for (var k = payload.indexOf('<\/script'); k >= 0; k = payload.indexOf('<\/script', k + 8)) inside++;
+    region.skipped = inside;
     try {
       doc.open();
       doc.write(html.slice(0, region.start));
@@ -289,9 +291,17 @@
       (doc.head || doc.documentElement).appendChild(script);
       doc.write(html.slice(region.end));
       doc.close();
-      return { mode: 'split', by: region.by, skipped: region.skipped, bytes: payload.length };
+      return {
+        mode: 'split', by: region.by, skipped: region.skipped, bytes: payload.length,
+        tried: tried, unverified: unverified, ends: order.length,
+        rest: html.length - region.end, head: payload.slice(0, 60).replace(/\s+/g, ' ')
+      };
     } catch (e) {
-      return { mode: 'split', by: region.by, skipped: region.skipped, bytes: payload.length, error: e };
+      return {
+        mode: 'split', by: region.by, skipped: region.skipped, bytes: payload.length,
+        tried: tried, unverified: unverified, ends: order.length,
+        rest: html.length - region.end, error: e
+      };
     }
   }
 
@@ -325,7 +335,9 @@
       if (index < 0) return { end: -1, skipped: skipped };
       var close = html.indexOf('>', index);
       var after = close < 0 ? '' : html.slice(close + 1, close + 40).replace(/^\s+/, '');
-      if (after === '' || after.charAt(0) === '<') return { end: index, skipped: skipped };
+      if (after === '' || after.charAt(0) === '<') {
+        return { end: index, skipped: skipped, after: after.slice(0, 12).toLowerCase() };
+      }
       skipped++;
       at = index + 8;
     }
@@ -339,14 +351,52 @@
    * rest of the document put together, so "the largest script, if it is at least a megabyte" finds
    * it without needing to be told.
    */
+  /**
+   * The places the script that starts at `body` could end, best first.
+   *
+   * The game is most of the document, so the template's tail after it is small — tens of kilobytes,
+   * maybe a few megabytes of embedded sound packs. A `</script` inside the game leaves the rest of
+   * the game behind it, which is tens of megabytes. So only ends that leave less than a twentieth of
+   * the document are candidates, and there are a handful of those rather than thousands: the game's
+   * real end, and the ends of the template's own scripts after it.
+   *
+   * One scan of the document, no compiling.
+   */
+  function scriptCandidates(html, body, bound, limit) {
+    var strong = [];
+    var weak = [];
+    var at = body;
+    for (;;) {
+      var found = scriptEnd(html, at);
+      if (found.end < 0) break;
+      if (html.length - found.end < bound) {
+        /* the packer writes the game's end and the template's next script back to back; a `</script`
+         * inside the game is followed by whatever markup the game happens to embed */
+        if (/^<script\b/.test(found.after)) strong.push(found.end);
+        else weak.push(found.end);
+      }
+      at = found.end + 8;
+    }
+    /* the strong ones first, then the ends nearest the document's own end: a game that is the last
+     * script is followed by the closing tags, not by another script */
+    weak.sort(function (a, b) { return b - a; });
+    return strong.concat(weak.slice(0, limit || 200));
+  }
+
+  /**
+   * Which part of the document is the game.
+   *
+   * The packer marks it — `id="fabricjs-game"` — and that is exact when it is there. A client packed
+   * by an older packer has no such mark, but it still has one script far larger than the rest of the
+   * document put together, so the open tag whose first structural end is furthest away is the game.
+   */
   function gameRegion(html) {
+    var bound = Math.max(20000, html.length / 20);
     var marked = /<script\b[^>]*\bid\s*=\s*["']?fabricjs-game["']?[^>]*>/i.exec(html);
     if (marked) {
       var body = marked.index + marked[0].length;
-      var found = scriptEnd(html, body);
-      if (found.end > body) {
-        return { start: marked.index, body: body, end: found.end, skipped: found.skipped, by: 'its id' };
-      }
+      var ends = scriptCandidates(html, body, bound);
+      if (ends.length) return { start: marked.index, body: body, ends: ends, by: 'its id' };
     }
 
     var best = null;
@@ -357,12 +407,15 @@
       var gt = html.indexOf('>', start);
       if (gt < 0) break;
       var stop = scriptEnd(html, gt + 1);
-      if (stop.end > gt && (!best || stop.end - gt > best.end - best.body)) {
-        best = { start: start, body: gt + 1, end: stop.end, skipped: stop.skipped, by: 'size' };
+      if (stop.end > gt) {
+        var ends2 = scriptCandidates(html, gt + 1, bound);
+        if (ends2.length && (!best || stop.end - gt > best.reach)) {
+          best = { start: start, body: gt + 1, ends: ends2, by: 'size', reach: stop.end - gt };
+        }
       }
       at = gt + 1;
     }
-    return best && best.end - best.body > 1000000 ? best : null;
+    return best && best.reach > 1000000 ? best : null;
   }
 
   /** bytes and kilometres apart: a size a human can compare with a release page */
@@ -423,6 +476,11 @@
       lines.push('The game was written straight into the frame as a script element (' +
         (extra.written.bytes / 1000000).toFixed(1) + ' M characters, found by ' + extra.written.by +
         '), not through the HTML parser.');
+      if (extra.written.unverified) {
+        lines.push('The game was written unverified: no end of it parsed as a function body (' +
+          extra.written.unverified + '), after ' + extra.written.tried + ' end(s) were tried. The ' +
+          'frame is the judge — if the game\'s script does not run, the lines below say where.');
+      }
       if (extra.written.skipped) {
         lines.push('Its source contains ' + extra.written.skipped + ' literal <\/script sequence' +
           (extra.written.skipped === 1 ? '' : 's') + ' — the client was packed before the packer ' +
@@ -462,7 +520,11 @@
     if (result.written) {
       out.push('game written: ' + result.written.mode +
         (result.written.by ? ' by ' + result.written.by : '') + ', ' + result.written.bytes + ' characters' +
-        (result.written.skipped ? ', ' + result.written.skipped + ' literal <\/script inside it' : ''));
+        (result.written.skipped ? ', ' + result.written.skipped + ' literal <\/script inside it' : '') +
+        (result.written.unverified ? ', ' + result.written.tried + ' ends tried, none compiled' : '') +
+        (typeof result.written.rest === 'number' && result.written.rest >= 0
+          ? ', ' + result.written.rest + ' characters of template after it' : '') +
+        (result.written.head ? ' — starts ' + JSON.stringify(result.written.head) : ''));
     }
     (result.frameErrors || []).forEach(function (e) {
       out.push('frame error: ' + e.message + (e.line ? ' at line ' + e.line + (e.column ? ':' + e.column : '') : ''));

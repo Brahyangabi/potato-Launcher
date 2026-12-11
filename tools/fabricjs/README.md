@@ -175,8 +175,19 @@ for a client packed before that mark existed, the largest script in the document
 megabyte. A document with no such script is written whole, as it came, and the report says which of
 the three happened (`game written: split by its id, …`).
 
-Where that script *ends* is not "at the first `</script`", and the `fabricjs-15` client is the
-reason. That tag predates PR #54, which taught the packer to escape `</script` inside the game, so
+Where that script *ends* is decided by two facts about these documents, not by compiling:
+
+- **the game is most of the document**, so the template's tail after it is small — `game/26.2-wasm`
+  leaves 130 KB after its game — while a `</script` inside the game leaves tens of megabytes;
+- **the packer writes the game's end and the template's next script back to back**, so a real end is
+  followed by `<script`, which a `</script` inside the game (embedded launcher HTML) is not.
+
+The first narrows thousands of candidates to a handful; the second picks the game's end out of them.
+The compile is then a check on a decision already made — the first end that parses is used, and if
+none parses the first is used anyway and reported as unverified, because `new Function` parses a
+function body and the frame parses a script.
+
+The `fabricjs-15` client is why any of this is needed. That tag predates PR #54, which taught the packer to escape `</script` inside the game, so
 the game in the published file really does contain `</script` in its own source. Cutting at the
 first one hands V8 half a script, and V8 has said so, in three different transports, with the same
 sentence: `missing ) after argument list`. The end of a script is followed by markup or by nothing;
