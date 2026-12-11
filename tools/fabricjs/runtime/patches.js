@@ -21,7 +21,8 @@
  * same arguments, the same return — so nothing above it can tell the difference.
  */
 
-const { paramsOf, callShape, callbackInfo, defaultOf, returnOf, modifyReturnShape } = require('./shape');
+const { paramsOf, callShape, callbackInfo, defaultOf, returnOf, modifyReturnShape,
+  CALLBACK_INFO, CALLBACK_RETURNABLE, OPERATION } = require('./shape');
 
 /* the annotation points that address a method rather than a call inside it */
 const METHOD_POINTS = new Set(['HEAD', 'RETURN', 'TAIL']);
@@ -80,37 +81,62 @@ function resolve(handler, names) {
   }
   const fits = descriptor => !wanted.length || wanted.includes(descriptor);
 
-  const targets = [];
+  /* The handler's own signature is the second half of the answer the table cannot give: it says
+   * how many arguments the method hands it, and whether it can take a value back. `tick` in a real
+   * table is dozens of unrelated methods; `tick` with a handler that takes nothing and asks for no
+   * value is `tick()V`. Without this, one AppleSkin handler resolved to 113 candidates and the
+   * page reported 1,134 pending hooks for ten handlers.
+   *
+   * Mixin's rule, and this one: the handler receives the method's arguments in order and may stop
+   * early, so a candidate must take *at least* as many as the handler declares. Exact matches are
+   * preferred; if there are none, the longer ones are still candidates (a handler may ignore
+   * arguments it does not name). */
+  const declared = paramsOf(String(handler.desc || '()V')).slice(1);
+  const given = declared.filter(p => p !== CALLBACK_INFO && p !== CALLBACK_RETURNABLE && p !== OPERATION);
+  const returnable = declared.includes(CALLBACK_RETURNABLE);
+  const arityOf = desc => paramsOf(desc).length;
+  const returnsOf = desc => desc.slice(desc.lastIndexOf(')') + 1);
+  /* a CallbackInfoReturnable only makes sense on something that returns; an @Overwrite is the
+   * method and is matched by its own descriptor already */
+  const returnFits = desc => {
+    if (handler.injector === 'Overwrite' || handler.injector === 'ModifyReturnValue') return true;
+    return !returnable || returnsOf(desc) !== 'V';
+  };
+  const candidates = [];
   const seen = new Set();
   let present = 0;
-  for (const dotted of owners) {
-    const alias = names.classes[dotted];
-    if (!alias) continue;
-    present++;
-
-    for (const key of Object.keys(instanceTable)) {
-      if (!key.startsWith(name + '(')) continue;
-      const desc = key.slice(name.length);
-      if (!fits(desc)) continue;
-      const id = `${alias}.${instanceTable[key]}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      targets.push({ owner: dotted, alias, key: instanceTable[key], kind: INSTANCE, desc });
+  const collect = (accept) => {
+    for (const dotted of owners) {
+      const alias = names.classes[dotted];
+      if (!alias) continue;
+      present++;
+      for (const key of Object.keys(instanceTable)) {
+        if (!key.startsWith(name + '(')) continue;
+        const desc = key.slice(name.length);
+        if (!fits(desc) || !returnFits(desc) || !accept(arityOf(desc))) continue;
+        const id = `${alias}.${instanceTable[key]}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        candidates.push({ owner: dotted, alias, key: instanceTable[key], kind: INSTANCE, desc });
+      }
+      for (const key of Object.keys(staticTable)) {
+        const at = key.indexOf('#');
+        if (at < 0) continue;
+        const desc = key.slice(at + 1);
+        if (!desc.startsWith(name + '(')) continue;
+        const bare = desc.slice(name.length);
+        if (!fits(bare) || !returnFits(bare) || !accept(arityOf(bare))) continue;
+        const id = `${alias}.${staticTable[key]}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        candidates.push({ owner: dotted, alias, key: staticTable[key], kind: STATIC, desc: bare });
+      }
     }
+  };
+  collect(arity => arity === given.length);
+  if (!candidates.length) collect(arity => arity >= given.length);
 
-    for (const key of Object.keys(staticTable)) {
-      const at = key.indexOf('#');
-      if (at < 0) continue;
-      const desc = key.slice(at + 1);
-      if (!desc.startsWith(name + '(')) continue;
-      if (!fits(desc.slice(name.length))) continue;
-      const id = `${alias}.${staticTable[key]}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      targets.push({ owner: dotted, alias, key: staticTable[key], kind: STATIC, desc: desc.slice(name.length) });
-    }
-  }
-
+  const targets = candidates;
   if (targets.length) return { ok: true, targets, name, owners };
 
   /* no target class of this mixin is in the client at all: that is not a refused hook, it is a

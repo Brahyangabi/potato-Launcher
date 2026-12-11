@@ -140,17 +140,31 @@
 
     /* a client that never fires load is not a reason to hang the page, and a client that does
      * must not leave a timer behind holding the tab open */
-    var timeoutMs = options.timeoutMs || 15000;
+    /* a 154 MB TeaVM bundle takes a long time to parse and evaluate — 15 s was a guess about a
+     * browser, not about this file. The wait is long enough for the client to answer on its own,
+     * and a timeout is not treated as failure: the mods are started either way. */
+    var timeoutMs = options.timeoutMs || 60000;
     var loaded = new Promise(function (resolve) {
       var timer = setTimeout(function () { resolve('timeout'); }, timeoutMs);
       win.addEventListener('load', function () { clearTimeout(timer); resolve('load'); }, { once: true });
     });
 
+    /* a script that does not parse is reported asynchronously, on the window that ran it — the
+     * throw never reaches this function, which is why the console showed it and the page did not */
+    var frameErrors = [];
     try {
-      win.document.open();
-      win.document.write(booted.html);
-      win.document.close();
-    } catch (e) {
+      win.addEventListener('error', function (event) {
+        frameErrors.push({
+          message: event && event.message ? event.message : 'a script failed',
+          line: event && event.lineno, column: event && event.colno,
+          source: event && event.filename ? String(event.filename).slice(-40) : ''
+        });
+      });
+    } catch (e) { /* a window that cannot listen is a window that cannot report either */ }
+
+    var written = writeClient(win, booted.html);
+    if (written.error) {
+      var e = written.error;
       /* The browser parses what was written synchronously, so a script inside the client that
        * does not parse surfaces here, as an error about write(). Two things can make a valid
        * client unparseable on the way back out, and both are worth naming:
@@ -191,8 +205,65 @@
       startError: startError,
       bootstrapped: bootstrapped,
       sizes: sizes,
-      summary: summarise(booted, started, startError, { waited: waited, bootstrapped: bootstrapped, sizes: sizes })
+      written: { mode: written.mode, bytes: written.bytes },
+      /** what the frame itself reported: a script that did not parse says so here, not in a throw */
+      frameErrors: frameErrors,
+      summary: summarise(booted, started, startError, {
+        waited: waited, bootstrapped: bootstrapped, sizes: sizes,
+        written: written, frameErrors: frameErrors
+      })
     };
+  }
+
+  /**
+   * Write the client into the frame without pushing the game through the HTML parser.
+   *
+   * `document.write` of a 154 MB single-file client is the one place this page asks a browser to
+   * parse the game's source twice: once as HTML (to find the script) and once as JavaScript. The
+   * second parse is the client's business; the first is where "missing ) after argument list"
+   * comes from — the parser hands V8 whatever text it accumulated, and for a document that size
+   * that is not reliably all of it.
+   *
+   * So the document is written in two halves, and the game — the element `pack-single-html.js`
+   * marks with `id="fabricjs-game"` — is created and appended as a node instead. `textContent`
+   * is not markup: no escaping, no tokenizer, no size limit on the way in. The element keeps the
+   * id the packer's blob script looks for, so the mesh workers still get their URL.
+   *
+   * Returns `{ mode, bytes, error }`; `error` is only set when the write itself throws.
+   */
+  function writeClient(win, html) {
+    var marker = /<script\b[^>]*\bid\s*=\s*["']?fabricjs-game["']?[^>]*>/i;
+    var found = marker.exec(html);
+    var doc = win.document;
+    var open = found ? found.index : -1;
+    var body = found ? open + found[0].length : -1;
+    var close = body >= 0 ? html.indexOf('<\/script>', body) : -1;
+
+    if (open < 0 || close < 0) {
+      /* not a single-file client packed by this repository: whatever it is, write it as it came */
+      try {
+        doc.open();
+        doc.write(html);
+        doc.close();
+        return { mode: 'whole', bytes: html.length };
+      } catch (e) { return { mode: 'whole', bytes: html.length, error: e }; }
+    }
+
+    var payload = html.slice(body, close);
+    try {
+      doc.open();
+      doc.write(html.slice(0, open));
+      var script = doc.createElement('script');
+      script.id = 'fabricjs-game';
+      script.type = 'text/javascript';
+      script.textContent = payload;
+      (doc.head || doc.documentElement).appendChild(script);
+      doc.write(html.slice(close));
+      doc.close();
+      return { mode: 'split', bytes: payload.length };
+    } catch (e) {
+      return { mode: 'split', bytes: payload.length, error: e };
+    }
   }
 
   /** bytes and kilometres apart: a size a human can compare with a release page */
@@ -249,8 +320,19 @@
       lines.push('The client loaded but its own script did not run (no main() on the window): ' +
         'check that client.html is the whole file — ' + (extra.sizes ? extra.sizes.client : 'size unknown') + '.');
     }
+    if (extra.written && extra.written.mode === 'split') {
+      lines.push('The game was written straight into the frame as a script element (' +
+        (extra.written.bytes / 1000000).toFixed(1) + ' M characters), not through the HTML parser.');
+    }
+    (extra.frameErrors || []).forEach(function (e) {
+      lines.push('The frame reported: ' + e.message + (e.line ? ' (line ' + e.line + (e.column ? ':' + e.column : '') + ')' : ''));
+    });
     if (extra.waited === 'timeout') {
-      lines.push('The client did not finish loading within 15s — it may still be compiling.');
+      lines.push(extra.bootstrapped
+        ? 'The client had not fired its load event when the wait ran out, but its own script had ' +
+          'run (main() is defined), so the mods were started against a live client.'
+        : 'The client had not fired its load event when the wait ran out and its own script had ' +
+          'not defined main() — it is still compiling, or it did not run at all.');
     }
     (started || []).forEach(function (s) {
       lines.push('  started ' + s.mod + (s.error ? ' — ' + s.error : ''));
@@ -262,6 +344,12 @@
   function detail(result) {
     var b = result.booted;
     var out = [];
+    if (result.written) {
+      out.push('game written: ' + result.written.mode + ', ' + result.written.bytes + ' characters');
+    }
+    (result.frameErrors || []).forEach(function (e) {
+      out.push('frame error: ' + e.message + (e.line ? ' at line ' + e.line + (e.column ? ':' + e.column : '') : ''));
+    });
     if (result.sizes) {
       out.push('read: client ' + result.sizes.client + ', names ' + result.sizes.names +
         (result.sizes.spans ? ', spans ' + result.sizes.spans : ', no spans') +
@@ -273,15 +361,15 @@
     b.refused.forEach(function (r) {
       out.push('refused  ' + (r.mod || '?') + ': ' + r.reason);
     });
-    b.patchErrors.forEach(function (r) {
-      out.push('not wrapped  ' + (r.mod || '?') + ': ' + r.reason);
-    });
-    (b.skipped || []).forEach(function (r) {
-      out.push('not here  ' + (r.mod || '?') + ': ' + r.reason);
-    });
-    (b.waiting || []).forEach(function (r) {
-      out.push('waiting  ' + (r.mod || '?') + ': ' + r.reason +
-        ' (asked ' + r.tries + ' time(s) over ' + r.waited + 's)');
+    /* a report is read by a person: twenty lines and a count beats a thousand lines */
+    function list(rows, prefix, render) {
+      rows.slice(0, 20).forEach(function (r) { out.push(prefix + (r.mod || '?') + ': ' + render(r)); });
+      if (rows.length > 20) out.push('… and ' + (rows.length - 20) + ' more like those');
+    }
+    list(b.patchErrors, 'not wrapped  ', function (r) { return r.reason; });
+    list(b.skipped || [], 'not here  ', function (r) { return r.reason; });
+    list(b.waiting || [], 'waiting  ', function (r) {
+      return r.reason + ' (asked ' + r.tries + ' time(s) over ' + r.waited + 's)';
     });
     b.installed.forEach(function (i) {
       out.push('hooked  ' + i.mod + ' — ' + i.injector + ' on ' + (i.callee || i.mixin) + ' (' + i.mode + ', site ' + i.site + ')');

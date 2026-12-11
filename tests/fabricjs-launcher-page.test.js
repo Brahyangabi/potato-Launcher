@@ -163,8 +163,61 @@ function fakeMount() {
       /hooked {2}particlerain — WrapOperation on x\.y\(I\)V/.test(window.fabricjsPage.detail(result)),
       window.fabricjsPage.detail(result).split('\n')[0]);
     check('and the detail says what was read, so a wrong file is visible',
-      /^read: client \d/.test(window.fabricjsPage.detail(result)) &&
+      /read: client \d/.test(window.fabricjsPage.detail(result)) &&
         /names \d/.test(window.fabricjsPage.detail(result)),
+      window.fabricjsPage.detail(result).split('\n').find(l => /^read:/.test(l)));
+  }
+
+  /* the game itself never goes through the HTML parser */
+  {
+    events.length = 0;
+    const { window } = makeContext();
+    const written = [];
+    const appended = [];
+    const payload = 'var x = 1; /* ' + 'long'.repeat(1000) + ' */';
+    const client = '<html><head></head><body>' +
+      '<script id="fabricjs-game" type="text/javascript">' + payload + '</script>' +
+      '<script>startGame();</script></body></html>';
+    const mount = {
+      contentWindow: {
+        document: {
+          open() { events.push('open'); },
+          write(text) { written.push(text); },
+          close() { events.push('close'); },
+          createElement(tag) { return { tag, id: '', type: '', textContent: '' }; },
+          head: { appendChild(node) { appended.push(node); } }
+        },
+        addEventListener() {}
+      }
+    };
+    const api = {
+      boot(options) {
+        return Promise.resolve({
+          html: options.html, spliced: [], missing: [], installed: [], pending: [],
+          patched: [], patchErrors: [], refused: [], skipped: [], waiting: [],
+          mods: [], hook: { $fj() {} }, start() { return []; }
+        });
+      },
+      sidecar(text) { return { sites: new Map(), text }; }
+    };
+    const result = await window.fabricjsPage.load({
+      api, mount, clientText: client, namesText: '{"classes":{}}', spansText: null,
+      jars: [new Uint8Array([1])], timeoutMs: 20
+    });
+
+    check('the game is appended as a script element, with the id the packer expects',
+      appended.length === 1 && appended[0].id === 'fabricjs-game' && appended[0].type === 'text/javascript',
+      appended.map(a => a.id + '/' + a.type).join(' '));
+    check('and its source is the payload, character for character',
+      appended.length === 1 && appended[0].textContent === payload,
+      appended.length ? appended[0].textContent.length + ' vs ' + payload.length : 'nothing appended');
+    check('document.write never sees the payload',
+      written.every(text => text.indexOf('long'.repeat(10)) < 0), written.map(w => w.length).join(','));
+    check('the two halves are written around it, so the order of the document is kept',
+      written.length === 2 && written[0].indexOf('<script id="fabricjs-game"') < 0 &&
+        written[0].indexOf('<body>') >= 0 && written[1].indexOf('startGame()') >= 0,
+      written.map(w => w.length).join(','));
+    check('and the report says how the game was written', /game written: split/.test(window.fabricjsPage.detail(result)),
       window.fabricjsPage.detail(result).split('\n')[0]);
   }
 
