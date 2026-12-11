@@ -1,3 +1,4 @@
+# bump: containers (NEW) and the initialiser path measured
 name: measure-fabricjs
 
 # Measures the jars in this repository against a build's own artifacts — names.json and spans.tsv

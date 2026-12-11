@@ -32,7 +32,8 @@
  * that map onto JavaScript itself, and they are listed here so the mapping is visible.
  */
 /* the JDK members the runtime answers, in runtime/jdk.js */
-const { JAVA, ARRAYS, COLLECTIONS } = require('./jdk');
+const { JAVA, ARRAYS, COLLECTIONS, NEW } = require('./jdk');
+const { FILES } = require('./vfs');
 
 /**
  * Objects the loader itself hands to mixin code. A mixin handler's `Operation.call()` is an
@@ -151,8 +152,9 @@ function resolveSite(site, { names, client, own, accessors, fabric, derived }) {
       from: `the runtime's own ${keys.owner}.${site.name} (JDK member)`
     };
   }
-  /* the few JDK members that have to build an object out of the name table */
-  const builtByHand = ARRAYS[`${keys.owner}.${keys.method}`] || COLLECTIONS[`${keys.owner}.${keys.method}`];
+  /* the JDK members that have to build an object out of the name table, or out of a file tree */
+  const builtByHand = ARRAYS[`${keys.owner}.${keys.method}`] || COLLECTIONS[`${keys.owner}.${keys.method}`] ||
+    FILES[`${keys.owner}.${keys.method}`];
   if (builtByHand) {
     return {
       call: (self, args) => builtByHand(self, args || [], { names }),
@@ -396,6 +398,10 @@ function bind(emitted, { names, client, strict = true, accessors = null, fabric 
       classes.set(name, { name, superName, interfaces, fields, methods });
     },
     alloc(owner) {
+      /* a JDK class the runtime can make itself: the game has no name for `new Vector<>()`, and a
+       * mod's container field is not a reason for its initialiser to throw */
+      const container = NEW[String(owner).replace(/\//g, '.')];
+      if (container) return container(names);
       const alias = names.classes && names.classes[String(owner).replace(/\//g, '.')];
       const made = alias && client.newObject ? client.newObject(alias) : null;
       if (!made) throw new Error(`fabricjs: cannot allocate ${owner} — not in the name table, or the client cannot make one`);
