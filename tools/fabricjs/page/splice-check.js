@@ -92,8 +92,26 @@ async function main(argv) {
 
   const report = {
     game: { bytes: Buffer.byteLength(game), markers: (game.match(MARKER) || []).length },
+    fileParses: false, fileError: null, fileLine: null, glued: 0, gluedAt: null,
     spliced: 0, markersLeft: 0, length: 0, parses: false, error: null, regions: [], mixed: 0
   };
+
+  /* The file, before anything is spliced into it. If this is not JavaScript then no amount of
+   * splicing will be, and the marker that broke it is the thing to name. */
+  try {
+    new vm.Script(game, { filename: 'classes.js' });
+    report.fileParses = true;
+  } catch (e) {
+    report.fileParses = false;
+    report.fileError = e && e.message ? e.message : String(e);
+    const where = /classes\.js:(\d+)/.exec((e && e.stack) || '');
+    report.fileLine = where ? Number(where[1]) : null;
+  }
+  /* `//*@s123*` is a marker glued to a division: the `//` starts a line comment and swallows the
+   * rest of the line. It is the signature of a marker written without a space in front of it. */
+  const glued = game.match(/\/\/\*@s\d+\*\//g) || [];
+  report.glued = glued.length;
+  if (glued.length) report.gluedAt = game.indexOf(glued[0]);
 
   let booted;
   try {
@@ -135,6 +153,18 @@ async function main(argv) {
     console.log(JSON.stringify(report, null, 2));
   } else {
     console.log('game     ' + report.game.bytes + ' bytes, ' + report.game.markers + ' marked call sites');
+    if (!report.fileParses) {
+      console.log('file     FAILED to parse before any splicing — ' + report.fileError);
+      if (report.fileLine) console.log('line     ' + report.fileLine + ' of the game as built');
+    } else {
+      console.log('file     parses');
+    }
+    if (report.glued) {
+      console.log('glued    ' + report.glued + ' marker(s) written against a division: `//*@s…*` is a' +
+        ' line comment, and the rest of that line is gone');
+      const around = report.gluedAt === null ? '' : game.slice(Math.max(0, report.gluedAt - 80), report.gluedAt + 90);
+      if (around) console.log('         …' + around.replace(/\n/g, '\\n') + '…');
+    }
     console.log('spliced  ' + report.spliced + ' site(s), ' + report.markersLeft + ' markers left, ' +
       out.length + ' characters out (' + (out.length - report.game.bytes) + ' from the file)');
     if (report.mixed) console.log('mixed    ' + report.mixed + ' site(s) the mod changes the shape of');

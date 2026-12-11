@@ -157,6 +157,7 @@ check('an @At with no target (HEAD/RETURN) is not treated as a call site',
 /* ---------------- a real jar: does the verdict actually move? ---------------- */
 
 const fs = require('fs');
+const path = require('path');
 const path2 = require('path');
 const jar = require('../tools/fabricjs/loader/jar');
 const contract = require('../tools/fabricjs/loader/contract');
@@ -238,6 +239,23 @@ const nothing = contract.contract(modFiles, { spans: spans.fromTsv(rows.slice(0,
 check('a sidecar covering calls whose handlers cannot be filled claims nothing',
   nothing.spliced === 0 && nothing.mixins.blocked === before.mixins.blocked,
   `${nothing.spliced} spliced`);
+
+/* ---------------- the marker cannot become a comment ----------------
+ *
+ * The marker is written at the start of a call's text, and the character the backend wrote just
+ * before it can be a division. Without a space in front, `x / y` is emitted as `x //*@s123*&#47;y`,
+ * which is a line comment: the rest of the line disappears and the client does not parse. That is
+ * exactly what `fabricjs-16` shipped — every browser that loaded it said "missing ) after argument
+ * list", 409,257 markers in a file that was never JavaScript. The space is the whole fix, so it is
+ * asserted here against the writer that emits it, not against a build.
+ */
+{
+  const source = fs.readFileSync(path.join(__dirname, '..', 'tools', 'fabricjs', 'names', 'Spans.java'), 'utf8');
+  check('the span writer puts a space in front of the marker',
+    source.includes('append(" /*@s")'));
+  check('and does not write one that can be glued to a division',
+    !/append\("\/\*@s"/.test(source.replace('append(" /*@s")', '')));
+}
 
 console.log(ok ? `\nALL PASS (${n} checks)` : '\nFAILURES');
 process.exit(ok ? 0 : 1);

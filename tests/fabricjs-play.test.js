@@ -148,6 +148,23 @@ const get = (url, method) => new Promise((resolve, reject) => {
     check('a spliced game that is JavaScript is reported as such', /parse {4}OK/.test(said), said.split('\n')[2]);
     check('and the sites it spliced are counted', /spliced  2 site\(s\)/.test(said), said.split('\n')[1]);
     check('with none of the markers left behind', /0 markers left/.test(said));
+
+    /* the failure of fabricjs-16, reproduced in miniature: a marker glued to a division */
+    const broken = fs.mkdtempSync(path.join(require('os').tmpdir(), 'fjglued-'));
+    fs.mkdirSync(path.join(broken, 'client'));
+    fs.writeFileSync(path.join(broken, 'client', 'classes.js'),
+      'var a = 1;\nA.X=(a,b)=>{return /*@s1*/Y(a)//*@s2*/Z(b));};\n');
+    fs.writeFileSync(path.join(broken, 'names.json'), '{}');
+    let out = '', code = 0;
+    try {
+      out = require('child_process').execFileSync(process.execPath, [
+        path.join(ROOT, 'tools/fabricjs/page/splice-check.js'),
+        '--client', path.join(broken, 'client'), '--names', path.join(broken, 'names.json')
+      ], { encoding: 'utf8' });
+    } catch (e) { out = String(e.stdout || ''); code = e.status; }
+    check('a game that is not JavaScript fails the check before any browser sees it', code === 1, code);
+    check('and the marker glued to a division is named', /glued {4}1 marker\(s\)/.test(out), out.split('\n')[3]);
+    check('and the file is blamed, not the splice', /FAILED to parse before any splicing/.test(out));
   }
 
   /* ---------- the workflow that uses both ---------- */
