@@ -145,6 +145,18 @@ jobs:
           fi
           echo "every mixin has a target, and nothing the client would serve is missing"
 
+      - name: Does the spliced game still parse
+        id: splice
+        run: |
+          set -o pipefail
+          # The browser run below found this the expensive way: the spliced game did not parse, so
+          # nothing ran and every hook stayed pending. Same boot() the page calls, then vm.Script on
+          # the result — and when it fails it names the line and the rewrite instead of quoting V8.
+          node tools/fabricjs/page/splice-check.js \
+            --client out/client --names out/names.json --spans out/spans.tsv \
+            $(for j in ${{ steps.jars.outputs.jars }}; do printf -- '--jar %s ' "$j"; done) \
+            | tee "$OUT/splice.txt"
+
       - name: Serve the checkout
         run: |
           set -o pipefail

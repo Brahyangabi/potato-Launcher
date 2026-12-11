@@ -131,6 +131,25 @@ const get = (url, method) => new Promise((resolve, reject) => {
   server.kill('SIGTERM');
   await new Promise(r => setTimeout(r, 200));
 
+  /* ---------- the splice, compiled ---------- */
+  {
+    const { execFileSync } = require('child_process');
+    const os = require('os');
+    const demo = require('../tools/fabricjs/page/demo');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fjsplice-'));
+    demo.write(dir);
+    const said = execFileSync(process.execPath, [
+      path.join(ROOT, 'tools/fabricjs/page/splice-check.js'),
+      '--client', path.join(dir, 'client'),
+      '--names', path.join(dir, 'names.json'),
+      '--spans', path.join(dir, 'spans.tsv'),
+      '--jar', path.join(dir, 'demo-mod.jar')
+    ], { encoding: 'utf8' });
+    check('a spliced game that is JavaScript is reported as such', /parse {4}OK/.test(said), said.split('\n')[2]);
+    check('and the sites it spliced are counted', /spliced  2 site\(s\)/.test(said), said.split('\n')[1]);
+    check('with none of the markers left behind', /0 markers left/.test(said));
+  }
+
   /* ---------- the workflow that uses both ---------- */
   const workflowPath = path.join(ROOT, '.github', 'workflows', 'fabricjs-play.yml');
   check('there is a workflow that runs the client', fs.existsSync(workflowPath));
@@ -142,6 +161,9 @@ const get = (url, method) => new Promise((resolve, reject) => {
     check('it installs a browser', /playwright install/.test(yml));
     check('the ten-second check runs before the ten-minute one',
       yml.indexOf('measure.js') > 0 && yml.indexOf('measure.js') < yml.indexOf('play.js'), 'measure after play');
+    check('and the splice is compiled before a browser is asked to run it',
+      yml.indexOf('splice-check.js') > 0 && yml.indexOf('splice-check.js') < yml.indexOf('play.js'),
+      'splice-check after play');
     check('it runs the page against a served client', /play\.js[\s\S]{0,200}--client/.test(yml));
     check('it runs the jars from this checkout, one --jar each',
       /--jar \$j/.test(yml) && /ls \$JAR/.test(yml), 'no per-jar argument');
