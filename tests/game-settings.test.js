@@ -45,6 +45,14 @@ require('vm').createContext(sandbox);
 require('vm').runInContext(fs.readFileSync(path.join(ROOT, 'game-settings.js'), 'utf8'), sandbox, { filename: 'game-settings.js' });
 const GS = sandbox.module.exports;
 
+/* the namespace resolver the page already has (EaglerPacks.nsFor, backed by launcher-profile's
+ * table). This module must not keep a second copy of that table, so it is stubbed here the way the
+ * page provides it. */
+sandbox.EaglerPacks = {
+  nsFor: id => ({ '1.12.2': '_eaglercraft_1.12', '1.21.11': '_eaglercraft_1.21', '1.8.8': '_eaglercraftX' })[String(id)]
+    || '_eaglercraftX'
+};
+
 /* Node's zlib exports the same streams the browser has; if this runtime has them somewhere else,
  * the module's own compression still has to work, so the test uses the module to write. */
 const gzipToStorage = async (ns, text) => {
@@ -128,6 +136,60 @@ const OPTIONS = [
   const broken = await GS.readNamespace('_eaglercraft_1.12');
   check('a blob that is not options says why instead of pretending', broken.present === false &&
     /could not be read/.test(broken.error || ''), broken.error);
+}
+
+/* ---------- the container is sniffed, not assumed ----------
+ *
+ * Reported from a real browser: "Saved to eaglercraftX, eaglermodpack_… — not eaglercraft_1.12 (the
+ * saved options could not be read (Failed to fetch)), eaglercraft_1.21 (…)". "Failed to fetch" is
+ * what a gzip inflate says when the bytes are not gzip. Those two builds do not store the container
+ * this launcher's own pack code writes, so the format is detected and remembered: a client whose
+ * options are plain text gets plain text back, because gzip it cannot inflate is a client with no
+ * options at all.
+ */
+{
+  store.clear();
+
+  /* the text itself, not wrapped in anything */
+  store.set('_eaglercraft_1.12.g', OPTIONS);
+  const plain = await GS.readNamespace('_eaglercraft_1.12');
+  check('a settings file stored as text is read as text', plain.present && plain.format === 'text',
+    plain.format + ' ' + (plain.error || ''));
+  check('with its values', plain.options.get('gamma') === '0.5' && plain.options.get('ao') === 'true');
+  await GS.apply({ gamma: '0.7' }, { versionId: '1.12.2' });
+  const plainAfter = await GS.readNamespace('_eaglercraft_1.12');
+  check('and it is written back in the container it came in', plainAfter.format === 'text' &&
+    plainAfter.options.get('gamma') === '0.7', plainAfter.format);
+
+  /* base64 of the text, no compression */
+  store.set('_eaglercraft_1.21.g', Buffer.from(OPTIONS, 'utf8').toString('base64'));
+  const b64text = await GS.readNamespace('_eaglercraft_1.21');
+  check('base64 of plain options is recognised too', b64text.present && b64text.format === 'text',
+    b64text.format + ' ' + (b64text.error || ''));
+
+  /* raw deflate: no magic number, so it has to be tried */
+  store.set('_deflate.g', Buffer.from(zlib.deflateRawSync(Buffer.from(OPTIONS, 'utf8'))).toString('base64'));
+  const raw = await GS.readNamespace('_deflate');
+  check('raw deflate is inflated, not refused', raw.present && raw.format === 'deflate',
+    raw.format + ' ' + (raw.error || ''));
+  check('and reads the values inside it', raw.options.get('renderDistance') === '8');
+
+  /* something that is none of the three says what it saw */
+  store.set('_mystery.g', Buffer.from([0x00, 0x01, 0x02, 0x03, 0xfe, 0xff]).toString('base64'));
+  const mystery = await GS.readNamespace('_mystery');
+  check('a blob that is none of them is refused with its own bytes quoted',
+    !mystery.present && /not gzip, not deflate and not text/.test(mystery.error || '') &&
+    /00 01 02 03/.test(mystery.error || ''), mystery.error);
+
+  /* and a real one still round-trips as gzip */
+  store.clear();
+  await gzipToStorage('_eaglercraftX', OPTIONS);
+  const stillGzip = await GS.readNamespace('_eaglercraftX');
+  check('gzip is still gzip', stillGzip.format === 'gzip' && stillGzip.options.get('gamma') === '0.5');
+  await GS.apply({ fov: '0.6' }, { versionId: '1.8.8' });
+  const afterGzip = await GS.readNamespace('_eaglercraftX');
+  check('and stays gzip after a write', afterGzip.format === 'gzip' && afterGzip.options.get('fov') === '0.6',
+    afterGzip.format);
 }
 
 /* ---------- applying ---------- */

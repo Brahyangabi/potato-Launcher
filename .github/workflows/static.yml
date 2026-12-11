@@ -14,6 +14,9 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  # the guard step below reads this run's own artifacts, and an explicit permissions block sets
+  # everything it does not name to none
+  actions: read
 
 # Allow only one concurrent deployment, skipping runs queued between the run in-progress and latest queued.
 # However, do NOT cancel in-progress runs as we want to allow these production deployments to complete.
@@ -68,10 +71,37 @@ jobs:
           node tools/fabricjs/page/demo.js
           rsync -a out/ _site/out/
           ls -l _site/out/fabricjs.bundle.js _site/out/demo
+      # `@v3` is the deprecated line: its bundled upload-artifact runs on a runtime the runners have
+      # moved off, and what that looks like from here is an upload step that reports success while
+      # deploy-pages reports "Found 0 artifact(s)". v5 is the current line, and the one deploy-pages
+      # v5 is written against.
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+        id: upload
+        uses: actions/upload-pages-artifact@v5
         with:
           path: '_site'
+
+      - name: Is the artifact actually there?
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          # deploy-pages cannot recover from a missing artifact, and its message ("Fetching artifact
+          # metadata failed. Is githubstatus.com reporting issues?") reads like a Pages outage when
+          # it is an upload that never landed. Ask this run, here, where the answer names what is
+          # missing instead of blaming the status page.
+          for i in $(seq 1 10); do
+            NAMES="$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq '[.artifacts[].name] | join(",")')"
+            case ",$NAMES," in
+              *,github-pages,*) echo "artifact present: $NAMES"; exit 0;;
+            esac
+            echo "not yet (attempt $i): [$NAMES]"
+            sleep 3
+          done
+          echo "::error::upload-pages-artifact reported success but this run has no github-pages artifact — that is why the deploy cannot find one"
+          exit 1
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
@@ -80,19 +110,25 @@ jobs:
           # minutes; the retries are for a flaky API call, not for size.
           error_count: 30
 
-  # A publish that outran the 10 minute cap is usually just a slow Pages
-  # backend: one more attempt normally lands in ~4 minutes. Retry once (never
-  # in a loop) so a single slow run does not leave the site on an old deploy.
+  # A publish that outran the 10 minute cap is usually just a slow Pages backend: one more attempt
+  # normally lands in ~4 minutes. Retry once (never in a loop) so a single slow run does not leave
+  # the site on an old deploy.
+  #
+  # The whole run is re-run, not just its failed jobs. Re-running the failed jobs re-runs *deploy*,
+  # and the upload lives in the job that succeeded — so the new attempt has no artifact, the deploy
+  # says "Found 0 artifact(s)", and it fails the same way every time. That is the loop this job was
+  # in: two attempts, both red, for a publish that was never given anything to publish.
   retry:
     needs: deploy
     if: failure() && github.run_attempt < 2
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       actions: write
     steps:
-      - name: Re-run the failed deploy
+      - name: Re-run the whole deploy
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
           REPO: ${{ github.repository }}
-        run: gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
+        run: gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun"

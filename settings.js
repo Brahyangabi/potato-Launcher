@@ -199,7 +199,10 @@ async function applyIngameSettings() {
             all: every,
             versionId: (typeof _selectedVersion === 'string' ? _selectedVersion : '')
         });
-        const names = result.written.map(entry => entry.ns.replace(/^_/, '')).join(', ');
+        /* the container is worth naming when it is not the usual one: a client that stores plain
+           text is the answer to "why did this one fail before", and it is one word on screen */
+        const names = result.written.map(entry => entry.ns.replace(/^_/, '') +
+            (entry.format && entry.format !== 'gzip' ? ' (' + entry.format + ')' : '')).join(', ');
         const why = result.skipped.map(entry => entry.ns.replace(/^_/, '') + ' (' + entry.reason + ')').join(', ');
         if (status) {
             status.textContent = result.written.length
