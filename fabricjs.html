@@ -92,9 +92,39 @@
     if (!api) throw new Error('fabricjs.bundle.js did not load — build it with: node tools/fabricjs/runtime/bundle.js -o out/fabricjs.bundle.js');
     if (!mount || !mount.contentWindow) throw new Error('there is no window to boot the client into');
 
-    var names = JSON.parse(options.namesText);
+    /* the table is 25 MB of JSON: a wrong or truncated file should say so, not throw "Unexpected
+     * token" from somewhere inside a million-line object */
+    var names;
+    try {
+      names = JSON.parse(options.namesText);
+    } catch (e) {
+      throw new Error('names.json did not parse (' + (e && e.message ? e.message : String(e)) +
+        ', ' + byteSize(String(options.namesText || '')) + '). The fabricjs-15 names.json is 24,976,746 bytes.');
+    }
+    if (!names || typeof names !== 'object' || Array.isArray(names)) {
+      throw new Error('names.json is not a name table: it is ' +
+        byteSize(String(options.namesText || '')) + ' of something else — did the files get swapped?');
+    }
     var sidecar = options.spansText ? api.sidecar(options.spansText) : null;
     var win = mount.contentWindow;
+
+    /* The client is one document of ~161 MB, and it is the only input this page writes back out.
+     * A parse error inside it ("missing ) after argument list") points at the game's script, not
+     * at anything this page did — the commonest cause by far is a download that stopped early,
+     * which is invisible until the browser tries to run it. So: check the document is whole, and
+     * report the size of every input, because the sizes are what say whether a file is complete.
+     */
+    var clientText = String(options.clientText || '');
+    var sizes = {
+      client: byteSize(clientText), names: byteSize(String(options.namesText || '')),
+      spans: byteSize(String(options.spansText || '')), jars: (options.jars || []).length
+    };
+    if (/<html[\s>]/i.test(clientText) && !/<\/html>\s*$/i.test(clientText)) {
+      var tail = clientText.slice(-48);
+      throw new Error('client.html is not a complete document: ' + byteSize(clientText) +
+        ' was read and it ends with ' + JSON.stringify(tail) + ', not </html>. ' +
+        'The fabricjs-15 client.html is 161,753,735 bytes — check the download.');
+    }
 
     var booted = await api.boot({
       html: options.clientText,
@@ -116,10 +146,38 @@
       win.addEventListener('load', function () { clearTimeout(timer); resolve('load'); }, { once: true });
     });
 
-    win.document.open();
-    win.document.write(booted.html);
-    win.document.close();
+    try {
+      win.document.open();
+      win.document.write(booted.html);
+      win.document.close();
+    } catch (e) {
+      /* The browser parses what was written synchronously, so a script inside the client that
+       * does not parse surfaces here, as an error about write(). Two things can make a valid
+       * client unparseable on the way back out, and both are worth naming:
+       *
+       *   an incomplete file — the document simply stops inside a function
+       *   a literal `</script` inside the game's JavaScript: the HTML parser ends the script at
+       *     the first one it meets, so everything after it is markup, and the script it did get is
+       *     cut mid-expression. pack-single-html.js escapes these when it inlines; a file packed
+       *     some other way may not have been.
+       */
+      var opened = (booted.html.match(/<script\b/gi) || []).length;
+      var closes = (booted.html.match(/<\/script/gi) || []).length;
+      var extra = closes > opened
+        ? ' The document has ' + opened + ' <script> tag(s) and ' + closes + ' <\/script> sequence(s): the ' +
+          (closes - opened) + ' extra ones end the game\'s script early. A file inlined by ' +
+          'tools/fabricjs/names/pack-single-html.js has those escaped; one packed another way may not.'
+        : '';
+      throw new Error('the client\'s own script did not parse (' + (e && e.message ? e.message : String(e)) +
+        '). Nothing was spliced into it: ' + (booted.spliced.length ? '' : 'no call site matched, ') +
+        'so this is the file, not the runtime — client ' + sizes.client + ', names ' + sizes.names + '.' + extra);
+    }
     var waited = await loaded;
+    /* the template's own bootstrap calls main(); if the game's script never ran, nothing defined it */
+    var bootstrapped = typeof win.main !== 'undefined' || typeof win.startGame === 'undefined';
+    if (waited === 'load' && !bootstrapped) {
+      log('fabricjs: the client loaded but defined no main() — its script did not run');
+    }
 
     /* the client's classes exist now, so the method hooks can be wrapped and the mods started */
     var started = [];
@@ -131,12 +189,27 @@
       booted: booted,
       started: started,
       startError: startError,
-      summary: summarise(booted, started, startError)
+      bootstrapped: bootstrapped,
+      sizes: sizes,
+      summary: summarise(booted, started, startError, { waited: waited, bootstrapped: bootstrapped, sizes: sizes })
     };
   }
 
+  /** bytes and kilometres apart: a size a human can compare with a release page */
+  function byteSize(text) {
+    var bytes = 0;
+    for (var i = 0; i < text.length; i++) {
+      var c = text.charCodeAt(i);
+      bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0xd800 || c >= 0xe000 ? 3 : 1;   /* a surrogate pair is 4 for two chars */
+    }
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(1) + ' MB (' + bytes + ' bytes)';
+  }
+
   /** The plain answer first, then the list. No jargon before the sentence that matters. */
-  function summarise(booted, started, startError) {
+  function summarise(booted, started, startError, extra) {
+    extra = extra || {};
     var mods = (booted.mods || []).map(function (m) { return m.mod.id; });
     var installed = booted.installed.length;
     var patched = booted.patched.length;
@@ -170,6 +243,15 @@
       }
     }
     if (startError) lines.push('Starting the mods threw: ' + startError);
+    /* the client is the one input this page writes back out; if its own script did not run, the
+     * mods are not the story — the file is */
+    if (extra.bootstrapped === false) {
+      lines.push('The client loaded but its own script did not run (no main() on the window): ' +
+        'check that client.html is the whole file — ' + (extra.sizes ? extra.sizes.client : 'size unknown') + '.');
+    }
+    if (extra.waited === 'timeout') {
+      lines.push('The client did not finish loading within 15s — it may still be compiling.');
+    }
     (started || []).forEach(function (s) {
       lines.push('  started ' + s.mod + (s.error ? ' — ' + s.error : ''));
     });
@@ -180,6 +262,11 @@
   function detail(result) {
     var b = result.booted;
     var out = [];
+    if (result.sizes) {
+      out.push('read: client ' + result.sizes.client + ', names ' + result.sizes.names +
+        (result.sizes.spans ? ', spans ' + result.sizes.spans : ', no spans') +
+        ', ' + result.sizes.jars + ' jar(s) · waited ' + result.waited);
+    }
     out.push('spliced call sites: ' + b.spliced.length + (b.missing.length ? ' (' + b.missing.length + ' not found)' : ''));
     out.push('pending method hooks: ' + b.pending.length);
     if (!b.refused.length) out.push('refused: none');

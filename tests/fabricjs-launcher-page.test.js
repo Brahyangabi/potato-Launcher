@@ -162,6 +162,69 @@ function fakeMount() {
     check('the detail names the hook that was installed',
       /hooked {2}particlerain — WrapOperation on x\.y\(I\)V/.test(window.fabricjsPage.detail(result)),
       window.fabricjsPage.detail(result).split('\n')[0]);
+    check('and the detail says what was read, so a wrong file is visible',
+      /^read: client \d/.test(window.fabricjsPage.detail(result)) &&
+        /names \d/.test(window.fabricjsPage.detail(result)),
+      window.fabricjsPage.detail(result).split('\n')[0]);
+  }
+
+  /* a client file that stopped downloading: the failure the browser reports as a syntax error
+   * somewhere inside a 161 MB script, which points at nothing a person can act on */
+  {
+    events.length = 0;
+    const { window } = makeContext();
+    const { mount } = fakeMount();
+    let message = null;
+    try {
+      await window.fabricjsPage.load({
+        api: fakeApi({}), mount, clientText: '<html><body>the client that stopped half way',
+        namesText: '{"classes":{}}', spansText: null, jars: [new Uint8Array([1])]
+      });
+    } catch (e) { message = e.message; }
+    check('a client document that does not end is refused before anything is written',
+      /not a complete document/.test(message || '') && /<\/html>/.test(message || ''), message);
+    check('and the message says how much was read, so a download can be compared',
+      /\d+(\.\d+)? (B|KB|MB)/.test(message || ''), message);
+    check('nothing was written into the window', !events.some(e => /^write:/.test(e)), events.join(' '));
+  }
+
+  /* the other way a whole file fails to parse: a literal </script inside the game's own
+   * JavaScript, which ends the script element in the browser's parser */
+  {
+    events.length = 0;
+    const { window } = makeContext();
+    const mount = {
+      contentWindow: {
+        document: { open() {}, write() { throw new SyntaxError('missing ) after argument list'); }, close() {} },
+        addEventListener() {}
+      }
+    };
+    let message = null;
+    const api = {
+      boot(options) {
+        events.push('boot');
+        return Promise.resolve({
+          html: options.html, spliced: [], missing: [], installed: [], pending: [],
+          patched: [], patchErrors: [], refused: [], skipped: [], waiting: [],
+          mods: [], hook: { $fj() {} }, start() { return []; }
+        });
+      },
+      sidecar(text) { events.push('sidecar'); return { sites: new Map(), text }; }
+    };
+    try {
+      await window.fabricjsPage.load({
+        api, mount,
+        clientText: '<html><body><script>var t = "<\/script>";</script><script>var u = "</script>";</script></body></html>',
+        namesText: '{"classes":{}}', spansText: null, jars: [new Uint8Array([1])]
+      });
+    } catch (e) { message = e.message; }
+    check('a parse error inside the client is explained, not passed through raw',
+      /the client's own script did not parse/.test(message || '') && /missing \) after argument list/.test(message || ''),
+      message);
+    check('and when the document has more closers than tags, the counts say why',
+      /2 <script> tag\(s\) and 4 <\/script> sequence/.test(message || ''), message);
+    check('with nothing spliced, the message says the file is not the runtime',
+      /no call site matched/.test(message || ''), message);
   }
 
   /* a client that never fires load still gets its hooks: the page must not hang */
