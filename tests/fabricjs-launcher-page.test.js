@@ -277,7 +277,7 @@ function fakeMount() {
       appended[0].textContent === payload, appended.length ? JSON.stringify(appended[0].textContent.slice(-30)) : 'nothing');
     check('and the report counts the ones it stepped over',
       /1 literal <\/script/.test(window.fabricjsPage.detail(result)) ||
-        /1 literal <\/script/.test(result.summary.join(' ')),
+        /1 literal <\/script/.test(String(result.summary)),
       window.fabricjsPage.detail(result).split('\n').slice(0, 3).join(' | '));
     check('the suffix still starts at the real end of the script, so startGame() is still markup',
       written.length === 2 && /startGame/.test(written[1]) && !/startGame/.test(appended[0].textContent),
@@ -316,6 +316,52 @@ function fakeMount() {
     check('a </script followed by markup is not the end if the cut does not compile',
       appended.length === 1 && appended[0].textContent === payload,
       appended.length ? JSON.stringify(appended[0].textContent.slice(-20)) : 'nothing');
+  }
+
+  /* the shape the published client actually has: a big game that embeds markup, then a small tail */
+  {
+    const { window } = makeContext();
+    const written = [];
+    const appended = [];
+    const unit = 'var a = "</script><div>x</div>";\n';
+    let body = '';
+    while (body.length < 1200000) body += unit;
+    const payload = body + 'function endOfGame() { return 1; }\n';
+    const client = '<html><head></head><body>' +
+      '<script id="fabricjs-game" type="text/javascript">' + payload + '</script>' +
+      '\n<script type="text/javascript">window.eaglercraftXClientScriptURL = "blob:x";</script>' +
+      '\n<script>startGame();</script></body></html>';
+    const mount = {
+      contentWindow: {
+        document: {
+          open() {}, write(text) { written.push(text); }, close() {},
+          createElement(tag) { return { tag, id: '', type: '', textContent: '' }; },
+          head: { appendChild(node) { appended.push(node); } }
+        },
+        addEventListener() {}
+      }
+    };
+    const api = {
+      boot: options => Promise.resolve({
+        html: options.html, spliced: [], missing: [], installed: [], pending: [],
+        patched: [], patchErrors: [], refused: [], skipped: [], waiting: [],
+        mods: [], hook: { $fj() {} }, start: () => []
+      }),
+      sidecar: (text) => ({ sites: new Map(), text })
+    };
+    const result = await window.fabricjsPage.load({
+      api, mount, clientText: client, namesText: '{"classes":{}}', spansText: null,
+      jars: [new Uint8Array([1])], timeoutMs: 20
+    });
+    check('a game that embeds markup is cut at its real end, not at the first </script it contains',
+      appended.length === 1 && appended[0].textContent === payload,
+      appended.length ? `${appended[0].textContent.length} of ${payload.length} characters` : 'nothing');
+    check('and the tail after it is still written as markup',
+      written.length === 2 && /eaglercraftXClientScriptURL/.test(written[1]),
+      written.map(w => w.length).join(','));
+    check('the report counts the </script sequences inside the game',
+      new RegExp(`${(payload.match(/<\/script/g) || []).length} literal </script`).test(window.fabricjsPage.detail(result)),
+      window.fabricjsPage.detail(result).split('\n')[1]);
   }
 
   /* a client packed before the marker existed: the largest script is still the game */
