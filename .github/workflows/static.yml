@@ -14,9 +14,12 @@ permissions:
   contents: read
   pages: write
   id-token: write
-  # the guard step below reads this run's own artifacts, and an explicit permissions block sets
-  # everything it does not name to none
-  actions: read
+  # The guard step below reads this run's own artifacts, and the retry job re-runs this run — both
+  # need a token that can talk to the Actions API. An explicit permissions block sets everything it
+  # does not name to none, and a *job* cannot be granted more than the workflow, so `write` has to be
+  # here: `actions: write` in the retry job alone was silently capped to read, which is why every
+  # retry it attempted failed with "Resource not accessible by integration".
+  actions: write
 
 # Allow only one concurrent deployment, skipping runs queued between the run in-progress and latest queued.
 # However, do NOT cancel in-progress runs as we want to allow these production deployments to complete.
@@ -108,6 +111,19 @@ jobs:
         with:
           # `_site` is ~5 MB, so this is a publish measures in seconds, not
           # minutes; the retries are for a flaky API call, not for size.
+          error_count: 30
+
+      # The publish failed twice with "No artifacts named github-pages were found for this workflow
+      # run" while the guard immediately above it could see that artifact, and succeeded on the same
+      # commit between those two failures — an API call that comes back empty once, not a missing
+      # upload. The deploy action's own error_count does not re-ask *that* question, so ask it again
+      # here. A second attempt cannot publish twice: there is no deployment to duplicate when the
+      # first one never got as far as creating one.
+      - name: Deploy to GitHub Pages, once more
+        id: deployment-again
+        if: failure() && steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        with:
           error_count: 30
 
   # A publish that outran the 10 minute cap is usually just a slow Pages backend: one more attempt

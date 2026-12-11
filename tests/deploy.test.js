@@ -54,8 +54,19 @@ check('there is a step that checks the artifact exists', guard > 0);
 check('and it runs before the deploy', guard > 0 && deployAt > guard, `${guard} vs ${deployAt}`);
 check('it asks this run for its own artifacts', /actions\/runs\/\$RUN_ID\/artifacts/.test(yml));
 check('and fails with a message that names the upload', /no github-pages artifact/.test(yml));
+/* `actions: write` is not only about writing: a job cannot be granted more than its workflow, so
+   the retry job's own `actions: write` was capped to read and every rerun it asked for came back
+   "Resource not accessible by integration". The workflow has to carry the write. */
 check('the token may read this run\u2019s artifacts, or that step would 403',
-  /^\s{2}actions: read$/m.test(yml), 'no actions: read in permissions');
+  /^\s{2}actions: write$/m.test(yml), 'no actions: write in permissions');
+check('and the retry job can actually re-run the run it names',
+  /^\s{2}actions: write$/m.test(yml) && /gh api -X POST "repos\/\$REPO\/actions\/runs\/\$RUN_ID\/rerun"/.test(yml));
+
+/* the publish that failed twice while its own guard could see the artifact it wanted */
+const second = yml.indexOf('Deploy to GitHub Pages, once more');
+check('a publish that cannot see its artifact gets a second ask', second > deployAt, `${second} vs ${deployAt}`);
+check('and the second ask only runs when the first one failed',
+  /Deploy to GitHub Pages, once more[\s\S]{0,200}if: failure\(\) && steps\.deployment\.outcome == 'failure'/.test(yml));
 
 /* ---------- the site is still the shell, and still carries what the page loads ---------- */
 check('game/ stays out of the deploy', /--exclude 'game\/'/.test(yml));
