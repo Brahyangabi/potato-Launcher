@@ -424,7 +424,7 @@
         (extra.written.bytes / 1000000).toFixed(1) + ' M characters, found by ' + extra.written.by +
         '), not through the HTML parser.');
       if (extra.written.skipped) {
-        lines.push('Its source contains ' + extra.written.skipped + ' literal </script sequence' +
+        lines.push('Its source contains ' + extra.written.skipped + ' literal <\/script sequence' +
           (extra.written.skipped === 1 ? '' : 's') + ' — the client was packed before the packer ' +
           'escaped them, so the end of the script is found by what follows it, not by the first ' +
           'one that appears.');
@@ -462,7 +462,7 @@
     if (result.written) {
       out.push('game written: ' + result.written.mode +
         (result.written.by ? ' by ' + result.written.by : '') + ', ' + result.written.bytes + ' characters' +
-        (result.written.skipped ? ', ' + result.written.skipped + ' literal </script inside it' : ''));
+        (result.written.skipped ? ', ' + result.written.skipped + ' literal <\/script inside it' : ''));
     }
     (result.frameErrors || []).forEach(function (e) {
       out.push('frame error: ' + e.message + (e.line ? ' at line ' + e.line + (e.column ? ':' + e.column : '') : ''));
