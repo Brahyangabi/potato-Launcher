@@ -454,59 +454,57 @@ jobs:
           fi
           echo "table lines: $(wc -l < fabricjs-names.tsv)"
 
-      # The single HTML the launcher serves. The workspace's packaging script does this for the
-      # wasm-gc targets; the JavaScript target's template names four files by URL, so they are
-      # inlined here: the game as a script, the packs as data URIs.
-      - name: Pack the client into one file
+      # The client is published as the directory the build produced, not as one HTML file with
+      # everything inlined. The single file was the source of every failure this pipeline had: a
+      # 161 MB document whose game contains `</script` sequences, so any packing of it — inline
+      # script, document.write, a script element — either ended the script early or had to guess
+      # where the game ended. A directory has none of those problems: the game is a file, the
+      # template is a file, the packs are files, and the page hands the game over as a script
+      # element whose text is the game.
+      - name: Stage the client directory
         run: |
           CLASSES=$(find workspace/target_teavm -name 'classes.js' -type f -size +1M | head -1)
+          TEMPLATE=workspace/target_teavm/src/web/index.html
           test -n "$CLASSES" || {
             echo "::error::no classes.js — the JavaScript target produced no game"
             find workspace/target_teavm -name '*.js' 2>/dev/null | head -5
             exit 1
           }
+          test -f "$TEMPLATE" || { echo "::error::the JavaScript target produced no index.html"; exit 1; }
           echo "game: $CLASSES ($(stat -c %s "$CLASSES") bytes)"
+          echo "template: $TEMPLATE ($(stat -c %s "$TEMPLATE") bytes)"
+          mkdir -p out/client
+          cp "$TEMPLATE" out/client/index.html
+          cp "$CLASSES" out/client/classes.js
           cd workspace
           # the block textures and models, packed the way the workspace's own assets task does
           ./gradlew --no-daemon --console=plain :target_lwjgl_desktop:buildAssetsEPK 2>&1 | tail -5 || true
+          if [ -d target_teavm/build/web ]; then
+            cp target_teavm/build/web/*.epk ../out/client/ 2>/dev/null || true
+          fi
           if [ -f target_lwjgl_desktop/build/epk/assets.epk ]; then
-            mkdir -p target_teavm/build/web
-            cp target_lwjgl_desktop/build/epk/assets.epk target_teavm/build/web/
+            cp target_lwjgl_desktop/build/epk/assets.epk ../out/client/
           fi
-          ls -la target_teavm/build/web/ || true
           cd ..
-          # the packer writes its failure to stderr, which is the log and nothing else, and the
-          # log is not reachable after the run: so it is caught and said in an annotation.
-          set +e
-          node tools/fabricjs/names/pack-single-html.js \
-            --template workspace/target_teavm/src/web/index.html \
-            --classes "$CLASSES" \
-            --web workspace/target_teavm/build/web \
-            --output out/client.html > pack.log 2>&1
-          packed=$?
-          set -e
-          cat pack.log || true
-          if [ "$packed" -ne 0 ]; then
-            echo "::error::pack failed ($packed): $(tail -4 pack.log | tr '\n' ' ' | cut -c1-700)"
-            echo "::error::inputs: classes=$(stat -c %s "$CLASSES" 2>/dev/null || echo missing) template=$(test -f workspace/target_teavm/src/web/index.html && echo present || echo missing) web=$(ls workspace/target_teavm/build/web 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
-            exit 1
-          fi
-          ls -la out/
-          echo "::notice::packed $(stat -c %s out/client.html) bytes of HTML from $(stat -c %s "$CLASSES") bytes of JavaScript$(ls workspace/target_teavm/build/web/*.epk 2>/dev/null | xargs -r stat -c ' %n=%s' | tr '\n' ' ' | cut -c1-300)"
+          ls -la out/client/
+          # one zip, for a person who wants to hand the folder to the page in one action
+          (cd out && zip -qr "client-$CLIENT_ID.zip" client)
+          echo "::notice::client directory: $(ls out/client | tr '\n' ' ') ($(du -sh out/client | cut -f1))"
 
       - name: Turn the table into names.json
         run: |
-          HTML="$(ls out/*.html | head -1)"
+          GAME=out/client/classes.js
+          test -f "$GAME" || { echo "::error::no out/client/classes.js to verify the table against"; exit 1; }
           python3 tools/fabricjs/names/tsv-to-json.py fabricjs-names.tsv -o out/names.json \
             --mc "$MC_VERSION" --source "$WS_REPO@$WS_COMMIT"
-          node tools/fabricjs/names/verify.js out/names.json "$HTML"
+          node tools/fabricjs/names/verify.js out/names.json "$GAME"
 
           # Spans are the other half of call-site support: a build that was patched to mark
           # calls and produced none is not a build that "did not need them" — it is a build
           # whose markers were lost, most likely stripped by a later minifier. Fail, loudly.
           test -s fabricjs-spans.tsv || { echo "::error::no span table: TeaVM did not run the span recorder"; exit 1; }
           SPANS=$(grep -vc '^#' fabricjs-spans.tsv || true)
-          MARKERS=$(grep -o '/\*@s[0-9]*\*/' "$HTML" | wc -l)
+          MARKERS=$(grep -o '/\*@s[0-9]*\*/' "$GAME" | wc -l)
           echo "spans in the table: $SPANS, markers in the client: $MARKERS"
           [ "$MARKERS" -ge 1000 ] || {
             echo "::error::only $MARKERS call markers survived into the client (table has $SPANS) — a minifier is stripping comments, so call-site mixins cannot be spliced"
@@ -584,10 +582,14 @@ jobs:
           {
             echo "Eaglercraft $MC_VERSION built with the name recorder (TeaVM + fabricjs/Names)."
             echo
-            echo "The HTML is the client; names.json is the table that lets FabricJS call into it;"
+            echo "client/ is the client: index.html (the template) + classes.js (the game) + its .epk"
+            echo "packs. client-$CLIENT_ID.zip is that same folder in one file. names.json is the"
+            echo "table that lets FabricJS call into it;"
             echo "fabricjs.bundle.js is what a page loads to open a jar and boot it against this client."
             echo "Workspace: $WS_REPO@$WS_COMMIT"
             echo
             echo "This build carries no mods."
           } > notes.md
-          gh release create "$tag" out/*.html out/names.json out/spans.tsv out/fabricjs.bundle.js --title "FabricJS client $CLIENT_ID" --notes-file notes.md --prerelease
+          gh release create "$tag" out/client/index.html out/client/classes.js \
+            out/names.json out/spans.tsv out/fabricjs.bundle.js "out/client-$CLIENT_ID.zip" \
+            --title "FabricJS client $CLIENT_ID" --notes-file notes.md --prerelease

@@ -1,2 +1,2 @@
-run: rebuild with the single-copy packer (client.html was 337 MB and ran the game twice)
-at: 2026-12-11T09:33:24Z
+run: rebuild against the directory layout (the client is a folder now, not one 161 MB HTML)
+at: 2026-12-11T18:00:00Z

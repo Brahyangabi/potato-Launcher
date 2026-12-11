@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* A demo a person can click: a fake "client", its name table, its sidecar, and a mod jar.
  *
- *   node tools/fabricjs/page/demo.js                 # -> out/demo/{client.html,names.json,spans.tsv,demo-mod.jar}
+ *   node tools/fabricjs/page/demo.js                 # -> out/demo/{client/{index.html,classes.js},names.json,spans.tsv,demo-mod.jar}
  *   node tools/fabricjs/page/demo.js -o somewhere
  *
  * The page at the repository root takes four files. Pointing it at a 160 MB Eaglercraft build and
@@ -92,15 +92,21 @@ function demoJar() {
   ]);
 }
 
-/* A page, because the launcher writes one into a window. Two marked calls, and a box that shows
- * what each of them answered — so a cancelled call is visible as text, not as a log line. */
-const clientHtml = `<!DOCTYPE html>
+/* The two files a build publishes: the template the launcher serves, and the game it names.
+ * A single HTML with the game inlined was what the page asked for before, and it is what made a
+ * 161 MB document the thing under test — `</script` sequences inside the game ending the script
+ * that carries it. The build's own output is a directory; so is this. */
+const templateHtml = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>demo client</title></head>
 <body style="font:14px system-ui;background:#111;color:#ddd;padding:16px">
 <h3 style="margin:0 0 8px">demo client</h3>
 <pre id="out">running…</pre>
-<script>
-var calls = [];
+<script src="classes.js"></script>
+</body></html>`;
+
+/* Two marked calls, and a box that shows what each of them answered — so a cancelled call is
+ * visible as text, not as a log line. */
+const classesJs = `var calls = [];
 var counter = { add: function (a, b) { calls.push('add(' + a + ',' + b + ')'); return a + b; },
                 sub: function (a, b) { calls.push('sub(' + a + ',' + b + ')'); return a - b; } };
 window.calls = calls;
@@ -110,8 +116,7 @@ document.getElementById('out').textContent =
   'calls that reached the client: ' + (calls.join(', ') || '(none)') + '\\n' +
   'add(1,2) answered: ' + window.first + '\\n' +
   'sub(5,1) answered: ' + window.second;
-</script>
-</body></html>`;
+`;
 
 const spansText = [
   '# fabricjs spans 1: id, method, callee, call type, ordinal',
@@ -125,12 +130,15 @@ const namesJson = JSON.stringify({
 }, null, 1);
 
 function write(dir) {
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'client.html'), clientHtml);
+  const client = path.join(dir, 'client');
+  fs.mkdirSync(client, { recursive: true });
+  fs.writeFileSync(path.join(client, 'index.html'), templateHtml);
+  fs.writeFileSync(path.join(client, 'classes.js'), classesJs);
   fs.writeFileSync(path.join(dir, 'names.json'), namesJson);
   fs.writeFileSync(path.join(dir, 'spans.tsv'), spansText + '\n');
   fs.writeFileSync(path.join(dir, 'demo-mod.jar'), Buffer.from(zip.writeAll(demoJar())));
-  return ['client.html', 'names.json', 'spans.tsv', 'demo-mod.jar'].map(f => path.join(dir, f));
+  return ['client/index.html', 'client/classes.js', 'names.json', 'spans.tsv', 'demo-mod.jar']
+    .map(f => path.join(dir, f));
 }
 
 if (require.main === module) {
@@ -143,4 +151,7 @@ if (require.main === module) {
   console.log('open fabricjs.html and pick those four.');
 }
 
-module.exports = { demoJar, demoMixin, clientHtml, spansText, namesJson, write, sidecar: () => spans.fromTsv(spansText) };
+module.exports = {
+  demoJar, demoMixin, templateHtml, classesJs, spansText, namesJson, write,
+  sidecar: () => spans.fromTsv(spansText)
+};
