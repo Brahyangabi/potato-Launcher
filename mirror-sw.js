@@ -49,9 +49,12 @@ const TYPES = {
  * they are cached for an hour; the game and the document are not cached at all, because a new build
  * publishes under the same URL and a stale `classes.js` is a bug report about the wrong thing. */
 function caching(path) {
-  return /\.epk$/i.test(path)
-    ? 'public, max-age=3600'
-    : 'no-cache, no-store, must-revalidate';
+  if (/\.epk$/i.test(path)) return 'public, max-age=3600';
+  /* `no-cache`, not `no-store`: the client and the game may be stored, but every launch asks the
+   * upstream whether the copy is still current. That is one conditional request and a 304 for a
+   * 66 MB file whose bytes almost never changed, instead of 66 MB every launch — and still a new
+   * build the moment the tag moves, because the ETag comes from the file's own content. */
+  return 'no-cache';
 }
 
 function typeOf(path) {

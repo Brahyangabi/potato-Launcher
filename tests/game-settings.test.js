@@ -1,0 +1,215 @@
+/* The client's own options, edited from the launcher.
+ *
+ * Two things make this possible and both were read out of the client rather than guessed: the
+ * options live at localStorage["<namespace>.g"] as base64(gzip(options.txt)), and options.txt is a
+ * text file of `key:value` lines — the same file Minecraft writes to disk. So the launcher can read
+ * a build's FOV, gamma, smooth lighting and the rest, and write them back, without running the
+ * client.
+ *
+ * The tests here are about not damaging that file: an unknown key survives, the order survives, a
+ * settings file that is not one is reported instead of overwritten, and "apply to every client"
+ * touches every client that has saved options and nothing else.
+ */
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
+
+const ROOT = path.resolve(__dirname, '..');
+let pass = 0, fail = 0;
+const failures = [];
+const check = (label, cond, extra) => {
+  if (cond) pass++;
+  else { fail++; failures.push(label + (extra !== undefined ? ' — ' + extra : '')); }
+};
+
+/* ---------- a localStorage, and the globals the module expects ---------- */
+const store = new Map();
+const localStorageStub = {
+  get length() { return store.size; },
+  key: i => [...store.keys()][i],
+  getItem: k => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => { store.set(k, String(v)); },
+  removeItem: k => { store.delete(k); }
+};
+
+const sandbox = {
+  localStorage: localStorageStub,
+  Blob, Response, TextEncoder, TextDecoder, Uint8Array,
+  btoa: s => Buffer.from(s, 'binary').toString('base64'),
+  atob: s => Buffer.from(s, 'base64').toString('binary'),
+  CompressionStream: zlib.CompressionStream || globalThis.CompressionStream,
+  DecompressionStream: zlib.DecompressionStream || globalThis.DecompressionStream,
+  console, module: { exports: {} }, document: { getElementById: () => null, querySelectorAll: () => [] }
+};
+require('vm').createContext(sandbox);
+require('vm').runInContext(fs.readFileSync(path.join(ROOT, 'game-settings.js'), 'utf8'), sandbox, { filename: 'game-settings.js' });
+const GS = sandbox.module.exports;
+
+/* Node's zlib exports the same streams the browser has; if this runtime has them somewhere else,
+ * the module's own compression still has to work, so the test uses the module to write. */
+const gzipToStorage = async (ns, text) => {
+  const bytes = new Uint8Array(zlib.gzipSync(Buffer.from(text, 'utf8')));
+  const b64 = sandbox.btoa(Buffer.from(bytes).toString('binary'));
+  store.set(ns + '.g', b64);
+};
+
+const OPTIONS = [
+  'version:1343',
+  'invertYMouse:false',
+  'mouseSensitivity:0.5',
+  'fov:0.0',
+  'gamma:0.5',
+  'renderDistance:8',
+  'guiScale:0',
+  'particles:0',
+  'fancyGraphics:false',
+  'ao:true',
+  'clouds:true',
+  'maxFps:120',
+  'resourcePacks:["vanilla","potato"]',
+  'somethingThisModuleHasNeverHeardOf:42'
+].join('\n');
+
+(async () => {
+
+/* ---------- the file, line by line ---------- */
+{
+  const options = GS.parse(OPTIONS);
+  check('a key is read the way the client wrote it', options.get('gamma') === '0.5', options.get('gamma'));
+  check('a key that is not there is null, not a guess', options.get('viewBobbing') === null);
+  check('and says so', options.has('viewBobbing') === false && options.has('fov') === true);
+
+  options.set('fov', 0.75);
+  const lines = options.toString().split('\n');
+  check('editing a key replaces its line in place', lines[3] === 'fov:0.75', lines[3]);
+  check('every other line is untouched, in order',
+    lines.filter((line, i) => i !== 3).join('\n') === OPTIONS.split('\n').filter((line, i) => i !== 3).join('\n'),
+    'a line moved or changed');
+  check('a key this module does not know survives',
+    /somethingThisModuleHasNeverHeardOf:42/.test(options.toString()));
+  check('so does the pack list, which is not this module\u2019s to edit',
+    /resourcePacks:\["vanilla","potato"\]/.test(options.toString()));
+
+  options.set('viewBobbing', true);
+  check('a key the file did not have is appended', /viewBobbing:true/.test(options.toString()));
+}
+
+/* ---------- values that are written the way the client writes them ---------- */
+{
+  check('a toggle is true or false', GS.formatFieldValue('ao', '1') === 'true' &&
+    GS.formatFieldValue('ao', 'off') === 'false' && GS.formatFieldValue('ao', true) === 'true');
+  check('a slider is clamped to the range the client offers', GS.formatFieldValue('fov', 2) === '1' &&
+    GS.formatFieldValue('gamma', -1) === '0', GS.formatFieldValue('fov', 2));
+  check('render distance is whole chunks', GS.formatFieldValue('renderDistance', '12') === '12');
+  let threw = null;
+  try { GS.formatFieldValue('fov', 'wide'); } catch (e) { threw = e.message; }
+  check('a value that is not a number is refused, by name', !!threw && /Field of view/.test(threw), threw);
+  check('a key with no rules passes through as text', GS.formatFieldValue('somesetting', 'abc') === 'abc');
+}
+
+/* ---------- the blob ---------- */
+{
+  store.clear();
+  const empty = await GS.readNamespace('_eaglercraftX');
+  check('a client that never ran has no saved options', empty.present === false && empty.text === '');
+
+  await gzipToStorage('_eaglercraftX', OPTIONS);
+  const read = await GS.readNamespace('_eaglercraftX');
+  check('a client that did run is read back exactly', read.present === true && read.text === OPTIONS);
+  check('with its own values, not defaults', read.options.get('gamma') === '0.5' && read.options.get('ao') === 'true');
+
+  await GS.writeNamespace('_eaglercraftX', GS.parse(OPTIONS.replace('gamma:0.5', 'gamma:0.8')));
+  const again = await GS.readNamespace('_eaglercraftX');
+  check('what is written is what a client reads back', again.options.get('gamma') === '0.8', again.options.get('gamma'));
+  check('and it is still the same file around the edit',
+    again.text.split('\n').length === OPTIONS.split('\n').length);
+
+  store.set('_eaglercraft_1.12.g', 'this is not gzip');
+  const broken = await GS.readNamespace('_eaglercraft_1.12');
+  check('a blob that is not options says why instead of pretending', broken.present === false &&
+    /could not be read/.test(broken.error || ''), broken.error);
+}
+
+/* ---------- applying ---------- */
+{
+  store.clear();
+  await gzipToStorage('_eaglercraftX', OPTIONS);
+  await gzipToStorage('_eaglercraft_1.12', OPTIONS.replace('gamma:0.5', 'gamma:0.2'));
+
+  check('the clients with saved options are listed, and nothing else',
+    GS.savedNamespaces().sort().join(',') === '_eaglercraftX,_eaglercraft_1.12',
+    GS.savedNamespaces().join(','));
+
+  const one = await GS.apply({ gamma: '0.9' }, { versionId: '1.8.8' });
+  check('applying to the selected client writes exactly one blob', one.written.length === 1, JSON.stringify(one.skipped));
+  check('and the other client is untouched',
+    (await GS.readNamespace('_eaglercraft_1.12')).options.get('gamma') === '0.2');
+
+  const all = await GS.apply({ gamma: '0.3', ao: 'false' }, { all: true });
+  check('applying to every client writes every client that has options', all.written.length === 2,
+    JSON.stringify(all.skipped));
+  check('both of them took the value',
+    (await GS.readNamespace('_eaglercraft_1.12')).options.get('gamma') === '0.3' &&
+    (await GS.readNamespace('_eaglercraftX')).options.get('gamma') === '0.3');
+  check('and a second apply with the same values changes nothing', (await GS.apply({ gamma: '0.3' }, { all: true }))
+    .written.length === 0);
+
+  store.set('_eaglercraft_1.12.g', 'not gzip at all');
+  const guarded = await GS.apply({ fov: '0.5' }, { all: true });
+  check('a client whose options cannot be read is skipped, not overwritten',
+    guarded.skipped.some(s => /could not be read/.test(s.reason)) &&
+    store.get('_eaglercraft_1.12.g') === 'not gzip at all');
+}
+
+/* ---------- a client that has never saved anything ---------- */
+{
+  store.clear();
+  check('writing to a client that never ran is allowed, and says it was not there before',
+    (await GS.readNamespace('_eaglercraftX')).present === false);
+  const wrote = await GS.apply({ fov: '0.4' }, { versionId: '1.8.8' });
+  check('and it writes a file with just that key', wrote.written.length === 1 &&
+    (await GS.readNamespace('_eaglercraftX')).options.get('fov') === '0.4');
+}
+
+/* ---------- the field table ---------- */
+{
+  const keys = GS.FIELDS.map(f => f.key);
+  ['fov', 'gamma', 'ao', 'renderDistance', 'guiScale', 'particles', 'fancyGraphics', 'maxFps']
+    .forEach(key => check('the tab offers ' + key, keys.includes(key)));
+  check('every field has a label', GS.FIELDS.every(f => typeof f.label === 'string' && f.label.length));
+  check('a range has bounds and a step',
+    GS.FIELDS.filter(f => f.kind === 'range').every(f => typeof f.min === 'number' && typeof f.max === 'number' && f.step));
+  check('a choice lists its options', GS.FIELDS.filter(f => f.kind === 'choice').every(f => Array(2).fill(0) && f.options.length > 1));
+  check('no field is offered twice', new Set(keys).size === keys.length);
+  check('fov is the client\u2019s slider, so it is 0..1', GS.FIELD_BY_KEY.fov.min === 0 && GS.FIELD_BY_KEY.fov.max === 1);
+  check('particles are the three the client has', GS.FIELD_BY_KEY.particles.options.length === 3);
+}
+
+/* ---------- where it is wired in ---------- */
+{
+  const index = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  check('the page loads the module', /<script src="game-settings\.js/.test(index));
+  check('the In-game tab has somewhere to put it', /id="ingame-fields"/.test(index));
+  check('and a button that applies it', /id="ingame-apply"/.test(index));
+
+  const settings = fs.readFileSync(path.join(ROOT, 'settings.js'), 'utf8');
+  check('opening the tab reads the client\u2019s options', /GameSettings\.mount\(\)/.test(settings));
+  check('the apply button writes them', /GameSettings\.apply\(/.test(settings));
+  check('and it says what happened, per client', /written|skipped/.test(settings));
+
+  const workflow = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'static.yml'), 'utf8');
+  check('the deploy publishes the module', !/--exclude '[^']*game-settings[^']*'/.test(workflow));
+}
+
+  console.log('');
+  if (fail) {
+    console.log('FAILURES');
+    failures.forEach(f => console.log('  ✗ ' + f));
+    console.log('');
+    console.log(fail + ' failed, ' + pass + ' passed');
+    process.exit(1);
+  }
+  console.log('ALL PASS');
+  console.log('');
+  console.log(pass + ' checks passed, 0 failed');
+})().catch(e => { console.error('threw:', e && e.stack || e); process.exit(1); });
