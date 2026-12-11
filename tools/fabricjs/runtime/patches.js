@@ -183,22 +183,98 @@ function shapeOf(handler, target) {
  * original never escapes into module scope, so two hooks on one method, or a page rebuilt from
  * the same module, cannot capture each other's copy.
  */
+/* Every handler runs inside the client's own loop, and a handler that throws there takes the
+ * client with it: the exception surfaces inside a frame — the HUD drawing, a world tick — which is
+ * a crash report and a black screen for the person playing, with the mod's name nowhere on it.
+ *
+ * Reported exactly that way: loading a world crashed the client with a few lines of general advice.
+ * Loading a world is also *when* most of these handlers first run, because TeaVM emits the HUD class
+ * when the game first needs it. So a handler is wrapped: if it throws, the throw is written down once
+ * by mixin and method, said once in the console, and the client carries on as if the hook had done
+ * nothing. A mod that is broken should be a line in a report, not a crash.
+ */
+const failures = [];
+
+function guard(label, handler) {
+  let reported = false;
+  return (...args) => {
+    try {
+      return handler(...args);
+    } catch (e) {
+      const message = e && e.message ? e.message : String(e);
+      const entry = { label, message, stack: String((e && e.stack) || '').split('\n').slice(0, 4).join('\n') };
+      failures.push(entry);
+      if (!reported) {
+        reported = true;
+        try {
+          if (typeof console !== 'undefined' && console.error) {
+            console.error('[fabricjs] ' + label + ' threw, and the client carried on: ' + message);
+          }
+        } catch (_) { /* nowhere to say it */ }
+      }
+      return undefined;
+    }
+  };
+}
+
+/**
+ * Nothing a wrapper does may reach the client.
+ *
+ * The handler has its own guard above, but a wrapper is code too: a shape that does not fit the
+ * arguments the client actually passes, a `defaultOf` on a descriptor nothing matched. A throw from
+ * there lands in the client's frame just the same — inside the HUD draw, inside a world tick — and
+ * that is a crash and a black screen, not a paragraph in a report. So the installed property is the
+ * safe one: if the wrapper falls over the original method still answers, exactly as if no hook had
+ * been installed, and the failure is written down once by class and method.
+ */
+function shield(replacement, original, label) {
+  let reported = false;
+  function shielded(...args) {
+    try {
+      return replacement.apply(this, args);
+    } catch (e) {
+      const message = e && e.message ? e.message : String(e);
+      failures.push({ label, message, stack: String((e && e.stack) || '').split('\n').slice(0, 4).join('\n') });
+      if (!reported) {
+        reported = true;
+        try {
+          if (typeof console !== 'undefined' && console.error) {
+            console.error('[fabricjs] the hook on ' + label + ' broke, and the method ran unhooked: ' + message);
+          }
+        } catch (_) { /* nowhere to say it */ }
+      }
+      return original.apply(this, args);
+    }
+  }
+  shielded.$original = original;
+  shielded.$shielded = true;
+  return shielded;
+}
+
 function wrapper(handler, shape, body, target) {
   const returnType = returnTypeOf(target);
+  const label = (handler && (handler.mixin || handler.mod) ? (handler.mixin || handler.mod) : 'mixin')
+    + '.' + (handler && (handler.method || handler.name) ? (handler.method || handler.name) : 'handler');
+  const safeBody = guard(label, body);
   const picksOf = offered => (shape.picks || offered.map((_, i) => i)).map(i => offered[i]);
 
   if (shape.mode === 'modifyReturn') {
     /* the body runs, and what the handler answers is what the method answers */
     return original => function (...args) {
       const value = original.apply(this, args);
-      return body(...(shape.takesSelf ? [this, this, value] : [this, value]));
+      const answered = safeBody(...(shape.takesSelf ? [this, this, value] : [this, value]));
+      /* a handler that threw changed nothing; the method's own answer stands */
+      return answered === undefined ? value : answered;
     };
   }
 
   if (shape.mode === 'overwrite') {
     return original => function (...args) {
       const offered = target.kind === STATIC ? args : [this, ...args];
-      return body(...picksOf(offered));
+      const answered = safeBody(...picksOf(offered));
+      /* @Overwrite has no original to fall back to; answering what the type answers by default
+         keeps the client running, and the failure is in the report by name */
+      return answered === undefined ? defaultOf(returnType) : answered;
     };
   }
 
@@ -219,7 +295,7 @@ function wrapper(handler, shape, body, target) {
     return original => function (...args) {
       const offered = target.kind === STATIC ? args : [this, ...args];
       const ci = callbackInfo(returnable);
-      body(...picksOf(offered), ci);
+      safeBody(...picksOf(offered), ci);
       if (ci.isCancelled()) return returnable && ci.value !== undefined ? ci.value : defaultOf(returnType);
       return original.apply(this, args);
     };
@@ -231,7 +307,7 @@ function wrapper(handler, shape, body, target) {
     const offered = target.kind === STATIC ? args : [this, ...args];
     const ci = callbackInfo(returnable);
     ci.value = value;
-    body(...picksOf(offered), ci);
+    safeBody(...picksOf(offered), ci);
     /* Mixin ignores setReturnValue at RETURN; honouring it is the only thing a handler that
      * asked for a Returnable can do with the value here, and doing it is visible in the report */
     if (returnable && ci.cancelled) return ci.value;
@@ -262,13 +338,13 @@ function install(options) {
   const replacement = options.wrapperFor(original, target);
   if (typeof replacement !== 'function') return { ok: false, why: 'the wrapper is not a function' };
 
-  replacement.$original = original;
-  holder[target.key] = replacement;
+  const installed = shield(replacement, original, `${target.owner || target.alias}.${target.key}`);
+  holder[target.key] = installed;
   return {
     ok: true,
     target,
     remove() {
-      if (holder[target.key] !== replacement) {
+      if (holder[target.key] !== installed) {
         throw new Error(`fabricjs: ${target.alias}.${target.key} was replaced under this hook; not restoring over it`);
       }
       holder[target.key] = original;
@@ -338,5 +414,6 @@ function verdict(handler, names) {
 }
 
 module.exports = {
-  resolve, shapeOf, wrapper, install, verdict, METHOD_POINTS, INSTANCE, STATIC
+  failures,
+  resolve, shapeOf, wrapper, shield, install, verdict, METHOD_POINTS, INSTANCE, STATIC
 };

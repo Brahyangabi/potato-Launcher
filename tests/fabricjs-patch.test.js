@@ -444,5 +444,88 @@ check('installing twice does not wrap twice', (booted.installPatches(), booted.p
   }
 }
 
+/* ---------- a handler that throws must not take the client with it ----------
+ *
+ * Reported from a real browser: joining a world crashed the client, with a short report of general
+ * advice and no mod's name on it. Joining a world is exactly when these handlers first run — TeaVM
+ * emits the HUD class when the game first needs it, which is why so many of them are still `waiting`
+ * at boot. A throw from a handler lands inside a frame, so it is a crash and a black screen.
+ */
+{
+  patches.failures.length = 0;
+  const said = [];
+  const realError = console.error;
+  console.error = message => said.push(String(message));
+  try {
+    /* HEAD: the handler throws, the method still runs and answers what it would have answered */
+    const body = (self, arg, ci) => { throw new Error('foodstack exploded'); };
+    const make = patches.wrapper({ mixin: 'squeek.appleskin.AppleSkinCommon', method: 'renderFood', at: 'HEAD' },
+      { mode: 'inject', wantsCallback: 'plain', picks: [0, 1] }, body,
+      { kind: 'instance', owner: 'Hud', key: 'a1b', desc: '(Lx;)V' });
+    const wrapped = make(function () { return 42; });
+    let threw = null;
+    let answered;
+    try { answered = wrapped.call({}, 'x'); } catch (e) { threw = e; }
+    check('a handler that throws does not throw into the client', threw === null, threw && threw.message);
+    check('and the method still does its own work', answered === 42, String(answered));
+    check('the failure is written down by mixin and method',
+      patches.failures.length === 1 &&
+      patches.failures[0].label === 'squeek.appleskin.AppleSkinCommon.renderFood' &&
+      /foodstack exploded/.test(patches.failures[0].message),
+      JSON.stringify(patches.failures[0] && patches.failures[0].label));
+    check('and said in the client\u2019s console, once', said.length === 1 && /carried on/.test(said[0]), said[0]);
+
+    try { wrapped.call({}, 'x'); } catch (e) { /* not expected */ }
+    check('a repeated failure is counted but not repeated in the console',
+      patches.failures.length === 2 && said.length === 1, patches.failures.length + '/' + said.length);
+
+    /* @Overwrite: there is no original to fall back to, so it answers what the type answers */
+    const over = patches.wrapper({ mixin: 'm.Over', method: 'tick', injector: 'Overwrite' },
+      { mode: 'overwrite', takesSelf: true, picks: [0] }, () => { throw new Error('over caught'); },
+      { kind: 'instance', owner: 'Hud', key: 'z9', desc: '()V' });
+    let overThrew = null;
+    let overValue;
+    try { overValue = over(function () { return 'original'; }).call({}); } catch (e) { overThrew = e; }
+    check('an @Overwrite that throws does not crash the caller either', overThrew === null);
+    check('and answers nothing rather than an original it was told to replace',
+      overValue === null || overValue === undefined, String(overValue));
+
+    /* a handler that works is untouched by all of this */
+    const fine = patches.wrapper({ mixin: 'm.Fine', method: 'render', at: 'HEAD' },
+      { mode: 'inject', wantsCallback: 'plain', picks: [0, 1] }, (self, arg, ci) => { ci.cancel(); },
+      { kind: 'instance', owner: 'Hud', key: 'ok1', desc: '(I)V' });
+    let ran = false;
+    const value = fine(function () { ran = true; return 7; }).call({}, 1);
+    check('a handler that does not throw is still honoured', ran === false && value === undefined);
+    /* a wrapper that breaks is the page's own bug — the client must not see it either */
+    const win = {};
+    class Client { greet(x) { return 'hello ' + x; } }
+    win.Thing = Client;
+    const before = patches.failures.length;
+    let installThrew = null;
+    let result;
+    try {
+      result = patches.install({
+        global: win,
+        target: { kind: 'instance', alias: 'Thing', key: 'greet', desc: '(I)Ljava/lang/String;', owner: 'Thing' },
+        wrapperFor: () => () => { throw new Error('the wrapper itself broke'); }
+      });
+    } catch (e) { installThrew = e; }
+    check('installing a wrapper that throws does not throw at install time', installThrew === null);
+    check('and the hook is still on the method, shielded', result && result.ok === true && win.Thing.prototype.greet.$shielded === true);
+    let callThrew = null;
+    let greeting;
+    try { greeting = new win.Thing().greet('world'); } catch (e) { callThrew = e; }
+    check('a broken wrapper does not throw into the client', callThrew === null, callThrew && callThrew.message);
+    check('and the method answers as if no hook had been installed', greeting === 'hello world', String(greeting));
+    check('the broken wrapper is written down by class and method',
+      patches.failures.length === before + 1 && /Thing\.greet/.test(patches.failures[before].label),
+      patches.failures[before] && patches.failures[before].label);
+  } finally {
+    console.error = realError;
+    patches.failures.length = 0;
+  }
+}
+
 console.log(`\n${ok ? 'ALL PASS' : 'FAILURES'} (${n} checks)`);
 process.exit(ok ? 0 : 1);

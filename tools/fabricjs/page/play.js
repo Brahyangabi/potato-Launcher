@@ -64,6 +64,14 @@ function classify(run) {
   /* a client whose vertex uploads are being dropped draws nothing while everything else works: the
      screen is black, music plays, buttons answer. Say it, because a screenshot of black is not a
      diagnosis on its own. */
+  if (run.crash) {
+    problems.push('the client crashed and wrote its own report: ' + (run.crash.lines[0] || '(empty)'));
+  }
+  if (run.modErrors && run.modErrors.length) {
+    /* the client carried on, so this is a mod failing, not a run failing — but a run that does not
+       say it is a run that hides it */
+    problems.push('a mod handler threw inside the client (' + run.modErrors[0].label + ')');
+  }
   if (run.gl && run.gl.overflows && !run.gl.recovered) {
     problems.push(run.gl.overflows + ' WebGL upload(s) past the end of their buffer and not one recovered');
   }
@@ -78,6 +86,14 @@ function summarise(run) {
     lines.push('webgl    ' + (run.gl.overflows
       ? run.gl.overflows + ' upload(s) past the end of their buffer, ' + run.gl.recovered + ' given room'
       : 'every upload fit its buffer'));
+  }
+  if (run.modErrors && run.modErrors.length) {
+    lines.push('mods     ' + run.modErrors.length + ' handler throw(s) inside the client, first: '
+      + run.modErrors[0].label + ': ' + run.modErrors[0].message);
+  }
+  if (run.crash) {
+    lines.push('crash    the client wrote its own report ' + run.crash.when + ': '
+      + (run.crash.lines[0] || '(empty)'));
   }
   lines.push('took     ' + (run.seconds ? run.seconds.toFixed(1) + 's' : '?') +
     ', ' + (run.shots || []).length + ' screenshot(s), ' + (run.console || []).length + ' console line(s)');
@@ -143,6 +159,7 @@ async function main(argv) {
   const run = {
     when: new Date().toISOString(), base, client: clientPath, jars, steps,
     verdict: '', report: '', console: [], errors: [], shots: [], frameErrors: [], result: null, gl: null,
+    live: null, modErrors: [],
     seconds: 0
   };
 
@@ -237,6 +254,20 @@ async function main(argv) {
       } catch (e) { return null; }
     });
     if (later) run.gl = later;
+
+    /* the same again, for the things only a running client can tell: a handler that threw when a
+       world loaded, which is when most of them first run */
+    run.live = await page.evaluate(() => {
+      try { return window.fabricjsPage && window.fabricjsPage.live ? window.fabricjsPage.live() : null; }
+      catch (e) { return null; }
+    });
+    if (run.live && run.live.gl) run.gl = run.live.gl;
+    if (run.live && Array.isArray(run.live.modErrors) && run.live.modErrors.length) {
+      run.modErrors = run.live.modErrors;
+    }
+    /* the client's own crash report, if it wrote one: the crash screen shows a few lines of general
+       advice, and this is the exception underneath them */
+    if (run.live && run.live.crash) run.crash = run.live.crash;
 
     for (const step of steps) {
       if (step.kind === 'wait') await page.waitForTimeout(step.ms);

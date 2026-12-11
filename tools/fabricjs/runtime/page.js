@@ -381,6 +381,8 @@ function boot(options) {
     installed,
     /** method hooks waiting for the client to exist, one row per (handler, overload) */
     pending: pending.flatMap(p => p.targets.map(one => one.describe)),
+    /* handlers that threw inside the client: a mod's failure, written down instead of a crash */
+    failures: () => patches.failures.slice(),
     installPatches,
     /** ask again for the hooks whose class the client had not emitted */
     retryPatches,
