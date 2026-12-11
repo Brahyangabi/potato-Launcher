@@ -49,6 +49,16 @@ jobs:
             --exclude 'out/' --exclude '_site/' --exclude 'game/' \
             ./ _site/
           du -sh _site
+      # fabricjs.html loads `out/fabricjs.bundle.js` and its "Or try the small demo" button fetches
+      # `out/demo/*`. Both are generated, so a deploy that does not build them ships a page whose
+      # only possible answer is "build it with node …" — which is what the live site said. The page
+      # itself is the guard here: it names the command it wants, so the deploy runs the same one.
+      - name: Build what the page loads
+        run: |
+          node tools/fabricjs/runtime/bundle.js -o out/fabricjs.bundle.js
+          node tools/fabricjs/page/demo.js
+          rsync -a out/ _site/out/
+          ls -l _site/out/fabricjs.bundle.js _site/out/demo
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:

@@ -298,6 +298,26 @@ function fakeMount() {
       /no usable call markers/.test(message || ''), message);
   }
 
+  /* ---------------- the deploy ships what the page loads ----------------
+   *
+   * The bundle and the demo files are generated, so they are not in git — and the live site
+   * shipped without them, which left fabricjs.html with exactly one thing to say: "build it
+   * with node tools/fabricjs/runtime/bundle.js". The page names the command, so the deploy has
+   * to run that command against the path the page loads. That is what this checks, because it
+   * is the one link in the chain a browser cannot test.
+   */
+  {
+    const workflow = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'static.yml'), 'utf8');
+    const src = (html.match(/<script src="([^"]+)"><\/script>/) || [])[1];
+    check('the deploy builds the bundle the page asks for',
+      new RegExp('bundle\\.js -o ' + src.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(workflow), src);
+    check('and puts it under the staged directory at that same path',
+      new RegExp('rsync -a out/ _site/' + path.posix.dirname(src) + '/').test(workflow),
+      `_site/${src}`);
+    check('it builds the demo files the demo button fetches', /page\/demo\.js/.test(workflow));
+    check('the staging step still leaves game/ out of the artifact', /--exclude 'game\/'/.test(workflow));
+  }
+
   console.log(failures.length ? '\nFAILURES\n' + failures.join('\n') : `\nALL PASS (${pass} checks)`);
   process.exit(failures.length ? 1 : 0);
 })().catch(e => { console.error('threw:', e && e.stack || e); process.exit(1); });
