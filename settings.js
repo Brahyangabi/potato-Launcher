@@ -48,6 +48,14 @@ function openSettingsTab(name) {
     const main = document.querySelector('#view-settings .settings-main');
     if (main) main.scrollTop = 0;
     if (typeof refreshStorageRow === 'function') refreshStorageRow();
+    if (tab === 'ingame' && typeof GameSettings !== 'undefined') {
+        GameSettings.mount().then(state => {
+            const status = document.getElementById('ingame-status');
+            if (!status || !state) return;
+            const saved = state.clients.filter(c => c.present).length;
+            status.textContent = saved ? saved + ' client(s) with saved options' : '';
+        }).catch(() => {});
+    }
 
     if (history.replaceState) history.replaceState(null, '', '#/settings/' + tab);
 }
@@ -174,6 +182,38 @@ function fillRailFooter() {
     set('snav-ram', navigator.deviceMemory ? navigator.deviceMemory + ' GB RAM' : 'RAM —');
 }
 
+/* ---------- in-game: the client's own options ---------- */
+async function applyIngameSettings() {
+    const status = document.getElementById('ingame-status');
+    const button = document.getElementById('ingame-apply');
+    if (typeof GameSettings === 'undefined') {
+        if (status) status.textContent = 'game-settings.js did not load.';
+        return;
+    }
+    const every = !!(document.getElementById('ingame-all') || {}).checked;
+    const patch = GameSettings.collect();
+    if (button) button.disabled = true;
+    if (status) status.textContent = 'Writing…';
+    try {
+        const result = await GameSettings.apply(patch, {
+            all: every,
+            versionId: (typeof _selectedVersion === 'string' ? _selectedVersion : '')
+        });
+        const names = result.written.map(entry => entry.ns.replace(/^_/, '')).join(', ');
+        const why = result.skipped.map(entry => entry.ns.replace(/^_/, '') + ' (' + entry.reason + ')').join(', ');
+        if (status) {
+            status.textContent = result.written.length
+                ? 'Saved to ' + names + (why ? ' — not ' + why : '') + '. Takes effect on the next launch.'
+                : 'Nothing written' + (why ? ': ' + why : '.');
+        }
+        GameSettings.mount();
+    } catch (e) {
+        if (status) status.textContent = 'Could not write the options: ' + (e && e.message ? e.message : e);
+    } finally {
+        if (button) button.disabled = false;
+    }
+}
+
 /* ---------- boot ---------- */
 document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.snav-item').forEach(btn => {
@@ -196,4 +236,7 @@ document.addEventListener('DOMContentLoaded', () => {
     initLaunchModeSelect();
     refreshStorageRow();
     fillRailFooter();
+
+    const applyButton = document.getElementById('ingame-apply');
+    if (applyButton) applyButton.addEventListener('click', applyIngameSettings);
 });

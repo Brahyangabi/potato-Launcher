@@ -76,8 +76,9 @@ check('a document is served as html', /text\/html/.test(sw.typeOf('game/x/index.
 check('a game is served as javascript', /javascript/.test(sw.typeOf('game/x/classes.js')), sw.typeOf('game/x/classes.js'));
 check('a pack is served as bytes', sw.typeOf('game/x/assets.epk') === 'application/octet-stream');
 check('an extension nobody listed is bytes too', sw.typeOf('game/x/thing.bin') === 'application/octet-stream');
-check('packs may be cached, the game may not',
-  /max-age/.test(sw.caching('game/x/assets.epk')) && /no-store/.test(sw.caching('game/x/classes.js')));
+check('packs are cached outright', /max-age/.test(sw.caching('game/x/assets.epk')));
+check('the game is revalidated, not re-downloaded: stored, but always checked',
+  sw.caching('game/x/classes.js') === 'no-cache' && !/no-store/.test(sw.caching('game/x/classes.js')));
 
 /* ---------- the upstream is raw.githubusercontent, and it says text/plain ---------- */
 check('the upstream is the raw host, not githack — a worker fetch is still CORS',
