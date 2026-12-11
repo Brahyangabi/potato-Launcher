@@ -53,6 +53,13 @@ jobs:
       # `out/demo/*`. Both are generated, so a deploy that does not build them ships a page whose
       # only possible answer is "build it with node …" — which is what the live site said. The page
       # itself is the guard here: it names the command it wants, so the deploy runs the same one.
+      # A cached page and a fixed page look the same in a bug report. The stamp does not: it is
+      # baked here, so the first line of any report says which build of this page produced it.
+      - name: Stamp the page
+        run: |
+          stamp="${GITHUB_SHA:0:7} $(date -u +%Y-%m-%dT%H:%MZ)"
+          sed -i "s|__BUILD__|${stamp}|g" _site/fabricjs.html
+          grep -o 'id="page-build"[^<]*<[^<]*' _site/fabricjs.html || true
       - name: Build what the page loads
         run: |
           node tools/fabricjs/runtime/bundle.js -o out/fabricjs.bundle.js

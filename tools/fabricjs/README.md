@@ -160,9 +160,25 @@ Three things happen in a fixed order, and the order is the whole design:
 
 1. `$fj` is put on the client's window **before** its document is written — a spliced call is
    `$fj(site, receiver, args, original)`, and one that runs without it throws.
-2. the spliced client text is written into that window, unchanged.
+2. the spliced client text is written into that window, unchanged — except that the game itself
+   is not written: it is appended as a script element.
 3. the method hooks are applied and the mods' entrypoints started **after** the client loads,
    because the classes they wrap and call do not exist before that.
+
+Step 2 is the one that had to change. `document.write` of a 154 MB single-file client asks a
+browser to parse the game's source twice, as HTML and as JavaScript; on a document that size the
+first parse is where `missing ) after argument list` comes from, and the browser reports it
+asynchronously, so no `try`/`catch` around the write ever saw it. The page now writes the document in
+two halves and creates the game as an element — `textContent` is not markup, so nothing is escaped,
+tokenised or cut. Which part is the game: the element the packer marks `id="fabricjs-game"`, or,
+for a client packed before that mark existed, the largest script in the document if it is at least a
+megabyte. A document with no such script is written whole, as it came, and the report says which of
+the three happened (`game written: split by its id, …`).
+
+Because a cached page and a fixed page look identical in a bug report, the deploy stamps the page:
+`static.yml` replaces `__BUILD__` in the deployed copy with the commit and time, and the report's
+first line is `build: …`. The stack trace of a stale page also shows it — line numbers that do not
+exist in the current file.
 
 `tests/fabricjs-launcher-page.test.js` runs the page's own script in a bare context with a fake
 window and checks that order (22 checks), including that a client which never fires `load` is
