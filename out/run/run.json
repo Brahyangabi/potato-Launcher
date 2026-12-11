@@ -1,0 +1,326 @@
+{
+  "when": "2026-12-11T21:51:31.675Z",
+  "base": "http://127.0.0.1:8099",
+  "client": "out/client/",
+  "jars": [
+    "appleskin-fabric-mc26.2-3.0.10.jar"
+  ],
+  "steps": [],
+  "verdict": "appleskin is in the client.\nHooked 0 call sites, wrapped 0 methods.\nNothing was refused.\n1 mixin target a mod that is not in this client, so they do not apply — Mixin skips these too.\nWebGL: 97 uploads past the end of their buffer, 97 given room to land (first: 786432 bytes at 0 into 262144).\nThe client had not fired its load event when the wait ran out, but its own script had run (main() is defined), so the mods were started against a live client.\n  started appleskin",
+  "report": "build: __BUILD__\ngame: 66208270 characters appended as a script element (classes.js tag rewritten); packs: assets.epk sounds.epk music.epk\nread: game 63.1 MB (66208368 bytes), template 12.6 KB, names 23.8 MB (24976746 bytes), spans 90.4 MB (94749065 bytes), 1 jar(s) · waited timeout\nspliced call sites: 0\npending method hooks: 718\nrefused: none\nnot here  appleskin: JEIRenderHelperMixin.renderFoodPre: mezz.jei.fabric.platform.RenderHelper is not in this client",
+  "console": [
+    {
+      "type": "info",
+      "text": "[fabricjs] WebGL guard active — an upload past the end of its buffer is given the size it needs instead of being dropped"
+    },
+    {
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    },
+    {
+      "type": "info",
+      "text": "ClientMain: [INFO] eaglercraftx is starting..."
+    },
+    {
+      "type": "info",
+      "text": "ClientMain: [INFO] configuration was successful"
+    },
+    {
+      "type": "info",
+      "text": "ClientMain: [INFO] registering crash handlers"
+    },
+    {
+      "type": "info",
+      "text": "ClientMain: [INFO] initializing eaglercraftx runtime"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:42+277][main/INFO][EagRuntime]: Version: EagRuntimeX 1.0"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:42+286][main/INFO][BrowserRuntime]: Creating main game canvas"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:42+297][main/INFO][BrowserRuntime]: Endianness: this CPU is little endian"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:42+309][main/INFO][BrowserRuntime]: Downloading: blob:http://127.0.0.1:8099/a573e7ed-3eaa-4891-9855-9a56c9c760f3"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:42+331][main/INFO][BrowserRuntime]: Decompressing: blob:http://127.0.0.1:8099/a573e7ed-3eaa-4891-9855-9a56c9c760f3"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:43+752][main/INFO][BrowserRuntime]: Downloading: blob:http://127.0.0.1:8099/58ff4662-20d9-4306-8944-acc2c1cb1ec7"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:43+838][main/INFO][BrowserRuntime]: Decompressing: blob:http://127.0.0.1:8099/58ff4662-20d9-4306-8944-acc2c1cb1ec7"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:45+150][main/INFO][BrowserRuntime]: Downloading: blob:http://127.0.0.1:8099/b2a59035-9fc9-4807-9b38-2741727a5601"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:45+472][main/INFO][BrowserRuntime]: Decompressing: blob:http://127.0.0.1:8099/b2a59035-9fc9-4807-9b38-2741727a5601"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:50+311][main/INFO][BrowserRuntime]: Loaded 24380 resources from EPKs"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:50+315][main/INFO][BrowserRuntime]: Initializing filesystem..."
+    },
+    {
+      "type": "info",
+      "text": "[09:51:50+320][main/INFO][BrowserRuntime]: Game directory filesystem mounted: indexeddb:_net_lax1dude_eaglercraft_v1_8_internal_PlatformFilesystem_1_8_8_worlds"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:50+320][main/INFO][BrowserRuntime]: Platform initialization complete"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:50+321][main/INFO][ClientMain]: eagler: web boot OK"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:50+321][main/INFO][ClientMain]: eagler: 24380 resources loaded from EPK"
+    },
+    {
+      "type": "info",
+      "text": "eagler: web boot OK (24380 assets)"
+    },
+    {
+      "type": "info",
+      "text": "eagler-gzip-selftest: OK (48 bytes compressed, round-trip verified)"
+    },
+    {
+      "type": "info",
+      "text": "[MeshWorkerPool] bridge installed (meshWorkers enabled)"
+    },
+    {
+      "type": "info",
+      "text": "ClientMain: [INFO] handing off to net.minecraft.client.main.Main"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:53][Render thread/INFO][com.mojang.authlib.yggdrasil.YggdrasilAuthenticationService]: Environment: Environment[sessionHost=https://sessionserver.mojang.com, servicesHost=https://api.minecraftservices.com, profilesHost=https://api.mojang.com, name=PROD]"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:53][Render thread/INFO][Minecraft]: Setting user: ViggVigg1154"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:53][Render thread/INFO][Minecraft]: Backend library: LWJGL version 3.4.1 eagler-web-stub"
+    },
+    {
+      "type": "info",
+      "text": "[09:51:53+546][main/INFO][BrowserRuntime]: Loading keyboard layout data"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:53][Render thread/INFO][Minecraft]: Using graphics backend WebGL2, using drivers: WebGL 2.0 (OpenGL ES 3.0 Chromium)"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:53][Render thread/INFO][Minecraft]: Using graphics device: WebKit WebGL (WebKit)"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:53][Render thread/INFO][Minecraft]: Using graphics device extensions: EXT_color_buffer_float, EXT_texture_filter_anisotropic"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:53][Render thread/INFO][Minecraft]: Reloading ResourceManager: vanilla"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:56][Render thread/INFO][Minecraft]: Found unifont_pua-17.0.01.hex, loading"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:56][Render thread/INFO][Minecraft]: Found unifont_all_no_pua-17.0.01.hex, loading"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:56][Render thread/INFO][Minecraft]: Found eagler_server_symbols.hex, loading"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: [STDERR]: eagler-webgl2: TEXEL_BUFFER uniform 'CloudFaces' is unsupported on WebGL2 (TODO 3.3b: clouds rewrite)"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: [STDERR]: eagler-webgl2: TEXEL_BUFFER uniform 'CloudFaces' is unsupported on WebGL2 (TODO 3.3b: clouds rewrite)"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: OpenAL initialized on device WebAudio"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: Sound engine started"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: Created: 128x128x0 minecraft:textures/atlas/decorated_pot.png-atlas"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: Created: 512x256x0 minecraft:textures/atlas/particles.png-atlas"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: Created: 512x256x0 minecraft:textures/atlas/paintings.png-atlas"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: Created: 2048x1024x0 minecraft:textures/atlas/armor_trims.png-atlas"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: Created: 512x512x0 minecraft:textures/atlas/chest.png-atlas"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: Created: 1024x512x0 minecraft:textures/atlas/banner_patterns.png-atlas"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: Created: 1024x512x0 minecraft:textures/atlas/shield_patterns.png-atlas"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: Created: 1024x1024x0 minecraft:textures/atlas/gui.png-atlas"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: Created: 256x128x0 minecraft:textures/atlas/celestials.png-atlas"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: Created: 1024x512x0 minecraft:textures/atlas/items.png-atlas"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: Created: 128x64x0 minecraft:textures/atlas/map_decorations.png-atlas"
+    },
+    {
+      "type": "info",
+      "text": "[21:51:59][Render thread/INFO][Minecraft]: Created: 1024x1024x2 minecraft:textures/atlas/blocks.png-atlas"
+    },
+    {
+      "type": "info",
+      "text": "[21:52:00][Render thread/INFO][Minecraft]: Created: 512x512x0 minecraft:textures/atlas/shulker_boxes.png-atlas"
+    },
+    {
+      "type": "warning",
+      "text": "[.WebGL-0xfdc0157f800]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): TexSubImage with unpack buffer copied on CPU due to store, format or offset restrictions"
+    },
+    {
+      "type": "warning",
+      "text": "[.WebGL-0xfdc0157f800]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): TexSubImage with unpack buffer copied on CPU due to store, format or offset restrictions"
+    },
+    {
+      "type": "warning",
+      "text": "[.WebGL-0xfdc0157f800]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): TexSubImage with unpack buffer copied on CPU due to store, format or offset restrictions"
+    },
+    {
+      "type": "warning",
+      "text": "[.WebGL-0xfdc0157f800]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): TexSubImage with unpack buffer copied on CPU due to store, format or offset restrictions (this message will no longer repeat)"
+    },
+    {
+      "type": "warning",
+      "text": "[fabricjs] WebGL upload past the end of its buffer: 786432 bytes at 0 into 262144 — giving the buffer the size the data needs"
+    },
+    {
+      "type": "info",
+      "text": "[21:52:00][Render thread/INFO][Minecraft]: [STDERR]: eagler-present: fullscreen-quad present pipeline ready"
+    },
+    {
+      "type": "warning",
+      "text": "[fabricjs] WebGL upload past the end of its buffer: 786432 bytes at 0 into 262144 — giving the buffer the size the data needs"
+    },
+    {
+      "type": "warning",
+      "text": "[fabricjs] WebGL upload past the end of its buffer: 786432 bytes at 0 into 262144 — giving the buffer the size the data needs (further messages suppressed)"
+    }
+  ],
+  "errors": [],
+  "shots": [
+    "screen-0-picked.png",
+    "screen-1-loaded.png",
+    "screen-2-t8s.png",
+    "screen-3-t15s.png",
+    "screen-4-t23s.png",
+    "screen-5-t30s.png"
+  ],
+  "frameErrors": [],
+  "result": null,
+  "gl": {
+    "installed": true,
+    "overflows": 97,
+    "recovered": 97,
+    "buffers": 195,
+    "first": [
+      {
+        "target": "34962",
+        "offset": 0,
+        "bytes": 786432,
+        "buffer": 262144
+      },
+      {
+        "target": "34962",
+        "offset": 0,
+        "bytes": 786432,
+        "buffer": 262144
+      },
+      {
+        "target": "34962",
+        "offset": 0,
+        "bytes": 786432,
+        "buffer": 262144
+      }
+    ]
+  },
+  "live": {
+    "gl": {
+      "installed": true,
+      "overflows": 97,
+      "recovered": 97,
+      "buffers": 195,
+      "first": [
+        {
+          "target": "34962",
+          "offset": 0,
+          "bytes": 786432,
+          "buffer": 262144
+        },
+        {
+          "target": "34962",
+          "offset": 0,
+          "bytes": 786432,
+          "buffer": 262144
+        },
+        {
+          "target": "34962",
+          "offset": 0,
+          "bytes": 786432,
+          "buffer": 262144
+        }
+      ]
+    },
+    "modErrors": [],
+    "crash": null
+  },
+  "modErrors": [],
+  "seconds": 93.556
+}

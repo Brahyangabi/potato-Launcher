@@ -1,0 +1,4 @@
+game     66208925 bytes, 409257 marked call sites
+file     parses
+spliced  0 site(s), 409257 markers left, 66208286 characters out (-639 from the file)
+parse    OK — the spliced game is JavaScript

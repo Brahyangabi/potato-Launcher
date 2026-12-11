@@ -1,0 +1,61 @@
+[info] [fabricjs] WebGL guard active — an upload past the end of its buffer is given the size it needs instead of being dropped
+[error] Failed to load resource: the server responded with a status of 404 (Not Found)
+[info] ClientMain: [INFO] eaglercraftx is starting...
+[info] ClientMain: [INFO] configuration was successful
+[info] ClientMain: [INFO] registering crash handlers
+[info] ClientMain: [INFO] initializing eaglercraftx runtime
+[info] [09:51:42+277][main/INFO][EagRuntime]: Version: EagRuntimeX 1.0
+[info] [09:51:42+286][main/INFO][BrowserRuntime]: Creating main game canvas
+[info] [09:51:42+297][main/INFO][BrowserRuntime]: Endianness: this CPU is little endian
+[info] [09:51:42+309][main/INFO][BrowserRuntime]: Downloading: blob:http://127.0.0.1:8099/a573e7ed-3eaa-4891-9855-9a56c9c760f3
+[info] [09:51:42+331][main/INFO][BrowserRuntime]: Decompressing: blob:http://127.0.0.1:8099/a573e7ed-3eaa-4891-9855-9a56c9c760f3
+[info] [09:51:43+752][main/INFO][BrowserRuntime]: Downloading: blob:http://127.0.0.1:8099/58ff4662-20d9-4306-8944-acc2c1cb1ec7
+[info] [09:51:43+838][main/INFO][BrowserRuntime]: Decompressing: blob:http://127.0.0.1:8099/58ff4662-20d9-4306-8944-acc2c1cb1ec7
+[info] [09:51:45+150][main/INFO][BrowserRuntime]: Downloading: blob:http://127.0.0.1:8099/b2a59035-9fc9-4807-9b38-2741727a5601
+[info] [09:51:45+472][main/INFO][BrowserRuntime]: Decompressing: blob:http://127.0.0.1:8099/b2a59035-9fc9-4807-9b38-2741727a5601
+[info] [09:51:50+311][main/INFO][BrowserRuntime]: Loaded 24380 resources from EPKs
+[info] [09:51:50+315][main/INFO][BrowserRuntime]: Initializing filesystem...
+[info] [09:51:50+320][main/INFO][BrowserRuntime]: Game directory filesystem mounted: indexeddb:_net_lax1dude_eaglercraft_v1_8_internal_PlatformFilesystem_1_8_8_worlds
+[info] [09:51:50+320][main/INFO][BrowserRuntime]: Platform initialization complete
+[info] [09:51:50+321][main/INFO][ClientMain]: eagler: web boot OK
+[info] [09:51:50+321][main/INFO][ClientMain]: eagler: 24380 resources loaded from EPK
+[info] eagler: web boot OK (24380 assets)
+[info] eagler-gzip-selftest: OK (48 bytes compressed, round-trip verified)
+[info] [MeshWorkerPool] bridge installed (meshWorkers enabled)
+[info] ClientMain: [INFO] handing off to net.minecraft.client.main.Main
+[info] [21:51:53][Render thread/INFO][com.mojang.authlib.yggdrasil.YggdrasilAuthenticationService]: Environment: Environment[sessionHost=https://sessionserver.mojang.com, servicesHost=https://api.minecraftservices.com, profilesHost=https://api.mojang.com, name=PROD]
+[info] [21:51:53][Render thread/INFO][Minecraft]: Setting user: ViggVigg1154
+[info] [21:51:53][Render thread/INFO][Minecraft]: Backend library: LWJGL version 3.4.1 eagler-web-stub
+[info] [09:51:53+546][main/INFO][BrowserRuntime]: Loading keyboard layout data
+[info] [21:51:53][Render thread/INFO][Minecraft]: Using graphics backend WebGL2, using drivers: WebGL 2.0 (OpenGL ES 3.0 Chromium)
+[info] [21:51:53][Render thread/INFO][Minecraft]: Using graphics device: WebKit WebGL (WebKit)
+[info] [21:51:53][Render thread/INFO][Minecraft]: Using graphics device extensions: EXT_color_buffer_float, EXT_texture_filter_anisotropic
+[info] [21:51:53][Render thread/INFO][Minecraft]: Reloading ResourceManager: vanilla
+[info] [21:51:56][Render thread/INFO][Minecraft]: Found unifont_pua-17.0.01.hex, loading
+[info] [21:51:56][Render thread/INFO][Minecraft]: Found unifont_all_no_pua-17.0.01.hex, loading
+[info] [21:51:56][Render thread/INFO][Minecraft]: Found eagler_server_symbols.hex, loading
+[info] [21:51:59][Render thread/INFO][Minecraft]: [STDERR]: eagler-webgl2: TEXEL_BUFFER uniform 'CloudFaces' is unsupported on WebGL2 (TODO 3.3b: clouds rewrite)
+[info] [21:51:59][Render thread/INFO][Minecraft]: [STDERR]: eagler-webgl2: TEXEL_BUFFER uniform 'CloudFaces' is unsupported on WebGL2 (TODO 3.3b: clouds rewrite)
+[info] [21:51:59][Render thread/INFO][Minecraft]: OpenAL initialized on device WebAudio
+[info] [21:51:59][Render thread/INFO][Minecraft]: Sound engine started
+[info] [21:51:59][Render thread/INFO][Minecraft]: Created: 128x128x0 minecraft:textures/atlas/decorated_pot.png-atlas
+[info] [21:51:59][Render thread/INFO][Minecraft]: Created: 512x256x0 minecraft:textures/atlas/particles.png-atlas
+[info] [21:51:59][Render thread/INFO][Minecraft]: Created: 512x256x0 minecraft:textures/atlas/paintings.png-atlas
+[info] [21:51:59][Render thread/INFO][Minecraft]: Created: 2048x1024x0 minecraft:textures/atlas/armor_trims.png-atlas
+[info] [21:51:59][Render thread/INFO][Minecraft]: Created: 512x512x0 minecraft:textures/atlas/chest.png-atlas
+[info] [21:51:59][Render thread/INFO][Minecraft]: Created: 1024x512x0 minecraft:textures/atlas/banner_patterns.png-atlas
+[info] [21:51:59][Render thread/INFO][Minecraft]: Created: 1024x512x0 minecraft:textures/atlas/shield_patterns.png-atlas
+[info] [21:51:59][Render thread/INFO][Minecraft]: Created: 1024x1024x0 minecraft:textures/atlas/gui.png-atlas
+[info] [21:51:59][Render thread/INFO][Minecraft]: Created: 256x128x0 minecraft:textures/atlas/celestials.png-atlas
+[info] [21:51:59][Render thread/INFO][Minecraft]: Created: 1024x512x0 minecraft:textures/atlas/items.png-atlas
+[info] [21:51:59][Render thread/INFO][Minecraft]: Created: 128x64x0 minecraft:textures/atlas/map_decorations.png-atlas
+[info] [21:51:59][Render thread/INFO][Minecraft]: Created: 1024x1024x2 minecraft:textures/atlas/blocks.png-atlas
+[info] [21:52:00][Render thread/INFO][Minecraft]: Created: 512x512x0 minecraft:textures/atlas/shulker_boxes.png-atlas
+[warning] [.WebGL-0xfdc0157f800]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): TexSubImage with unpack buffer copied on CPU due to store, format or offset restrictions
+[warning] [.WebGL-0xfdc0157f800]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): TexSubImage with unpack buffer copied on CPU due to store, format or offset restrictions
+[warning] [.WebGL-0xfdc0157f800]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): TexSubImage with unpack buffer copied on CPU due to store, format or offset restrictions
+[warning] [.WebGL-0xfdc0157f800]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): TexSubImage with unpack buffer copied on CPU due to store, format or offset restrictions (this message will no longer repeat)
+[warning] [fabricjs] WebGL upload past the end of its buffer: 786432 bytes at 0 into 262144 — giving the buffer the size the data needs
+[info] [21:52:00][Render thread/INFO][Minecraft]: [STDERR]: eagler-present: fullscreen-quad present pipeline ready
+[warning] [fabricjs] WebGL upload past the end of its buffer: 786432 bytes at 0 into 262144 — giving the buffer the size the data needs
+[warning] [fabricjs] WebGL upload past the end of its buffer: 786432 bytes at 0 into 262144 — giving the buffer the size the data needs (further messages suppressed)

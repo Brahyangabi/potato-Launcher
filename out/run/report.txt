@@ -1,0 +1,15 @@
+appleskin is in the client.
+Hooked 0 call sites, wrapped 0 methods.
+Nothing was refused.
+1 mixin target a mod that is not in this client, so they do not apply — Mixin skips these too.
+WebGL: 97 uploads past the end of their buffer, 97 given room to land (first: 786432 bytes at 0 into 262144).
+The client had not fired its load event when the wait ran out, but its own script had run (main() is defined), so the mods were started against a live client.
+  started appleskin
+
+build: __BUILD__
+game: 66208270 characters appended as a script element (classes.js tag rewritten); packs: assets.epk sounds.epk music.epk
+read: game 63.1 MB (66208368 bytes), template 12.6 KB, names 23.8 MB (24976746 bytes), spans 90.4 MB (94749065 bytes), 1 jar(s) · waited timeout
+spliced call sites: 0
+pending method hooks: 718
+refused: none
+not here  appleskin: JEIRenderHelperMixin.renderFoodPre: mezz.jei.fabric.platform.RenderHelper is not in this client
