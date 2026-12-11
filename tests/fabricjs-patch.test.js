@@ -168,6 +168,7 @@ function demoJar() {
 
 /* the handlers as the reader sees them, which is the same path a real jar takes */
 const mixins = require('../tools/fabricjs/loader/mixins');
+const { paramsOf } = require('../tools/fabricjs/runtime/shape');
 const report = mixins.read(demoJar(), ['demo.mixins.json']);
 const handlerFor = name => report.handlers.find(h => h.method === name);
 
@@ -209,12 +210,20 @@ check('the reader sees the handlers and the points they name',
     mixed.ok && mixed.targets.length === 1 && mixed.target.desc === '()V' && mixed.target.key === 'b',
     mixed.ok ? mixed.targets.map(t => t.target.desc).join(',') : mixed.why);
 
-  const both = patches.resolve({ ...ambiguous, methodRef: 'render' }, {
-    classes: names.classes, instanceMethods: { 'render(I)I': 'a', 'render()V': 'b', 'other()V': 'c' }
+  /* the reader puts the receiver in front of a handler's parameters, so a one-argument handler
+   * reads `(Ldemo/Hud;IL…CallbackInfo;)V` — the `I` is the argument the method must supply */
+  const oneArg = { ...ambiguous, desc: `(Ldemo/Hud;I${CALLBACK})V` };
+  const both = patches.resolve({ ...oneArg, methodRef: 'render' }, {
+    classes: names.classes, instanceMethods: { 'render(I)I': 'a', 'render(I)V': 'b', 'render()V': 'c' }
   });
-  check('resolve answers with every candidate the name can mean, not the first one',
+  check('resolve answers with every candidate of the name the handler can take, not the first one',
     both.ok && both.targets.length === 2 && both.targets.map(t => t.key).join(',') === 'a,b',
     both.ok ? both.targets.map(t => t.key).join(',') : both.why);
+
+  /* the handler's own signature is the filter the table cannot apply: `render(CallbackInfo)V`
+   * takes no arguments, so the one-argument overloads are not this handler's method */
+  check('a candidate whose arity the handler cannot fill is not a candidate',
+    !both.targets.some(t => t.desc === '()V'), both.ok ? both.targets.map(t => t.desc).join(',') : both.why);
 
   /* a method the table does not have cannot be hooked, and says which */
   const absent = patches.verdict({ ...ambiguous, methodRef: 'youCannotSeeThis' }, names);
@@ -399,7 +408,15 @@ check('installing twice does not wrap twice', (booted.installPatches(), booted.p
        * with the descriptor it has: both spellings resolve against one row per method */
       const ref = String(h.methodRef || '');
       const name = ref.split('(')[0];
-      const desc = ref.includes('(') ? ref.slice(name.length) : '()V';
+      /* a table row is keyed by the descriptor the *method* has. The fixture builds one from the
+       * handler's own signature when the mixin names no descriptor, which is what a real table
+       * answers for `renderFood` and not for `renderFood(FI)V`. */
+      let desc = ref.includes('(') ? ref.slice(name.length) : null;
+      if (!desc) {
+        const params = paramsOf(h.desc).slice(1).filter(p => !/CallbackInfo/.test(p));
+        /* a CallbackInfoReturnable only goes on a method that returns something */
+        desc = '(' + params.join('') + ')' + (/CallbackInfoReturnable/.test(h.desc) ? 'Ljava/lang/Object;' : 'V');
+      }
       if (!(name + desc in instanceMethods)) instanceMethods[name + desc] = 'm' + Object.keys(instanceMethods).length;
     });
     const table = { classes, instanceMethods, staticMethods: {} };
