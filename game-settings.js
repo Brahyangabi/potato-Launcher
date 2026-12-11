@@ -154,6 +154,72 @@ const GameSettings = (function () {
     return new Uint8Array(await new Response(stream).arrayBuffer());
   }
 
+  async function inflateRaw(bytes) {
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+
+  /* ---------- what is in that blob ----------
+     Not every build writes the same container. The ones this launcher was built against write
+     base64(gzip(options.txt)) — that is what packs.js reads and writes — but a browser with several
+     clients in it has blobs that are not: a 1.12 line fork and the 1.21 build were both reported as
+     "the saved options could not be read", which is the honest answer and a useless one. So the
+     container is sniffed instead of assumed, and the format is remembered: a client whose options
+     are plain text gets plain text back, because writing gzip into a client that does not inflate
+     would hand it a settings file it cannot read.
+     ------------------------------------------------------------------ */
+
+  const looksLikeOptions = text => /(^|\n)[A-Za-z][\w.\-]*:/.test(String(text));
+
+  function asText(bytes) {
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch (e) { return null; }
+  }
+
+  /** @returns {Promise<{text: string, format: 'gzip'|'deflate'|'text'}>} */
+  async function decodeOptions(raw) {
+    const value = String(raw == null ? '' : raw);
+
+    /* a value that is a settings file already (some builds store the text itself) */
+    if (/\n/.test(value) && looksLikeOptions(value)) return { text: value, format: 'text' };
+
+    let bytes;
+    try { bytes = base64ToBytes(value); } catch (e) {
+      throw new Error('not base64 and not a settings file (' + value.slice(0, 24) + '…)');
+    }
+
+    if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+      try { return { text: asText(await gunzip(bytes)) || '', format: 'gzip' }; } catch (e) {
+        throw new Error('gzip that will not inflate (' + (e && e.message ? e.message : e) + ')');
+      }
+    }
+
+    const plain = asText(bytes);
+    if (plain !== null && looksLikeOptions(plain)) return { text: plain, format: 'text' };
+
+    /* raw deflate has no magic number, so it is tried, not detected */
+    if (typeof DecompressionStream === 'function') {
+      try {
+        const inflated = asText(await inflateRaw(bytes));
+        if (inflated !== null && looksLikeOptions(inflated)) return { text: inflated, format: 'deflate' };
+      } catch (e) { /* not raw deflate either */ }
+    }
+
+    const head = Array.from(bytes.slice(0, 8)).map(b => b.toString(16).padStart(2, '0')).join(' ');
+    throw new Error('not gzip, not deflate and not text — ' + bytes.length + ' bytes starting ' + head);
+  }
+
+  async function encodeOptions(text, format) {
+    const bytes = new TextEncoder().encode(text);
+    if (format === 'text') return bytesToBase64(bytes);
+    if (format === 'deflate') {
+      const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+      return bytesToBase64(new Uint8Array(await new Response(stream).arrayBuffer()));
+    }
+    return bytesToBase64(await gzip(bytes));
+  }
+
   /* One client's saved options. `text` is the options.txt it wrote; `present`
      is false when the client has never run on this origin, which is not an
      error — it is why the tab says "not saved yet" instead of inventing values. */
@@ -161,19 +227,21 @@ const GameSettings = (function () {
     const key = ns + '.g';
     let raw = null;
     try { raw = localStorage.getItem(key); } catch (e) { raw = null; }
-    if (!raw) return { ns, key, present: false, text: '', options: parse('') };
+    if (!raw) return { ns, key, present: false, format: 'gzip', text: '', options: parse('') };
     try {
-      const text = new TextDecoder().decode(await gunzip(base64ToBytes(raw)));
-      return { ns, key, present: true, text, options: parse(text) };
+      const decoded = await decodeOptions(raw);
+      return { ns, key, present: true, format: decoded.format, text: decoded.text, options: parse(decoded.text) };
     } catch (e) {
-      return { ns, key, present: false, error: 'the saved options could not be read (' + (e && e.message ? e.message : e) + ')', text: '', options: parse('') };
+      return {
+        ns, key, present: false, format: 'gzip', text: '', options: parse(''),
+        error: 'the saved options could not be read (' + (e && e.message ? e.message : e) + ')'
+      };
     }
   }
 
-  async function writeNamespace(ns, options) {
+  async function writeNamespace(ns, options, format) {
     const text = options.toString();
-    const raw = bytesToBase64(await gzip(new TextEncoder().encode(text)));
-    localStorage.setItem(ns + '.g', raw);
+    localStorage.setItem(ns + '.g', await encodeOptions(text, format || 'gzip'));
     return text;
   }
 
@@ -222,8 +290,10 @@ const GameSettings = (function () {
       }
       if (!changed && client.present) { skipped.push({ ns, reason: 'already set' }); continue; }
       try {
-        await writeNamespace(ns, patched);
-        written.push({ ns, changed });
+        /* written back in the container it was read from: a client that stores plain text does not
+           inflate gzip, and would find itself without any options at all */
+        await writeNamespace(ns, patched, client.format);
+        written.push({ ns, changed, format: client.format });
       } catch (e) {
         skipped.push({ ns, reason: 'could not save (' + (e && e.message ? e.message : e) + ')' });
       }
@@ -246,7 +316,8 @@ const GameSettings = (function () {
       const head = document.createElement('div');
       head.className = 'gs-head';
       head.textContent = client.present
-        ? client.ns + ' — ' + state.clients.filter(c => c.present).length + ' client(s) with saved options'
+        ? client.ns + ' — ' + state.clients.filter(c => c.present).length + ' client(s) with saved options' +
+          (client.format && client.format !== 'gzip' ? ', this one stores ' + client.format : '')
         : client.ns + ' — not saved yet; the values below are this launcher’s defaults';
       host.appendChild(head);
 
@@ -308,6 +379,7 @@ const GameSettings = (function () {
     parse, formatFieldValue,
     namespaceFor, savedNamespaces, readNamespace, writeNamespace,
     read, apply, mount, collect,
+    decodeOptions, encodeOptions,
     // internals kept for tests
     _gzip: gzip, _gunzip: gunzip, _bytesToBase64: bytesToBase64, _base64ToBytes: base64ToBytes
   };
