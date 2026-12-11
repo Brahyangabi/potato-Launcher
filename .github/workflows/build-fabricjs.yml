@@ -476,6 +476,17 @@ jobs:
           mkdir -p out/client
           cp "$TEMPLATE" out/client/index.html
           cp "$CLASSES" out/client/classes.js
+          # The game has to be JavaScript before anything tries to run it. `fabricjs-16` was not:
+          # the span marker was written without a space, so a division `x / y` became `x //*@s1*`,
+          # a line comment ate the rest of the line, and every browser that loaded the client said
+          # "missing ) after argument list" while the build said nothing. This parses it here, in
+          # about ten seconds, and the line it names is the line of the game's own source.
+          node --check out/client/classes.js || {
+            echo "::error::the compiled game is not JavaScript — the span marker is the first thing to check"
+            grep -n -m3 '//\*@s' out/client/classes.js || true
+            exit 1
+          }
+          echo "the game parses ($(stat -c %s out/client/classes.js) bytes)"
           cd workspace
           # the block textures and models, packed the way the workspace's own assets task does
           ./gradlew --no-daemon --console=plain :target_lwjgl_desktop:buildAssetsEPK 2>&1 | tail -5 || true

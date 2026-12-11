@@ -37,10 +37,12 @@ jobs:
       # clients (213 files, some 66 MB each); publishing it is what pushed the
       # `deploy-pages` publish past its hard 10-minute wait — twice, at 10m24s and
       # 10m34s — while the shell is 4.7 MB. The launcher is built for exactly this:
-      # `resolveGameUrl()` in script.js HEADs the same-origin path and, when it is
-      # not there, takes the first mirror in `GX_SOURCES` that answers. So the
-      # clients stay in git (a mirror can host `game/` verbatim) and the deploy
-      # publishes what a deploy can carry.
+      # `resolveGameUrl()` in script.js HEADs the same-origin path and, when it is not
+      # there, serves the client through `mirror-sw.js` — a service worker that answers
+      # `/mirror/…` from a mirror *inside this origin*. Same origin is the point: the
+      # username, the skin and the resource packs live in this origin's localStorage,
+      # and a client on raw.githack.com cannot see them. The clients stay in git and
+      # the deploy publishes what a deploy can carry.
       - name: Stage the site
         run: |
           mkdir -p _site

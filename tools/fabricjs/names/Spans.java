@@ -94,7 +94,17 @@ public final class Spans {
         }
 
         OPEN.get().push(id);
-        writer.append("/*@s").append(id).append("*/");
+        /* A space first, and it is not cosmetic. The marker lands at the start of a call's text,
+         * which is an expression position, so a space changes nothing — but the character before it
+         * is whatever the backend wrote last, and after a division that character is `/`. Written
+         * without the space, `x / y` becomes `x //*@s123*&#47;y`, the marker turns into a line
+         * comment, the rest of the line is swallowed and the client does not parse:
+         *
+         *   Failed to execute 'appendChild' on 'Node': missing ) after argument list
+         *
+         * which is three steps removed from the cause. One character here, and the compiler's
+         * output is JavaScript whatever it was dividing. */
+        writer.append(" /*@s").append(id).append("*/");
         record(id, method, callee, expr.getType() == null ? "?" : expr.getType().name(), ordinal);
     }
 

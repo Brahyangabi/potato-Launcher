@@ -507,6 +507,62 @@ function files(list) {
     check('the staging step still leaves game/ out of the artifact', /--exclude 'game\/'/.test(workflow));
   }
 
+  /* ---------------- the client by URL, so a browser nobody is in can load one ----------------
+   *
+   * The page's own inputs are pickers: a folder and three files. Playwright can fill `<input
+   * type=file>`, but not a `webkitdirectory` picker, so the headless run in fabricjs-play.yml has
+   * no way to hand the page a client. `?client=<url>` is that way, and it has to be the same three
+   * things the folder gives — template, game, and the packs the template names — or the run is
+   * testing a different path from the one a person uses.
+   */
+  {
+    const { window } = makeContext();
+    const page = window.fabricjsPage;
+    check('the page can be pointed at a served client', typeof page.urlSources === 'function' &&
+      typeof page.sourcesFor === 'function' && typeof page.clientUrl === 'function');
+
+    const seen = [];
+    const answers = {
+      'client/index.html': TEMPLATE.replace('</body>', '<script>assets.epk</script></body>'),
+      'client/classes.js': CODE,
+      'client/assets.epk': 'PK'
+    };
+    const stub = async url => {
+      seen.push(url);
+      const key = url.replace(/^\/+/, '');
+      if (!(key in answers)) return { ok: false, status: 404 };
+      const body = answers[key];
+      return {
+        ok: true, status: 200,
+        text: async () => body,
+        arrayBuffer: async () => new TextEncoder().encode(body).buffer
+      };
+    };
+    const sources = await page.urlSources('/client/', stub);
+    check('a served client yields the template', sources.templateText.includes('<title>client</title>'));
+    check('and the game', sources.codeText === CODE);
+    check('and the pack the template names', sources.files.has('assets.epk') && sources.files.size === 1,
+      [...sources.files.keys()].join(','));
+    check('a pack the server does not have is left for the report to name', !seen.some(u => /sounds\.epk/.test(u)));
+
+    let missing = null;
+    try {
+      await page.urlSources('/build/', async () => ({ ok: false, status: 404 }));
+    } catch (e) { missing = e; }
+    check('a URL with no index.html says which URL', missing && /\/build\/index\.html is not there/.test(missing.message),
+      missing && missing.message);
+
+    let noGame = null;
+    try {
+      await page.urlSources('/build/', async url => (/classes\.js$/.test(url)
+        ? { ok: false, status: 404 }
+        : { ok: true, status: 200, text: async () => TEMPLATE }));
+    } catch (e) { noGame = e; }
+    check('and one with no classes.js says the game is the file that is missing',
+      noGame && /has no classes\.js/.test(noGame.message) && /marked call sites/.test(noGame.message),
+      noGame && noGame.message);
+  }
+
   console.log(failures.length ? '\nFAILURES\n' + failures.join('\n') : `\nALL PASS (${pass} checks)`);
   process.exit(failures.length ? 1 : 0);
 })().catch(e => { console.error('threw:', e && e.stack || e); process.exit(1); });
