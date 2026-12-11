@@ -697,73 +697,165 @@
    that client actually saved. "not saved" is a state, not a
    default — a slider sitting where a client never wrote anything
    would be a claim about that client that is not true.
+
+   Every control here is the launcher's, not the browser's: the
+   dropdown is .set-select, the switch is .sw-toggle, and the
+   sliders are drawn from --accent so they follow the theme
+   instead of being red on a green launcher.
    ============================================================ */
 .gs-fields {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
   margin: 10px 0 14px;
 }
 
 .gs-head {
+  font-family: var(--sans);
   font-size: 12px;
-  color: #8b949e;
-  margin-bottom: 4px;
+  color: rgba(255, 255, 255, 0.4);
+  margin: 0 2px 8px;
   word-break: break-all;
 }
 
 .gs-row {
   display: grid;
-  grid-template-columns: minmax(110px, 1fr) minmax(120px, 1.6fr) 70px;
+  grid-template-columns: minmax(110px, 1fr) minmax(170px, 1.5fr) 74px;
   align-items: center;
-  gap: 12px;
-  padding: 7px 10px;
+  gap: 14px;
+  padding: 9px 10px;
   border-radius: 8px;
-  background: rgba(255, 255, 255, 0.025);
+  transition: background 0.13s;
 }
+
+.gs-row:hover { background: var(--hover, rgba(255, 255, 255, 0.035)); }
 
 .gs-label {
+  font-family: var(--sans);
   font-size: 13px;
-  color: #e6edf3;
+  font-weight: 600;
+  color: #fff;
+  letter-spacing: 0.01em;
 }
 
-.gs-input {
+/* dropdown: the settings page's own control, allowed to fill its column */
+.settings-page .gs-select {
   width: 100%;
-  accent-color: #cc0000;
+  min-width: 0;
 }
 
-.gs-input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
+/* sliders: a track that fills to the value, in the theme's accent */
+.settings-page .gs-input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  margin: 0;
+  border-radius: 999px;
+  background: linear-gradient(to right,
+    var(--accent, #cc0000) 0,
+    var(--accent-hi, #ff2222) var(--gs-fill, 0%),
+    rgba(255, 255, 255, 0.12) var(--gs-fill, 0%),
+    rgba(255, 255, 255, 0.12) 100%);
+  outline: none;
+  cursor: pointer;
+  transition: box-shadow 0.13s;
+}
+
+.settings-page .gs-input[type="range"]:focus-visible {
+  box-shadow: 0 0 0 3px var(--accent-glow, rgba(200, 0, 0, 0.22));
+}
+
+.settings-page .gs-input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--accent-hi, #ff2222);
+  border: 2px solid #101013;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  cursor: grab;
+  transition: transform 0.1s;
+}
+
+.settings-page .gs-input[type="range"]::-webkit-slider-thumb:active { transform: scale(1.15); cursor: grabbing; }
+
+.settings-page .gs-input[type="range"]::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--accent-hi, #ff2222);
+  border: 2px solid #101013;
+  cursor: grab;
+}
+
+.settings-page .gs-input[type="range"]::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: transparent;
+}
+
+/* switches follow the theme too */
+.settings-page .gs-input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  margin: 0;
   justify-self: start;
+  accent-color: var(--accent, #cc0000);
+  cursor: pointer;
 }
 
+.settings-page .gs-input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent-hi, #ff2222);
+  outline-offset: 2px;
+}
+
+/* the value beside the control: the client's, until you move it */
 .gs-state {
-  font-size: 12px;
-  color: #8b949e;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.4);
   text-align: right;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .gs-state.is-absent {
-  opacity: 0.6;
+  font-family: var(--sans);
   font-style: italic;
+  opacity: 0.55;
 }
+
+.gs-state.is-dirty { color: var(--accent-hi, #ff2222); }
 
 .gs-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
-  margin-top: 4px;
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
 }
 
 .gs-all-label {
+  font-family: var(--sans);
   font-size: 13px;
-  color: #c9d1d9;
+  color: rgba(255, 255, 255, 0.6);
 }
 
 .gs-status {
+  font-family: var(--sans);
   font-size: 12px;
-  color: #8b949e;
+  color: rgba(255, 255, 255, 0.45);
+  flex: 1 1 100%;
+  line-height: 1.45;
+}
+
+@media (max-width: 640px) {
+  .gs-row { grid-template-columns: 1fr 74px; row-gap: 6px; }
+  .gs-label { grid-column: 1 / -1; }
 }
