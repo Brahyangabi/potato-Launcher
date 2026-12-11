@@ -1,3 +1,3 @@
 run: latest
-at: 2026-12-11T19:55:00Z
-note: run the newest published client, and repair any marker glued to a division before parsing
+at: 2026-12-11T21:40:00Z
+note: the guard now watches WebGL 2 as well as WebGL 1, which is where the overflows were

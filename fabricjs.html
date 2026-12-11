@@ -203,11 +203,35 @@
       /** what the frame itself reported: a script that did not parse says so here, not in a throw */
       frameErrors: frameErrors,
       hasStartGame: hasStartGame,
+      /* read again by the caller after the client has had time to draw: this is only the moment it
+         finished booting */
+      gl: glSnapshot(win),
       summary: summarise(booted, started, startError, {
         waited: waited, bootstrapped: bootstrapped, hasStartGame: hasStartGame, sizes: sizes,
-        written: written, frameErrors: frameErrors
+        written: written, frameErrors: frameErrors, gl: glSnapshot(win)
       })
     };
+  }
+
+  /**
+   * What the GL guard in the client's own window has seen so far.
+   *
+   * A client that uploads past its buffers draws nothing while everything else works, and the browser
+   * stops reporting WebGL errors after a burst — so "is the guard in there at all" has to be
+   * answerable from the page, not from a console somebody has to keep open.
+   */
+  function glSnapshot(win) {
+    try {
+      var stats = win && win.__fabricjsGL;
+      if (!stats) return { installed: false, overflows: 0, recovered: 0, buffers: 0, first: [] };
+      return {
+        installed: !!stats.installed,
+        overflows: stats.overflows || 0,
+        recovered: stats.recovered || 0,
+        buffers: stats.buffers || 0,
+        first: (stats.first || []).slice(0, 3)
+      };
+    } catch (e) { return { installed: false, overflows: 0, recovered: 0, buffers: 0, first: [], blocked: true }; }
   }
 
   /**
@@ -360,6 +384,24 @@
       if (skipped) {
         lines.push(skipped + ' mixin' + (skipped === 1 ? '' : 's') +
           ' target a mod that is not in this client, so they do not apply — Mixin skips these too.');
+      }
+    }
+    /* The GL guard is the difference between "the client is black" and "the client is asking the GPU
+       for something it will not take". Say which one this window is. */
+    if (extra.gl) {
+      var gl = extra.gl;
+      if (!gl.installed) {
+        lines.push('The WebGL guard is not in this client\'s window, so an upload past the end of a '
+          + 'buffer is still being dropped without a word here.');
+      } else if (gl.overflows) {
+        lines.push('WebGL: ' + gl.overflows + ' upload' + (gl.overflows === 1 ? '' : 's') +
+          ' past the end of ' + (gl.overflows === 1 ? 'its' : 'their') + ' buffer, ' +
+          gl.recovered + ' given room to land' + (gl.first && gl.first[0]
+            ? ' (first: ' + gl.first[0].bytes + ' bytes at ' + gl.first[0].offset +
+              ' into ' + gl.first[0].buffer + ')' : '') + '.');
+      } else {
+        lines.push('WebGL: every upload fitted its buffer (' + gl.buffers + ' allocated), so a black '
+          + 'screen here is not an upload being dropped.');
       }
     }
     if (startError) lines.push('Starting the mods threw: ' + startError);

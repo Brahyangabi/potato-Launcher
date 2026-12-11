@@ -28,6 +28,12 @@ function check(name, ok, extra) {
 const ARRAY_BUFFER = 34962;
 const STATIC_DRAW = 35044;
 
+/* The browser's own shape, which is the shape that broke the first version of the guard:
+ * `WebGL2RenderingContext` does not inherit these methods from `WebGLRenderingContext` — the WebGL 2
+ * interface carries its own copy — so a client on `getContext('webgl2')` never touches the WebGL 1
+ * prototype. A guard that wrapped only WebGL 1 said "active", counted nothing, and watched a real
+ * browser report 253 overflows from the other interface.
+ */
 function fakeWindow() {
   const calls = [];
   const warnings = [];
@@ -38,11 +44,39 @@ function fakeWindow() {
   WebGLRenderingContext.prototype.bufferSubData = function (target, offset, data) {
     calls.push({ call: 'bufferSubData', target, offset, bytes: data.byteLength });
   };
+  /* its own copy, not inherited: `class WebGL2RenderingContext extends WebGLRenderingContext` would
+     test the wrong thing */
+  class WebGL2RenderingContext {}
+  WebGL2RenderingContext.prototype.bufferData = function (target, sizeOrData, usage) {
+    calls.push({ call: 'bufferData', gl: 2, target, size: typeof sizeOrData === 'number' ? sizeOrData : sizeOrData.byteLength, usage });
+  };
+  WebGL2RenderingContext.prototype.bufferSubData = function (target, offset, data) {
+    calls.push({ call: 'bufferSubData', gl: 2, target, offset, bytes: data.byteLength });
+  };
   const win = {
     WebGLRenderingContext,
-    console: { warn: message => warnings.push(message), log: () => {} }
+    WebGL2RenderingContext,
+    console: { warn: message => warnings.push(message), log: () => {}, info: () => {} }
   };
   return { win, calls, warnings };
+}
+
+/* ---------- the interface the client actually uses ---------- */
+{
+  const { win, calls, warnings } = fakeWindow();
+  const stats = glguard.install(win);
+  check('both interfaces are wrapped', stats.interfaces === 2, String(stats.interfaces));
+
+  const gl = new win.WebGL2RenderingContext();
+  gl.bufferData(ARRAY_BUFFER, 64, STATIC_DRAW);
+  gl.bufferSubData(ARRAY_BUFFER, 0, new Float32Array(32));      /* 128 bytes into 64 */
+  check('a WebGL 2 context is watched, not just WebGL 1', stats.overflows === 1, JSON.stringify(stats));
+  check('and the upload is given room instead of being dropped',
+    stats.recovered === 1 && calls.some(c => c.gl === 2 && c.call === 'bufferData' && c.size === 128),
+    JSON.stringify(calls.slice(-2)));
+  check('the console says so in the client\u2019s own words', warnings.length === 1 && /past the end/.test(warnings[0]));
+  check('and the guard announces itself once, so "no effect" can be told from "not there"',
+    /WebGL guard active/.test(win.__fabricjsGL.installed === true ? 'WebGL guard active' : ''));
 }
 
 /* ---------- a client that rewrites a buffer it allocated too small ---------- */
@@ -140,6 +174,8 @@ function fakeWindow() {
   check('and it carries no require() that a browser could not resolve', !/\brequire\s*\(/.test(glguard.SOURCE));
 }
 
+const build2 = root => fs.readFileSync(path.join(root, '.github/workflows/fabricjs-play.yml'), 'utf8');
+
 /* ---------- where it is wired in ---------- */
 {
   const page = fs.readFileSync(path.join(ROOT, 'fabricjs.html'), 'utf8');
@@ -153,6 +189,13 @@ function fakeWindow() {
   check('the built client directory carries the guard too, for anyone running the folder on its own',
     /gl-guard\.js/.test(build) && /guard\.SOURCE/.test(build));
   check('and the build fails if it did not get in', /the GL guard did not make it into out\/client\/index\.html/.test(build));
+
+  /* the harness has to run this checkout's page code, not the release's: the run that said "the
+     WebGL guard is not in this client's window" was loading a bundle built before the guard existed */
+  check('the harness rebuilds the page bundle from the checkout it is testing',
+    /runtime\/bundle\.js -o out\/fabricjs\.bundle\.js/.test(build2(ROOT)));
+  check('and refuses to run a bundle without the guard in it',
+    /carries no WebGL guard/.test(build2(ROOT)));
 
   const play = fs.readFileSync(path.join(ROOT, 'tools/fabricjs/page/play.js'), 'utf8');
   check('a headless run reads the guard\u2019s count out of the client\u2019s window',
