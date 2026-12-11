@@ -46,6 +46,23 @@ function read(src) {
   return spans;
 }
 
+/* A marker written with no space in front of a division becomes a line comment: `EA(a)//*@s7*`
+ * — the `//` eats the rest of the line.
+ *
+ * The build that writes the markers has to stop doing that, but a client that is already built and
+ * released cannot be rebuilt from here, and one space is the whole difference between a game that
+ * parses and a game that does not. Reported by fabricjs-16: 916 of them, and the file did not parse
+ * before any mod was spliced in.
+ */
+function repairGlued(text) {
+  let count = 0;
+  const out = String(text).replace(/\/\/\*@([se])(\d+)\*\//g, (marker, kind, id) => {
+    count++;
+    return '/ /*@' + kind + id + '*/';
+  });
+  return { text: out, count };
+}
+
 /** does this client carry spans at all (and are they well formed)? */
 function check(src) {
   try {
@@ -281,6 +298,6 @@ function findSites(sites, handler) {
 }
 
 module.exports = {
-  read, check, splitCall, splitArgs, operation, plan, rewrite, rewriteHandlers,
+  read, check, repairGlued, splitCall, splitArgs, operation, plan, rewrite, rewriteHandlers,
   fromTsv, targetOf, findSites
 };

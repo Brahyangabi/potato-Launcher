@@ -206,7 +206,9 @@ async function applyIngameSettings() {
         const why = result.skipped.map(entry => entry.ns.replace(/^_/, '') + ' (' + entry.reason + ')').join(', ');
         if (status) {
             status.textContent = result.written.length
-                ? 'Saved to ' + names + (why ? ' — not ' + why : '') + '. Takes effect on the next launch.'
+                ? 'Saved to ' + names + (why ? ' — not ' + why : '') +
+                  '. Takes effect when that client next starts — and if it is open now, its own copy is' +
+                  ' put back before it starts, so this survives it being closed.'
                 : 'Nothing written' + (why ? ': ' + why : '.');
         }
         GameSettings.mount();

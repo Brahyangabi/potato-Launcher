@@ -563,6 +563,19 @@ async function playGame() {
         } catch (e) { /* never block a launch over this */ }
     }
 
+    // A change made in the launcher while this client was running is put back here, before the
+    // client reads its options: it keeps its own copy in memory and writes that back when it saves,
+    // so the write that landed mid-session was written over on the way out.
+    if (typeof GameSettings !== 'undefined' && GameSettings.resume) {
+        try {
+            const res = await Promise.race([
+                GameSettings.resume(),
+                new Promise(r => setTimeout(() => r(null), 1200))
+            ]);
+            if (res && res.length) setStatus('OPTIONS RE-APPLIED');
+        } catch (e) { /* never block a launch over this */ }
+    }
+
     // Regular mode: always open the real URL directly.
     // WISP injection requires fetching/rewriting HTML and is not compatible with regular mode.
     if (method === 'regular') {

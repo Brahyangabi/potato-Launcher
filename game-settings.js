@@ -327,12 +327,22 @@ const GameSettings = (function () {
         patched.set(key, patch[key]);
         if (patched.get(key) !== before) changed++;
       }
-      if (!changed && client.present) { skipped.push({ ns, reason: 'already set' }); continue; }
+      if (!changed && client.present) {
+        /* nothing changed, so nothing is written — but a note from an earlier write that the client
+           has since saved over is still worth keeping: it is the change that has to survive */
+        const note = pending()[ns];
+        if (note && note.patch) remember(ns, note.patch, client.text);
+        skipped.push({ ns, reason: 'already set' });
+        continue;
+      }
       try {
         /* written back in the container it was read from: a client that stores plain text does not
            inflate gzip, and would find itself without any options at all */
-        await writeNamespace(ns, patched, client.format);
-        written.push({ ns, changed, format: client.format });
+        const text = await writeNamespace(ns, patched, client.format);
+        /* and written down, so a client that is running right now and saves its own copy on the way
+           out does not take this change with it */
+        remember(ns, Object.assign({}, patch), text);
+        written.push({ ns, changed, format: client.format, kept: true });
       } catch (e) {
         skipped.push({ ns, reason: 'could not save (' + (e && e.message ? e.message : e) + ')' });
       }
@@ -538,6 +548,67 @@ const GameSettings = (function () {
     : format === 'base64-text' ? 'text in base64'
     : format === 'deflate' ? 'raw deflate' : String(format || '');
 
+  /* ---------- changes that have to survive a client's own save ----------
+     A client that is already running keeps its options in memory and writes them back when it
+     saves. A launcher write during that session lands in storage and then the client's save writes
+     over it: the change is in the file for a moment and then it is not, which is why "save while
+     ingame" used to do nothing. So every write is also written down, with the exact text that was
+     written. At the next launch, if the file is no longer that text, something wrote over it and the
+     change is put back before the client reads its options. If it is still that text, the change
+     survived on its own and the note is dropped.
+     ------------------------------------------------------------------ */
+
+  const PENDING_KEY = 'potatoLauncher.pendingOptions';
+
+  function pending() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(PENDING_KEY) || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (e) { return {}; }
+  }
+
+  function pendingWrite(all) {
+    try { localStorage.setItem(PENDING_KEY, JSON.stringify(all)); } catch (e) { /* full */ }
+  }
+
+  function remember(ns, patch, text) {
+    const all = pending();
+    all[ns] = { patch, text };
+    pendingWrite(all);
+  }
+
+  function forget(ns) {
+    const all = pending();
+    if (!(ns in all)) return;
+    delete all[ns];
+    if (Object.keys(all).length) pendingWrite(all);
+    else pendingWrite({});
+  }
+
+  /** put back anything a client's own save wrote over, before that client reads its options */
+  async function resume() {
+    const all = pending();
+    const restored = [];
+    for (const ns of Object.keys(all)) {
+      const entry = all[ns] || {};
+      const client = await readNamespace(ns);
+      /* a blob that cannot be read is never rewritten: the only copy of whatever is in it is that
+         blob, and a guess written over it is a client with no options at all */
+      if (client.error) continue;
+      if (client.text === entry.text || !entry.patch) { forget(ns); continue; }
+      const options = client.options;
+      for (const key of Object.keys(entry.patch)) options.set(key, entry.patch[key]);
+      try {
+        const text = await writeNamespace(ns, options, client.format);
+        /* the client may write over it again on its way out, so the note stays until a launch
+           finds the file untouched */
+        remember(ns, entry.patch, text);
+        restored.push(ns);
+      } catch (e) { /* the note stays too: the next launch tries again */ }
+    }
+    return restored;
+  }
+
   /* ---------- the panel ----------
      Small on purpose: one row per field, the value the client itself saved, and
      one button that writes the whole set. The rows say "not saved" for a client
@@ -664,6 +735,7 @@ const GameSettings = (function () {
 
   return {
     FIELDS, FIELD_BY_KEY, keyLabel, keybindLabel, clientKeyFor, containerName, DYNAMIC_KINDS,
+    pending, resume, remember, forget, PENDING_KEY,
     parse, formatFieldValue,
     namespaceFor, savedNamespaces, readNamespace, writeNamespace,
     read, apply, mount, collect,
