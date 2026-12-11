@@ -380,6 +380,34 @@ has not been executed here either. The two sites on it that are still unbound ar
 What is still not claimed: this has not been run against a live client from this sandbox — the
 161 MB build is not reachable here, and the honest place to find out is the page.
 
+### Method hooks, as the client actually reported them
+
+The first run against a live client said this, and every line was worth reading:
+
+```
+refused  ServerPlayerMixin.onUpdate: ServerPlayer.tick has 33 overloads that fit and the mixin does not say which
+refused  MinecraftMixin.onTick: Minecraft.tick has 33 overloads that fit …
+not wrapped  HudMixin.renderFoodPre: the client emitted no BTr
+```
+
+Two different mistakes, both ours:
+
+- **"33 overloads."** The name table is keyed by *descriptor*, not by class — one JavaScript name
+  for `tick()V` in the whole program — so looking a method name up in it matches every `tick` in
+  every class. `resolve()` now answers with every candidate, and the choice is made where it can
+  be made: on the class object, at install. That is also Mixin's rule: `method = "tick"` without a
+  descriptor addresses each matching method of the target class.
+- **"the client emitted no BTr."** TeaVM defines a class's JavaScript the first time the game
+  touches it, and a HUD is built when a world loads — after a mod's hooks are asked for. That is
+  not a failure: it is a hook that is due. Those are parked in `waiting`, asked again every 100 ms,
+  and installed the moment the class exists; the page says "waiting for the client to emit the
+  class it belongs to, and will go on when it does", and the summary rewrites itself when they land.
+
+A third line was a lie of ours: `JEIRenderHelperMixin … mezz.jei … is not in the name table` was
+reported as a refusal. A mixin whose target class is not in the client belongs to a mod that is not
+installed, and Mixin skips those without a word — so they are now listed under `skipped` ("not
+here"), never counted as failures.
+
 The next three things, in order of how many sites they free:
 
 Ordered by what a first run touches, not by count:
@@ -402,7 +430,7 @@ Ordered by what a first run touches, not by count:
 | 4 | loader: jar → `fabric.mod.json` → entrypoints → mixins → symbol resolve | **done** — `loader/`, 33 checks in `tests/fabricjs-loader.test.js` |
 | 5 | emitter: the jar's classes → JS, calling through the table | **done** — 532 of 532 methods of Mod Menu, longs included |
 | 8 | `@Accessor` / `@Invoker`: a method *added* to the target class | **done for the mapping, pending a table** — `runtime/accessors.js` turns an accessor interface into calls on the member behind it (`get`→read the field, `set`→write it, `Invoker`→call the method); a member the name table does not carry is refused by name |
-| 6 | a real Fabric mod running in the page | method hooks done (`@Inject` HEAD/RETURN, `@Overwrite`); call-site splicing waits on the span sidecar |
+| 6 | a real Fabric mod running in the page | method hooks done (`@Inject` HEAD/RETURN, `@Overwrite`), on every overload the mixin's name can mean, and on a class the client has not built yet; call-site splicing waits on the span sidecar |
 | 10 | members the client and the source both lack | **done for three** — `runtime/served.js`: `nullToEmpty`, log4j's logger, joml's `translate(F,F)`; each refuses by name when the client cannot back it (`tests/fabricjs-served.test.js`) |
 | 9 | a member the table lost, answered from the game's source | **done** — `loader/derive.js` → `runtime/derived-data.js` (8,721 bodies, 1,444 records, 5,476 supertypes, pinned at `f73bff9`), `runtime/derived.js` runs them; 21 checks in `tests/fabricjs-derived.test.js` |
 | 7 | fabric-api, as far as a mod actually reaches into it | **measured** — `runtime/fabric.js`, 16 checks in `tests/fabricjs-fabric.test.js`; AppleSkin's 8 members: 4 served, 1 pending, 3 refused by name |

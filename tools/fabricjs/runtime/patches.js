@@ -41,10 +41,18 @@ const returnTypeOf = target => returnOf({ callee: `x${target.desc}` });
  * named after the target and copies its signature (with the instance optionally in front), so
  * its own name and descriptor say the same thing.
  *
- * A name with several overloads in the table is resolved by the descriptor the mixin gave; if
- * that still leaves a choice, it is refused rather than guessed at.
+ * The name table is keyed by *descriptor*, not by class: TeaVM gives one JavaScript name to
+ * `tick()V` for the whole program, so the table cannot say which class declares which method.
+ * `ServerPlayer.tick` and `Minecraft.tick` are two different methods with one entry between them,
+ * and a name like `tick` occurs in dozens of unrelated classes.
  *
- * Returns `{ ok, owner, alias, key, kind, desc }` or `{ ok: false, why }`.
+ * So this answers with **every** candidate the name could mean — class by class, descriptor by
+ * descriptor — and the choice between them is made where it can be made: at install time, on the
+ * class object the client actually emitted. Mixin's own rule is the same one: `method = "tick"`
+ * without a descriptor injects into every matching method of the target class, and a method the
+ * class does not have is simply not one of them.
+ *
+ * Returns `{ ok, targets: [{ owner, alias, key, kind, desc }] }` or `{ ok: false, why }`.
  */
 function resolve(handler, names) {
   if (!names || !names.classes) return { ok: false, why: 'there is no name table to ask' };
@@ -70,36 +78,53 @@ function resolve(handler, names) {
     wanted.push(handler.desc);
     if (params.length) wanted.push('(' + params.slice(1).join('') + ')' + ret);
   }
+  const fits = descriptor => !wanted.length || wanted.includes(descriptor);
 
+  const targets = [];
+  const seen = new Set();
+  let present = 0;
   for (const dotted of owners) {
     const alias = names.classes[dotted];
     if (!alias) continue;
+    present++;
 
-    const overloads = Object.keys(instanceTable).filter(k => k.startsWith(name + '('));
-    const matching = wanted.length ? overloads.filter(k => wanted.includes(k.slice(name.length))) : overloads;
-    if (matching.length === 1) {
-      return { ok: true, owner: dotted, alias, key: instanceTable[matching[0]], kind: INSTANCE, desc: matching[0].slice(name.length) };
-    }
-    if (matching.length > 1) {
-      return {
-        ok: false,
-        why: `${dotted}.${name} has ${matching.length} overloads that fit and the mixin does not say which`
-      };
-    }
-    if (overloads.length) {
-      return { ok: false, why: `${dotted}.${name} has no overload matching ${wanted.join(' or ')}` };
+    for (const key of Object.keys(instanceTable)) {
+      if (!key.startsWith(name + '(')) continue;
+      const desc = key.slice(name.length);
+      if (!fits(desc)) continue;
+      const id = `${alias}.${instanceTable[key]}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      targets.push({ owner: dotted, alias, key: instanceTable[key], kind: INSTANCE, desc });
     }
 
-    const statics = Object.keys(staticTable).filter(k => k.endsWith(`#${name}`) || k.includes(`#${name}(`));
-    const staticMatch = wanted.length ? statics.filter(k => wanted.includes(k.slice(k.indexOf('#') + 1 + name.length))) : statics;
-    if (staticMatch.length === 1) {
-      return {
-        ok: true, owner: dotted, alias, key: staticTable[staticMatch[0]], kind: STATIC,
-        desc: staticMatch[0].slice(staticMatch[0].indexOf('#') + 1 + name.length)
-      };
+    for (const key of Object.keys(staticTable)) {
+      const at = key.indexOf('#');
+      if (at < 0) continue;
+      const desc = key.slice(at + 1);
+      if (!desc.startsWith(name + '(')) continue;
+      if (!fits(desc.slice(name.length))) continue;
+      const id = `${alias}.${staticTable[key]}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      targets.push({ owner: dotted, alias, key: staticTable[key], kind: STATIC, desc: desc.slice(name.length) });
     }
   }
-  return { ok: false, why: `${owners.join(', ')}.${name} is not in the name table` };
+
+  if (targets.length) return { ok: true, targets, name, owners };
+
+  /* no target class of this mixin is in the client at all: that is not a refused hook, it is a
+   * mixin for a mod that is not installed — Mixin itself skips those without a word */
+  if (!present) return { ok: false, absent: true, why: `${owners.join(', ')} is not in this client` };
+
+  const known = Object.keys(instanceTable).some(k => k.startsWith(name + '(')) ||
+    Object.keys(staticTable).some(k => k.includes(`#${name}(`));
+  return {
+    ok: false,
+    why: known
+      ? `${owners.join(', ')}.${name} has no overload matching ${wanted.join(' or ')}`
+      : `${owners.join(', ')}.${name} is not in the name table`
+  };
 }
 
 /**
@@ -199,11 +224,14 @@ function install(options) {
   const holder = target.kind === STATIC
     ? global[target.alias]
     : global[target.alias] && global[target.alias].prototype;
-  if (!holder) return { ok: false, why: `the client emitted no ${target.alias}` };
+  /* the class object is not there *yet*: TeaVM defines a class's JavaScript only when the game
+   * first touches it, so a hook on a class the client has not reached is due later, not lost —
+   * page.js parks these and asks again, and only says so when it stays absent */
+  if (!holder) return { ok: false, missing: 'class', why: `the client has not emitted ${target.alias} yet` };
 
   const original = holder[target.key];
   if (typeof original !== 'function') {
-    return { ok: false, why: `${target.alias} has no ${target.key} to hook (the table said it would)` };
+    return { ok: false, missing: 'method', why: `${target.alias} has no ${target.key} to hook (the table said it would)` };
   }
   const replacement = options.wrapperFor(original, target);
   if (typeof replacement !== 'function') return { ok: false, why: 'the wrapper is not a function' };
@@ -238,44 +266,48 @@ function verdict(handler, names) {
     return { ok: false, why: `injects at ${handler.at || '(no point)'}, which is not HEAD or RETURN` };
   }
 
-  const target = resolve(handler, names);
-  if (!target.ok) return { ok: false, why: target.why };
+  const found = resolve(handler, names);
+  if (!found.ok) return { ok: false, absent: found.absent, why: found.why };
 
-  if (handler.injector === 'ModifyReturnValue') {
-    const shape = modifyReturnShape(handler.desc, returnTypeOf(target));
-    if (shape.reason) return { ok: false, why: shape.reason };
-    return {
-      ok: true,
-      mode: 'modifyReturn',
-      target,
-      shape,
-      why: `wraps ${target.owner}.${String(handler.methodRef || handler.target).trim()} via ${target.alias}.${target.key}`
-    };
+  /* one handler, every method the name can mean on the class: each gets its own shape, because a
+   * shape depends on the descriptor (a `void` overload can be cancelled, one that returns cannot) */
+  const viable = [];
+  const reasons = [];
+  for (const target of found.targets) {
+    if (handler.injector === 'ModifyReturnValue') {
+      const shape = modifyReturnShape(handler.desc, returnTypeOf(target));
+      if (shape.reason) { reasons.push(shape.reason); continue; }
+      viable.push({ target, shape, mode: 'modifyReturn' });
+      continue;
+    }
+
+    const shape = shapeOf(handler, target);
+    if (shape.reason) { reasons.push(shape.reason); continue; }
+
+    const returnType = returnTypeOf(target);
+    const returnable = shape.wantsCallback === 'returnable';
+    const atReturn = String(handler.at || '').toUpperCase() !== 'HEAD';
+    if (shape.mode !== 'overwrite') {
+      if (!shape.wantsCallback) { reasons.push('a method-level @Inject needs a CallbackInfo, and this handler takes none'); continue; }
+      if (returnable && returnType === 'V') { reasons.push('a CallbackInfoReturnable needs a method that returns something, and this one is void'); continue; }
+      if (!returnable && returnType !== 'V' && !atReturn) { reasons.push(`a CallbackInfo can only cancel a void method, and this one returns ${returnType}`); continue; }
+    }
+    viable.push({ target, shape, mode: shape.mode === 'overwrite' ? 'overwrite' : (atReturn ? 'return' : 'head') });
   }
 
-  const shape = shapeOf(handler, target);
-  if (shape.reason) return { ok: false, why: shape.reason };
+  if (!viable.length) return { ok: false, why: reasons[0] || 'no overload of the name can be wrapped' };
 
-  const returnType = returnTypeOf(target);
-  const returnable = shape.wantsCallback === 'returnable';
-  const atReturn = String(handler.at || '').toUpperCase() !== 'HEAD';
-  if (shape.mode !== 'overwrite') {
-    if (!shape.wantsCallback) {
-      return { ok: false, why: 'a method-level @Inject needs a CallbackInfo, and this handler takes none' };
-    }
-    if (returnable && returnType === 'V') {
-      return { ok: false, why: 'a CallbackInfoReturnable needs a method that returns something, and this one is void' };
-    }
-    if (!returnable && returnType !== 'V' && !atReturn) {
-      return { ok: false, why: `a CallbackInfo can only cancel a void method, and this one returns ${returnType}` };
-    }
-  }
+  const first = viable[0];
+  const label = `${first.target.owner}.${String(handler.methodRef || handler.target).trim()}`;
+  const more = viable.length > 1 ? ` and ${viable.length - 1} more overload(s) of the same name` : '';
   return {
     ok: true,
-    mode: shape.mode === 'overwrite' ? 'overwrite' : (atReturn ? 'return' : 'head'),
-    target,
-    shape,
-    why: `wraps ${target.owner}.${String(handler.methodRef || handler.target).trim()} via ${target.alias}.${target.key}`
+    targets: viable,
+    /* what the first one is, kept on the verdict so a report can name it without unpacking */
+    target: first.target,
+    shape: first.shape,
+    mode: first.mode,
+    why: `wraps ${label} via ${first.target.alias}.${first.target.key} (${found.targets.length} candidate(s), ${viable.length} wrappable)${more}`
   };
 }
 
