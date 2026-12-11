@@ -487,6 +487,36 @@ jobs:
             exit 1
           }
           echo "the game parses ($(stat -c %s out/client/classes.js) bytes)"
+
+          # The client and the page had one bug in common: a build that uploads more vertex data than
+          # it allocated draws nothing (music plays, buttons work, the screen is black) while the
+          # console repeats "bufferSubData: buffer overflow" until the browser silences every WebGL
+          # error. The guard gives a buffer the size its data needs instead. It is written into the
+          # client directory so the folder runs the same way on its own as it does through the page.
+          node -e '
+            const fs = require("fs");
+            const guard = require("./tools/fabricjs/runtime/glguard");
+            fs.writeFileSync("out/client/gl-guard.js", guard.SOURCE + "\n");
+          '
+          node -e '
+            const fs = require("fs");
+            const page = "out/client/index.html";
+            let html = fs.readFileSync(page, "utf8");
+            if (!html.includes("gl-guard.js")) {
+              const at = html.search(/<script\b/i);
+              if (at < 0) {
+                console.error("::error::the client template has no <script> to put the GL guard in front of");
+                process.exit(1);
+              }
+              html = html.slice(0, at) + "<script src=\"gl-guard.js\"></script>\n" + html.slice(at);
+              fs.writeFileSync(page, html);
+            }
+          '
+          grep -q 'gl-guard.js' out/client/index.html || {
+            echo "::error::the GL guard did not make it into out/client/index.html"
+            exit 1
+          }
+          head -c 300 out/client/index.html | tr '\n' ' '; echo
           cd workspace
           # the block textures and models, packed the way the workspace's own assets task does
           ./gradlew --no-daemon --console=plain :target_lwjgl_desktop:buildAssetsEPK 2>&1 | tail -5 || true
