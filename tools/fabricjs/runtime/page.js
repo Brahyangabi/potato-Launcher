@@ -187,6 +187,8 @@ function boot(options) {
   const sites = sidecar ? sidecar.sites : new Map();
   const loaded = [];
   const refused = [];
+  /* mixins for mods that are not in this client: listed, never called a failure */
+  const skipped = [];
   const installed = [];
   /* method hooks are applied once the client is up, because the class they wrap is a property
    * of the bundle that does not exist yet while this runs */
@@ -234,7 +236,13 @@ function boot(options) {
       const wrap = splice.ok ? { ok: false, why: '' } : patches.verdict(handler, names);
       if (!splice.ok && !wrap.ok) {
         const why = handler.callee ? splice.why : (wrap.why || splice.why);
-        refused.push({ mod: prepared.mod.id, reason: `${handler.mixin}.${handler.method || '?'}: ${why}` });
+        /* a mixin whose target class is not in the client is a mixin for a mod that is not
+         * installed. Mixin skips those silently; saying so is better than silence, and calling it
+         * a refusal would be a lie about a jar that is behaving. */
+        (wrap.absent ? skipped : refused).push({
+          mod: prepared.mod.id,
+          reason: `${handler.mixin}.${handler.method || '?'}: ${why}`
+        });
         continue;
       }
       if (!method || method.refused || !method.code) {
@@ -256,12 +264,19 @@ function boot(options) {
         continue;
       }
 
+      /* one handler can address several overloads of one name — Mixin's own rule — so each target
+       * is a hook of its own, with the shape that target's descriptor earned */
       pending.push({
         mod: prepared.mod.id, mixin: handler.mixin, method: handler.method,
         injector: handler.injector, verdict: wrap, body,
-        target: wrap.target, wrapperFor: patches.wrapper(handler, wrap.shape, body, wrap.target),
-        describe: { mod: prepared.mod.id, mixin: handler.mixin, method: handler.method,
-          injector: handler.injector, mode: wrap.mode, target: wrap.target.owner, key: wrap.target.key }
+        targets: wrap.targets.map(one => ({
+          target: one.target,
+          mode: one.mode,
+          wrapperFor: patches.wrapper(handler, one.shape, body, one.target),
+          describe: { mod: prepared.mod.id, mixin: handler.mixin, method: handler.method,
+            injector: handler.injector, mode: one.mode, target: one.target.owner,
+            key: one.target.key, desc: one.target.desc }
+        }))
       });
     }
 
@@ -278,29 +293,71 @@ function boot(options) {
    * no-op, because installing a wrapper over a wrapper would double every handler.
    */
   let applied = false;
+  /* hooks whose class object the client has not emitted yet: TeaVM defines a class the first time
+   * the game touches it, and a mod's hook is asked for before the game has touched anything */
+  const waiting = [];
+
+  function installOne(entry, one) {
+    if (!global) {
+      patchErrors.push({ mod: entry.mod, reason: `${entry.mixin}.${entry.method}: a method hook needs the client's window, and none was handed over` });
+      return false;
+    }
+    let result;
+    try {
+      result = patches.install({ global, target: one.target, wrapperFor: one.wrapperFor });
+    } catch (e) {
+      patchErrors.push({ mod: entry.mod, reason: `${entry.mixin}.${entry.method}: ${e.message}` });
+      return false;
+    }
+    if (!result.ok) {
+      if (result.missing === 'class') {
+        /* not a refusal: the class is due. Parked, and asked again on every tick below. */
+        waiting.push({ entry, one, why: result.why, tries: 0 });
+        return false;
+      }
+      patchErrors.push({ mod: entry.mod, reason: `${entry.mixin}.${entry.method}: ${result.why}` });
+      return false;
+    }
+    patched.push({ ...one.describe, hook: result });
+    return true;
+  }
+
   function installPatches() {
     if (applied) return patched;
     applied = true;
-    for (const entry of pending) {
-      if (!global) {
-        patchErrors.push({ mod: entry.mod, reason: `${entry.mixin}.${entry.method}: a method hook needs the client's window, and none was handed over` });
-        continue;
-      }
-      let result;
-      try {
-        result = patches.install({ global, target: entry.target, wrapperFor: entry.wrapperFor });
-      } catch (e) {
-        patchErrors.push({ mod: entry.mod, reason: `${entry.mixin}.${entry.method}: ${e.message}` });
-        continue;
-      }
-      if (!result.ok) {
-        patchErrors.push({ mod: entry.mod, reason: `${entry.mixin}.${entry.method}: ${result.why}` });
-        continue;
-      }
-      patched.push(entry.describe);
-    }
+    for (const entry of pending) for (const one of entry.targets) installOne(entry, one);
     return patched;
   }
+
+  /** ask again for every hook whose class had not been emitted yet */
+  let retries = 0;
+  const waitFrom = Date.now();
+  function retryPatches() {
+    for (let i = waiting.length - 1; i >= 0; i--) {
+      const item = waiting[i];
+      const target = item.one.target;
+      const holder = target.kind === patches.STATIC
+        ? global && global[target.alias]
+        : global && global[target.alias] && global[target.alias].prototype;
+      if (!holder) { item.tries++; continue; }
+      waiting.splice(i, 1);
+      installOne(item.entry, item.one);
+    }
+    retries++;
+    /* A class the client has not touched yet is not a failure, and it is not a reason to stop
+     * asking: the game builds a HUD when a world loads, which can be a minute after the page
+     * starts. So the loop runs while anything is waiting, and what it is waiting for is in
+     * `waiting` for the report to show. */
+    if (waiting.length && typeof setInterval === 'function' && typeof window !== 'undefined' && !retryTimer) {
+      retryTimer = setInterval(() => {
+        retryPatches();
+        if (!waiting.length && retryTimer) { clearInterval(retryTimer); retryTimer = null; }
+      }, 100);
+    }
+    if (retryTimer && !waiting.length) { clearInterval(retryTimer); retryTimer = null; }
+    return patched;
+  }
+  let retryTimer = null;
 
   return {
     html: splicedHtml.source || html,
@@ -311,10 +368,21 @@ function boot(options) {
     hook,
     mods: loaded,
     refused,
+    /** handlers whose target class the client does not contain: the mod they belong to is absent */
+    skipped,
     installed,
-    /** method hooks waiting for the client to exist */
-    pending: pending.map(p => p.describe),
+    /** method hooks waiting for the client to exist, one row per (handler, overload) */
+    pending: pending.flatMap(p => p.targets.map(one => one.describe)),
     installPatches,
+    /** ask again for the hooks whose class the client had not emitted */
+    retryPatches,
+    /** and what is still waiting, with the reason it was parked */
+    get waiting() {
+      return waiting.map(w => ({
+        ...w.one.describe, why: w.why, tries: w.tries,
+        waited: Math.round((Date.now() - waitFrom) / 1000)
+      }));
+    },
     fabric,
     /** the wrappers fabric-api asked for: the tick events, the particle providers */
     installApi() {
@@ -329,6 +397,7 @@ function boot(options) {
     get patchErrors() { return patchErrors; },
     start() {
       installPatches();
+      retryPatches();
       /* the API's own wrappers go on before the mods run: a mod's initialiser registers on an
        * event or a particle type, and the wrapper that fires it has to be in place by then */
       apiInstalled = this.installApi();

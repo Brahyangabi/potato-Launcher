@@ -142,6 +142,8 @@
     var patched = booted.patched.length;
     var refused = booted.refused.length;
     var patchErrors = booted.patchErrors.length;
+    var waiting = (booted.waiting || []).length;
+    var skipped = (booted.skipped || []).length;
     var lines = [];
 
     if (!mods.length) {
@@ -155,6 +157,16 @@
           (patchErrors ? ' and failed to wrap ' + patchErrors : '') + ' — the reasons are below, by name.');
       } else {
         lines.push('Nothing was refused.');
+      }
+      /* a class the client has not touched yet is not a refusal: TeaVM defines a class when the
+       * game first uses it, and a HUD is built when a world loads */
+      if (waiting) {
+        lines.push(waiting + ' method hook' + (waiting === 1 ? ' is' : 's are') +
+          ' waiting for the client to emit the class it belongs to, and will go on when it does.');
+      }
+      if (skipped) {
+        lines.push(skipped + ' mixin' + (skipped === 1 ? '' : 's') +
+          ' target a mod that is not in this client, so they do not apply — Mixin skips these too.');
       }
     }
     if (startError) lines.push('Starting the mods threw: ' + startError);
@@ -176,6 +188,13 @@
     });
     b.patchErrors.forEach(function (r) {
       out.push('not wrapped  ' + (r.mod || '?') + ': ' + r.reason);
+    });
+    (b.skipped || []).forEach(function (r) {
+      out.push('not here  ' + (r.mod || '?') + ': ' + r.reason);
+    });
+    (b.waiting || []).forEach(function (r) {
+      out.push('waiting  ' + (r.mod || '?') + ': ' + r.reason +
+        ' (asked ' + r.tries + ' time(s) over ' + r.waited + 's)');
     });
     b.installed.forEach(function (i) {
       out.push('hooked  ' + i.mod + ' — ' + i.injector + ' on ' + (i.callee || i.mixin) + ' (' + i.mode + ', site ' + i.site + ')');
@@ -288,6 +307,19 @@
       verdict.className = result.booted.refused.length || result.booted.patchErrors.length ? 'bad' : 'ok';
       report.hidden = false;
       report.textContent = detail(result);
+
+      /* a hook whose class the client has not built yet lands later — when a world loads and the
+       * game builds its HUD. The page says so when it happens instead of leaving a stale `wrapped 0`. */
+      if ((result.booted.waiting || []).length) {
+        var settles = setInterval(function () {
+          if ((result.booted.waiting || []).length) return;
+          clearInterval(settles);
+          var started = result.started || [];
+          verdict.textContent = summarise(result.booted, started, result.startError);
+          verdict.className = result.booted.refused.length || result.booted.patchErrors.length ? 'bad' : 'ok';
+          report.textContent = detail(result);
+        }, 250);
+      }
     } catch (e) {
       verdict.className = 'bad';
       verdict.textContent = e && e.message ? e.message : String(e);

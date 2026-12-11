@@ -191,12 +191,30 @@ check('the reader sees the handlers and the points they name',
     injector: 'Inject', at: 'HEAD', targets: ['demo.Hud'], methodRef: 'render',
     desc: `(${CALLBACK})V`, method: 'onRender'
   };
+  /* A name with several overloads is not a refusal any more: TeaVM keys the table by descriptor,
+   * so `tick` in a real table matches dozens of unrelated methods, and the choice belongs to the
+   * class object. What each candidate must still earn is its shape. */
   const two = patches.verdict(ambiguous, {
     classes: names.classes,
     instanceMethods: { 'render(I)I': 'a', 'render()I': 'b' }
   });
-  check('a name with two overloads and no descriptor is refused',
-    !two.ok && /2 overloads/.test(two.why), two.why);
+  check('an ambiguous name whose overloads all return is refused for the shape, not the ambiguity',
+    !two.ok && /only cancel a void method/.test(two.why), two.why);
+
+  const mixed = patches.verdict(ambiguous, {
+    classes: names.classes,
+    instanceMethods: { 'render(I)I': 'a', 'render()V': 'b' }
+  });
+  check('and with one void overload that overload is the hook, the other dropped',
+    mixed.ok && mixed.targets.length === 1 && mixed.target.desc === '()V' && mixed.target.key === 'b',
+    mixed.ok ? mixed.targets.map(t => t.target.desc).join(',') : mixed.why);
+
+  const both = patches.resolve({ ...ambiguous, methodRef: 'render' }, {
+    classes: names.classes, instanceMethods: { 'render(I)I': 'a', 'render()V': 'b', 'other()V': 'c' }
+  });
+  check('resolve answers with every candidate the name can mean, not the first one',
+    both.ok && both.targets.length === 2 && both.targets.map(t => t.key).join(',') === 'a,b',
+    both.ok ? both.targets.map(t => t.key).join(',') : both.why);
 
   /* a method the table does not have cannot be hooked, and says which */
   const absent = patches.verdict({ ...ambiguous, methodRef: 'youCannotSeeThis' }, names);
@@ -297,6 +315,58 @@ check('installing twice does not wrap twice', (booted.installPatches(), booted.p
     win2.h.prototype.b === before ? 'same' : 'different');
 }
 
+/* a mixin for a mod that is not installed: not a refusal, a skip */
+{
+  const nowhere = patches.verdict({ ...handlerFor('onRender'), targets: ['mezz.jei.platform.RenderHelper'] }, names);
+  check('a target class the client does not contain is "not here", not a refusal',
+    !nowhere.ok && nowhere.absent === true && /not in this client/.test(nowhere.why), nowhere.why || 'no reason');
+
+  const win5 = window();
+  const withAbsent = page.boot({ html: '<script></script>', spans: null, names, global: win5,
+    mods: [demoJar()] });
+  check('and the page keeps its own list for those', Array.isArray(withAbsent.skipped) && withAbsent.skipped.length === 0);
+}
+
+/* ---------------- a class the client has not emitted yet ----------------
+ *
+ * TeaVM defines a class's JavaScript the first time the game touches it. A mod asks for a hook on
+ * `Hud.renderFood` before the game has built a HUD at all, so "the client has not emitted h yet"
+ * is not a refusal — it is a hook that is due. This is the state the live client reported six
+ * times ("the client emitted no CgS"); what it must not do is call that a failure and move on.
+ */
+{
+  const win3 = window();
+  const hudClass = win3.h;
+  delete win3.h;                       /* the class object is not there yet */
+
+  const late = page.boot({ html: '<script></script>', spans: null, names, global: win3, mods: [demoJar()] });
+  late.installPatches();
+  check('a class the client has not emitted parks its hooks instead of refusing them',
+    late.patched.length === 0 && late.waiting.length === 6 && late.patchErrors.length === 0,
+    `${late.patched.length}/${late.waiting.length}/${late.patchErrors.length}`);
+  check('and the reason it is parked says so', /has not emitted h yet/.test(late.waiting[0].why), late.waiting[0].why);
+
+  win3.h = hudClass;                    /* the game built its HUD */
+  late.retryPatches();
+  check('when the class appears the hooks go on, all of them',
+    late.patched.length === 6 && late.waiting.length === 0, `${late.patched.length}/${late.waiting.length}`);
+  check('and nothing was reported as an error', late.patchErrors.length === 0, JSON.stringify(late.patchErrors[0] || null));
+
+  const hud3 = new win3.h();
+  hud3.calls = 0;
+  check('the wrapper is on the method the client did emit', hud3.a(0) === 0 && hud3.calls === 0, `${hud3.a(0)}/${hud3.calls}`);
+}
+
+/* a class that never arrives is reported, with how long it was waited for */
+{
+  const win4 = window();
+  delete win4.h;
+  const never = page.boot({ html: '<script></script>', spans: null, names, global: win4, mods: [demoJar()] });
+  never.installPatches();
+  check('a class that never arrives keeps its hooks parked, not failed',
+    never.waiting.length === 6 && never.patchErrors.length === 0);
+}
+
 /* ---------------- the mod this started for, on the jar that ships today ---------------- */
 
 {
@@ -341,8 +411,8 @@ check('installing twice does not wrap twice', (booted.installPatches(), booted.p
       found.every(r => r.ok), found.filter(r => !r.ok).map(r => r.why).join(' | '));
     check('with the HUD ones landing on Hud and not on something that shares their name',
       found.filter((r, i) => /Hud$/.test(report.mixins.handlers[i].targets.join(' ')))
-        .every(r => r.ok && /Hud$/.test(r.owner)),
-      found.map(r => r.owner || r.why).join(' '));
+        .every(r => r.ok && r.targets.some(t => /Hud$/.test(t.owner))),
+      found.map(r => (r.ok ? r.targets.map(t => t.owner).join(',') : r.why)).join(' '));
 
     /* a table missing one method is a refusal that names it, not a hook on something else */
     const thinned = { classes, instanceMethods: { ...instanceMethods }, staticMethods: {} };
