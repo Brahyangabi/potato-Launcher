@@ -227,6 +227,17 @@ async function main(argv) {
       run.shots.push(name);
     }
 
+    /* again now that the client has been drawing: overflows happen per frame, and the count taken at
+     * boot is only the first one */
+    const later = await page.evaluate(() => {
+      try {
+        const frame = document.getElementById('frame');
+        const stats = frame && frame.contentWindow && frame.contentWindow.__fabricjsGL;
+        return stats ? JSON.parse(JSON.stringify(stats)) : null;
+      } catch (e) { return null; }
+    });
+    if (later) run.gl = later;
+
     for (const step of steps) {
       if (step.kind === 'wait') await page.waitForTimeout(step.ms);
       else if (step.kind === 'click') {

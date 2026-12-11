@@ -100,6 +100,13 @@ function install(win) {
 
   stats.installed = true;
   win.__fabricjsGL = stats;
+  /* one line, once: a guard nobody can see is a guard nobody can tell apart from no guard at all */
+  try {
+    if (win.console && win.console.info) {
+      win.console.info('[fabricjs] WebGL guard active — an upload past the end of its buffer is given '
+        + 'the size it needs instead of being dropped');
+    }
+  } catch (e) { /* no console, no line */ }
   return stats;
 }
 
