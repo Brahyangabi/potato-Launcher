@@ -19,6 +19,7 @@
   button[disabled] { opacity: .5; cursor: default; }
   pre { white-space: pre-wrap; word-break: break-word; background: #0f1115; border: 1px solid #232830; border-radius: 8px; padding: 12px; margin: 12px 0 0; font: 13px/1.5 ui-monospace, monospace; max-height: 420px; overflow: auto; }
   #verdict { font-size: 15px; margin: 14px 0 0; }
+  #page-build { font-size: 12px; font-weight: 400; vertical-align: middle; }
   #verdict.ok { color: #7fd58f; }
   #verdict.bad { color: #f08c8c; }
   #frame { width: 100%; height: 70vh; border: 1px solid #2a2f36; border-radius: 10px; background: #000; }
@@ -29,7 +30,7 @@
 </head>
 <body>
 <main>
-  <h1>Run a Fabric mod in a built client</h1>
+  <h1>Run a Fabric mod in a built client <span id="page-build" class="hint">__BUILD__</span></h1>
   <p class="lead">
     This takes the client this repository builds, the two files that build publishes next to it
     (<code>names.json</code> and <code>spans.tsv</code>), and one or more mod jars — then loads the
@@ -205,7 +206,7 @@
       startError: startError,
       bootstrapped: bootstrapped,
       sizes: sizes,
-      written: { mode: written.mode, bytes: written.bytes },
+      written: { mode: written.mode, by: written.by, bytes: written.bytes },
       /** what the frame itself reported: a script that did not parse says so here, not in a throw */
       frameErrors: frameErrors,
       summary: summarise(booted, started, startError, {
@@ -232,15 +233,11 @@
    * Returns `{ mode, bytes, error }`; `error` is only set when the write itself throws.
    */
   function writeClient(win, html) {
-    var marker = /<script\b[^>]*\bid\s*=\s*["']?fabricjs-game["']?[^>]*>/i;
-    var found = marker.exec(html);
     var doc = win.document;
-    var open = found ? found.index : -1;
-    var body = found ? open + found[0].length : -1;
-    var close = body >= 0 ? html.indexOf('<\/script>', body) : -1;
+    var region = gameRegion(html);
 
-    if (open < 0 || close < 0) {
-      /* not a single-file client packed by this repository: whatever it is, write it as it came */
+    if (!region) {
+      /* no script big enough to be a game: whatever this is, write it as it came */
       try {
         doc.open();
         doc.write(html);
@@ -249,21 +246,55 @@
       } catch (e) { return { mode: 'whole', bytes: html.length, error: e }; }
     }
 
-    var payload = html.slice(body, close);
+    var payload = html.slice(region.body, region.end);
     try {
       doc.open();
-      doc.write(html.slice(0, open));
+      doc.write(html.slice(0, region.start));
       var script = doc.createElement('script');
       script.id = 'fabricjs-game';
       script.type = 'text/javascript';
       script.textContent = payload;
       (doc.head || doc.documentElement).appendChild(script);
-      doc.write(html.slice(close));
+      doc.write(html.slice(region.end));
       doc.close();
-      return { mode: 'split', bytes: payload.length };
+      return { mode: 'split', by: region.by, bytes: payload.length };
     } catch (e) {
-      return { mode: 'split', bytes: payload.length, error: e };
+      return { mode: 'split', by: region.by, bytes: payload.length, error: e };
     }
+  }
+
+  /**
+   * Which part of the document is the game.
+   *
+   * The packer marks it — `id="fabricjs-game"` — and that is exact when it is there. A client
+   * packed by an older packer has no such mark, but it still has one script far larger than the
+   * rest of the document put together, so "the largest script, if it is at least a megabyte" finds
+   * it without needing to be told. A `<script` inside the game's own source makes a region that
+   * starts later and ends in the same place, so the enclosing region is always the larger one.
+   */
+  function gameRegion(html) {
+    var marked = /<script\b[^>]*\bid\s*=\s*["']?fabricjs-game["']?[^>]*>/i.exec(html);
+    if (marked) {
+      var body = marked.index + marked[0].length;
+      var end = html.indexOf('<\/script', body);
+      if (end > body) return { start: marked.index, body: body, end: end, by: 'its id' };
+    }
+
+    var best = null;
+    var at = 0;
+    for (;;) {
+      var start = html.indexOf('<script', at);
+      if (start < 0) break;
+      var gt = html.indexOf('>', start);
+      if (gt < 0) break;
+      var close = html.indexOf('<\/script', gt);
+      if (close < 0) break;
+      if (!best || close - gt > best.end - best.body) {
+        best = { start: start, body: gt + 1, end: close, by: 'size' };
+      }
+      at = close + 8;
+    }
+    return best && best.end - best.body > 1000000 ? best : null;
   }
 
   /** bytes and kilometres apart: a size a human can compare with a release page */
@@ -322,7 +353,8 @@
     }
     if (extra.written && extra.written.mode === 'split') {
       lines.push('The game was written straight into the frame as a script element (' +
-        (extra.written.bytes / 1000000).toFixed(1) + ' M characters), not through the HTML parser.');
+        (extra.written.bytes / 1000000).toFixed(1) + ' M characters, found by ' + extra.written.by +
+        '), not through the HTML parser.');
     }
     (extra.frameErrors || []).forEach(function (e) {
       lines.push('The frame reported: ' + e.message + (e.line ? ' (line ' + e.line + (e.column ? ':' + e.column : '') + ')' : ''));
@@ -341,11 +373,21 @@
   }
 
   /** the whole report, for a human reading it: what was hooked, what was not, and why */
+  /* the deploy rewrites __BUILD__ in the staged copy, so a pasted report names the page that
+   * produced it — a cached page is otherwise indistinguishable from a fixed one */
+  function pageBuild() {
+    var node = typeof document !== 'undefined' && document.getElementById
+      ? document.getElementById('page-build') : null;
+    var text = node && node.textContent ? node.textContent.trim() : '';
+    return text || 'unbuilt';
+  }
+
   function detail(result) {
     var b = result.booted;
-    var out = [];
+    var out = ['build: ' + pageBuild()];
     if (result.written) {
-      out.push('game written: ' + result.written.mode + ', ' + result.written.bytes + ' characters');
+      out.push('game written: ' + result.written.mode +
+        (result.written.by ? ' by ' + result.written.by : '') + ', ' + result.written.bytes + ' characters');
     }
     (result.frameErrors || []).forEach(function (e) {
       out.push('frame error: ' + e.message + (e.line ? ' at line ' + e.line + (e.column ? ':' + e.column : '') : ''));

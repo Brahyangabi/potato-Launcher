@@ -221,6 +221,72 @@ function fakeMount() {
       window.fabricjsPage.detail(result).split('\n')[0]);
   }
 
+  /* a client packed before the marker existed: the largest script is still the game */
+  {
+    const { window } = makeContext();
+    const written = [];
+    const appended = [];
+    const payload = '/* game */ ' + 'x'.repeat(1000001);
+    const client = '<html><body>\n<script type="text/javascript">' + payload + '</script>\n' +
+      '<script>startGame();</script>\n</body></html>';
+    const mount = {
+      contentWindow: {
+        document: {
+          open() {}, write(text) { written.push(text); }, close() {},
+          createElement(tag) { return { tag, id: '', type: '', textContent: '' }; },
+          head: { appendChild(node) { appended.push(node); } }
+        },
+        addEventListener() {}
+      }
+    };
+    const api = {
+      boot: options => Promise.resolve({
+        html: options.html, spliced: [], missing: [], installed: [], pending: [],
+        patched: [], patchErrors: [], refused: [], skipped: [], waiting: [],
+        mods: [], hook: { $fj() {} }, start: () => []
+      }),
+      sidecar: (text) => ({ sites: new Map(), text })
+    };
+    const result = await window.fabricjsPage.load({
+      api, mount, clientText: client, namesText: '{"classes":{}}', spansText: null,
+      jars: [new Uint8Array([1])], timeoutMs: 20
+    });
+
+    check('a client without the marker still splits: the largest script is the game',
+      appended.length === 1 && appended[0].textContent === payload &&
+        window.fabricjsPage.detail(result).indexOf('split by size') >= 0,
+      window.fabricjsPage.detail(result).split('\n')[0]);
+  }
+
+  /* a client whose biggest script is not a game: written as it came, and said so */
+  {
+    const { window } = makeContext();
+    const written = [];
+    const mount = {
+      contentWindow: {
+        document: { open() {}, write(t) { written.push(t); }, close() {}, createElement() { throw new Error('none'); } },
+        addEventListener() {}
+      }
+    };
+    const api = {
+      boot: options => Promise.resolve({
+        html: options.html, spliced: [], missing: [], installed: [], pending: [],
+        patched: [], patchErrors: [], refused: [], skipped: [], waiting: [],
+        mods: [], hook: { $fj() {} }, start: () => []
+      }),
+      sidecar: (text) => ({ sites: new Map(), text })
+    };
+    const client = '<html><body><script>startGame();</script></body></html>';
+    const result = await window.fabricjsPage.load({
+      api, mount, clientText: client, namesText: '{"classes":{}}', spansText: null,
+      jars: [new Uint8Array([1])], timeoutMs: 20
+    });
+    check('a small document is written whole, once', written.length === 1 && written[0] === client,
+      written.map(w => w.length).join(','));
+    check('and the report opens with the page build, so a stale page is visible',
+      /^build: /.test(window.fabricjsPage.detail(result)), window.fabricjsPage.detail(result).split('\n')[0]);
+  }
+
   /* a client file that stopped downloading: the failure the browser reports as a syntax error
    * somewhere inside a 161 MB script, which points at nothing a person can act on */
   {
