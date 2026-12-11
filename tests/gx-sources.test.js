@@ -99,6 +99,28 @@ check('the same-origin copy is used when it answers',
 check('and no mirror is asked', calls.length === 1, calls.length);
 check('the local probe is a plain HEAD', calls[0].opts.method === 'HEAD' && !calls[0].opts.mode);
 
+/* ---------- the mirror through the worker beats every cross-origin one ---------- */
+stub(() => missing());
+sandbox.ensureMirror = () => Promise.resolve(true);
+got = await resolveGameUrl(PIXEL, false);
+check('a worker that can serve the mirror keeps the client on this origin',
+  got === 'https://brahyangabi.github.io/mirror/game/Pixel%20Client/index.html', got);
+check('and nothing cross-origin is probed at all', calls.length === 1, calls.length);
+got = await resolveGameUrl(PIXEL, true);
+check('a mode that reads the text gets the same-origin URL too',
+  /\/mirror\/game\/Pixel%20Client\/index\.html$/.test(String(got)), got);
+
+sandbox.ensureMirror = () => Promise.reject(new Error('no worker here'));
+stub((url, opts) => {
+  if (url.includes('brahyangabi.github.io')) return missing();
+  if (opts.mode === 'no-cors') return opaque();
+  throw new TypeError('blocked');
+});
+got = await resolveGameUrl(PIXEL, false);
+check('a worker that fails to register falls back to the cross-origin mirror',
+  /raw\.githack\.com/.test(String(got)), got);
+sandbox.ensureMirror = () => Promise.resolve(false);
+
 /* ---------- a mirror without CORS still counts as an answer ---------- */
 stub((url, opts) => {
   if (url.includes('brahyangabi.github.io')) return missing();

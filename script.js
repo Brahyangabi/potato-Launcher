@@ -361,6 +361,52 @@ async function gxAnswers(url, readable) {
     }
 }
 
+// ===== THE MIRROR, MADE SAME-ORIGIN =====
+// A client opened from raw.githack.com is a different origin, and a different origin has its own
+// localStorage, IndexedDB and caches. Everything this launcher hands the game is written there in
+// *this* origin — the username and skin in `launcher-profile.js`, the resource packs in `packs.js`,
+// the server list in the injection path — so a mirrored client starts empty: no name, no skin, no
+// packs. A bare `fetch()` of the mirror cannot fix it either, because raw.githack sends no
+// `Access-Control-Allow-Origin` and the text cannot be read, let alone rewritten.
+//
+// `mirror-sw.js` fixes it by answering `/mirror/…` from the mirror inside this origin: the browser
+// sees one origin for the launcher and the game, so an ordinary `localStorage` write reaches the
+// client, and the injection modes stop needing CORS at all. Registration is cheap and idempotent,
+// and a browser without service workers (or a page served over http) falls back to the old path.
+let _mirror = null;
+
+function ensureMirror() {
+    if (_mirror) return _mirror;
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator) ||
+        (typeof window !== 'undefined' && window.isSecureContext === false)) {
+        _mirror = Promise.resolve(false);
+        return _mirror;
+    }
+    const controlled = new Promise(resolve => {
+        if (navigator.serviceWorker.controller) { resolve(true); return; }
+        let settled = false;
+        const done = () => {
+            if (settled) return;
+            settled = true;
+            resolve(!!navigator.serviceWorker.controller);
+        };
+        try { navigator.serviceWorker.addEventListener('controllerchange', done, { once: true }); } catch (e) {}
+        // a registration that never takes control must not hold a launch open
+        setTimeout(done, 4000);
+    });
+    _mirror = navigator.serviceWorker.register('mirror-sw.js')
+        .then(() => Promise.race([
+            navigator.serviceWorker.ready,
+            new Promise((_, no) => setTimeout(() => no(new Error('the worker never became ready')), 8000))
+        ]))
+        .then(() => controlled)
+        .catch(error => {
+            try { console.warn('mirror: ' + (error && error.message ? error.message : error)); } catch (e) {}
+            return false;
+        });
+    return _mirror;
+}
+
 // Tries the local same-origin path first (works when game/ actually exists alongside this page,
 // e.g. on GitHub Pages). Falls back to GX_SOURCES mirrors only if that fails (e.g. on Cloudflare/
 // Bitbucket where the big game files were intentionally excluded from the deploy).
@@ -369,11 +415,20 @@ async function gxAnswers(url, readable) {
 // are preferred — a readable host first — but not what happens when none of them is readable: the
 // launch falls back to opening the URL, which a mirror without CORS headers supports fine.
 async function resolveGameUrl(folder, needsText) {
-    const localUrl = new URL('game/' + folder.split('/').map(encodeURIComponent).join('/') + '/index.html', location.href).href;
+    const encoded = folder.split('/').map(encodeURIComponent).join('/');
+    const localUrl = new URL('game/' + encoded + '/index.html', location.href).href;
     try {
         const res = await fetch(localUrl, { method: 'HEAD' });
         if (res.ok) return localUrl;
-    } catch (e) { /* fall through to mirrors */ }
+    } catch (e) { /* fall through to the mirror */ }
+
+    /* The mirror, through the worker: same origin, so the client reads the profile, the skin and
+     * the packs this launcher wrote instead of starting empty in somebody else's storage. This is
+     * the path a deployed launcher takes every time, and it is why the injection modes work there
+     * at all — a same-origin response can be read, rewritten and run in place. */
+    let mirrored = false;
+    try { mirrored = (typeof ensureMirror === 'function') && await ensureMirror(); } catch (e) { mirrored = false; }
+    if (mirrored) return new URL('mirror/game/' + encoded + '/index.html', location.href).href;
 
     const usable = needsText ? GX_SOURCES : GX_SOURCES.filter(source => source.nav);
     const order = needsText
@@ -797,6 +852,17 @@ function goRoute(route) {
 }
 function redirectToServers()      { window.location.href = 'servers.html'; }
 function redirectToMods()         { goRoute('browse'); }
+
+/* Warm the mirror worker while the page is idle rather than inside a launch: registration is what
+ * takes seconds, and a launch that waits for it looks like a slow button. Nothing depends on this
+ * having happened — `resolveGameUrl()` awaits `ensureMirror()` itself. */
+if (typeof document !== 'undefined' && typeof ensureMirror === 'function') {
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function () { ensureMirror(); });
+    } else {
+        ensureMirror();
+    }
+}
 function redirectToSkins()        { goRoute('wardrobe'); }
 function redirectToMain()         { goRoute('home'); }
 function redirectToSettings()     { goRoute('settings'); }
