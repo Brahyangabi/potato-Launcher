@@ -76,7 +76,7 @@ jobs:
           npm install --no-save --no-audit --no-fund playwright
           npx playwright install --with-deps chromium
 
-      - name: Which client, and which mod
+      - name: Which client
         id: which
         env:
           GH_TOKEN: ${{ github.token }}
@@ -112,22 +112,38 @@ jobs:
           echo "client: $(wc -c < out/client/classes.js) bytes of game, $(wc -c < out/client/index.html) of template"
           echo "table: $(wc -c < out/names.json) names, $(wc -l < out/spans.tsv) spans"
 
-      - name: Can these jars load at all — no browser
+      - name: Which mods this run is about
+        id: jars
+        run: |
+          set -o pipefail
+          JAR="${{ github.event.inputs.jar }}"
+          JAR="${JAR:-*appleskin-fabric-mc26.2*.jar}"
+          JARS=$(ls $JAR 2>/dev/null || true)
+          test -n "$JARS" || { echo "::error::no jar matches '$JAR' in this checkout"; ls *.jar; exit 1; }
+          echo "run: $(echo $JARS)"
+          echo "jars=$(echo $JARS | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
+
+      - name: Can they load at all — no browser
         id: measure
         run: |
           set -o pipefail
           mkdir -p "$OUT"
-          node tools/fabricjs/loader/measure.js --names out/names.json --spans out/spans.tsv $(ls *.jar) \
-            | tee "$OUT/measure.txt"
-          # The cheap answer first. A mixin whose target the client never builds cannot be wrapped
-          # by any browser, so this decides in ten seconds what the run below would show in ten
-          # minutes — and the browser only ever confirms it.
+          # The cheap answer first, and only about the jars this run is about: a 1.12 Forge mod or a
+          # half-implemented pack sitting in the checkout is not this run's business, and gating on
+          # every file in the repository would make the workflow red for something nobody asked it to
+          # run. The whole checkout is measured too, but as a file to read rather than a verdict.
+          node tools/fabricjs/loader/measure.js --names out/names.json --spans out/spans.tsv \
+            ${{ steps.jars.outputs.jars }} | tee "$OUT/measure.txt"
+          node tools/fabricjs/loader/measure.js --names out/names.json --spans out/spans.tsv \
+            $(ls *.jar) > "$OUT/measure-all.txt" 2>&1 || true
+          # A mixin whose target the client never builds cannot be wrapped by any browser, so this
+          # decides in ten seconds what the run below would show in ten minutes.
           BAD="$(grep -Eo '[1-9][0-9]* (out of reach|refused)' "$OUT/measure.txt" || true)"
           if [ -n "$BAD" ]; then
-            echo "::error::a jar in this checkout cannot load: $BAD (see out/run/measure.txt)"
+            echo "::error::$(echo ${{ steps.jars.outputs.jars }}): $BAD — see out/run/measure.txt"
             exit 1
           fi
-          echo "every mixin in every jar has a target, and nothing the client would serve is missing"
+          echo "every mixin has a target, and nothing the client would serve is missing"
 
       - name: Serve the checkout
         run: |
@@ -144,13 +160,9 @@ jobs:
         id: play
         run: |
           set -o pipefail
-          JAR="${{ github.event.inputs.jar }}"
-          JAR="${JAR:-*appleskin-fabric-mc26.2*.jar}"
-          JARS=$(ls $JAR 2>/dev/null || true)
-          test -n "$JARS" || { echo "::error::no jar matches '$JAR' in this checkout"; ls *.jar; exit 1; }
-          echo "installing: $JARS"
           ARGS=""
-          for j in $JARS; do ARGS="$ARGS --jar $j"; done
+          for j in ${{ steps.jars.outputs.jars }}; do ARGS="$ARGS --jar $j"; done
+          echo "installing:$ARGS" 
           STEPS=""
           for s in ${{ github.event.inputs.steps }}; do STEPS="$STEPS --do $s"; done
           node tools/fabricjs/page/play.js \
