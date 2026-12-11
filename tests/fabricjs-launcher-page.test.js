@@ -75,7 +75,7 @@ function element(id) {
   return el;
 }
 
-function makeContext() {
+function makeContext(extraGlobals) {
   const elements = new Map();
   const ids = ['folder', 'names', 'spans', 'mods', 'run', 'demo', 'need', 'verdict', 'report', 'stage', 'frame'];
   ids.forEach(id => elements.set(id, element(id)));
@@ -87,7 +87,8 @@ function makeContext() {
   const context = vm.createContext({
     window, document, console, setTimeout, clearTimeout, Uint8Array, JSON, Promise,
     Array, Object, String, Error, Map, RegExp, URL: { createObjectURL: () => 'blob:packed' },
-    Blob: function Blob(parts) { this.parts = parts; }
+    Blob: function Blob(parts) { this.parts = parts; },
+    ...(extraGlobals || {})
   });
   window.document = document;
   vm.runInContext(inline[1], context, { filename: 'fabricjs.html' });
@@ -561,6 +562,59 @@ function files(list) {
     check('and one with no classes.js says the game is the file that is missing',
       noGame && /has no classes\.js/.test(noGame.message) && /marked call sites/.test(noGame.message),
       noGame && noGame.message);
+  }
+
+  /* ---------- the crash the client keeps for itself ----------
+   *
+   * Reported from a real browser: joining a world crashed the client, and all that was left was a
+   * short screen of general advice — "a few lines only", and it suggested single-threaded mode. The
+   * 26.x client writes the real report to localStorage before it dies ("This report was cached and
+   * will still be available after reloading"), so the page reads it back: the exception and the class
+   * it came from, instead of a description of a screen.
+   */
+  {
+    const REPORT = {
+      at: 1765300000000,
+      report: 'java.lang.RuntimeException: no HUD\n\tat net.minecraft.client.gui.Hud.a(Hud.java:184)\n'
+        + '\tat net.minecraft.client.Minecraft.tick(Minecraft.java:2210)',
+      originalLength: 140
+    };
+    const store = new Map([['eaglercraft26.lastCrashReport.v2', JSON.stringify(REPORT)]]);
+    const storage = {
+      getItem: key => (store.has(key) ? store.get(key) : null),
+      setItem: (key, value) => store.set(key, String(value))
+    };
+    const { window } = makeContext({ localStorage: storage });
+    const live = window.fabricjsPage.live();
+    check('the page reads the crash report the client stored', live.crash && /no HUD/.test(live.crash.text),
+      live.crash && live.crash.lines.join(' / '));
+    check('and keeps every line of it, not the screen\u2019s few', live.crash.lines.length === 3,
+      live.crash && String(live.crash.lines.length));
+    check('the frozen-on-screen screen becomes one line of the summary, naming the first line of the report',
+      (() => {
+        const text = window.fabricjsPage.summarise(
+          { mods: [], installed: [], patched: [], refused: [], patchErrors: [], waiting: [], skipped: [] },
+          [], null, live);
+        return /The client crashed .* and left a report of its own\. First line: java\.lang\.RuntimeException: no HUD/.test(text);
+      })(), '');
+
+    const detail = window.fabricjsPage.detail({
+      booted: { spliced: [], missing: [], pending: [], refused: [], patchErrors: [], skipped: [],
+        waiting: [], installed: [], patched: [] },
+      crash: live.crash
+    });
+    check('the whole stored report is in the detail, with the frames under it',
+      /the client's own crash report \(eaglercraft26\.lastCrashReport\.v2/.test(detail) &&
+        /at net\.minecraft\.client\.gui\.Hud\.a\(Hud\.java:184\)/.test(detail) &&
+        /end of the stored report/.test(detail), detail.split('\n').slice(-6).join(' | '));
+  }
+
+  /* no store, no crash: a page in a test context must not invent one */
+  {
+    const { window } = makeContext();
+    const live = window.fabricjsPage.live();
+    check('a page with no storage to read says no crash rather than guessing', live.crash === null,
+      JSON.stringify(live.crash));
   }
 
   console.log(failures.length ? '\nFAILURES\n' + failures.join('\n') : `\nALL PASS (${pass} checks)`);

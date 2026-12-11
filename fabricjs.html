@@ -203,12 +203,16 @@
       /** what the frame itself reported: a script that did not parse says so here, not in a throw */
       frameErrors: frameErrors,
       hasStartGame: hasStartGame,
+      /* a handler that threw inside the client, by mixin and method — read again later by a caller
+         that has let the client run */
+      modErrors: booted.failures ? booted.failures() : [],
       /* read again by the caller after the client has had time to draw: this is only the moment it
          finished booting */
       gl: glSnapshot(win),
       summary: summarise(booted, started, startError, {
         waited: waited, bootstrapped: bootstrapped, hasStartGame: hasStartGame, sizes: sizes,
-        written: written, frameErrors: frameErrors, gl: glSnapshot(win)
+        written: written, frameErrors: frameErrors, gl: glSnapshot(win),
+        modErrors: booted.failures ? booted.failures() : []
       })
     };
   }
@@ -220,6 +224,41 @@
    * stops reporting WebGL errors after a burst — so "is the guard in there at all" has to be
    * answerable from the page, not from a console somebody has to keep open.
    */
+  /* The client keeps its own fatal report in localStorage before the screen goes white — the
+   * sentence on that screen is "This report was cached and will still be available after reloading."
+   * The screen shows a few lines of it, and those few lines are all a person has to describe a crash
+   * with: no exception, no class, no line. So the page reads the stored report back and prints it.
+   * The keys are the 26.x client's own (`eaglercraft26.*.v2`); a client without them gives nothing. */
+  var CRASH_KEYS = ['eaglercraft26.lastCrashReport.v2', 'eaglercraft26.crashJournal.v2'];
+
+  function crashReport() {
+    try {
+      if (typeof localStorage === 'undefined' || !localStorage) return null;
+    } catch (e) {
+      return null;
+    }
+    for (var i = 0; i < CRASH_KEYS.length; i++) {
+      var raw;
+      try { raw = localStorage.getItem(CRASH_KEYS[i]); } catch (e) { continue; }
+      if (!raw) continue;
+      var value;
+      try { value = JSON.parse(raw); } catch (e) { continue; }
+      if (!value) continue;
+      var journal = value.journal || value;
+      var text = value.report || (journal && (journal.error || journal.report)) || '';
+      if (!text) continue;
+      var at = value.at || (journal && (journal.updatedAt || journal.startedAt)) || 0;
+      return {
+        key: CRASH_KEYS[i],
+        at: at,
+        when: at ? new Date(at).toLocaleTimeString() : 'at an unknown time',
+        text: String(text),
+        lines: String(text).split('\n').filter(function (line) { return line.trim(); }).slice(0, 12)
+      };
+    }
+    return null;
+  }
+
   function glSnapshot(win) {
     try {
       var stats = win && win.__fabricjsGL;
@@ -404,6 +443,16 @@
           + 'screen here is not an upload being dropped.');
       }
     }
+    if (extra.modErrors && extra.modErrors.length) {
+      var firstError = extra.modErrors[0];
+      lines.push('A mod\'s handler threw ' + extra.modErrors.length + ' time' +
+        (extra.modErrors.length === 1 ? '' : 's') + ' inside the client — the client carried on. ' +
+        'First: ' + firstError.label + ': ' + firstError.message);
+    }
+    if (extra.crash) {
+      lines.push('The client crashed ' + extra.crash.when + ' and left a report of its own. ' +
+        'First line: ' + (extra.crash.lines[0] || '(empty)'));
+    }
     if (startError) lines.push('Starting the mods threw: ' + startError);
     /* the client is the one input this page writes back out; if its own script did not run, the
      * mods are not the story — the file is */
@@ -492,6 +541,23 @@
     b.patched.forEach(function (p) {
       out.push('wrapped  ' + p.mod + ' — ' + p.injector + ' on ' + p.target + '.' + p.key + ' (' + p.mode + ')');
     });
+    /* the client's own account of a crash, in full: this is the part the crash screen cuts down to
+     * a few lines, and the only part that names the cause */
+    var crash = result.crash || crashReport();
+    if (crash) {
+      out.push('');
+      out.push('the client\'s own crash report (' + crash.key + ', written ' + crash.when + '):');
+      out.push(crash.lines.join('\n'));
+      out.push('— end of the stored report');
+    }
+    if (result.modErrors && result.modErrors.length) {
+      out.push('');
+      out.push('mod handlers that threw inside the client (' + result.modErrors.length + '), the first few:');
+      result.modErrors.slice(0, 5).forEach(function (e) {
+        out.push('  ' + e.label + ': ' + e.message);
+        if (e.stack) out.push('    ' + e.stack.split('\n').join('\n    '));
+      });
+    }
     return out.join('\n');
   }
 
@@ -686,16 +752,37 @@
       verdict.className = result.booted.refused.length || result.booted.patchErrors.length ? 'bad' : 'ok';
       report.hidden = false;
       report.textContent = detail(result);
+      result.crash = crashReport();
       window.fabricjsPage.result = result;
+      /* the booted client, so anything that is only true *after* the client has been running — a
+         world loading, a HUD class appearing, a handler throwing inside a frame — can be read later
+         instead of being frozen at the moment of boot */
+      window.__fjLastBoot = result.booted;
 
       /* a hook whose class the client has not built yet lands later — when a world loads and the
        * game builds its HUD. The page says so when it happens instead of leaving a stale `wrapped 0`. */
+      /* A crash happens after this function has returned: the page has already said its verdict and
+       * the client is on its own. So the stored report is watched while the page is open — the
+       * crash screen's few lines become the report's first twelve, without anyone copying them. */
+      var seen = result.crash ? result.crash.at : 0;
+      var watch = setInterval(function () {
+        var crash;
+        try { crash = crashReport(); } catch (e) { return; }
+        if (!crash || crash.at === seen) return;
+        seen = crash.at;
+        result.crash = crash;
+        verdict.textContent = summarise(result.booted, result.started || [], result.startError, live());
+        verdict.className = 'bad';
+        report.hidden = false;
+        report.textContent = detail(result);
+      }, 2000);
+
       if ((result.booted.waiting || []).length) {
         var settles = setInterval(function () {
           if ((result.booted.waiting || []).length) return;
           clearInterval(settles);
           var started = result.started || [];
-          verdict.textContent = summarise(result.booted, started, result.startError);
+          verdict.textContent = summarise(result.booted, started, result.startError, live());
           verdict.className = result.booted.refused.length || result.booted.patchErrors.length ? 'bad' : 'ok';
           report.textContent = detail(result);
         }, 250);
@@ -711,9 +798,22 @@
     }
   });
 
+  /** what is true now, for a caller that has let the client run: the GL guard's count and any
+   *  handler that threw inside the client since boot */
+  function live() {
+    var frame = $('frame');
+    var win = frame && frame.contentWindow;
+    var boot = window.__fjLastBoot;
+    var modErrors = [];
+    try { modErrors = boot && boot.failures ? boot.failures() : []; } catch (e) { modErrors = []; }
+    var crash = null;
+    try { crash = crashReport(); } catch (e) { crash = null; }
+    return { gl: glSnapshot(win), modErrors: modErrors, crash: crash };
+  }
+
   window.fabricjsPage = {
     load: load, summarise: summarise, detail: detail, demoSources: demoSources,
-    urlSources: urlSources, sourcesFor: sourcesFor, clientUrl: clientUrl, result: null
+    urlSources: urlSources, sourcesFor: sourcesFor, clientUrl: clientUrl, live: live, result: null
   };
 })();
 </script>
