@@ -71,8 +71,13 @@ const check = (label, cond, extra) => {
   check('it is announced properly', /Sprint key: CTRL/.test(keyBtn.getAttribute('aria-label') || ''),
     keyBtn.getAttribute('aria-label'));
 
-  const rows = [...panel.querySelectorAll('.srow')];
-  check('there are two rows', rows.length === 2, rows.length);
+  /* The In-game panel is the sprint toggle's, but it is not only the sprint toggle's: the client's
+   * own options live there too (game-settings.js). What this file is about is the movement group,
+   * so it asks the movement group — a count of every row in the panel would fail the next time
+   * anybody adds a setting, which says nothing about sprinting. */
+  const movement = panel.querySelector('.sgroup');
+  const rows = [...movement.querySelectorAll('.srow')];
+  check('the movement group has its two rows', rows.length === 2, rows.length);
   check('the first is the toggle', /Sprint toggle/.test(rows[0].textContent));
   check('the second is the key', /Sprint key/.test(rows[1].textContent));
   check('the key row says Ctrl is the default', /Ctrl/.test(rows[1].textContent));
