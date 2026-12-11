@@ -206,7 +206,7 @@
       startError: startError,
       bootstrapped: bootstrapped,
       sizes: sizes,
-      written: { mode: written.mode, by: written.by, bytes: written.bytes },
+      written: { mode: written.mode, by: written.by, skipped: written.skipped, bytes: written.bytes },
       /** what the frame itself reported: a script that did not parse says so here, not in a throw */
       frameErrors: frameErrors,
       summary: summarise(booted, started, startError, {
@@ -246,7 +246,39 @@
       } catch (e) { return { mode: 'whole', bytes: html.length, error: e }; }
     }
 
+    /* Compile what was cut before handing it to the frame. One `</script` too early means half a
+     * script and an "Uncaught SyntaxError" in a console nobody reads; compiling turns that into a
+     * sentence on the page, and — because the test is cheap next to being wrong — lets the page
+     * step to the next structural end and try again. The published client needs this: its game
+     * really does contain `</script` inside its own source, because it was packed before the
+     * packer escaped them. */
     var payload = html.slice(region.body, region.end);
+    var complaint = null;
+    {
+      var at = region.end + 8;
+      var attempts = 0;
+      for (;;) {
+        complaint = compiles(payload);
+        if (!complaint || attempts >= 4) break;
+        attempts++;
+        var next = scriptEnd(html, at);
+        if (next.end < 0 || next.end <= region.end) break;
+        region.end = next.end;
+        region.skipped += next.skipped;
+        payload = html.slice(region.body, region.end);
+        at = next.end + 8;
+      }
+      if (complaint) {
+        return {
+          mode: 'split', by: region.by, skipped: region.skipped, bytes: payload.length,
+          error: new Error('the game\'s script does not compile (' + complaint + '); after ' +
+            (attempts + 1) + ' attempt(s) it still ends with ' +
+            JSON.stringify(payload.slice(-120)) + '. The file was packed before the packer escaped ' +
+            '</script, so the end of the game is a guess this page has now exhausted.')
+        };
+      }
+    }
+
     try {
       doc.open();
       doc.write(html.slice(0, region.start));
@@ -257,9 +289,45 @@
       (doc.head || doc.documentElement).appendChild(script);
       doc.write(html.slice(region.end));
       doc.close();
-      return { mode: 'split', by: region.by, bytes: payload.length };
+      return { mode: 'split', by: region.by, skipped: region.skipped, bytes: payload.length };
     } catch (e) {
-      return { mode: 'split', by: region.by, bytes: payload.length, error: e };
+      return { mode: 'split', by: region.by, skipped: region.skipped, bytes: payload.length, error: e };
+    }
+  }
+
+  /** null if this is JavaScript, the browser's own complaint if it is not */
+  function compiles(source) {
+    try {
+      new Function(source);
+      return null;
+    } catch (e) {
+      return e && e.message ? e.message : String(e);
+    }
+  }
+
+  /**
+   * Where the game ends.
+   *
+   * A `</script` inside JavaScript is not markup while it is text — but the HTML parser treats it
+   * as markup, which is why `pack-single-html.js` escapes them since PR #54. **The client this
+   * repository last published predates that escape**, so the game's own source really does contain
+   * `</script` sequences: cutting at the first one hands V8 half a script, and V8 says so — "missing
+   * ) after argument list", every time, however the text got there.
+   *
+   * The end of a script is followed by markup or by nothing. A `</script` inside the game is
+   * followed by JavaScript. That is the whole test, and it costs one scan of the document.
+   */
+  function scriptEnd(html, body) {
+    var at = body;
+    var skipped = 0;
+    for (;;) {
+      var index = html.indexOf('<\/script', at);
+      if (index < 0) return { end: -1, skipped: skipped };
+      var close = html.indexOf('>', index);
+      var after = close < 0 ? '' : html.slice(close + 1, close + 40).replace(/^\s+/, '');
+      if (after === '' || after.charAt(0) === '<') return { end: index, skipped: skipped };
+      skipped++;
+      at = index + 8;
     }
   }
 
@@ -269,15 +337,16 @@
    * The packer marks it — `id="fabricjs-game"` — and that is exact when it is there. A client
    * packed by an older packer has no such mark, but it still has one script far larger than the
    * rest of the document put together, so "the largest script, if it is at least a megabyte" finds
-   * it without needing to be told. A `<script` inside the game's own source makes a region that
-   * starts later and ends in the same place, so the enclosing region is always the larger one.
+   * it without needing to be told.
    */
   function gameRegion(html) {
     var marked = /<script\b[^>]*\bid\s*=\s*["']?fabricjs-game["']?[^>]*>/i.exec(html);
     if (marked) {
       var body = marked.index + marked[0].length;
-      var end = html.indexOf('<\/script', body);
-      if (end > body) return { start: marked.index, body: body, end: end, by: 'its id' };
+      var found = scriptEnd(html, body);
+      if (found.end > body) {
+        return { start: marked.index, body: body, end: found.end, skipped: found.skipped, by: 'its id' };
+      }
     }
 
     var best = null;
@@ -287,12 +356,11 @@
       if (start < 0) break;
       var gt = html.indexOf('>', start);
       if (gt < 0) break;
-      var close = html.indexOf('<\/script', gt);
-      if (close < 0) break;
-      if (!best || close - gt > best.end - best.body) {
-        best = { start: start, body: gt + 1, end: close, by: 'size' };
+      var stop = scriptEnd(html, gt + 1);
+      if (stop.end > gt && (!best || stop.end - gt > best.end - best.body)) {
+        best = { start: start, body: gt + 1, end: stop.end, skipped: stop.skipped, by: 'size' };
       }
-      at = close + 8;
+      at = gt + 1;
     }
     return best && best.end - best.body > 1000000 ? best : null;
   }
@@ -355,6 +423,12 @@
       lines.push('The game was written straight into the frame as a script element (' +
         (extra.written.bytes / 1000000).toFixed(1) + ' M characters, found by ' + extra.written.by +
         '), not through the HTML parser.');
+      if (extra.written.skipped) {
+        lines.push('Its source contains ' + extra.written.skipped + ' literal </script sequence' +
+          (extra.written.skipped === 1 ? '' : 's') + ' — the client was packed before the packer ' +
+          'escaped them, so the end of the script is found by what follows it, not by the first ' +
+          'one that appears.');
+      }
     }
     (extra.frameErrors || []).forEach(function (e) {
       lines.push('The frame reported: ' + e.message + (e.line ? ' (line ' + e.line + (e.column ? ':' + e.column : '') + ')' : ''));
@@ -387,7 +461,8 @@
     var out = ['build: ' + pageBuild()];
     if (result.written) {
       out.push('game written: ' + result.written.mode +
-        (result.written.by ? ' by ' + result.written.by : '') + ', ' + result.written.bytes + ' characters');
+        (result.written.by ? ' by ' + result.written.by : '') + ', ' + result.written.bytes + ' characters' +
+        (result.written.skipped ? ', ' + result.written.skipped + ' literal </script inside it' : ''));
     }
     (result.frameErrors || []).forEach(function (e) {
       out.push('frame error: ' + e.message + (e.line ? ' at line ' + e.line + (e.column ? ':' + e.column : '') : ''));
