@@ -23,13 +23,6 @@ function install(win) {
   if (win.__fabricjsGL) return win.__fabricjsGL;
 
   const stats = { overflows: 0, recovered: 0, reported: 0, first: [], buffers: 0, installed: false };
-  const Ctor = win.WebGLRenderingContext;
-  if (!Ctor || !Ctor.prototype) return stats;
-
-  const proto = Ctor.prototype;
-  const originalData = proto.bufferData;
-  const originalSubData = proto.bufferSubData;
-  if (typeof originalData !== 'function' || typeof originalSubData !== 'function') return stats;
 
   /* one size per (context, target): every WebGL program has one ARRAY_BUFFER and one
      ELEMENT_ARRAY_BUFFER, and a client rebinding a different buffer object still reports the size
@@ -49,7 +42,25 @@ function install(win) {
     return view.byteLength;
   };
 
-  proto.bufferData = function (target, sizeOrData, usage) {
+  /* Both interfaces, because WebGL 2 does not inherit these from WebGL 1: the WebGL 2 spec puts every
+   * base method on `WebGL2RenderingContext.prototype` again, so a context from `getContext('webgl2')`
+   * never touches the WebGL 1 prototype. The first version of this guard wrapped only WebGL 1, was
+   * installed, logged that it was active, and counted nothing while the browser reported 253
+   * overflows — the client was using WebGL 2 and the guard was watching the other interface. */
+  const wrap = Ctor => {
+    const proto = Ctor && Ctor.prototype;
+    if (!proto) return false;
+    const originalData = proto.bufferData;
+    const originalSubData = proto.bufferSubData;
+    if (typeof originalData !== 'function' || typeof originalSubData !== 'function') return false;
+    if (originalSubData.__fabricjsGuarded) return false;
+    proto.bufferData = dataWrapper(originalData);
+    proto.bufferSubData = subDataWrapper(originalSubData, originalData);
+    proto.bufferSubData.__fabricjsGuarded = true;
+    return true;
+  };
+
+  const dataWrapper = originalData => function (target, sizeOrData, usage) {
     try {
       const size = typeof sizeOrData === 'number'
         ? sizeOrData
@@ -60,7 +71,7 @@ function install(win) {
     return originalData.apply(this, arguments);
   };
 
-  proto.bufferSubData = function (target, offset, data, srcOffset, length) {
+  const subDataWrapper = (originalSubData, originalData) => function (target, offset, data, srcOffset, length) {
     let info = null;
     try { info = infoFor(this).get(target) || null; } catch (e) { info = null; }
 
@@ -98,7 +109,10 @@ function install(win) {
     return originalSubData.apply(this, arguments);
   };
 
+  const wrapped = [win.WebGLRenderingContext, win.WebGL2RenderingContext].filter(wrap).length;
+  if (!wrapped) return stats;
   stats.installed = true;
+  stats.interfaces = wrapped;
   win.__fabricjsGL = stats;
   /* one line, once: a guard nobody can see is a guard nobody can tell apart from no guard at all */
   try {
