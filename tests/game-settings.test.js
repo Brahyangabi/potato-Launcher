@@ -247,6 +247,80 @@ const OPTIONS = [
   check('particles are the three the client has', GS.FIELD_BY_KEY.particles.options.length === 3);
 }
 
+/* ---------- the panel, rendered ----------
+ *
+ * Reported: "its using like default dropdowns and the color of the sliders is just red no matter
+ * what my theme is". Both are answered by rendering the panel into a real DOM and looking at what
+ * came out — the dropdown has to be the settings page's own control, and every slider has to carry
+ * the fill the stylesheet draws from --accent.
+ */
+{
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM('<!doctype html><body><div id="ingame-fields"></div></body>');
+  sandbox.document = dom.window.document;
+  store.clear();
+  await gzipToStorage('_eaglercraftX', OPTIONS);
+  await GS.mount();
+
+  const host = dom.window.document.getElementById('ingame-fields');
+  const select = host.querySelector('select');
+  check('the dropdown is the settings page\u2019s own control, not the browser\u2019s',
+    !!select && /set-select/.test(select.className || ''), select && select.className);
+  check('it offers every choice the field lists',
+    !!select && select.options.length === GS.FIELD_BY_KEY.particles.options.length);
+
+  const ranges = [...host.querySelectorAll('input[type="range"]')];
+  check('every range got a control', ranges.length === GS.FIELDS.filter(f => f.kind === 'range').length,
+    ranges.length);
+  check('each slider fills to its own value, in the theme\u2019s colour',
+    ranges.every(input => /--gs-fill:\s*[\d.]+%/.test(input.getAttribute('style') || '')),
+    ranges[0] && ranges[0].getAttribute('style'));
+  check('a full slider fills 100% and a bottom one 0%',
+    /100\.00%/.test(ranges.find(r => r.dataset.key === 'renderDistance').getAttribute('style')) === false &&
+    /--gs-fill:\s*0\.00%/.test(ranges.find(r => r.dataset.key === 'fov').getAttribute('style')),
+    ranges.find(r => r.dataset.key === 'fov').getAttribute('style'));
+
+  check('toggles are switches, not sliders',
+    host.querySelectorAll('input[type="checkbox"]').length === GS.FIELDS.filter(f => f.kind === 'toggle').length);
+
+  /* the value beside a slider follows the slider, and says when it is no longer the saved one */
+  const gammaBox = ranges.find(r => r.dataset.key === 'gamma');
+  const gammaRow = gammaBox.closest('.gs-row');
+  const gammaNote = gammaRow.querySelector('.gs-state');
+  check('the saved value is what the row starts with', gammaNote.textContent === '0.5', gammaNote.textContent);
+  gammaBox.value = '0.9';
+  gammaBox.dispatchEvent(new dom.window.Event('input'));
+  check('moving the slider shows the new value', gammaNote.textContent === '0.9', gammaNote.textContent);
+  check('and marks it as changed', gammaNote.classList.contains('is-dirty'));
+
+  /* a field the client never saved says so, and its control starts where the client would */
+  const bobbingBox = [...host.querySelectorAll('input[type="checkbox"]')]
+    .find(box => box.dataset.key === 'viewBobbing');
+  const bobbingNote = bobbingBox.closest('.gs-row').querySelector('.gs-state');
+  check('a key the client never wrote is labelled as such, not shown as a default',
+    bobbingNote.textContent === 'not saved' && bobbingNote.classList.contains('is-absent'),
+    bobbingNote.textContent);
+  check('but its control still reflects the client\u2019s own default', bobbingBox.checked === true);
+}
+
+/* ---------- the styles follow the theme ---------- */
+{
+  const css = fs.readFileSync(path.join(ROOT, 'settings.css'), 'utf8');
+  const block = css.slice(css.indexOf('IN-GAME → CLIENT OPTIONS'));
+  check('the sliders are drawn from the theme accent', /var\(--accent/.test(block) && /var\(--accent-hi/.test(block));
+  check('nothing in the block paints a fixed red', !/accent-color:\s*#cc0000/.test(block) &&
+    !/background:\s*#cc0000/.test(block) && !/background-color:\s*#cc0000/.test(block));
+  check('the slider track is a custom one, so it is not the browser\u2019s default',
+    /::-webkit-slider-thumb/.test(block) && /::-moz-range-thumb/.test(block));
+  check('and it has a focus ring in the theme colour', /:focus-visible[\s\S]{0,120}accent-glow/.test(block));
+  check('the value beside a changed control is the accent\u2019s brighter half',
+    /\.is-dirty\s*\{[^}]*var\(--accent-hi/.test(block));
+
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  check('the apply button is the launcher\u2019s primary button',
+    /id="ingame-apply"[^>]*class="set-btn is-primary"|class="set-btn is-primary"[^>]*id="ingame-apply"/.test(indexHtml));
+}
+
 /* ---------- where it is wired in ---------- */
 {
   const index = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');

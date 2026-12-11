@@ -60,23 +60,23 @@ const GameSettings = (function () {
      `minecraft` is the name the client's own options screen uses, because that
      is what the user is comparing against. */
   const FIELDS = [
-    { key: 'fov', label: 'Field of view', kind: 'range', min: 0, max: 1, step: 0.01,
+    { key: 'fov', label: 'Field of view', kind: 'range', min: 0, max: 1, step: 0.01, fallback: 0.5,
       help: "The client's own FOV slider, 0 to 1 — 0 is the narrowest, 1 the widest." },
-    { key: 'gamma', label: 'Brightness', kind: 'range', min: 0, max: 1, step: 0.01,
+    { key: 'gamma', label: 'Brightness', kind: 'range', min: 0, max: 1, step: 0.01, fallback: 0.5,
       help: 'Gamma. 0.5 is the default; higher is brighter in the dark.' },
-    { key: 'ao', label: 'Smooth lighting', kind: 'toggle', help: 'Ambient occlusion: the soft shading where blocks meet.' },
-    { key: 'renderDistance', label: 'Render distance', kind: 'range', min: 2, max: 16, step: 1, help: 'Chunks.' },
-    { key: 'guiScale', label: 'GUI scale', kind: 'range', min: 0, max: 3, step: 1, help: '0 is automatic.' },
-    { key: 'particles', label: 'Particles', kind: 'choice', options: [[0, 'All'], [1, 'Decreased'], [2, 'Minimal']] },
-    { key: 'fancyGraphics', label: 'Fancy graphics', kind: 'toggle' },
-    { key: 'mipmapLevels', label: 'Mipmap levels', kind: 'range', min: 0, max: 4, step: 1 },
-    { key: 'maxFps', label: 'Max framerate', kind: 'choice',
+    { key: 'ao', label: 'Smooth lighting', kind: 'toggle', fallback: 'true', help: 'Ambient occlusion: the soft shading where blocks meet.' },
+    { key: 'renderDistance', label: 'Render distance', kind: 'range', min: 2, max: 16, step: 1, fallback: 8, help: 'Chunks.' },
+    { key: 'guiScale', label: 'GUI scale', kind: 'range', min: 0, max: 3, step: 1, fallback: 0, help: '0 is automatic.' },
+    { key: 'particles', label: 'Particles', kind: 'choice', fallback: 0, options: [[0, 'All'], [1, 'Decreased'], [2, 'Minimal']] },
+    { key: 'fancyGraphics', label: 'Fancy graphics', kind: 'toggle', fallback: 'false' },
+    { key: 'mipmapLevels', label: 'Mipmap levels', kind: 'range', min: 0, max: 4, step: 1, fallback: 4 },
+    { key: 'maxFps', label: 'Max framerate', kind: 'choice', fallback: 120,
       options: [[30, '30'], [60, '60'], [120, '120'], [144, '144'], [240, '240'], [0, 'Unlimited']] },
-    { key: 'viewBobbing', label: 'View bobbing', kind: 'toggle' },
-    { key: 'clouds', label: 'Clouds', kind: 'toggle' },
-    { key: 'mouseSensitivity', label: 'Sensitivity', kind: 'range', min: 0, max: 1, step: 0.01 },
-    { key: 'saturation', label: 'Saturation', kind: 'range', min: 0, max: 1, step: 0.01 },
-    { key: 'chatOpacity', label: 'Chat opacity', kind: 'range', min: 0, max: 1, step: 0.01 }
+    { key: 'viewBobbing', label: 'View bobbing', kind: 'toggle', fallback: 'true' },
+    { key: 'clouds', label: 'Clouds', kind: 'toggle', fallback: 'true' },
+    { key: 'mouseSensitivity', label: 'Sensitivity', kind: 'range', min: 0, max: 1, step: 0.01, fallback: 0.5 },
+    { key: 'saturation', label: 'Saturation', kind: 'range', min: 0, max: 1, step: 0.01, fallback: 1 },
+    { key: 'chatOpacity', label: 'Chat opacity', kind: 'range', min: 0, max: 1, step: 0.01, fallback: 1 }
   ];
 
   const FIELD_BY_KEY = FIELDS.reduce((map, field) => { map[field.key] = field; return map; }, {});
@@ -328,19 +328,23 @@ const GameSettings = (function () {
         title.className = 'gs-label';
         title.textContent = field.label;
         const saved = client.options.get(field.key);
-        const value = saved === null ? '' : saved;
+        /* a client that never wrote this key still gets a control, starting where the client itself
+           would: a slider at one end of its range is a claim about that client too */
+        const value = saved !== null ? saved : (field.fallback !== undefined ? String(field.fallback) : '');
         let input;
         if (field.kind === 'toggle') {
           input = document.createElement('input');
           input.type = 'checkbox';
           input.checked = /^(true|1)$/i.test(value);
         } else if (field.kind === 'choice') {
+          /* the settings page's own dropdown, so it is a launcher control and not the browser's */
           input = document.createElement('select');
+          input.className = 'gs-input gs-select set-select';
           field.options.forEach(([number, text]) => {
             const option = document.createElement('option');
             option.value = String(number);
             option.textContent = text;
-            if (saved !== null && Number(saved) === number) option.selected = true;
+            if (value !== '' && Number(value) === number) option.selected = true;
             input.appendChild(option);
           });
         } else {
@@ -352,10 +356,33 @@ const GameSettings = (function () {
           if (value !== '') input.value = value;
         }
         input.dataset.key = field.key;
-        input.className = 'gs-input';
+        if (!input.className) input.className = 'gs-input';
         const note = document.createElement('span');
         note.className = 'gs-state' + (saved === null ? ' is-absent' : '');
         note.textContent = saved === null ? 'not saved' : saved;
+
+        /* a slider that fills to its own value in the theme's colour, and a number beside it that
+           turns when the value stops being the one the client saved */
+        const paint = () => {
+          const now = input.type === 'checkbox' ? String(input.checked)
+            : String(input.value);
+          if (field.kind === 'range') {
+            const min = Number(field.min);
+            const max = Number(field.max);
+            const at = Number(input.value);
+            const pct = max > min ? ((at - min) / (max - min)) * 100 : 0;
+            input.style.setProperty('--gs-fill', Math.max(0, Math.min(100, pct)).toFixed(2) + '%');
+          }
+          if (saved !== null) {
+            note.textContent = now;
+            note.classList.toggle('is-dirty', now !== saved);
+          } else {
+            note.textContent = 'not saved';
+          }
+        };
+        paint();
+        input.addEventListener('input', paint);
+        input.addEventListener('change', paint);
         row.appendChild(title);
         row.appendChild(input);
         row.appendChild(note);
