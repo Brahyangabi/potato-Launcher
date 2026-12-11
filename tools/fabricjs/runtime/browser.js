@@ -24,6 +24,7 @@ const page = require('./page');
 const ensure = require('../loader/mod');
 const mixins = require('../loader/mixins');
 const spans = require('../loader/spans');
+const glguard = require('./glguard');
 
 /** A jar's bytes as Map<name, Buffer>. */
 function openJar(bytes) {
@@ -76,7 +77,7 @@ async function boot(options = {}) {
 }
 
 module.exports = {
-  openJar, inspect, boot, page, zip, spans,
+  openJar, inspect, boot, page, zip, spans, glguard,
   /** the sidecar a build publishes, as text, turned into what `boot` wants */
   sidecar: text => spans.fromTsv(text),
   Buffer: require('./buffer').Buffer

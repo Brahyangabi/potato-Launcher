@@ -293,6 +293,17 @@
     try {
       doc.open();
       doc.write(html.slice(0, open));
+      /* Before the game, in the game's own window: a client that uploads more vertex data than it
+         allocated gets a black screen and a console full of "bufferSubData: buffer overflow", with
+         the browser silencing every later WebGL error. See tools/fabricjs/runtime/glguard.js. */
+      var guardApi = (typeof api !== 'undefined' && api) || (window && window.fabricjs);
+      if (guardApi && guardApi.glguard && guardApi.glguard.SOURCE) {
+        var guard = doc.createElement('script');
+        guard.id = 'fabricjs-gl-guard';
+        guard.type = 'text/javascript';
+        guard.textContent = guardApi.glguard.SOURCE;
+        (doc.head || doc.documentElement).appendChild(guard);
+      }
       var script = doc.createElement('script');
       script.id = 'fabricjs-game';
       script.type = 'text/javascript';

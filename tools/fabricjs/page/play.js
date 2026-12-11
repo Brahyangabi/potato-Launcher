@@ -61,6 +61,12 @@ function classify(run) {
   if (result.startError) problems.push('an entrypoint threw: ' + result.startError);
   if (run.frameErrors && run.frameErrors.length) problems.push('the frame reported: ' + run.frameErrors[0].message);
   if (!run.verdict && !run.error) problems.push('the page never produced a verdict');
+  /* a client whose vertex uploads are being dropped draws nothing while everything else works: the
+     screen is black, music plays, buttons answer. Say it, because a screenshot of black is not a
+     diagnosis on its own. */
+  if (run.gl && run.gl.overflows && !run.gl.recovered) {
+    problems.push(run.gl.overflows + ' WebGL upload(s) past the end of their buffer and not one recovered');
+  }
   return { ok: problems.length === 0, problems };
 }
 
@@ -68,6 +74,11 @@ function summarise(run) {
   const lines = [];
   lines.push('verdict  ' + (run.verdict || '<none>'));
   if (run.result && run.result.summary) lines.push('summary  ' + run.result.summary);
+  if (run.gl) {
+    lines.push('webgl    ' + (run.gl.overflows
+      ? run.gl.overflows + ' upload(s) past the end of their buffer, ' + run.gl.recovered + ' given room'
+      : 'every upload fit its buffer'));
+  }
   lines.push('took     ' + (run.seconds ? run.seconds.toFixed(1) + 's' : '?') +
     ', ' + (run.shots || []).length + ' screenshot(s), ' + (run.console || []).length + ' console line(s)');
   const verdict = classify(run);
@@ -131,7 +142,7 @@ async function main(argv) {
   const started = Date.now();
   const run = {
     when: new Date().toISOString(), base, client: clientPath, jars, steps,
-    verdict: '', report: '', console: [], errors: [], shots: [], frameErrors: [], result: null,
+    verdict: '', report: '', console: [], errors: [], shots: [], frameErrors: [], result: null, gl: null,
     seconds: 0
   };
 
@@ -195,6 +206,15 @@ async function main(argv) {
     run.result = said.result;
 
     if (run.result && run.result.frameErrors) run.frameErrors = run.result.frameErrors;
+
+    /* what the guard in the client's own window saw, if the client ran with it */
+    run.gl = await page.evaluate(() => {
+      try {
+        const frame = document.getElementById('frame');
+        const stats = frame && frame.contentWindow && frame.contentWindow.__fabricjsGL;
+        return stats ? JSON.parse(JSON.stringify(stats)) : null;
+      } catch (e) { return null; }
+    });
 
     /* let the client run: the countdown, the launcher, the world it builds by itself */
     const frame = page.locator('#frame');
