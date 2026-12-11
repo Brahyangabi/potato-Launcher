@@ -62,7 +62,8 @@ third — keep the names, but write them down.
 
 `.github/workflows/build-fabricjs.yml` runs the whole thing against a pinned workspace: it
 compiles the JavaScript target (`:target_teavm:teavm`), packs the result into one HTML with
-`names/pack-single-html.js`, and publishes the client and its `names.json` together.
+`names/`, and publishes the client directory (`index.html`, `classes.js`, its `.epk` packs) with its
+`names.json` beside it.
 
 ## What names.json is
 
@@ -152,54 +153,34 @@ and a jar, and boots the pair in a window. The pieces it needs are all in the ta
 
 ### `fabricjs.html` — the page that runs one
 
-At the repository root: pick the built client, `names.json`, `spans.tsv` and one or more jars, and
-it loads the mod into the client in an iframe and prints what happened — how many call sites were
-spliced, how many methods wrapped, and every refusal by name.
+At the repository root: pick the client **folder** the build publishes (`index.html`, `classes.js`,
+any `.epk` packs), `names.json`, `spans.tsv` and one or more jars. It loads the mod into the client
+in an iframe and prints what happened — how many call sites were spliced, how many methods wrapped,
+and every refusal by name.
+
+The client is a directory, and that is a deliberate retreat from the single-file build this page used
+to consume. One HTML with the game inlined is a document whose script contains `</script` sequences
+of its own, and every way of getting that text into a browser — an inline `<script>`,
+`document.write`, a script element cut at the first `</script` — either ended the script early or had
+to guess where the game ended. All the machinery this page grew for that (structural ends, compiling
+the cut, reporting it unverified) existed to work around a packing decision, not a browser. A
+directory has no such problem: the game is a file, and a file has one end.
 
 Three things happen in a fixed order, and the order is the whole design:
 
 1. `$fj` is put on the client's window **before** its document is written — a spliced call is
    `$fj(site, receiver, args, original)`, and one that runs without it throws.
-2. the spliced client text is written into that window, unchanged — except that the game itself
-   is not written: it is appended as a script element.
+2. the template is written into that window with the game **appended as a script element**, and each
+   `.epk` the folder holds handed over as a blob URL. `script.textContent` is not markup: nothing is
+   escaped, tokenised or cut.
 3. the method hooks are applied and the mods' entrypoints started **after** the client loads,
    because the classes they wrap and call do not exist before that.
 
-Step 2 is the one that had to change. `document.write` of a 154 MB single-file client asks a
-browser to parse the game's source twice, as HTML and as JavaScript; on a document that size the
-first parse is where `missing ) after argument list` comes from, and the browser reports it
-asynchronously, so no `try`/`catch` around the write ever saw it. The page now writes the document in
-two halves and creates the game as an element — `textContent` is not markup, so nothing is escaped,
-tokenised or cut. Which part is the game: the element the packer marks `id="fabricjs-game"`, or,
-for a client packed before that mark existed, the largest script in the document if it is at least a
-megabyte. A document with no such script is written whole, as it came, and the report says which of
-the three happened (`game written: split by its id, …`).
-
-Where that script *ends* is decided by two facts about these documents, not by compiling:
-
-- **the game is most of the document**, so the template's tail after it is small — `game/26.2-wasm`
-  leaves 130 KB after its game — while a `</script` inside the game leaves tens of megabytes;
-- **the packer writes the game's end and the template's next script back to back**, so a real end is
-  followed by `<script`, which a `</script` inside the game (embedded launcher HTML) is not.
-
-The first narrows thousands of candidates to a handful; the second picks the game's end out of them.
-The compile is then a check on a decision already made — the first end that parses is used, and if
-none parses the first is used anyway and reported as unverified, because `new Function` parses a
-function body and the frame parses a script.
-
-The `fabricjs-15` client is why any of this is needed. That tag predates PR #54, which taught the packer to escape `</script` inside the game, so
-the game in the published file really does contain `</script` in its own source. Cutting at the
-first one hands V8 half a script, and V8 has said so, in three different transports, with the same
-sentence: `missing ) after argument list`. The end of a script is followed by markup or by nothing;
-a `</script` inside the game is followed by JavaScript. That is the test, and it costs one scan.
-Because the cut is then an inference rather than a fact, the payload is compiled (`new Function`)
-before it reaches the frame: if it does not compile the page steps to the next structural end (up to
-four times) and, failing that, says so with the tail of the text in the sentence — rather than
-leaving the browser to print `Uncaught SyntaxError` into a console nobody is reading. The report
-counts the `</script` sequences it stepped over.
-
-A client rebuilt from `main` is packed *with* the escaping, needs none of this, and takes the first
-branch.
+What gets spliced is `classes.js` — the marked call sites are in the game, not in the template — so
+`boot({ html })` is handed the game. The template's `classes.js` script tag becomes the element the
+game is appended to, and one small script after it gives the game's own text a blob URL, because the
+mesh workers need a URL rather than text. A template with no such tag still gets the game, before its
+first script.
 
 The page's own script is subject to the same rule, and has now been cut by it twice — once by a
 literal `</script` in its code, once by one followed by a space in a sentence written for a human
@@ -209,11 +190,10 @@ text**. The test suite now scans `fabricjs.html` with the tokenizer's rule and a
 inline script runs all the way to its last line (`})();`), which is what makes the difference
 between "the page is broken" and "the page has an explanation in it".
 
-A game that reaches the frame and still does not parse is the file, and the report says so with the
-frame's own line: the frame reports a failed script asynchronously, so `load()` waits up to half a
-second for that report before it writes the summary, and a line number is turned back into **the line
-of the game's own source** — `that line of the game is "var broken = call(1 2);"`. That is the
-difference between "the page is wrong" and "this file is corrupt at line N".
+A game that reaches the frame and still does not parse is reported with the frame's own words: it
+reports a failed script asynchronously, so `load()` waits up to half a second for that report before
+it writes the summary, and repeats the message and line in the report rather than leaving them in a
+console.
 
 Because a cached page and a fixed page look identical in a bug report, the deploy stamps the page:
 `static.yml` replaces `__BUILD__` in the deployed copy with the commit and time, and the report's
@@ -228,9 +208,10 @@ handler" instead of "loaded".
 The page needs `out/fabricjs.bundle.js`, which is generated (`node tools/fabricjs/runtime/bundle.js`)
 and published with each build as a release asset; it is not committed.
 
-To try it without a 160 MB client, `node tools/fabricjs/page/demo.js` writes four small files to
-`out/demo`: a client that adds and subtracts two numbers at two marked call sites, the name table,
-the sidecar, and a jar whose mixin cancels the first call. Pick those four and the page prints
+To try it without a 160 MB client, `node tools/fabricjs/page/demo.js` writes a client directory to
+`out/demo/client` (`index.html` + `classes.js`) that adds and subtracts two numbers at two marked call
+sites, plus the name table, the sidecar, and a jar whose mixin cancels the first call. Pick those four
+and the page prints
 `demoinject is in the client. Hooked 2 call sites, wrapped 0 methods. Nothing was refused.` — and
 the client in the frame shows `calls that reached the client: sub(5,1)`, which is the mod's effect
 and not a log line. `tests/fabricjs-launcher-page.test.js` runs exactly that, in Node, with the

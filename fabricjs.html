@@ -32,15 +32,17 @@
 <main>
   <h1>Run a Fabric mod in a built client <span id="page-build" class="hint">__BUILD__</span></h1>
   <p class="lead">
-    This takes the client this repository builds, the two files that build publishes next to it
-    (<code>names.json</code> and <code>spans.tsv</code>), and one or more mod jars — then loads the
+    This takes the client this repository builds — the directory, not one big HTML file: the
+    template, the game it names, and its packs — the two files that build publishes next to it
+    (<code>names.json</code> and <code>spans.tsv</code>), and one or more mod jars. Then it loads the
     mod into the client and tells you exactly what could be hooked and what could not.
   </p>
 
   <section>
     <h2>Files</h2>
-    <label><span>The client — the <code>.html</code> the build publishes</span>
-      <input id="client" type="file" accept=".html,text/html"></label>
+    <label><span>The client folder — the directory the build publishes: <code>index.html</code>,
+      <code>classes.js</code> and any <code>*.epk</code> packs</span>
+      <input id="folder" type="file" webkitdirectory multiple></label>
     <label><span>The name table — <code>names.json</code> from the same build</span>
       <input id="names" type="file" accept=".json,application/json"></label>
     <label><span>The call-site sidecar — <code>spans.tsv</code> from the same build (needed for any mod that hooks a call inside a method)</span>
@@ -50,8 +52,8 @@
     <button id="run" disabled>Load the client with these mods</button>
     <button id="demo" type="button" title="fetch the four files tools/fabricjs/page/demo.js writes to out/demo">Or try the small demo</button>
     <p class="hint" id="need">
-      Pick a client, a name table and at least one jar. The sidecar is optional but a client
-      without one cannot splice call sites, and the report will say so.
+      Pick the client folder, a name table and at least one jar. The sidecar is optional but a
+      client without one cannot splice call sites, and the report will say so.
     </p>
   </section>
 
@@ -109,26 +111,23 @@
     var sidecar = options.spansText ? api.sidecar(options.spansText) : null;
     var win = mount.contentWindow;
 
-    /* The client is one document of ~161 MB, and it is the only input this page writes back out.
-     * A parse error inside it ("missing ) after argument list") points at the game's script, not
-     * at anything this page did — the commonest cause by far is a download that stopped early,
-     * which is invisible until the browser tries to run it. So: check the document is whole, and
-     * report the size of every input, because the sizes are what say whether a file is complete.
+    /* The client is a directory now: a template of a few kilobytes, the game it names, and its
+     * packs. The game is where the marked call sites live, so it is the game that gets spliced; the
+     * template is what the launcher writes into the frame, with the game handed to it as a script
+     * element and the packs as blob URLs. Nothing here has to survive being pasted into a 161 MB
+     * document — which is what made a `</script` inside the game end the game.
      */
-    var clientText = String(options.clientText || '');
+    var template = String(options.templateText || '');
+    var code = String(options.codeText || '');
     var sizes = {
-      client: byteSize(clientText), names: byteSize(String(options.namesText || '')),
+      game: byteSize(code), template: byteSize(template),
+      names: byteSize(String(options.namesText || '')),
       spans: byteSize(String(options.spansText || '')), jars: (options.jars || []).length
     };
-    if (/<html[\s>]/i.test(clientText) && !/<\/html>\s*$/i.test(clientText)) {
-      var tail = clientText.slice(-48);
-      throw new Error('client.html is not a complete document: ' + byteSize(clientText) +
-        ' was read and it ends with ' + JSON.stringify(tail) + ', not </html>. ' +
-        'The fabricjs-15 client.html is 161,753,735 bytes — check the download.');
-    }
+    if (!code) throw new Error('the client folder has no classes.js — the game is what carries the marked call sites, and without it there is nothing to splice');
 
     var booted = await api.boot({
-      html: options.clientText,
+      html: code,
       names: names,
       spans: sidecar,
       jars: options.jars,
@@ -163,39 +162,21 @@
       });
     } catch (e) { /* a window that cannot listen is a window that cannot report either */ }
 
-    var written = writeClient(win, booted.html);
+    var launcher = frameDocument(template, options.files || new Map());
+    var written = writeClient(win, launcher.html, booted.html);
     if (written.error) {
-      var e = written.error;
-      /* The browser parses what was written synchronously, so a script inside the client that
-       * does not parse surfaces here, as an error about write(). Two things can make a valid
-       * client unparseable on the way back out, and both are worth naming:
-       *
-       *   an incomplete file — the document simply stops inside a function
-       *   a literal `</script` inside the game's JavaScript: the HTML parser ends the script at
-       *     the first one it meets, so everything after it is markup, and the script it did get is
-       *     cut mid-expression. pack-single-html.js escapes these when it inlines; a file packed
-       *     some other way may not have been.
-       */
-      var opened = (booted.html.match(/<script\b/gi) || []).length;
-      var closes = (booted.html.match(/<\/script/gi) || []).length;
-      var extra = closes > opened
-        ? ' The document has ' + opened + ' <script> tag(s) and ' + closes + ' <\/script> sequence(s): the ' +
-          (closes - opened) + ' extra ones end the game\'s script early. A file inlined by ' +
-          'tools/fabricjs/names/pack-single-html.js has those escaped; one packed another way may not.'
-        : '';
-      throw new Error('the client\'s own script did not parse (' + (e && e.message ? e.message : String(e)) +
-        '). Nothing was spliced into it: ' + (booted.spliced.length ? '' : 'no call site matched, ') +
-        'so this is the file, not the runtime — client ' + sizes.client + ', names ' + sizes.names + '.' + extra);
+      throw new Error('the launcher document did not parse (' +
+        (written.error.message || String(written.error)) + '). The template is ' + sizes.template +
+        ' and the game is ' + sizes.game + '; the game was compiled by this page, so the template ' +
+        'is the one to look at — index.html from the build.');
     }
+
     /* A script that does not parse reports it on the frame a moment later — the throw never reaches
      * this function — so the summary has to wait for it or it describes a page that has already
      * failed. Half a second, or until the frame has said something. */
     for (var quiet = 0; quiet < 10 && !frameErrors.length; quiet++) {
       await new Promise(function (done) { setTimeout(done, 50); });
     }
-    frameErrors.forEach(function (failure) {
-      if (failure.line && written.payload) failure.text = lineOf(written.payload, failure.line);
-    });
 
     var waited = await loaded;
     /* the template's own bootstrap calls main(); if the game's script never ran, nothing defined it */
@@ -218,11 +199,7 @@
       startError: startError,
       bootstrapped: bootstrapped,
       sizes: sizes,
-      written: {
-        mode: written.mode, by: written.by, skipped: written.skipped, bytes: written.bytes,
-        tried: written.tried, unverified: written.unverified, ends: written.ends,
-        rest: written.rest, head: written.head
-      },
+      written: { bytes: written.bytes, launcher: launcher },
       /** what the frame itself reported: a script that did not parse says so here, not in a throw */
       frameErrors: frameErrors,
       hasStartGame: hasStartGame,
@@ -234,215 +211,97 @@
   }
 
   /**
-   * Write the client into the frame without pushing the game through the HTML parser.
+   * The launcher document: the build's template, with the game and the packs handed to it.
    *
-   * `document.write` of a 154 MB single-file client is the one place this page asks a browser to
-   * parse the game's source twice: once as HTML (to find the script) and once as JavaScript. The
-   * second parse is the client's business; the first is where "missing ) after argument list"
-   * comes from — the parser hands V8 whatever text it accumulated, and for a document that size
-   * that is not reliably all of it.
-   *
-   * So the document is written in two halves, and the game — the element `pack-single-html.js`
-   * marks with `id="fabricjs-game"` — is created and appended as a node instead. `textContent`
-   * is not markup: no escaping, no tokenizer, no size limit on the way in. The element keeps the
-   * id the packer's blob script looks for, so the mesh workers still get their URL.
-   *
-   * Returns `{ mode, bytes, error }`; `error` is only set when the write itself throws.
+   * The template names `classes.js` and its packs by URL, and a document written into an iframe has
+   * no directory to resolve them against. So the script tag that names the game becomes the element
+   * the game is appended to, one small script after it gives the game's own text a blob URL (the
+   * mesh workers need a URL, not text), and each pack becomes a blob URL made from the file that was
+   * picked. A template that names no `classes.js` tag still gets the game, before its first script.
    */
-  function writeClient(win, html) {
-    var doc = win.document;
-    var region = gameRegion(html);
+  function frameDocument(template, files) {
+    var out = String(template);
+    var report = { classes: 0, epks: [], missing: [] };
 
-    if (!region) {
-      /* no script big enough to be a game: whatever this is, write it as it came */
+    var tag = /<script\b[^>]*\bsrc\s*=\s*(["'])classes\.js(\?[^"']*)?\1[^>]*>\s*<\/script>/i;
+    var inject = '<script id="fabricjs-game" type="text/javascript"><\/script>' +
+      '<script type="text/javascript">window.eaglercraftXClientScriptURL = ' +
+      'URL.createObjectURL(new Blob([document.getElementById("fabricjs-game").textContent], ' +
+      '{type: "text/javascript"}));<\/script>';
+
+    if (tag.test(out)) {
+      out = out.replace(tag, function () { report.classes++; return inject; });
+    } else {
+      report.classes = 0;
+      out = out.replace(/<script\b/i, function (whole) { return inject + '\n' + whole; });
+    }
+
+    /* whatever still names the game by URL is a string the launcher reads; the blob script sets it */
+    out = out.replace(/(["'])classes\.js(\?[^"']*)?\1/g, function () { return '""'; });
+
+    /* packs: assets.epk, sounds.epk, music.epk — by name, from the files that were picked */
+    files.forEach(function (bytes, name) {
+      if (!/\.epk$/i.test(name)) return;
+      var base = String(name).split('/').pop();
+      var url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+      var before = out;
+      out = out.replace(new RegExp('(["\'])' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') +
+        '(\\?[^"\']*)?\\1', 'g'), function () { return JSON.stringify(url); });
+      if (out !== before) report.epks.push(base);
+    });
+
+    /* a pack the template names but the folder does not hold: named, not silently dropped */
+    var named = /(["'])([\w-]+\.epk)(\?[^"']*)?\1/gi;
+    var left;
+    while ((left = named.exec(out)) !== null) {
+      if (report.epks.indexOf(left[2]) < 0 && report.missing.indexOf(left[2]) < 0) report.missing.push(left[2]);
+    }
+
+    return {
+      html: out, classes: report.classes, epks: report.epks, missing: report.missing,
+      bytes: out.length
+    };
+  }
+
+  /**
+   * Write the launcher document into the frame, with the game as a script element.
+   *
+   * `document.write` of the game is the one thing this page does not do: the text would have to
+   * survive the HTML parser, and a `</script` inside the game ends the script that carries it. A
+   * script element's `textContent` is not markup — nothing is escaped, tokenised or cut.
+   *
+   * Returns `{ bytes, error }`; `error` is set only when the write itself throws.
+   */
+  function writeClient(win, html, payload) {
+    var doc = win.document;
+    var marker = /<script\b[^>]*\bid\s*=\s*["']?fabricjs-game["']?[^>]*>/i.exec(html);
+
+    if (!marker) {
+      /* no place to put it: write the template as it came, and say the game did not go in */
       try {
         doc.open();
         doc.write(html);
         doc.close();
-        return { mode: 'whole', bytes: html.length };
-      } catch (e) { return { mode: 'whole', bytes: html.length, error: e }; }
+        return { bytes: html.length, spliced: false };
+      } catch (e) { return { bytes: html.length, spliced: false, error: e }; }
     }
 
-    /* Compile what was cut before handing it to the frame. One `</script` too early means half a
-     * script and an "Uncaught SyntaxError" in a console nobody reads; compiling turns that into a
-     * sentence on the page, and — because the test is cheap next to being wrong — lets the page
-     * step to the next structural end and try again. The published client needs this: its game
-     * really does contain `</script` inside its own source, because it was packed before the
-     * packer escaped them. */
-    /* Try the ends in that order, compiling each: a cut game is not JavaScript, and a cut made
-     * inside the template is markup, so the only candidate that compiles is the one the packer
-     * wrote. Anything else is a file whose end this page cannot find, and then the first candidate
-     * is used anyway and said to be unverified — the frame is the judge, not this guess. */
-    var order = region.ends.slice();
-    if (!order.length) order = [scriptEnd(html, region.body).end];
-    var chosen = order[0];
-    var complaint = null;
-    var tried = 0;
-    var deadline = Date.now() + 25000;
-    for (var i = 0; i < order.length && tried < 8; i++) {
-      var attempt = html.slice(region.body, order[i]);
-      tried++;
-      complaint = compiles(attempt);
-      chosen = order[i];
-      if (!complaint) break;
-      if (Date.now() > deadline) break;
-    }
-    var payload = html.slice(region.body, chosen);
-    region.end = chosen;
-    var unverified = complaint;
-    /* how many `</script` sequences the game itself contains — the ones that used to end it */
-    var inside = 0;
-    for (var k = payload.indexOf('<\/script'); k >= 0; k = payload.indexOf('<\/script', k + 8)) inside++;
-    region.skipped = inside;
+    var open = marker.index + marker[0].length;
+    var close = html.indexOf('<\/script>', open);
+    if (close < 0) close = open;
+
     try {
       doc.open();
-      doc.write(html.slice(0, region.start));
+      doc.write(html.slice(0, open));
       var script = doc.createElement('script');
       script.id = 'fabricjs-game';
       script.type = 'text/javascript';
       script.textContent = payload;
       (doc.head || doc.documentElement).appendChild(script);
-      doc.write(html.slice(region.end));
+      doc.write(html.slice(close));
       doc.close();
-      return {
-        mode: 'split', by: region.by, skipped: region.skipped, bytes: payload.length,
-        tried: tried, unverified: unverified, ends: order.length,
-        rest: html.length - region.end, payload: payload,
-        head: payload.slice(0, 60).replace(/\s+/g, ' ')
-      };
-    } catch (e) {
-      return {
-        mode: 'split', by: region.by, skipped: region.skipped, bytes: payload.length,
-        tried: tried, unverified: unverified, ends: order.length,
-        rest: html.length - region.end, payload: payload, error: e
-      };
-    }
-  }
-
-  /** one line of the game's own source, by the number the frame reported */
-  function lineOf(text, number) {
-    if (!number || number < 1) return '';
-    var at = 0;
-    for (var i = 1; i < number; i++) {
-      var next = text.indexOf('\n', at);
-      if (next < 0) break;
-      at = next + 1;
-    }
-    var end = text.indexOf('\n', at);
-    return text.slice(at, end < 0 ? text.length : end).trim().slice(0, 200);
-  }
-
-  /** null if this is JavaScript, the browser's own complaint if it is not */
-  function compiles(source) {
-    try {
-      new Function(source);
-      return null;
-    } catch (e) {
-      return e && e.message ? e.message : String(e);
-    }
-  }
-
-  /**
-   * Where the game ends.
-   *
-   * A `</script` inside JavaScript is not markup while it is text — but the HTML parser treats it
-   * as markup, which is why `pack-single-html.js` escapes them since PR #54. **The client this
-   * repository last published predates that escape**, so the game's own source really does contain
-   * `</script` sequences: cutting at the first one hands V8 half a script, and V8 says so — "missing
-   * ) after argument list", every time, however the text got there.
-   *
-   * The end of a script is followed by markup or by nothing. A `</script` inside the game is
-   * followed by JavaScript. That is the whole test, and it costs one scan of the document.
-   */
-  function scriptEnd(html, body) {
-    var at = body;
-    var skipped = 0;
-    for (;;) {
-      var index = html.indexOf('<\/script', at);
-      if (index < 0) return { end: -1, skipped: skipped };
-      var close = html.indexOf('>', index);
-      var after = close < 0 ? '' : html.slice(close + 1, close + 40).replace(/^\s+/, '');
-      if (after === '' || after.charAt(0) === '<') {
-        return { end: index, skipped: skipped, after: after.slice(0, 12).toLowerCase() };
-      }
-      skipped++;
-      at = index + 8;
-    }
-  }
-
-  /**
-   * Which part of the document is the game.
-   *
-   * The packer marks it — `id="fabricjs-game"` — and that is exact when it is there. A client
-   * packed by an older packer has no such mark, but it still has one script far larger than the
-   * rest of the document put together, so "the largest script, if it is at least a megabyte" finds
-   * it without needing to be told.
-   */
-  /**
-   * The places the script that starts at `body` could end, best first.
-   *
-   * The game is most of the document, so the template's tail after it is small — tens of kilobytes,
-   * maybe a few megabytes of embedded sound packs. A `</script` inside the game leaves the rest of
-   * the game behind it, which is tens of megabytes. So only ends that leave less than a twentieth of
-   * the document are candidates, and there are a handful of those rather than thousands: the game's
-   * real end, and the ends of the template's own scripts after it.
-   *
-   * One scan of the document, no compiling.
-   */
-  function scriptCandidates(html, body, bound, limit) {
-    var strong = [];
-    var weak = [];
-    var at = body;
-    for (;;) {
-      var found = scriptEnd(html, at);
-      if (found.end < 0) break;
-      if (html.length - found.end < bound) {
-        /* the packer writes the game's end and the template's next script back to back; a `</script`
-         * inside the game is followed by whatever markup the game happens to embed */
-        if (/^<script\b/.test(found.after)) strong.push(found.end);
-        else weak.push(found.end);
-      }
-      at = found.end + 8;
-    }
-    /* the strong ones first, then the ends nearest the document's own end: a game that is the last
-     * script is followed by the closing tags, not by another script */
-    weak.sort(function (a, b) { return b - a; });
-    return strong.concat(weak.slice(0, limit || 200));
-  }
-
-  /**
-   * Which part of the document is the game.
-   *
-   * The packer marks it — `id="fabricjs-game"` — and that is exact when it is there. A client packed
-   * by an older packer has no such mark, but it still has one script far larger than the rest of the
-   * document put together, so the open tag whose first structural end is furthest away is the game.
-   */
-  function gameRegion(html) {
-    var bound = Math.max(20000, html.length / 20);
-    var marked = /<script\b[^>]*\bid\s*=\s*["']?fabricjs-game["']?[^>]*>/i.exec(html);
-    if (marked) {
-      var body = marked.index + marked[0].length;
-      var ends = scriptCandidates(html, body, bound);
-      if (ends.length) return { start: marked.index, body: body, ends: ends, by: 'its id' };
-    }
-
-    var best = null;
-    var at = 0;
-    for (;;) {
-      var start = html.indexOf('<script', at);
-      if (start < 0) break;
-      var gt = html.indexOf('>', start);
-      if (gt < 0) break;
-      var stop = scriptEnd(html, gt + 1);
-      if (stop.end > gt) {
-        var ends2 = scriptCandidates(html, gt + 1, bound);
-        if (ends2.length && (!best || stop.end - gt > best.reach)) {
-          best = { start: start, body: gt + 1, ends: ends2, by: 'size', reach: stop.end - gt };
-        }
-      }
-      at = gt + 1;
-    }
-    return best && best.reach > 1000000 ? best : null;
+      return { bytes: payload.length, spliced: true };
+    } catch (e) { return { bytes: payload.length, spliced: true, error: e }; }
   }
 
   /** bytes and kilometres apart: a size a human can compare with a release page */
@@ -496,24 +355,18 @@
     /* the client is the one input this page writes back out; if its own script did not run, the
      * mods are not the story — the file is */
     if (extra.bootstrapped === false) {
-      lines.push('The client loaded but its own script did not run (no main() on the window): ' +
-        'check that client.html is the whole file — ' + (extra.sizes ? extra.sizes.client : 'size unknown') + '.');
+      lines.push('The client loaded but its own script did not run (no main() on the window): the ' +
+        'game is ' + (extra.sizes ? extra.sizes.game : 'size unknown') + ' of JavaScript, and it is ' +
+        'compiled by this page before the launch — the frame\'s own complaint is below if it had one.');
     }
-    if (extra.written && extra.written.mode === 'split') {
-      lines.push('The game was written straight into the frame as a script element (' +
-        (extra.written.bytes / 1000000).toFixed(1) + ' M characters, found by ' + extra.written.by +
-        '), not through the HTML parser.');
-      if (extra.written.unverified) {
-        lines.push('The game was written unverified: no end of it parsed as a function body (' +
-          extra.written.unverified + '), after ' + extra.written.tried + ' end(s) were tried. The ' +
-          'frame is the judge — if the game\'s script does not run, the lines below say where.');
-      }
-      if (extra.written.skipped) {
-        lines.push('Its source contains ' + extra.written.skipped + ' literal <\/script sequence' +
-          (extra.written.skipped === 1 ? '' : 's') + ' — the client was packed before the packer ' +
-          'escaped them, so the end of the script is found by what follows it, not by the first ' +
-          'one that appears.');
-      }
+    if (extra.written && extra.written.launcher) {
+      var launcher = extra.written.launcher;
+      lines.push('The game was appended to the launcher document as a script element (' +
+        (extra.written.bytes / 1000000).toFixed(1) + ' M characters), not written through the HTML ' +
+        'parser: ' + (launcher.classes ? 'the template\'s classes.js tag became that element'
+          : 'the template named no classes.js, so it went in before the first script') +
+        (launcher.epks.length ? ', and ' + launcher.epks.length + ' pack(s) were handed to it as blob URLs'
+          : '') + '.');
     }
     (extra.frameErrors || []).forEach(function (e) {
       lines.push('The frame reported: ' + e.message +
@@ -549,19 +402,18 @@
     var b = result.booted;
     var out = ['build: ' + pageBuild()];
     if (result.written) {
-      out.push('game written: ' + result.written.mode +
-        (result.written.by ? ' by ' + result.written.by : '') + ', ' + result.written.bytes + ' characters' +
-        (result.written.skipped ? ', ' + result.written.skipped + ' literal <\/script inside it' : '') +
-        (result.written.unverified ? ', ' + result.written.tried + ' ends tried, none compiled' : '') +
-        (typeof result.written.rest === 'number' && result.written.rest >= 0
-          ? ', ' + result.written.rest + ' characters of template after it' : '') +
-        (result.written.head ? ' — starts ' + JSON.stringify(result.written.head) : ''));
+      var launcher = result.written.launcher || { classes: 0, epks: [], missing: [] };
+      out.push('game: ' + result.written.bytes + ' characters appended as a script element' +
+        ' (classes.js tag ' + (launcher.classes ? 'rewritten' : 'absent, inserted before the first script') +
+        '); packs: ' + (launcher.epks.join(' ') || 'none') +
+        (launcher.missing.length ? ' (not found: ' + launcher.missing.join(' ') + ')' : ''));
     }
     (result.frameErrors || []).forEach(function (e) {
       out.push('frame error: ' + e.message + (e.line ? ' at line ' + e.line + (e.column ? ':' + e.column : '') : ''));
     });
     if (result.sizes) {
-      out.push('read: client ' + result.sizes.client + ', names ' + result.sizes.names +
+      out.push('read: game ' + result.sizes.game + ', template ' + result.sizes.template +
+        ', names ' + result.sizes.names +
         (result.sizes.spans ? ', spans ' + result.sizes.spans : ', no spans') +
         ', ' + result.sizes.jars + ' jar(s) · waited ' + result.waited);
     }
@@ -601,26 +453,54 @@
         ') — build it with: node tools/fabricjs/page/demo.js');
       return response;
     };
-    var html = await (await read('client.html')).text();
-    var names = await (await read('names.json')).text();
+    var templateText = await (await read('client/index.html')).text();
+    var codeText = await (await read('client/classes.js')).text();
+    var namesText = await (await read('names.json')).text();
     var spansText = await (await read('spans.tsv')).text();
     var jar = new Uint8Array(await (await read('demo-mod.jar')).arrayBuffer());
-    return { clientText: html, namesText: names, spansText: spansText, jars: [jar], demo: true };
+    return {
+      templateText: templateText, codeText: codeText, files: new Map(),
+      namesText: namesText, spansText: spansText, jars: [jar], demo: true
+    };
+  }
+
+  /* the picked folder, as the three things the loader needs: the template, the game, the packs */
+  async function folderSources(list) {
+    var files = Array.prototype.slice.call(list);
+    var find = function (base) {
+      var hit = null;
+      files.forEach(function (file) {
+        if (!hit && String(file.webkitRelativePath || file.name).split('/').pop() === base) hit = file;
+      });
+      return hit;
+    };
+    var template = find('index.html');
+    var game = find('classes.js');
+    if (!template) throw new Error('the folder has no index.html — pick the client directory the build publishes');
+    if (!game) throw new Error('the folder has no classes.js — that file is the game, and the marked call sites are in it');
+    var packs = new Map();
+    for (var i = 0; i < files.length; i++) {
+      var file = files[i];
+      var name = String(file.webkitRelativePath || file.name);
+      if (/\.epk$/i.test(name)) packs.set(name.split('/').pop(), new Uint8Array(await file.arrayBuffer()));
+    }
+    return { templateText: await template.text(), codeText: await game.text(), files: packs };
   }
 
   function ready() {
-    var client = $('client').files[0];
+    var folder = $('folder').files;
     var names = $('names').files[0];
     var mods = Array.prototype.slice.call($('mods').files);
-    var ok = !!(client && names && mods.length);
+    var ok = !!(folder && folder.length && names && mods.length);
     $('run').disabled = !ok;
     $('need').textContent = ok
-      ? 'Ready. ' + mods.length + ' jar' + (mods.length === 1 ? '' : 's') + ' selected.'
-      : 'Pick a client, a name table and at least one jar.';
+      ? 'Ready. ' + folder.length + ' file(s) in the folder, ' + mods.length + ' jar' +
+        (mods.length === 1 ? '' : 's') + ' selected.'
+      : 'Pick the client folder, a name table and at least one jar.';
     return ok;
   }
 
-  ['client', 'names', 'spans', 'mods'].forEach(function (id) {
+  ['folder', 'names', 'spans', 'mods'].forEach(function (id) {
     $(id).addEventListener('change', ready);
   });
 
@@ -644,7 +524,9 @@
       $('stage').style.display = 'block';
       var result = await load({
         api: window.fabricjs,
-        clientText: sources.clientText,
+        templateText: sources.templateText,
+        codeText: sources.codeText,
+        files: sources.files,
         namesText: sources.namesText,
         spansText: sources.spansText,
         jars: sources.jars,
@@ -680,8 +562,11 @@
       }
       $('stage').style.display = 'block';
 
+      var sources = await folderSources($('folder').files);
       var result = await load({
-        clientText: await textOf($('client').files[0]),
+        templateText: sources.templateText,
+        codeText: sources.codeText,
+        files: sources.files,
         namesText: await textOf($('names').files[0]),
         spansText: $('spans').files[0] ? await textOf($('spans').files[0]) : null,
         jars: jars,
