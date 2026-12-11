@@ -313,6 +313,11 @@ function injectProfileIntoHtml(html, versionId) {
 // Each entry is a raw.githack base for a repo/fork hosting an identical copy of game/.
 // Tried in order; if one fails (rate limit, down, etc.) the next is used automatically.
 const GX_SOURCES = [
+    // this repository first: `game/` lives here, and raw.githack serves it
+    // straight from the branch. The Pages deploy no longer carries `game/`
+    // (2.4 GB against a 10-minute publish cap), so this is the path that
+    // actually gets used — put your own repo at the front of the list.
+    'https://raw.githack.com/Brahyangabi/potato-Launcher/main',
     'https://raw.githack.com/XENOTECH-X/GX-Launcher/main',
     'https://raw.githack.com/GX-Launcher/GX-Launcher.github.io/main'
     // add more fork URLs here as you create them, e.g.:
