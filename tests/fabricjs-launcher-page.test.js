@@ -364,6 +364,47 @@ function fakeMount() {
       window.fabricjsPage.detail(result).split('\n')[1]);
   }
 
+  /* the game does not parse: the frame says where, and the page repeats that line */
+  {
+    const { window } = makeContext();
+    const listeners = {};
+    const mount = {
+      contentWindow: {
+        document: {
+          open() {}, write() {}, close() {},
+          createElement(tag) { return { tag, id: '', type: '', textContent: '' }; },
+          head: { appendChild() {} }
+        },
+        addEventListener(name, fn) { listeners[name] = fn; }
+      }
+    };
+    /* the frame reports the failure asynchronously, one line into the game */
+    const offender = 'var broken = call(1 2);';
+    const client = '<html><body><script id="fabricjs-game" type="text/javascript">\n' + offender +
+      '\n</script><script>startGame();</script></body></html>';
+    const api = {
+      boot: options => Promise.resolve({
+        html: options.html, spliced: [], missing: [], installed: [], pending: [],
+        patched: [], patchErrors: [], refused: [], skipped: [], waiting: [],
+        mods: [], hook: { $fj() {} }, start: () => []
+      }),
+      sidecar: (text) => ({ sites: new Map(), text })
+    };
+    /* new Function will refuse this game, so the page writes it unverified and the frame answers */
+    setTimeout(() => listeners.error && listeners.error({
+      message: 'Uncaught SyntaxError: missing ) after argument list', lineno: 2, colno: 20
+    }), 120);
+    const result = await window.fabricjsPage.load({
+      api, mount, clientText: client, namesText: '{"classes":{}}', spansText: null,
+      jars: [new Uint8Array([1])], timeoutMs: 20
+    });
+    check('a game the browser refuses is written anyway, and said to be unverified',
+      !!result.written.unverified && result.written.tried >= 1, String(result.written.unverified));
+    check('and the line the frame complained about is quoted from the game itself',
+      result.summary.indexOf(JSON.stringify(offender)) >= 0,
+      result.summary.slice(-160));
+  }
+
   /* a client packed before the marker existed: the largest script is still the game */
   {
     const { window } = makeContext();

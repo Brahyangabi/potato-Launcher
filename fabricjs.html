@@ -187,10 +187,22 @@
         '). Nothing was spliced into it: ' + (booted.spliced.length ? '' : 'no call site matched, ') +
         'so this is the file, not the runtime — client ' + sizes.client + ', names ' + sizes.names + '.' + extra);
     }
+    /* A script that does not parse reports it on the frame a moment later — the throw never reaches
+     * this function — so the summary has to wait for it or it describes a page that has already
+     * failed. Half a second, or until the frame has said something. */
+    for (var quiet = 0; quiet < 10 && !frameErrors.length; quiet++) {
+      await new Promise(function (done) { setTimeout(done, 50); });
+    }
+    frameErrors.forEach(function (failure) {
+      if (failure.line && written.payload) failure.text = lineOf(written.payload, failure.line);
+    });
+
     var waited = await loaded;
     /* the template's own bootstrap calls main(); if the game's script never ran, nothing defined it */
-    var bootstrapped = typeof win.main !== 'undefined' || typeof win.startGame === 'undefined';
-    if (waited === 'load' && !bootstrapped) {
+    var hasMain = typeof win.main !== 'undefined';
+    var hasStartGame = typeof win.startGame !== 'undefined';
+    var bootstrapped = hasMain;
+    if (waited === 'load' && !hasMain) {
       log('fabricjs: the client loaded but defined no main() — its script did not run');
     }
 
@@ -213,8 +225,9 @@
       },
       /** what the frame itself reported: a script that did not parse says so here, not in a throw */
       frameErrors: frameErrors,
+      hasStartGame: hasStartGame,
       summary: summarise(booted, started, startError, {
-        waited: waited, bootstrapped: bootstrapped, sizes: sizes,
+        waited: waited, bootstrapped: bootstrapped, hasStartGame: hasStartGame, sizes: sizes,
         written: written, frameErrors: frameErrors
       })
     };
@@ -294,15 +307,29 @@
       return {
         mode: 'split', by: region.by, skipped: region.skipped, bytes: payload.length,
         tried: tried, unverified: unverified, ends: order.length,
-        rest: html.length - region.end, head: payload.slice(0, 60).replace(/\s+/g, ' ')
+        rest: html.length - region.end, payload: payload,
+        head: payload.slice(0, 60).replace(/\s+/g, ' ')
       };
     } catch (e) {
       return {
         mode: 'split', by: region.by, skipped: region.skipped, bytes: payload.length,
         tried: tried, unverified: unverified, ends: order.length,
-        rest: html.length - region.end, error: e
+        rest: html.length - region.end, payload: payload, error: e
       };
     }
+  }
+
+  /** one line of the game's own source, by the number the frame reported */
+  function lineOf(text, number) {
+    if (!number || number < 1) return '';
+    var at = 0;
+    for (var i = 1; i < number; i++) {
+      var next = text.indexOf('\n', at);
+      if (next < 0) break;
+      at = next + 1;
+    }
+    var end = text.indexOf('\n', at);
+    return text.slice(at, end < 0 ? text.length : end).trim().slice(0, 200);
   }
 
   /** null if this is JavaScript, the browser's own complaint if it is not */
@@ -489,14 +516,18 @@
       }
     }
     (extra.frameErrors || []).forEach(function (e) {
-      lines.push('The frame reported: ' + e.message + (e.line ? ' (line ' + e.line + (e.column ? ':' + e.column : '') + ')' : ''));
+      lines.push('The frame reported: ' + e.message +
+        (e.line ? ' at line ' + e.line + (e.column ? ':' + e.column : '') : '') +
+        (e.text ? ' — that line of the game is ' + JSON.stringify(e.text) : ''));
     });
     if (extra.waited === 'timeout') {
       lines.push(extra.bootstrapped
         ? 'The client had not fired its load event when the wait ran out, but its own script had ' +
           'run (main() is defined), so the mods were started against a live client.'
         : 'The client had not fired its load event when the wait ran out and its own script had ' +
-          'not defined main() — it is still compiling, or it did not run at all.');
+          'not defined main() — it is still compiling, or it did not run at all.' +
+          (extra.hasStartGame ? ' The template around it did run: startGame() exists, so what did ' +
+            'not run is the game.' : ''));
     }
     (started || []).forEach(function (s) {
       lines.push('  started ' + s.mod + (s.error ? ' — ' + s.error : ''));

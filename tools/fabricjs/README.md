@@ -209,6 +209,12 @@ text**. The test suite now scans `fabricjs.html` with the tokenizer's rule and a
 inline script runs all the way to its last line (`})();`), which is what makes the difference
 between "the page is broken" and "the page has an explanation in it".
 
+A game that reaches the frame and still does not parse is the file, and the report says so with the
+frame's own line: the frame reports a failed script asynchronously, so `load()` waits up to half a
+second for that report before it writes the summary, and a line number is turned back into **the line
+of the game's own source** — `that line of the game is "var broken = call(1 2);"`. That is the
+difference between "the page is wrong" and "this file is corrupt at line N".
+
 Because a cached page and a fixed page look identical in a bug report, the deploy stamps the page:
 `static.yml` replaces `__BUILD__` in the deployed copy with the commit and time, and the report's
 first line is `build: …`. The stack trace of a stale page also shows it — line numbers that do not
