@@ -310,44 +310,82 @@ function injectProfileIntoHtml(html, versionId) {
 }
 
 // ===== ASSET SOURCE (round-robin across GitHub mirrors) =====
-// Each entry is a raw.githack base for a repo/fork hosting an identical copy of game/.
-// Tried in order; if one fails (rate limit, down, etc.) the next is used automatically.
+// Each entry is the root of a repo/fork that hosts an identical copy of game/. Tried in order; if
+// one fails (rate limit, down, etc.) the next is used automatically.
+//
+//   cors — the host sends `Access-Control-Allow-Origin`, so the file's *text* can be read and
+//          rewritten. Blob mode, about:blank and WISP injection all need that.
+//   nav  — the file is served as HTML when navigated to. A host that sends `text/plain`
+//          (raw.githubusercontent.com) may be fetched but must never be opened.
+//
+// raw.githack serves these files and sends no CORS header at all. That is not a broken mirror — it
+// is a mirror that can only be navigated to, and a plain `fetch()` of it fails with
+// "blocked by CORS policy" even though the file is right there.
 const GX_SOURCES = [
-    // this repository first: `game/` lives here, and raw.githack serves it
-    // straight from the branch. The Pages deploy no longer carries `game/`
-    // (2.4 GB against a 10-minute publish cap), so this is the path that
-    // actually gets used — put your own repo at the front of the list.
-    'https://raw.githack.com/Brahyangabi/potato-Launcher/main',
-    'https://raw.githack.com/XENOTECH-X/GX-Launcher/main',
-    'https://raw.githack.com/GX-Launcher/GX-Launcher.github.io/main'
+    // this repository first: `game/` lives here, and the Pages deploy no longer carries it
+    // (2.4 GB against a 10-minute publish cap), so a mirror is what actually serves it.
+    { base: 'https://raw.githack.com/Brahyangabi/potato-Launcher/main',      cors: false, nav: true  },
+    { base: 'https://raw.githubusercontent.com/Brahyangabi/potato-Launcher/main', cors: true, nav: false },
+    { base: 'https://raw.githack.com/XENOTECH-X/GX-Launcher/main',           cors: false, nav: true  },
+    { base: 'https://raw.githack.com/GX-Launcher/GX-Launcher.github.io/main', cors: false, nav: true  }
     // add more fork URLs here as you create them, e.g.:
-    // 'https://raw.githack.com/SOME-OTHER-ACCOUNT/GX-Launcher/main',
+    // { base: 'https://raw.githack.com/SOME-OTHER-ACCOUNT/GX-Launcher/main', cors: false, nav: true },
 ];
 
 function gxBuildUrl(base, folder) {
     return base + '/game/' + folder.split('/').map(encodeURIComponent).join('/') + '/index.html';
 }
 
-// Tries the local same-origin path first (works when game/ actually exists
-// alongside this page, e.g. on GitHub Pages). Falls back to GX_SOURCES
-// mirrors only if that fails (e.g. on Cloudflare/Bitbucket where the big
-// game files were intentionally excluded from the deploy).
-async function resolveGameUrl(folder) {
+// Does this URL answer? Two kinds of answer, because there are two things we do with a client:
+//
+//   readable  the text is going to be fetched and rewritten, so a response we cannot read is no
+//             good — the CORS check is the question being asked.
+//   otherwise a navigation is all that happens, and a navigation is not subject to CORS. So the
+//             probe is made in `no-cors` mode: the response is opaque, `res.ok` is false, and
+//             `res.type === 'opaque'` is the only evidence there is that the host replied at all.
+//             That is enough for "open this URL", and it is the difference between a launch and a
+//             CORS error in the console.
+//
+// What an opaque answer cannot do is tell 200 from 404. A mirror that lags behind the catalog will
+// answer "yes" and then show a 404 page, which is why every caller still handles a bad launch.
+async function gxAnswers(url, readable) {
+    try {
+        if (readable) {
+            const res = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+            return res.ok && res.type !== 'opaque';
+        }
+        const res = await fetch(url, { method: 'HEAD', mode: 'no-cors', cache: 'no-store' });
+        return res.ok || res.type === 'opaque';
+    } catch (e) {
+        return false;
+    }
+}
+
+// Tries the local same-origin path first (works when game/ actually exists alongside this page,
+// e.g. on GitHub Pages). Falls back to GX_SOURCES mirrors only if that fails (e.g. on Cloudflare/
+// Bitbucket where the big game files were intentionally excluded from the deploy).
+//
+// `needsText` is the caller saying "I am going to fetch this, not open it". It changes which sources
+// are preferred — a readable host first — but not what happens when none of them is readable: the
+// launch falls back to opening the URL, which a mirror without CORS headers supports fine.
+async function resolveGameUrl(folder, needsText) {
     const localUrl = new URL('game/' + folder.split('/').map(encodeURIComponent).join('/') + '/index.html', location.href).href;
     try {
         const res = await fetch(localUrl, { method: 'HEAD' });
         if (res.ok) return localUrl;
     } catch (e) { /* fall through to mirrors */ }
 
-    for (const base of GX_SOURCES) {
-        const url = gxBuildUrl(base, folder);
-        try {
-            const res = await fetch(url, { method: 'HEAD' });
-            if (res.ok) return url;
-        } catch (e) { /* try next source */ }
+    const usable = needsText ? GX_SOURCES : GX_SOURCES.filter(source => source.nav);
+    const order = needsText
+        ? usable.filter(source => source.cors).concat(usable.filter(source => !source.cors))
+        : usable;
+
+    for (const source of order) {
+        const url = gxBuildUrl(source.base, folder);
+        if (await gxAnswers(url, needsText && source.cors)) return url;
     }
-    // Nothing answered. Null, not a hopeful URL: opening a mirror that 404s
-    // hands the user a browser error page and no idea what went wrong.
+    // Nothing answered. Null, not a hopeful URL: opening a mirror that 404s hands the user a
+    // browser error page and no idea what went wrong.
     return null;
 }
 
@@ -385,6 +423,23 @@ async function warnIfModsWontWork() {
     showToast('Warning: your ' + n + ' installed mod' + (n === 1 ? '' : 's') + " won't work on " + name + '. Mods only work on EFI 1.12.2 and EFI 1.8.8.', true, 8000);
 }
 
+// A mirror can answer a navigation and still refuse a read: raw.githack serves these files and
+// sends no Access-Control-Allow-Origin, so `fetch()` of it fails with "blocked by CORS policy"
+// while `window.open()` of the same URL works. Blob, about:blank and WISP need the read; losing the
+// launch over a header the user cannot fix is not a good trade, so they open the build directly and
+// say what is off. Returns true when the build was opened, so the caller can stop.
+function _launchDirect(absUrl, why) {
+    const w = window.open(absUrl, '_blank', 'width=1280,height=720,toolbar=0,menubar=0,location=0,status=0');
+    if (!w) {
+        showToast('This build cannot be read (' + why + ') and the popup was blocked — allow popups for this site.', true);
+        return false;
+    }
+    showToast('This build is served without CORS headers, so it cannot be rewritten — opened it directly. '
+        + 'Server injection, WISP and profile sync are off for this launch.', true, 9000);
+    setStatus('LAUNCHED DIRECT');
+    return true;
+}
+
 // ===== LAUNCH LOGIC =====
 async function playGame() {
     if (window._customActive && (window._customHtml || window._customBuildId)) { return playCustom(); }
@@ -399,7 +454,11 @@ async function playGame() {
 
     setStatus('CHECKING SOURCE...');
     const launchVersion = _selectedVersion;
-    const absUrl = await resolveGameUrl(launchVersion);
+    // Blob, about:blank and WISP all fetch the client's text and rewrite it; regular and popup just
+    // open it. The difference decides which mirror is worth asking first — and, if none of them can
+    // be read, whether the launch fails or falls back to opening the URL directly.
+    const needsText = (method !== 'regular' && method !== 'popup') || isWispEnabled();
+    const absUrl = await resolveGameUrl(launchVersion, needsText);
     if (!absUrl) {
         const item = (typeof catalogById === 'function') ? catalogById(launchVersion) : null;
         const name = (item && (item.name || item.label)) || launchVersion;
@@ -512,10 +571,12 @@ async function playGame() {
                     win.document.close();
                     setStatus('LAUNCHED AS <span class="hl">ABOUT:BLANK</span>');
                 }).catch(err2 => {
+                    if (_launchDirect(absUrl, err2.message)) return;
                     showToast('Fetch failed: ' + err2.message, true);
                     setStatus('FETCH ERROR');
                 });
             } else {
+                if (_launchDirect(absUrl, err.message)) return;
                 showToast('Fetch failed: ' + err.message, true);
                 setStatus('FETCH ERROR');
             }
@@ -543,10 +604,12 @@ async function playGame() {
                     window.open(blobUrl, '_blank');
                     setStatus('LAUNCHED AS <span class="hl">BLOB URL</span>');
                 }).catch(err2 => {
+                    if (_launchDirect(absUrl, err2.message)) return;
                     showToast('Fetch failed: ' + err2.message, true);
                     setStatus('FETCH ERROR');
                 });
             } else {
+                if (_launchDirect(absUrl, err.message)) return;
                 showToast('Fetch failed: ' + err.message, true);
                 setStatus('FETCH ERROR');
             }
