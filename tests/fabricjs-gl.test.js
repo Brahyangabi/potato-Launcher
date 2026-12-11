@@ -140,6 +140,8 @@ function fakeWindow() {
   check('and it carries no require() that a browser could not resolve', !/\brequire\s*\(/.test(glguard.SOURCE));
 }
 
+const build2 = root => fs.readFileSync(path.join(root, '.github/workflows/fabricjs-play.yml'), 'utf8');
+
 /* ---------- where it is wired in ---------- */
 {
   const page = fs.readFileSync(path.join(ROOT, 'fabricjs.html'), 'utf8');
@@ -153,6 +155,13 @@ function fakeWindow() {
   check('the built client directory carries the guard too, for anyone running the folder on its own',
     /gl-guard\.js/.test(build) && /guard\.SOURCE/.test(build));
   check('and the build fails if it did not get in', /the GL guard did not make it into out\/client\/index\.html/.test(build));
+
+  /* the harness has to run this checkout's page code, not the release's: the run that said "the
+     WebGL guard is not in this client's window" was loading a bundle built before the guard existed */
+  check('the harness rebuilds the page bundle from the checkout it is testing',
+    /runtime\/bundle\.js -o out\/fabricjs\.bundle\.js/.test(build2(ROOT)));
+  check('and refuses to run a bundle without the guard in it',
+    /carries no WebGL guard/.test(build2(ROOT)));
 
   const play = fs.readFileSync(path.join(ROOT, 'tools/fabricjs/page/play.js'), 'utf8');
   check('a headless run reads the guard\u2019s count out of the client\u2019s window',

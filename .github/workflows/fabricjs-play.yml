@@ -109,6 +109,20 @@ jobs:
             exit 1; }
           cp /tmp/rel/names.json /tmp/rel/spans.tsv out/
           cp /tmp/rel/fabricjs.bundle.js out/
+          # The page's own code has to be this checkout's, not the release's. A release built before
+          # the page learned to install the WebGL guard shipped a bundle without it, so this harness
+          # ran with no guard in the client's window and reported a black screen it could not explain.
+          # Build the bundle here, over the copy, and refuse to run if the guard is not in it.
+          node tools/fabricjs/runtime/bundle.js -o out/fabricjs.bundle.js
+          node -e '
+            const api = require("./tools/fabricjs/runtime/bundle.js").load(
+              require("fs").readFileSync("out/fabricjs.bundle.js", "utf8"));
+            if (!api.glguard || !api.glguard.SOURCE) {
+              console.error("::error::the page bundle served to this run carries no WebGL guard");
+              process.exit(1);
+            }
+            console.log("page bundle rebuilt from this checkout, GL guard included");
+          '
           echo "client: $(wc -c < out/client/classes.js) bytes of game, $(wc -c < out/client/index.html) of template"
           echo "table: $(wc -c < out/names.json) names, $(wc -l < out/spans.tsv) spans"
 
