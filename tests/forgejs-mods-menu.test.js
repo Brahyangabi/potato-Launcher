@@ -14,7 +14,11 @@
 
 const fs = require('fs');
 const path = require('path');
-const { JSDOM } = require('jsdom');
+let JSDOM;
+try { JSDOM = require('jsdom').JSDOM; } catch (e) {
+    console.log('mods menu: skipped — jsdom is not installed (npm install)');
+    process.exit(2);
+}
 
 const ROOT = path.join(__dirname, '..');
 const boot = fs.readFileSync(path.join(ROOT, 'tools/forgejs/page/boot.js'), 'utf8');
@@ -30,7 +34,8 @@ const MODS = [
     {
         id: 'appleskin', name: 'AppleSkin', version: '1.0.14', mcversion: '1.12',
         description: 'Adds various food-related HUD improvements',
-        credits: '', authors: ['squeek'], logo: null, jar: 'AppleSkin-mc1.12-1.0.14.jar'
+        credits: '', authors: ['squeek'], logo: null, jar: 'AppleSkin-mc1.12-1.0.14.jar',
+        resources: { assets: 1, data: 0, textures: 1, lang: 0 }
     },
     {
         id: 'worldedit', name: 'WorldEdit', version: '6.1.10-SNAPSHOT;e6b38e8', mcversion: '1.12.2',
@@ -85,6 +90,14 @@ check('and the real modid', /Mod Id: ?appleskin/.test(detail().textContent));
 check('and the real description', /Adds various food-related HUD improvements/.test(detail().textContent));
 check('and the authors', /Authors: ?squeek/.test(detail().textContent));
 check('and the file it came from', /AppleSkin-mc1\.12-1\.0\.14\.jar/.test(detail().textContent));
+check('and what it would contribute as a resource pack',
+    /Resources: ?1 file, 1 texture/.test(detail().textContent), detail().textContent);
+check('saying plainly that nothing reads it yet', /not read yet/.test(detail().textContent));
+check('a mod with no resources has no such line', (() => {
+    const bare = run([{ id: 'b', name: 'B', version: '1', jar: 'b.jar', resources: { assets: 0, data: 0 } }]);
+    bare.w.forgejsUI.openMods();
+    return !/Resources:/.test(bare.doc.querySelector('.fj-detail').textContent);
+})());
 
 rows[1].dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
 check('clicking a row selects it', rows[1].classList.contains('sel') && !rows[0].classList.contains('sel'));

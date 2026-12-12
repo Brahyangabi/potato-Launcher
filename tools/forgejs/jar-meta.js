@@ -177,6 +177,36 @@
    * Metadata for one jar, from an already-opened file map.
    * @returns {{jar: string, mods: object[], note: string|null}}
    */
+  /**
+   * What a jar would contribute to a resource pack: the files under its own
+   * namespace, counted by type. Forge exposes these to the client as one
+   * `FMLFileResourcePack` per mod jar, always enabled and not shown in the
+   * Resource Packs screen — so this count is what the client would gain, and it is
+   * the number worth showing while nothing reads them yet.
+   */
+  function resourceCounts(files, namespace) {
+    var ns = String(namespace || '').toLowerCase();
+    if (!ns) return { assets: 0, data: 0, textures: 0, lang: 0 };
+    var out = { assets: 0, data: 0, textures: 0, lang: 0 };
+    var names = [];
+    if (Object.prototype.toString.call(files) === '[object Array]') names = files.slice();
+    else if (files && typeof files.forEach === 'function') files.forEach(function (v, k) { names.push(k); });
+    else if (files && typeof files.keys === 'function') names = Array.from(files.keys());
+    else if (files) names = Object.keys(files);
+    names.forEach(function (name) {
+      var lower = String(name).toLowerCase();
+      if (lower.charAt(lower.length - 1) === '/') return;   /* directory entry, not a file */
+      if (lower.indexOf('assets/' + ns + '/') === 0) {
+        out.assets++;
+        if (lower.indexOf('assets/' + ns + '/textures/') === 0) out.textures++;
+        if (lower.indexOf('assets/' + ns + '/lang/') === 0) out.lang++;
+      } else if (lower.indexOf('data/' + ns + '/') === 0) {
+        out.data++;
+      }
+    });
+    return out;
+  }
+
   function metaFromFiles(files, jarName) {
     var infoName = find(files, 'mcmod.info');
     if (!infoName) {
@@ -192,7 +222,8 @@
           mcversion: null,
           url: null,
           logoFile: null,
-          jar: jarName
+          jar: jarName,
+          resources: resourceCounts(files, jarName.replace(/\.jar$/i, ''))
         }],
         note: 'no mcmod.info in this jar'
       };
@@ -204,13 +235,15 @@
       return {
         jar: jarName,
         mods: [{ id: null, name: jarName.replace(/\.jar$/i, ''), version: null, description: '',
-          credits: '', authors: [], mcversion: null, url: null, logoFile: null, jar: jarName }],
+          credits: '', authors: [], mcversion: null, url: null, logoFile: null, jar: jarName,
+          resources: resourceCounts(files, jarName.replace(/\.jar$/i, '')) }],
         note: 'mcmod.info is not valid JSON'
       };
     }
     var mods = modsFromInfo(json, jarName);
     mods.forEach(function (m) {
       m.logo = logoDataUrl(files, m.logoFile);
+      m.resources = resourceCounts(files, m.id);
     });
     return { jar: jarName, mods: mods, note: mods.length ? null : 'mcmod.info lists no mods' };
   }
@@ -246,13 +279,21 @@
       return {
         jar: jarName,
         mods: [{ id: null, name: jarName.replace(/\.jar$/i, ''), version: null, description: '',
-          credits: '', authors: [], mcversion: null, url: null, logoFile: null, jar: jarName }],
+          credits: '', authors: [], mcversion: null, url: null, logoFile: null, jar: jarName,
+          resources: resourceCounts(files, jarName.replace(/\.jar$/i, '')) }],
         note: 'mcmod.info could not be read: ' + (e && e.message ? e.message : e)
       };
     }
 
     var files = new Map([['mcmod.info', infoBytes]]);
     var parsed = metaFromFiles(files, jarName);
+
+    /* metaFromFiles only had mcmod.info, so the resource counts come from the
+     * directory listing, which costs nothing extra */
+    var entryNames = records.map(function (r) { return r.name; });
+    parsed.mods.forEach(function (m) {
+      m.resources = resourceCounts(entryNames, m.id || jarName.replace(/\.jar$/i, ''));
+    });
 
     /* fetch each logo by name, one entry at a time */
     for (var i = 0; i < parsed.mods.length; i++) {

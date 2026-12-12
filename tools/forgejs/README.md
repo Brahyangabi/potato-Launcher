@@ -157,6 +157,38 @@ and the in-client shim may not branch on a mod id.
 What *is* mod-specific is data, and stays data: which jars to show in the list,
 which jar a test fixture uses. Those never decide behaviour.
 
+### Mod resources: one pack per mod, and 1.12.2 does not show it
+
+A mod's textures and lang files are resource-pack files under `assets/<modid>/`,
+and Forge makes them work by wrapping each mod jar in an `IResourcePack`
+(`FMLFileResourcePack`) and handing it to Minecraft alongside the other packs.
+`forge/packs.js` is that wrapper, plus the `FMLClientHandler` lookup table.
+
+The Fabric comparison is worth answering precisely, because it looks the same and
+is arranged differently:
+
+| | Fabric | Forge 1.12.2 | Forge 1.13+ |
+|---|---|---|---|
+| packs | one per mod | one per mod | one per mod |
+| shown in the Resource Packs screen | yes, as one **"Fabric Mods"** marker | **no — invisible** | yes, as **"Mod Resources"** |
+| can the player disable mod resources | no | no | no |
+
+So the "Fabric Mods" row you see is a *placeholder for hidden packs*, added
+because modern Minecraft's pack list needs something to click. 1.12.2 predates
+that: mod packs go into Minecraft's default pack list, which is always on and is
+never drawn. A faithful 1.12.2 port therefore gains **no row** in that screen —
+adding one would be a Fabric-ism, not Forge.
+
+Priority is user packs, then mod packs, then vanilla, which is what lets a
+resource pack retexture a mod while a mod still retextures vanilla.
+`tests/forgejs-resource-packs.test.js` checks that order, that a miss is `null`
+rather than an exception, and that the pack is not listed.
+
+`jar-meta.js` also counts what each jar would contribute (`resources: {assets,
+data, textures, lang}`), and the Mods menu prints it — for AppleSkin, one file:
+`assets/appleskin/textures/icons.png`, the hunger icons its HUD draws. That single
+texture is the whole resource-pack surface between AppleSkin and a working overlay.
+
 ### The Mods menu, and where the mod list comes from
 
 The pause menu's **Mods** button opens a real menu, laid out like Forge's own mod

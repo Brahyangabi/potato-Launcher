@@ -56,6 +56,18 @@ check('the authors come through as a list', Array.isArray(a.authors) && a.author
     JSON.stringify(a.authors));
 check('the minecraft version is carried', a.mcversion === '1.12', String(a.mcversion));
 check('and the jar it came from', a.jar === 'AppleSkin-mc1.12-1.0.14.jar');
+check('and the one resource it ships', a.resources.assets === 1 && a.resources.textures === 1,
+    JSON.stringify(a.resources));
+check('directory entries are not counted as files', (() => {
+    const m = meta.metaFromFiles(new Map([
+        ['mcmod.info', new TextEncoder().encode(JSON.stringify([{ modid: 'n', name: 'N' }]))],
+        ['assets/n/textures/', new Uint8Array([0])],
+        ['assets/n/textures/a.png', new Uint8Array([1])],
+        ['data/n/recipes/b.json', new Uint8Array([1])]
+    ]), 'n.jar');
+    const r = m.mods[0].resources;
+    return r.textures === 1 && r.data === 1;
+})());
 
 /* ---------- WorldEdit ---------- */
 const we = meta.metaFromFiles(read('worldedit-forge-mc1.12.2-6.1.10-dist.jar'), 'worldedit-forge-mc1.12.2-6.1.10-dist.jar');
