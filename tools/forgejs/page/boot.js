@@ -180,8 +180,11 @@
     var parts = [];
     if (run.calls) parts.push(run.calls + ' interpreted calls');
     if (run.config) parts.push(run.config);
+    if (run.frames) parts.unshift(run.frames + (run.frames === 1 ? ' frame' : ' frames'));
     if (run.error) {
       parts.push('stopped at ' + String(run.error).replace(/^runtime: /, ''));
+    } else if (run.stage === 'render') {
+      parts.push('the overlay ran on the client\'s own HUD render');
     } else if (run.waitingFor) {
       /* not a failure: the mod is loaded and the game has not started */
       parts.push('waiting for ' + run.waitingFor);

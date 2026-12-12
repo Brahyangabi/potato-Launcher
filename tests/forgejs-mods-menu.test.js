@@ -106,6 +106,20 @@ check('a run that is waiting for the game says so, not an error', (() => {
     const text = w.doc.querySelector('.fj-run').textContent;
     return /waiting for a running game/.test(text) && !/stopped at/.test(text);
 })());
+check('a run that reached the client\'s own frames says how many', (() => {
+    const w = run([{ id: 'appleskin', name: 'AppleSkin', version: '1.0.14', jar: 'a.jar' }]);
+    w.w.__forgejsRun = { stage: 'render', ok: true, calls: 25, config: '1026 bytes of config', frames: 7 };
+    w.w.forgejsUI.openMods();
+    const text = w.doc.querySelector('.fj-run').textContent;
+    return /7 frames/.test(text) && /HUD render/.test(text);
+})());
+check('and a missing texture is named as a texture, not a symbol', (() => {
+    const w = run([{ id: 'appleskin', name: 'AppleSkin', version: '1.0.14', jar: 'a.jar' }]);
+    w.w.__forgejsRun = { stage: 'render', calls: 25, frames: 1,
+        error: 'runtime: the client has no texture loaded for appleskin:textures/icons.png' };
+    w.w.forgejsUI.openMods();
+    return /no texture loaded for appleskin/.test(w.doc.querySelector('.fj-run').textContent);
+})());
 check('and no report when there is nothing to report', !run([{ id: 'b', name: 'B', version: '1', jar: 'b.jar' }])
     .doc.querySelector('.fj-run'));
 check('and what it would contribute as a resource pack',
