@@ -495,7 +495,19 @@
             found = staticResolver(owner, mcp) || null;
             if (found) resolved.set(key(owner, mcp), found);
           }
-          if (found) return { called: true, value: found(...(args || [])) };
+          if (found) {
+            /* a static can be a *field*: `Gui.ICONS` is a ResourceLocation, and
+             * calling it would be a type error dressed up as a client miss */
+            if (typeof found !== 'function') return { called: true, value: found };
+            /* An *instance* method of this build is a scope function whose receiver
+             * is its first parameter — `nmep_EntityPlayer_getFoodStats($this)` — not
+             * a property of the object. So an instance call has to hand the
+             * receiver over; a static call has none and gets nothing. Dropping this
+             * is a `$this === undefined` inside the client, which surfaces as a raw
+             * TypeError about whatever field the method touched first. */
+            const passed = (receiver === undefined || receiver === null) ? [] : [receiver];
+            return { called: true, value: found(...passed, ...(args || [])) };
+          }
         }
         if (!fn) {
           const name = translate(member);
@@ -2122,10 +2134,11 @@
        * (`getScaledWidth`). Forge's own events need no translation; anything
        * carrying client data does.
        *
-       * A client object is the other spelling: TeaVM installs a virtual method on
-       * the prototype as `$getFoodStats`, so the `$` form is tried too. Both are
-       * name lookups on an object the mod already holds — no dispatch table, and
-       * nothing that can suspend before the call itself. */
+       * This is for objects that *carry* their methods — Forge's own models, and
+       * test doubles. The client does not: its instance methods are scope functions
+       * taking `$this` as their first parameter, so those go through
+       * `client.call`, which hands the receiver over. A `$`-named method on the
+       * object is therefore neither the real shape nor evidence about it. */
       if (receiver) {
         const deobf = client.translate(spec.name);
         const candidates = deobf === spec.name ? [deobf] : [deobf, spec.name];

@@ -330,6 +330,33 @@ running. Everything on the page now goes through the epilogue's
 `forgejsClient.lookup(name)`, `window[name]` is a fallback that is never first, and
 the sandbox reaches its fake client the same way so it can fail the same way.
 
+**A client method takes its receiver as its first parameter.** The client's
+methods are scope functions in the same body, written the way TeaVM emits them:
+
+```js
+function nmep_EntityPlayer_getFoodStats($this) { return $this.$foodStats; }
+```
+
+They are *not* properties of the object. So an instance call has to be
+`nmep_EntityPlayer_getFoodStats(player)`, and a static call has to be bare — the
+seam in `forge/client.js` decides that from whether the call has a receiver. The
+first launch that reached the overlay reported
+`stopped at Cannot read properties of undefined (reading '$foodStats')`: a raw
+TypeError from inside the client, because the call had dropped its receiver and
+`$this` was `undefined`. The sandbox had missed it by faking the client with
+`player.$getFoodStats = function () { … this.$foodStats … }`, a shape this build
+does not have; it now stands up the same scope functions, so the mistake fails in
+`npm test` instead of in a world.
+
+**An inherited method is declared by the class that owns it.** A jar names the
+class it *called* — `EntityPlayer.getHeldItemMainhand` — while the build emits the
+method on the class that declares it, `nme_EntityLivingBase_getHeldItemMainhand`.
+So the resolver tries the owner's own js name first, then the member's single
+declaration in the client's table. "Single" is the whole rule: a name this build
+declares in exactly one class is that method, and a name it declares in several is
+reported instead of guessed at. The substitution is recorded in the report
+(`run.inherited`) so a reader can see which symbol answered.
+
 **The client is a different document.** The launcher page loads `jar-meta.js` as a
 script; the client runs in a blob (or a window written after a fetch), where that
 global does not exist. The first launch of this stage reported exactly that —

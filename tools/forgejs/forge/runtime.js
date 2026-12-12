@@ -450,10 +450,11 @@ function createRuntime(opts = {}) {
      * (`getScaledWidth`). Forge's own events need no translation; anything
      * carrying client data does.
      *
-     * A client object is the other spelling: TeaVM installs a virtual method on
-     * the prototype as `$getFoodStats`, so the `$` form is tried too. Both are
-     * name lookups on an object the mod already holds — no dispatch table, and
-     * nothing that can suspend before the call itself. */
+     * This is for objects that *carry* their methods — Forge's own models, and
+     * test doubles. The client does not: its instance methods are scope functions
+     * taking `$this` as their first parameter, so those go through
+     * `client.call`, which hands the receiver over. A `$`-named method on the
+     * object is therefore neither the real shape nor evidence about it. */
     if (receiver) {
       const deobf = client.translate(spec.name);
       const candidates = deobf === spec.name ? [deobf] : [deobf, spec.name];
