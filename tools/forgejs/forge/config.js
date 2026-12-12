@@ -87,10 +87,17 @@ class Property {
   getString() { return this.isListValue ? this.value[0] : this.value; }
   getStringList() { return this.isListValue ? this.value.slice() : [this.value]; }
 
+  /* Forge reads a boolean out of whatever the file holds: a property that was
+   * written as `I:name=0` (an int, which older versions of a mod may have used)
+   * still answers false here. Requiring type 'B' made every value read back as
+   * its default, which looks exactly like the file being ignored. */
   getBoolean(_default = false) {
-    if (this.type !== 'B') return _default;
-    if (this.isListValue) return this.value.length ? coerce('B', this.value[0]) : _default;
-    return coerce('B', this.value);
+    const raw = this.isListValue ? (this.value.length ? this.value[0] : null) : this.value;
+    if (raw === null || raw === undefined) return _default;
+    const text = String(raw).trim().toLowerCase();
+    if (text === 'true' || text === '1') return true;
+    if (text === 'false' || text === '0') return false;
+    return _default;
   }
   getInt(_default = 0) {
     if (this.type !== 'I') return _default;
