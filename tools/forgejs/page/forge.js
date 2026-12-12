@@ -868,6 +868,34 @@
         note: note
       });
       run.textures = textures;
+      /* ---------- the packs, as the client searches them ----------
+       *
+       * Custom sky is read out of a resource pack, so it has to be asked the same
+       * question the client's own resource manager asks: which packs exist, in what
+       * order, and which of them ships the sky textures (the folder layout is
+       * `forge/customsky.js`'s to read — this file only hands it the pack list).
+       * Right now that list is the mod jars this launch loaded — each one is a *default* pack, exactly as Forge registers
+       * it. The player's own packs live in the client's own filesystem and are
+       * added to the same list once they are read; until then the sky says what
+       * the jars hold, which is the truth and not a guess. */
+      var packList = null;
+      run.packs = null;
+      try {
+        var packsModule = window.ForgeJS.require('tools/forgejs/forge/packs.js');
+        var skyModule = window.ForgeJS.require('tools/forgejs/forge/customsky.js');
+        packList = new packsModule.ClientResourcePacks();
+        maps.forEach(function (one, index) {
+          var from = (run.jars && run.jars[index]) || {};
+          var modid = String(from.modid || from.name || ('jar' + (index + 1)));
+          packList.add(packsModule.openPack({ modid: modid, name: from.name || modid, files: one }));
+        });
+        run.packs = packList;
+        run.sky = skyModule.createCustomSky({ packs: packList, note: note });
+        note('sky', run.sky.summary());
+      } catch (skyError) {
+        run.sky = null;
+        note('sky', 'no sky reader: ' + String(skyError && skyError.message || skyError));
+      }
       /* LWJGL's GL functions, over the client's own GPU state: a mod that reads a
        * texture back (`glGetTexImage`) gets the pixels the client uploaded, because
        * the seam attaches that texture to a framebuffer and reads it. */
@@ -956,6 +984,56 @@
    * interpreted call into the mod's renderer classes is counted here, and the first
    * failure is kept with the symbol that caused it, so the panel can say which.
    */
+  /* ---------- the client's matrix stack ----------
+   *
+   * A mod's render code pushes a matrix, draws, and pops it. If it stops in the
+   * middle — a missing symbol, a null field — the pop never happens, and the
+   * client goes on drawing with the mod's leftover transform still on the stack.
+   * The visible result is not "the mod's layer is missing": it is the *world*
+   * sheared, the player shrunk, everything after that point in the frame
+   * transformed by a matrix nobody asked for. One failing layer renderer, called
+   * a thousand times a frame, compounds that.
+   *
+   * So a jar call is bracketed by the stack's depth, and a jar call that throws
+   * is followed by popping back to where it started. The stack is the client's
+   * own (`GlStateManager`'s pointer into its modelview stack) and the pops are
+   * the client's own `popMatrix`, so this restores the state the client had
+   * rather than imitating it.
+   */
+  function matrixDepth() {
+    var b = window.forgejsClient;
+    if (!b || typeof b.lookup !== 'function') return null;
+    try {
+      var value = b.lookup('nleo_GlStateManager_modelMatrixStackPointer');
+      return typeof value === 'number' && isFinite(value) ? value : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** pop back to `depth`; answers how many were undone (0 when it was already there) */
+  function unwindMatrix(depth) {
+    if (depth === null || depth === undefined) return 0;
+    var b = window.forgejsClient;
+    var now = matrixDepth();
+    if (now === null || now <= depth) return 0;
+    var pop = null;
+    try { pop = b.lookup('nleo_GlStateManager_popMatrix'); } catch (e) { pop = null; }
+    if (typeof pop !== 'function') return 0;
+    var suspending = null;
+    try { suspending = b.lookup('$rt_suspending'); } catch (e) { suspending = null; }
+    var undone = 0;
+    while (now > depth) {
+      try { pop(); } catch (e) { break; }
+      /* a pop that suspended is a frame the scheduler owns now: leaving the rest
+       * of the stack alone is the only safe thing left to do */
+      if (typeof suspending === 'function' && suspending()) break;
+      undone += 1;
+      now -= 1;
+    }
+    return undone;
+  }
+
   function watchLayerRenders(jar, run) {
     /* the record exists from the start for a jar that ships renderers, so "no call
      * yet" is a fact the panel can print rather than an absence it has to explain */
@@ -974,11 +1052,20 @@
       if (!run.layers) run.layers = { calls: {}, errors: [] };
       var key = cls.slice(cls.lastIndexOf('.') + 1) + '.' + name;
       run.layers.calls[key] = (run.layers.calls[key] || 0) + 1;
+      var matrix = matrixDepth();
       try {
         return invoke.call(this, className, name, desc, args, receiver);
       } catch (error) {
+        /* the mod stopped inside a frame: whatever it pushed is still pushed */
+        var undone = unwindMatrix(matrix);
+        if (undone) run.layers.matrixRepairs = (run.layers.matrixRepairs || 0) + undone;
         if (run.layers.errors.length < 4) {
-          run.layers.errors.push({ call: key, why: String((error && error.message) || error) });
+          run.layers.errors.push({
+            call: key,
+            why: String((error && error.message) || error)
+              + (undone ? ' (stopped mid-matrix: ' + undone + ' pushed transform'
+                + (undone === 1 ? '' : 's') + ' popped back)' : '')
+          });
         }
         throw error;
       }
@@ -1126,6 +1213,10 @@
 
     var seam = {
       note: function (text) { note('mixin', text); },
+      /* a handler that throws part-way through a transform must not leave the
+       * client's matrix stack deeper than it found it — see matrixDepth above */
+      matrixDepth: matrixDepth,
+      unwindMatrix: unwindMatrix,
       /* does this build have the class the mixin patches? A variant list for other
        * game versions is not a list of failures, and saying which classes are absent
        * is one line instead of one per injection inside them. */

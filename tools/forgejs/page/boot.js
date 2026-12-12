@@ -330,6 +330,10 @@
         var firstError = run.layers.errors[0];
         text += ' · stopped in ' + firstError.call + ': ' + firstError.why;
       }
+      if (run.layers.matrixRepairs) {
+        text += ' · ' + run.layers.matrixRepairs + ' leftover transform'
+          + (run.layers.matrixRepairs === 1 ? '' : 's') + ' popped back off the client\'s matrix stack';
+      }
       add('Layers', text);
     }
 

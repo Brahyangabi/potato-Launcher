@@ -12,9 +12,17 @@
  */
 module.exports = new Map([
   ['net.minecraft.client.renderer.GlStateManager', 'net.lax1dude.eaglercraft.opengl.GlStateManager'],
-  /* the GL constants/interfaces the client also carries under its own package */
-  ['net.minecraft.client.renderer.Tessellator', 'net.lax1dude.eaglercraft.opengl.Tessellator'],
-  ['net.minecraft.client.renderer.BufferBuilder', 'net.lax1dude.eaglercraft.opengl.BufferBuilder'],
-  ['net.minecraft.client.renderer.vertex.VertexFormat', 'net.lax1dude.eaglercraft.opengl.VertexFormat'],
-  ['net.minecraft.client.renderer.vertex.DefaultVertexFormats', 'net.lax1dude.eaglercraft.opengl.DefaultVertexFormats']
+  /* `Tessellator` and `DefaultVertexFormats` are *not* aliased: this build has
+   * them under their Minecraft names (`nmcr_Tessellator`,
+   * `nmcr_VertexFormat`/`nmcrv_DefaultVertexFormats`). An alias is only for a class
+   * the build moved, and one that points at a name with no class behind it is worse
+   * than no alias — `test:live-mixin` checks every entry against the real client's
+   * class table for exactly that. */
+  /* 1.12.2's `BufferBuilder` is Eaglercraft's `WorldRenderer`: same methods, same
+   * order of them (`begin(int, VertexFormat)`, `pos`, `tex`, `color`, `endVertex`,
+   * `finishDrawing`), and the class this build actually compiled. A jar that builds
+   * its own geometry — a layer renderer drawing a helmet — names the 1.12.2 class,
+   * and there is no `opengl.BufferBuilder` in this build to give it. */
+  ['net.minecraft.client.renderer.BufferBuilder', 'net.lax1dude.eaglercraft.opengl.WorldRenderer'],
+  ['net.minecraft.client.renderer.vertex.VertexFormat', 'net.lax1dude.eaglercraft.opengl.VertexFormat']
 ]);
