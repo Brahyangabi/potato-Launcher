@@ -33,6 +33,7 @@ refused **by name**, before anything else happens.
 | # | milestone | state |
 |---|---|---|
 | 1 | jar → contract: parse every class in the page, list `@Mod`, phases, handlers, every Forge and Minecraft symbol, assets, coremod markers | **done** (30 checks, `test/run.js`) |
+| 1b | **visible proof inside the client**: the epilogue spliced into the classes' own scope installs a Forge-shaped Mods button in the pause menu | **done** — `page/epilogue.js`, verified against the real client by `npm run test:live-client` |
 | 2 | Forge core in JS: `EventBus` (priorities, cancelable, `receiveCanceled`), `Configuration`/`Property`, the Forge pause menu, `Loader` phases | **in progress** — `eventbus.js`, `forge/config.js`, `forge/gui/ingamemenu.js` and `loader.js` are ported and tested; what is left is the emitter and the binding |
 | 2b | symbol resolution against the live client: class table from the bundle, inheritance-aware member lookup, srg bridge, per-class report | **done** — `symbols/`; AppleSkin goes from 3.4% to 98.3% of its `net.minecraft` calls with no new game code |
 | 3 | binding layer: symbol → real client class or Forge implementation, hard fail otherwise; wired to `ModAPI.reflect` in the page | |
@@ -77,18 +78,68 @@ client and there is no `game/1.12.2-forgejs` folder: the catalog entry carries
 ```
 
 so `resolveGameUrl()` asks the same mirror for `game/1.12.2/index.html` that the
-plain 1.12.2 entry asks for, and `injectForgeJsIntoHtml()` adds
-`tools/forgejs/page/boot.js` to the HTML the launcher was already rewriting.
-Launching it therefore tells you two things at once: the mirror path works for a
-build that is not in the deploy, and the loader script runs inside the client's
-own document.
+plain 1.12.2 entry asks for, and `injectForgeJsIntoHtml()` patches the HTML the
+launcher was already rewriting.
 
-What you should see: a small panel bottom-left reading
-`ForgeJS · 1.12.2-forgejs`, a `[forgejs] patched into …` line in the console,
-and `forgejs.status()` in the console answering with the instance, its client
-version and the client-script blob once the client hands its classes to its
-worker. `forgejs.ready` is false: no jar is executed yet, and the panel says so
-rather than implying otherwise.
+**The patch cannot be a script at the end of the body.** That page does not ship
+its classes as text: they sit in a `<script type="text/plain" id="eagler-js-0">`
+payload, and `eaglerRunJS()` decodes and evaluates them at runtime. A script
+appended at `</body>` runs in global scope and cannot see `nmc_Minecraft` or
+`jl_String` — the first version of this patch did exactly that, and the client
+launched looking completely unchanged. The launcher therefore does three things:
+
+1. puts `page/epilogue.js` in the document, in a text/plain element, **before**
+   the `eaglerRunJS("eagler-js-0", …)` call;
+2. rewrites the one decode statement inside `eaglerRunJS` so the decoded text
+   goes through `__forgejsSplice(id, text)`, which appends the epilogue just
+   before the last `}))` of the client script — the end of the function body that
+   holds the classes;
+3. carries `page/boot.js` inline (fetched before the rewrite, so a patched
+   client does not depend on a second request) and sets `window.__forgejsConfig`
+   with the instance it was patched into.
+
+What you should see, on a 1.12.2 ForgeJS launch: a **Mods** button in the pause
+menu, full width, in the row Forge frees for "Open to LAN" (this client's own
+`initGui` leaves it empty — `Back to Game` is a row above, `Options…`/`Invite` a
+row below), a panel bottom-left reading `ForgeJS · 1.12.2-forgejs` with
+`menu: Mods button in (forge-lan-row via ju_ArrayList_add)`, and a
+`[forgejs] Mods button added into …` line in the console. Clicking Mods is the
+proof that code inside the client is running: the label becomes `Mods OK` and
+the console records the click.
+
+`forgejs.status()` answers with the instance, the client version, the
+client-script blob once the client hands its classes to its worker, and
+`bridge: { ok, added, where, how, handler, clicks, tries }`.
+
+`forgejs.ready` is false: no jar is executed yet, and the panel says so rather
+than implying otherwise.
+
+### How that is verified without a browser
+
+`npm run test:live-client` takes `game/1.12.2/index.html`, decodes the
+`eagler-js-0` payload **with the page's own decoder**, splices the real epilogue
+in at the same offset, and evaluates the resulting 61 MB client in a sandbox. It
+then builds a real `ju_ArrayList`, real `GuiButtonWithStupidIcons` and a real
+`GuiIngameMenu`, and asserts that
+
+* `typeof nmc_Minecraft` at the splice point is `function` — the splice is in the
+  class scope, which is the mistake that made the first launch a no-op;
+* the button is appended with the client's own `ju_ArrayList_add(list, item)`,
+  lands in the LAN row at `(W/2-100, H/4+72-16, 200×20)`, and the list's `$size0`
+  grows by exactly one;
+* the label is a real `jl_String` that reads `Mods`, with the donor's icons
+  cleared;
+* the click handler is installed on `$actionPerformed`, which is what
+  `GuiScreen.mouseClicked` actually calls (`$this.$actionPerformed(button)` —
+  patching `actionPerformed` does nothing), and clicking relabels the button to
+  `Mods OK` and counts the click.
+
+Three things that run only in the live test, because they need the real classes:
+the class name is `net.minecraft.client.gui.GuiIngameMenu` (TeaVM reports the
+Java binary name, not its own `nmcg_GuiIngameMenu`), the button list is a
+`java.util.ArrayList` the client grows through `ju_ArrayList_add`, and clicks
+arrive on `$actionPerformed`. Each of those was wrong in the first draft and
+would have looked exactly like "nothing changed".
 
 Regular mode opens the raw URL, which would skip the patch entirely, so a
 patched instance is launched as a blob even when Regular is selected.
@@ -155,6 +206,13 @@ gap" and "loads and behaves wrong".
 - `page/boot.js` — what the launcher injects into a `1.12.2-forgejs` instance:
   the status panel, the `createObjectURL` watch that finds the client's own
   compiled script, and `window.forgejs`.
+- `page/epilogue.js` — the part that runs **inside** the client's compiled
+  script, spliced in by `__forgejsSplice`: finds `nmc_Minecraft`, waits for
+  `GuiIngameMenu`, clones a real button, and installs the Mods handler on
+  `$actionPerformed`. Everything it does is guarded: a broken button must cost
+  the button, not the launch.
+- `test/live-client.test.js` — the epilogue against the real client's own
+  classes, decoded and evaluated in node (`npm run test:live-client`).
 - `forge/gui/ingamemenu.js` — Forge's pause menu from
   `GuiIngameMenu.java.patch`: rows, button ids, `showInGameModOptions`, and a
   collision check so a Forge slot that this client already uses (Invite, in the

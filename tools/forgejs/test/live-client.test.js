@@ -1,0 +1,238 @@
+#!/usr/bin/env node
+/**
+ * The epilogue, run against the client that actually ships.
+ *
+ * Every other forgejs test uses objects shaped like the client's. This one does
+ * not: it takes game/1.12.2/index.html, decodes the eagler-js-0 payload with the
+ * page's own decoder, splices tools/forgejs/page/epilogue.js into it at the same
+ * point the launcher splices it, and evaluates the 61 MB result in a sandbox.
+ *
+ * That answers the three questions a browser launch would otherwise be the only
+ * way to answer, and it answers them in about two seconds:
+ *
+ *   1. is the splice point in the scope that holds nmc_Minecraft?
+ *   2. does the client build a real java.util.ArrayList that the epilogue can
+ *      append to, and does the append survive the client's own size bookkeeping?
+ *   3. does GuiScreen.mouseClicked's dispatch ($this.$actionPerformed(button))
+ *      reach the handler the epilogue installs?
+ *
+ * It is not part of `npm test`: it needs the 20 MB client (not shipped with the
+ * pages) and about a gigabyte of headroom. Run it with `npm run test:live-client`
+ * whenever the client or the epilogue changes.
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.join(__dirname, '..', '..', '..');
+const PAGE = path.join(ROOT, 'game', '1.12.2', 'index.html');
+
+let pass = 0;
+const failures = [];
+const check = (label, cond, extra) => {
+    if (cond) pass++;
+    else failures.push(label + (extra !== undefined ? ' — ' + extra : ''));
+};
+
+function noop() {}
+
+/* a DOM no game will notice: the client only defines classes at load time */
+function domStub() {
+    const el = () => ({
+        style: {}, dataset: {}, children: [], width: 854, height: 480,
+        appendChild: noop, removeChild: noop, remove: noop, insertBefore: noop,
+        setAttribute: noop, getAttribute: () => null,
+        addEventListener: noop, removeEventListener: noop,
+        querySelector: () => null, getContext: () => null,
+        classList: { add: noop, remove: noop }
+    });
+    return {
+        currentScript: {}, getElementById: el, createElement: el, createElementNS: el,
+        createTextNode: el, head: el(), body: el(), documentElement: el(),
+        addEventListener: noop, removeEventListener: noop,
+        querySelector: () => null, querySelectorAll: () => [], fonts: { add: noop }
+    };
+}
+
+function globals(overrides) {
+    const timers = [];
+    const sb = Object.assign({
+        console: { log: noop, warn: noop, error: noop, info: noop, debug: noop },
+        Math, Date, JSON, Object, Array, String, Number, Boolean, Error, TypeError, RegExp,
+        Map, Set, WeakMap, Promise,
+        Uint8Array, Uint16Array, Uint32Array, Int8Array, Int16Array, Int32Array,
+        Float32Array, Float64Array, ArrayBuffer, DataView, TextDecoder, TextEncoder,
+        performance: { now: () => 0 },
+        requestAnimationFrame: noop, cancelAnimationFrame: noop,
+        setTimeout: () => 0, setInterval: fn => { timers.push(fn); return timers.length; },
+        clearTimeout: noop, clearInterval: noop,
+        document: domStub(),
+        navigator: {
+            userAgent: 'node', platform: 'linux', hardwareConcurrency: 4,
+            language: 'en', languages: ['en'], onLine: true, maxTouchPoints: 0
+        },
+        location: {
+            href: 'http://localhost/', protocol: 'http:', host: 'localhost',
+            hostname: 'localhost', port: '', pathname: '/', search: '', hash: ''
+        },
+        screen: { width: 854, height: 480 },
+        history: { pushState: noop, replaceState: noop },
+        URL: { createObjectURL: () => 'blob:0', revokeObjectURL: noop },
+        Blob: function () {},
+        Worker: function () { this.postMessage = noop; this.terminate = noop; },
+        WebSocket: function () { this.send = noop; this.close = noop; },
+        localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
+        Image: function () {}, AudioContext: function () {},
+        crypto: { getRandomValues: a => a },
+        matchMedia: () => ({ matches: false, addListener: noop, addEventListener: noop }),
+        fetch: () => new Promise(noop),
+        addEventListener: noop, removeEventListener: noop, postMessage: noop
+    }, overrides || {});
+    sb.window = sb;
+    sb.self = sb;
+    sb.globalThis = sb;
+    sb.__timers = timers;
+    return sb;
+}
+
+/* ---------- the client text, decoded the way the page decodes it ---------- */
+
+function decodeClient() {
+    const html = fs.readFileSync(PAGE, 'utf8');
+
+    const decoder = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
+    const at = html.indexOf('id="eagler-js-0"');
+    const from = html.indexOf('>', at) + 1;
+    const payload = html.slice(from, html.indexOf('</script>', from));
+
+    const sb = globals();
+    sb.document.getElementById = id => (id === 'eagler-js-0' ? { textContent: payload, remove: noop } : null);
+    vm.createContext(sb);
+    vm.runInContext(decoder, sb);
+
+    const call = /<script>eaglerRunJS\("([^"]+)",(\d+)\)<\/script>/.exec(html);
+    if (!call) throw new Error('the page has no eaglerRunJS call to follow');
+    const bytes = sb.eaglerDecode(call[1], parseInt(call[2], 10));
+    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+}
+
+/* ---------- the run ---------- */
+
+if (!fs.existsSync(PAGE)) {
+    console.log('live client: game/1.12.2/index.html is not here — skipped');
+    process.exit(0);
+}
+
+const client = decodeClient();
+const epilogue = fs.readFileSync(path.join(ROOT, 'tools', 'forgejs', 'page', 'epilogue.js'), 'utf8');
+const at = client.lastIndexOf('}))');
+
+check('the client text was decoded', client.length > 10 * 1024 * 1024, client.length + ' chars');
+check('it still ends the way the launcher assumes', at > 0 && /^\s*;\s*(\r?\n|$)/.test(client.slice(at + 3, at + 12)),
+    JSON.stringify(client.slice(at, at + 16)));
+
+/* the probe runs inside the client's own scope, at the same offset the epilogue
+ * takes: if nmc_Minecraft is not visible from there, nothing else matters */
+const probe = `
+;try {
+  var R = { scope: typeof nmc_Minecraft, steps: [] };
+  globalThis.__R = R;
+  function step(n) { R.steps.push(n); }
+  var L = new ju_ArrayList();
+  L.$array1 = $rt_createArray(jl_Object, 0);
+  var lab = $rt_s(8918);
+  function __mk(id, x, y, w, h) {
+    var b = new nlem_GuiButtonWithStupidIcons();
+    nlem_GuiButtonWithStupidIcons__init_0(b, id, x, y, w, h, lab, null, 0, null, 0);
+    return b;
+  }
+  /* the rows the client's own GuiIngameMenu_initGui uses, W=854 H=480 */
+  ju_ArrayList_add(L, __mk(4, 327, 128, 200, 20));   /* Back to Game   H/4+24-16  */
+  ju_ArrayList_add(L, __mk(0, 327, 200,  98, 20));   /* Options...     H/4+96-16  */
+  ju_ArrayList_add(L, __mk(7, 429, 200,  98, 20));   /* Invite/LAN     H/4+96-16  */
+  ju_ArrayList_add(L, __mk(1, 327, 224, 200, 20));   /* Save and Quit  H/4+120-16 */
+  R.seeded = L.$size0; step('seeded');
+
+  var sc = new nmcg_GuiIngameMenu();
+  sc.$width7 = 854; sc.$height10 = 480; sc.$buttonList = L;
+  R.menuClass = sc.constructor.$meta && sc.constructor.$meta.name; step('menu');
+
+  /* a real Minecraft instance drags in WebRTC/platform init that wants a
+   * browser; the epilogue only ever reads $currentScreen off it */
+  nmc_Minecraft.$theMinecraft = { $currentScreen: sc };
+
+  step('bridge ' + !!window.forgejsBridge);
+  R.install = window.forgejsBridge.install();
+  step('install ' + R.install);
+  R.state = JSON.parse(JSON.stringify(window.forgejsBridge.state));
+  var arr = L.$array1.data, mine = null, i;
+  for (i = 0; i < L.$size0; i++) if (arr[i] && arr[i].$id1 === 4244) mine = arr[i];
+  R.sizeAfter = L.$size0;
+  if (mine) {
+    R.label = String.fromCharCode.apply(null, mine.$displayString.$characters.data);
+    R.pos = [mine.$xPosition2, mine.$yPosition, mine.$width19, mine.$height21];
+    R.icons = [!!mine.$leftIcon, !!mine.$rightIcon];
+    /* exactly what GuiScreen.mouseClicked does after playPressSound */
+    sc.$actionPerformed(mine);
+    R.afterLabel = String.fromCharCode.apply(null, mine.$displayString.$characters.data);
+    R.stateAfter = JSON.parse(JSON.stringify(window.forgejsBridge.state));
+    /* a click on somebody else's button is only checked here for "it was not
+     * swallowed": the client's own handler for Invite asks whether the browser
+     * has WebRTC, which this sandbox does not have to answer */
+    R.otherReached = false;
+    try { sc.$actionPerformed(arr[2]); R.otherErr = 'no throw'; }
+    catch (e) { R.otherErr = String(e && e.message); R.otherReached = /WebRTC|value4/.test(R.otherErr); }
+  }
+  globalThis.__R = R;
+} catch (e) { globalThis.__R = { err: e.message, stack: (e.stack || '').split(String.fromCharCode(10)).slice(0, 12) }; }
+`;
+
+const spliced = client.slice(0, at) + '\n' + epilogue + '\n' + probe + client.slice(at);
+const sb = globals();
+sb.document.getElementById = id => (id === 'forgejs-epilogue' ? { textContent: epilogue } : null);
+vm.createContext(sb);
+let loadError = null;
+const t0 = Date.now();
+try {
+    vm.runInContext(spliced, sb, { timeout: 120000 });
+} catch (e) {
+    loadError = e;
+}
+const R = sb.__R || {};
+
+check('the spliced client loads and runs', loadError === null, loadError && loadError.message);
+check('the splice point sits in the scope that holds the classes',
+    R.scope === 'function', JSON.stringify(R.scope));
+
+check('the real pause menu class is the one being used',
+    R.menuClass === 'net.minecraft.client.gui.GuiIngameMenu', String(R.menuClass));
+check('the client list could be seeded', R.seeded === 4, String(R.seeded));
+check('the epilogue installed itself', R.install === 'added', String(R.install));
+check('through the client\'s own append function',
+    R.state && R.state.how === 'ju_ArrayList_add', R.state && String(R.state.how));
+check('into Forge\'s LAN row', R.state && R.state.where === 'forge-lan-row', R.state && String(R.state.where));
+check('the list is one longer', R.sizeAfter === 5, String(R.sizeAfter));
+check('the label is a java String that says Mods', R.label === 'Mods', String(R.label));
+check('it is full width, above Options', R.pos && R.pos[2] === 200 && R.pos[3] === 20
+    && R.pos[1] === 176 && R.pos[1] < 200, JSON.stringify(R.pos));
+check('no leftover icons on the clone', R.icons && !R.icons[0] && !R.icons[1], JSON.stringify(R.icons));
+check('the click handler is on $actionPerformed, where the client dispatches',
+    R.state && R.state.handler === '$actionPerformed', R.state && String(R.state.handler));
+check('clicking relabels the button', R.afterLabel === 'Mods OK', String(R.afterLabel));
+check('and the click is counted', R.stateAfter && R.stateAfter.clicks === 1,
+    R.stateAfter && String(R.stateAfter.clicks));
+check('a click on another button is passed through, not eaten',
+    R.otherReached === true, String(R.otherErr));
+
+console.log('');
+if (failures.length) {
+    failures.forEach(f => console.log('  FAIL ' + f));
+    if (R.err) console.log('  probe error: ' + R.err + '\n    ' + (R.stack || []).join('\n    ') + '\n  steps: ' + (R.steps || []).join(' -> '));
+    console.log('\nlive client: ' + pass + ' passed, ' + failures.length + ' failed');
+    process.exit(1);
+}
+console.log('live client: ' + pass + ' passed, 0 failed (' + (Date.now() - t0) + ' ms, '
+    + Math.round(client.length / 1024) + ' KB of client)');
+console.log('LIVE CLIENT OK');

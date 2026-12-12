@@ -348,19 +348,92 @@ function forgeJsPatchFor(versionId) {
     return { instance: item.id, minecraft: item.base || item.id };
 }
 
-function injectForgeJsIntoHtml(html, versionId) {
+/* The client does not ship its classes as text: it keeps them in a
+ * `<script type="text/plain" id="eagler-js-0">` payload and decompresses them at
+ * runtime with `eaglerDecode` / `eaglerRunJS`. A script appended at `</body>`
+ * therefore cannot see `nmc_Minecraft` — which is why the first version of this
+ * patch changed nothing at all. The fix is to splice the epilogue into the
+ * decoded text, at the one place in `eaglerRunJS` where it exists. */
+const FORGEJS_SPLICE_FN =
+    'function __forgejsSplice(id,t){try{if(id==="eagler-js-0"){'
+  + 'var e=document.getElementById("forgejs-epilogue");'
+  + 'if(e&&e.textContent){var k=t.lastIndexOf("}))");if(k<0)k=t.length;'
+  + 'return t.slice(0,k)+String.fromCharCode(10)+e.textContent+String.fromCharCode(10)+t.slice(k)}}}'
+  + 'catch(x){}return t}';
+
+const RUNJS_STATEMENT = 's.text=new TextDecoder("utf-8",{ignoreBOM:true}).decode(eaglerDecode(id,len))';
+const RUNJS_PATCHED   = 's.text=__forgejsSplice(id,new TextDecoder("utf-8",{ignoreBOM:true}).decode(eaglerDecode(id,len)))';
+const CLIENT_CALL = /<script>eaglerRunJS\("eagler-js-0",\d+\)<\/script>/;
+
+/* Both page files, fetched once per launch so they can be carried inline: a
+ * patched client must not depend on a second request from inside a blob page. */
+async function forgeJsPageSource() {
+    const get = async function (path) {
+        try {
+            const res = await fetch(new URL(path, location.href).href, { cache: 'force-cache' });
+            if (res.ok) return await res.text();
+        } catch (e) { /* leave it empty: the patch degrades to the panel */ }
+        return '';
+    };
+    const both = await Promise.all([
+        get('tools/forgejs/page/epilogue.js'),
+        get('tools/forgejs/page/boot.js')
+    ]);
+    return { epilogue: both[0], boot: both[1] };
+}
+
+/**
+ * @param {string} html the client page, already rewritten by the other steps
+ * @param {string} versionId the catalog id being launched
+ * @param {{epilogue?: string, boot?: string}} [page] sources from forgeJsPageSource()
+ */
+function injectForgeJsIntoHtml(html, versionId, page) {
     const patch = forgeJsPatchFor(versionId);
     if (!patch || typeof html !== 'string') return html;
     if (html.indexOf('data-forgejs=') >= 0) return html;      /* already patched */
-    /* absolute, because this HTML may end up in a blob: or about:blank document
-       whose base URL is not the launcher's */
-    let src = 'tools/forgejs/page/boot.js';
-    try { src = new URL(src, location.href).href; } catch (e) { /* keep the relative path */ }
-    const config = { instance: patch.instance, minecraft: patch.minecraft, patch: 'forgejs' };
-    const injection = '<script>window.__forgejsConfig = ' + JSON.stringify(config) + ';</script>'
-        + '<script src="' + src + '" data-forgejs="' + patch.instance + '"></script>';
-    const at = html.lastIndexOf('</body>');
-    return at >= 0 ? html.slice(0, at) + injection + html.slice(at) : html + injection;
+
+    const sources = page || {};
+    let out = html;
+    const notes = [];
+
+    /* 1. the epilogue has to be in the document before the classes are decoded */
+    if (sources.epilogue && CLIENT_CALL.test(out) && out.indexOf('id="forgejs-epilogue"') < 0) {
+        out = out.replace(CLIENT_CALL, function (call) {
+            return '<script type="text/plain" id="forgejs-epilogue">'
+                + sources.epilogue + '</script>' + call;
+        });
+        notes.push('epilogue element');
+    }
+
+    /* 2. teach eaglerRunJS to splice it into the decoded text */
+    if (sources.epilogue && out.indexOf(RUNJS_STATEMENT) >= 0 && out.indexOf('__forgejsSplice') < 0) {
+        out = out.replace(RUNJS_STATEMENT, RUNJS_PATCHED);
+        if (out.indexOf('function eaglerEPK(') >= 0) {
+            out = out.replace('function eaglerEPK(', FORGEJS_SPLICE_FN + '\nfunction eaglerEPK(');
+        } else {
+            out = out.replace(/function eaglerRunJS\([^)]*\)\{/, function (head) { return head + FORGEJS_SPLICE_FN; });
+        }
+        notes.push('eaglerRunJS hook');
+    }
+
+    /* 3. the loader itself, inline when we have it and as a tag otherwise */
+    const config = '<script>window.__forgejsConfig = ' + JSON.stringify({
+        instance: patch.instance, minecraft: patch.minecraft, patch: 'forgejs'
+    }) + ';</script>';
+    let loader;
+    if (sources.boot) {
+        loader = '<script data-forgejs="' + patch.instance + '">' + sources.boot + '</script>';
+        notes.push('boot inline');
+    } else {
+        let src = 'tools/forgejs/page/boot.js';
+        try { src = new URL(src, location.href).href; } catch (e) { /* keep the relative path */ }
+        loader = '<script src="' + src + '" data-forgejs="' + patch.instance + '"></script>';
+        notes.push('boot by url');
+    }
+    const injection = '<script>window.__forgejsPatchNotes=' + JSON.stringify(notes) + ';</script>' + config + loader;
+
+    const at = out.lastIndexOf('</body>');
+    return at >= 0 ? out.slice(0, at) + injection + out.slice(at) : out + injection;
 }
 
 function gxBuildUrl(base, folder) {
@@ -552,6 +625,9 @@ async function playGame() {
         showToast('ForgeJS loads through the patched page — launching as a blob instead of opening the URL directly.', false, 6000);
         method = 'blob';
     }
+
+    /* both page files are carried inline; fetched before the rewrite starts */
+    const forgePage = forgeJsPatchFor(launchVersion) ? await forgeJsPageSource() : null;
     // Blob, about:blank and WISP all fetch the client's text and rewrite it; regular and popup just
     // open it. The difference decides which mirror is worth asking first — and, if none of them can
     // be read, whether the launch fails or falls back to opening the URL directly.
@@ -634,7 +710,7 @@ async function playGame() {
 
     if (wispOn && method === 'popup') {
         setStatus('WISP: INJECTING...');
-        _fetchWithProgress(absUrl).then(html => injectWispIntoHtml(html)).then(html => injectServersIntoHtml(html)).then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion)).then(html => {
+        _fetchWithProgress(absUrl).then(html => injectWispIntoHtml(html)).then(html => injectServersIntoHtml(html)).then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion, forgePage)).then(html => {
             const blob = new Blob([html], { type: 'text/html' });
             const blobUrl = URL.createObjectURL(blob);
             const w = window.open(blobUrl, '_blank', popupFeatures);
@@ -661,7 +737,7 @@ async function playGame() {
         _fetchWithProgress(absUrl).then(html => {
             return wispOn ? injectWispIntoHtml(html) : html;
         }).then(html => {
-            return injectForgeJsIntoHtml(injectProfileIntoHtml(injectServersIntoHtml(html), launchVersion), launchVersion);
+            return injectForgeJsIntoHtml(injectProfileIntoHtml(injectServersIntoHtml(html), launchVersion), launchVersion, forgePage);
         }).then(html => {
             const win = window.open('', '_blank');
             if (!win) { showToast('Popup blocked.', true); return; }
@@ -675,7 +751,7 @@ async function playGame() {
             if (wispOn) {
                 showToast('WISP failed (' + err.message + ') — launching without WISP.', true);
                 setStatus('WISP ERROR — LAUNCHING WITHOUT WISP');
-                _fetchWithProgress(absUrl).then(html => injectServersIntoHtml(html)).then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion)).then(html => {
+                _fetchWithProgress(absUrl).then(html => injectServersIntoHtml(html)).then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion, forgePage)).then(html => {
                     const win = window.open('', '_blank');
                     if (!win) { showToast('Popup blocked.', true); return; }
                     win.document.open();
@@ -698,7 +774,7 @@ async function playGame() {
         _fetchWithProgress(absUrl).then(html => {
             return wispOn ? injectWispIntoHtml(html) : html;
         }).then(html => {
-            return injectForgeJsIntoHtml(injectProfileIntoHtml(injectServersIntoHtml(html), launchVersion), launchVersion);
+            return injectForgeJsIntoHtml(injectProfileIntoHtml(injectServersIntoHtml(html), launchVersion), launchVersion, forgePage);
         }).then(html => {
             const blob    = new Blob([html], { type: 'text/html' });
             const blobUrl = URL.createObjectURL(blob);
@@ -710,7 +786,7 @@ async function playGame() {
             if (wispOn) {
                 showToast('WISP failed (' + err.message + ') — launching without WISP.', true);
                 setStatus('WISP ERROR — LAUNCHING WITHOUT WISP');
-                _fetchWithProgress(absUrl).then(html => injectServersIntoHtml(html)).then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion)).then(html => {
+                _fetchWithProgress(absUrl).then(html => injectServersIntoHtml(html)).then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion, forgePage)).then(html => {
                     const blob = new Blob([html], { type: 'text/html' });
                     const blobUrl = URL.createObjectURL(blob);
                     window.open(blobUrl, '_blank');
