@@ -26,6 +26,7 @@ function createClientBindings(opts = {}) {
   const resolved = new Map();       /* 'owner#mcpMember' -> function, found in the client */
   let staticResolver = null;        /* (owner, mcpName) -> function|null */
   let classInitializer = null;      /* (owner) -> true when a <clinit> ran */
+  let objectConstructor = null;     /* (owner, desc, args) -> { ok, value } */
 
   const key = (owner, member) => String(owner) + '#' + String(member);
 
@@ -162,6 +163,37 @@ function createClientBindings(opts = {}) {
     useClassInitializer(fn) {
       classInitializer = typeof fn === 'function' ? fn : null;
       return classInitializer !== null;
+    },
+
+    /**
+     * Build a client object with the client's own constructor.
+     *
+     * A jar's `new Vec3i(0, -1, 0)` is a constructor of a class this build compiled:
+     * the object must be the client's own (its fields are `$x0`, its methods are
+     * `nmum_Vec3i_*`), so the page answers by calling the constructor the client
+     * itself calls. A class the build does not have is a named miss, never a stub.
+     *
+     * @param {(owner: string, desc: string, args: Array) => {ok: boolean, value?: any, why?: string}} fn
+     */
+    useConstructor(fn) {
+      objectConstructor = typeof fn === 'function' ? fn : null;
+      return objectConstructor !== null;
+    },
+
+    /** can this runtime build client objects at all? */
+    canConstruct() {
+      return objectConstructor !== null;
+    },
+
+    construct(owner, desc, args) {
+      if (!objectConstructor) return { ok: false, why: 'no constructor seam' };
+      try {
+        const made = objectConstructor(String(owner), String(desc || '()V'), args || []);
+        if (!made || typeof made !== 'object') return { ok: false, why: 'the constructor seam answered nothing' };
+        return made;
+      } catch (e) {
+        return { ok: false, why: String((e && e.message) || e) };
+      }
     },
 
     /** initialise a client class once; false when this build has no `<clinit>` */

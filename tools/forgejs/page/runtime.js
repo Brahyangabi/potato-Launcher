@@ -831,6 +831,7 @@
     const resolved = new Map();       /* 'owner#mcpMember' -> function, found in the client */
     let staticResolver = null;        /* (owner, mcpName) -> function|null */
     let classInitializer = null;      /* (owner) -> true when a <clinit> ran */
+    let objectConstructor = null;     /* (owner, desc, args) -> { ok, value } */
 
     const key = (owner, member) => String(owner) + '#' + String(member);
 
@@ -967,6 +968,37 @@
       useClassInitializer(fn) {
         classInitializer = typeof fn === 'function' ? fn : null;
         return classInitializer !== null;
+      },
+
+      /**
+       * Build a client object with the client's own constructor.
+       *
+       * A jar's `new Vec3i(0, -1, 0)` is a constructor of a class this build compiled:
+       * the object must be the client's own (its fields are `$x0`, its methods are
+       * `nmum_Vec3i_*`), so the page answers by calling the constructor the client
+       * itself calls. A class the build does not have is a named miss, never a stub.
+       *
+       * @param {(owner: string, desc: string, args: Array) => {ok: boolean, value?: any, why?: string}} fn
+       */
+      useConstructor(fn) {
+        objectConstructor = typeof fn === 'function' ? fn : null;
+        return objectConstructor !== null;
+      },
+
+      /** can this runtime build client objects at all? */
+      canConstruct() {
+        return objectConstructor !== null;
+      },
+
+      construct(owner, desc, args) {
+        if (!objectConstructor) return { ok: false, why: 'no constructor seam' };
+        try {
+          const made = objectConstructor(String(owner), String(desc || '()V'), args || []);
+          if (!made || typeof made !== 'object') return { ok: false, why: 'the constructor seam answered nothing' };
+          return made;
+        } catch (e) {
+          return { ok: false, why: String((e && e.message) || e) };
+        }
       },
 
       /** initialise a client class once; false when this build has no `<clinit>` */
@@ -7010,6 +7042,13 @@
       if (JDK_COLLECTIONS.CLASSES[owner]) return { $new: owner };
       if (MINECRAFT.CLASSES[owner]) return { $new: owner };
       if (owner === 'net.minecraftforge.fml.common.eventhandler.EventBus') return { $new: owner };
+      /* A class of the live client. The object has to be the client's own — a mod's
+       * `new Vec3i(0, -1, 0)` is a client object with the client's fields and methods,
+       * not a bag of numbers — so the allocation is left to `construct`, which asks
+       * the page for the constructor this build compiled. */
+      if (/^net\.minecraft\./.test(owner) && typeof client.canConstruct === 'function' && client.canConstruct()) {
+        return { $new: owner, $client: true };
+      }
       /* An exception is a java class the mod throws, not something to fake: the
        * interpreter's `athrow` and a `catch` clause both match on its type name. */
       if (isThrowableName(owner)) return { $new: owner };
@@ -7020,6 +7059,12 @@
     }
 
     function construct(holder, owner, desc, args) {
+      if (holder && holder.$client) {
+        const made = client.construct(owner, desc, args);
+        if (!made || !made.ok) throw miss(owner, '<init>', desc, 'client constructor');
+        holder.$instance = made.value;
+        return undefined;
+      }
       /* An enum's `<init>` calls `Enum.<init>(String,int)` on the instance the jar
        * allocated, and that is where `name()` and `ordinal()` get their answers. The
        * jar's own field table has no room for them (the superclass is the runtime's),
@@ -8325,6 +8370,7 @@
       this.maxDepth = spec.maxDepth || 64;
       this.statics = new Map();          /* dottedClass -> Map(nameDesc -> value) */
       this.initialized = new Set();      /* classes whose <clinit> has run */
+      this.clinitErrors = new Map();     /* class -> the error its <clinit> threw */
       this.clinitRuns = new Map();       /* class -> how many times, for tests */
       this.aliases = new Map();          /* 'mixin#name(desc)' -> the class that has it */
       this.protos = new Map();            /* class -> the prototype its instances share */
@@ -8450,7 +8496,18 @@
      */
     ensureInitialized(className) {
       const name = dotted(className);
-      if (this.initialized.has(name)) return;
+      if (this.initialized.has(name)) {
+        /* A class whose initialiser threw is *erroneous*: the JVM rethrows
+         * `NoClassDefFoundError` on every later use rather than handing out default
+         * values. This matters — without it a failed static initialiser turns into a
+         * `null` that the mod dereferences somewhere else entirely, and the report
+         * names the symptom instead of the cause (3dSkinLayers' `Direction` enum is
+         * built from `new Vec3i(...)`; a failed initialiser there surfaces as
+         * "Vec3i.getX() was called on null" hundreds of frames later). */
+        const failed = this.clinitErrors.get(name);
+        if (failed) throw failed;
+        return;
+      }
       this.initialized.add(name);              /* set first: <clinit> may recurse */
       const cls = this.classes.get(name);
       if (!cls) return;
@@ -8458,7 +8515,12 @@
       const clinit = cls.methods.get('<clinit>()V');
       if (!clinit || !clinit.insns) return;
       this.clinitRuns.set(name, (this.clinitRuns.get(name) || 0) + 1);
-      this.invokeJar(name, '<clinit>', '()V', [], undefined);
+      try {
+        this.invokeJar(name, '<clinit>', '()V', [], undefined);
+      } catch (error) {
+        this.clinitErrors.set(name, error);
+        throw error;
+      }
     }
 
     /** the class that declares `name(desc)`, walking up the jar's own chain */

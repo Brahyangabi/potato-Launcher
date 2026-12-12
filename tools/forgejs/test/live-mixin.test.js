@@ -420,6 +420,23 @@ const waitFor = async (predicate, ms) => {
             (sb.forgejsClient.instancesOf('nmc_Minecraft') || []).length === 0, ''); 
     }
 
+    /* ---------- a jar's `new Vec3i(...)` ----------
+     * The mod's own `Direction` enum is built out of client objects — `new
+     * Vec3i(0, -1, 0)` as the third argument of its constructor — and its
+     * `getStepX()` reads that object's field. That only works if the port can ask
+     * the client to construct one of its own classes. */
+    let stepX = null;
+    let directionError = null;
+    try {
+        const jm = sb.__forgejsJarModule;
+        jm.ensureInitialized('dev.tr7zw.skinlayers.Direction');
+        const down = jm.staticsOf('dev.tr7zw.skinlayers.Direction')
+            .get('DOWNLdev/tr7zw/skinlayers/Direction;');
+        stepX = jm.invokeJar('dev.tr7zw.skinlayers.Direction', 'getStepX', '()I', [], down);
+    } catch (e) { directionError = e; }
+    check('a jar enum built out of `new Vec3i(...)` holds a client object, not null',
+        stepX === 0, directionError ? String(directionError.message) : String(stepX));
+
     /* ---------- two jars: whose mixins are whose? ----------
      * The panel is per mod and the report used to be one object over the whole
      * launch, so a mod with perfect weaving could read as another mod's failures.

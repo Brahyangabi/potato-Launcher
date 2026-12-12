@@ -550,12 +550,17 @@ async function forgeJsPageSource() {
         } catch (e) { /* leave it empty: the patch degrades to the panel */ }
         return '';
     };
+    /* One version for every page file. The runtime already carried one because a
+     * stale bundle is obviously wrong; a stale *boot* is worse in a quieter way —
+     * the panel keeps printing the old sentence for a bug that is already fixed,
+     * which reads as "still broken". All five move together. */
+    const v = '?v=26';
     const all = await Promise.all([
-        get('tools/forgejs/page/epilogue.js'),
-        get('tools/forgejs/page/boot.js'),
-        get('tools/forgejs/page/forge.js'),
-        get('tools/forgejs/page/runtime.js?v=25'),
-        get('tools/forgejs/jar-meta.js?v=2')
+        get('tools/forgejs/page/epilogue.js' + v),
+        get('tools/forgejs/page/boot.js' + v),
+        get('tools/forgejs/page/forge.js' + v),
+        get('tools/forgejs/page/runtime.js' + v),
+        get('tools/forgejs/jar-meta.js' + v)
     ]);
     return { epilogue: all[0], boot: all[1], forge: all[2], runtime: all[3], jarMeta: all[4] };
 }

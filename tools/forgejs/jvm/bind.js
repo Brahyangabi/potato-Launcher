@@ -64,6 +64,7 @@ class JarModule {
     this.maxDepth = spec.maxDepth || 64;
     this.statics = new Map();          /* dottedClass -> Map(nameDesc -> value) */
     this.initialized = new Set();      /* classes whose <clinit> has run */
+    this.clinitErrors = new Map();     /* class -> the error its <clinit> threw */
     this.clinitRuns = new Map();       /* class -> how many times, for tests */
     this.aliases = new Map();          /* 'mixin#name(desc)' -> the class that has it */
     this.protos = new Map();            /* class -> the prototype its instances share */
@@ -189,7 +190,18 @@ class JarModule {
    */
   ensureInitialized(className) {
     const name = dotted(className);
-    if (this.initialized.has(name)) return;
+    if (this.initialized.has(name)) {
+      /* A class whose initialiser threw is *erroneous*: the JVM rethrows
+       * `NoClassDefFoundError` on every later use rather than handing out default
+       * values. This matters — without it a failed static initialiser turns into a
+       * `null` that the mod dereferences somewhere else entirely, and the report
+       * names the symptom instead of the cause (3dSkinLayers' `Direction` enum is
+       * built from `new Vec3i(...)`; a failed initialiser there surfaces as
+       * "Vec3i.getX() was called on null" hundreds of frames later). */
+      const failed = this.clinitErrors.get(name);
+      if (failed) throw failed;
+      return;
+    }
     this.initialized.add(name);              /* set first: <clinit> may recurse */
     const cls = this.classes.get(name);
     if (!cls) return;
@@ -197,7 +209,12 @@ class JarModule {
     const clinit = cls.methods.get('<clinit>()V');
     if (!clinit || !clinit.insns) return;
     this.clinitRuns.set(name, (this.clinitRuns.get(name) || 0) + 1);
-    this.invokeJar(name, '<clinit>', '()V', [], undefined);
+    try {
+      this.invokeJar(name, '<clinit>', '()V', [], undefined);
+    } catch (error) {
+      this.clinitErrors.set(name, error);
+      throw error;
+    }
   }
 
   /** the class that declares `name(desc)`, walking up the jar's own chain */
