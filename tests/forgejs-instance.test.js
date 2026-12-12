@@ -509,9 +509,17 @@ group('the real epilogue, run against a real-shaped pause menu, adds the button'
       document: { getElementById: () => null }
     };
     if (withClient !== false) {
-      function Minecraft() {}
-      Minecraft.$theMinecraft = { $currentScreen: screen };
-      sb.nmc_Minecraft = Minecraft;
+      /* the real client keeps the instance in a plain static and offers a
+       * getMinecraft() that participates in TeaVM's scheduler: calling that from
+       * a setInterval corrupts the runtime, so it is poisoned here */
+      sb.nmc_Minecraft = function Minecraft() {};
+      sb.nmc_Minecraft_theMinecraft = { $currentScreen: screen };
+      sb.nmc_Minecraft_getMinecraft = function () {
+        sb.__getterCalls = (sb.__getterCalls || 0) + 1;
+        throw new Error('getMinecraft() is resumable and must not be called');
+      };
+      /* make it look thread-style, the way the real one does */
+      sb.nmc_Minecraft_getMinecraft.toString = function () { return 'function (){ $rt_resuming() }'; };
     }
     sb.window = sb;
     vm.createContext(sb);
@@ -530,6 +538,8 @@ group('the real epilogue, run against a real-shaped pause menu, adds the button'
 
   run.timers[0]();
   const st = run.sb.forgejsBridge.state;
+  check('the client instance is read from its static, not asked for',
+    run.sb.__getterCalls === undefined, String(run.sb.__getterCalls));
   const arr = sc.$buttonList.$array1.data;
   const mine = arr.find(b => b.$id1 === 4244);
   check('the menu was recognised', st.screens === 1);
