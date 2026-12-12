@@ -1,18 +1,18 @@
 /* ForgeJS, in the page.
  *
- * The launcher injects this into a `1.12.2-forgejs` instance *after* the
+ * The launcher injects this into a '1.12.2-forgejs' instance *after* the
  * client's own HTML has been fetched and rewritten, which is the same path the
  * packs and the profile take: same origin, so the client still reads the
  * launcher's storage. Nothing here downloads a second client — the instance
- * resolves `game/1.12.2/index.html` like any other version and this file is the
+ * resolves 'game/1.12.2/index.html' like any other version and this file is the
  * only thing it adds.
  *
  * What it does today, and does not pretend to do:
  *
- *   - stands up `window.forgejs` (a status surface a mod page or the console can
+ *   - stands up 'window.forgejs' (a status surface a mod page or the console can
  *     ask questions of), and a small DOM panel that survives the client's canvas
  *     so "is the patch actually in?" is answerable at a glance
- *   - watches `URL.createObjectURL`, which is how the client hands its own
+ *   - watches 'URL.createObjectURL', which is how the client hands its own
  *     compiled classes to its worker as a blob; the blob it reports is the exact
  *     script the loader has to splice into for real mod loading
  *   - reports the Forge-side pieces that are ported and tested in node
@@ -20,7 +20,7 @@
  *     lies about progress
  *
  * Not wired yet, and therefore not claimed: executing a jar's classes (that is
- * the emitter), and therefore no phase callbacks. `forgejs.ready` is false until
+ * the emitter), and therefore no phase callbacks. 'forgejs.ready' is false until
  * the emitter exists.
  */
 (function (global) {
@@ -53,7 +53,7 @@
   function ensurePanel() {
     if (panel || !doc || !doc.createElement) return panel;
     panel = doc.createElement('div');
-    panel.id = 'forgejs-panel';
+    panel.setAttribute('id', 'forgejs-panel');
     panel.setAttribute('style', [
       'position:fixed', 'left:8px', 'bottom:8px', 'z-index:2147483647',
       'font:11px/1.45 ui-monospace,Menlo,Consolas,monospace',
@@ -71,13 +71,17 @@
 
   function render() {
     if (!lines) return;
-    var ready = state.ready ? 'ready' : 'phases not wired';
+    var b = state.bridge;
+    var bridgeLine;
+    if (!b) bridgeLine = 'bridge: not in the client yet';
+    else if (b.error) bridgeLine = 'bridge: ' + b.error;
+    else if (b.state && b.state.added) {
+      bridgeLine = 'menu: Mods button in (' + b.state.where + (b.state.how ? ' via ' + b.state.how : '') + ')';
+    } else bridgeLine = 'bridge: live, waiting for the pause menu';
     lines.textContent =
       'ForgeJS · ' + state.instance + '\n'
-      + 'client ' + state.version + ' · ' + ready + '\n'
-      + 'bus ' + (state.bus ? 'up' : 'idle')
-      + ' · config ' + (state.config ? 'up' : 'idle')
-      + ' · menu ' + (state.menu ? 'up' : 'idle') + '\n'
+      + 'client ' + state.version + ' · ' + bridgeLine + '\n'
+      + (b && b.state ? 'tries ' + b.state.tries + ' · clicks ' + b.state.clicks + '\n' : '')
       + (state.clientScript ? 'client script ' + Math.round(state.clientScript.size / 1024) + ' KB\n' : '')
       + 'forgejs.status() for detail';
   }
@@ -122,6 +126,17 @@
         minecraft: state.version,
         ready: state.ready,
         clientScript: state.clientScript ? { size: state.clientScript.size } : null,
+        bridge: state.bridge ? {
+          ok: state.bridge.ok,
+          error: state.bridge.error,
+          added: !!(state.bridge.state && state.bridge.state.added),
+          where: state.bridge.state ? state.bridge.state.where : null,
+          how: state.bridge.state ? state.bridge.state.how : null,
+          handler: state.bridge.state ? state.bridge.state.handler : null,
+          clicks: state.bridge.state ? state.bridge.state.clicks : 0,
+          tries: state.bridge.state ? state.bridge.state.tries : 0
+        } : null,
+        patchNotes: global.__forgejsPatchNotes || null,
         blobs: state.blobs.slice(-8),
         notes: state.notes.slice(-20),
         uptimeMs: Date.now() - state.started
@@ -139,6 +154,19 @@
     },
     log: text
   };
+
+  /* The epilogue runs inside the client's own script, so it may exist before
+   * this file does; look for it rather than assuming either order. */
+  function watchBridge() {
+    if (!state.bridge && global.forgejsBridge) {
+      state.bridge = global.forgejsBridge;
+      text('bridge found in the client');
+      render();
+    }
+    if (state.bridge && state.bridge.state) render();
+  }
+  watchBridge();
+  if (global.setInterval) global.setInterval(watchBridge, 400);
 
   text('patched into ' + state.instance + ' (client ' + state.version + ')');
   state.bus = global.forgejs.bus;

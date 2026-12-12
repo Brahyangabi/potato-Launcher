@@ -21,6 +21,14 @@ const check = (label, cond, extra) => {
   if (cond) pass++;
   else { fail++; failures.push(label + (extra !== undefined ? ' — ' + extra : '')); }
 };
+/* a group only exists to name a run of checks; the checks inside it do the
+ * counting. (Passing a function to `check` was a bug here: a function is truthy,
+ * so the whole group "passed" without running.) */
+const group = (label, fn) => {
+  try { fn(); } catch (e) {
+    fail++; failures.push(label + ' threw: ' + (e && e.message ? e.message : e));
+  }
+};
 
 /* ---------- the catalog entry ---------- */
 const catalog = vm.runInContext(
@@ -93,21 +101,22 @@ const sandbox = {
 };
 vm.createContext(sandbox);
 const api = vm.runInContext(
-  block + '\n;({ forgeJsPatchFor, injectForgeJsIntoHtml, resolveGameUrl, GX_SOURCES });',
+  block + '\n;({ forgeJsPatchFor, injectForgeJsIntoHtml, resolveGameUrl, GX_SOURCES,'
+    + ' FORGEJS_SPLICE_FN, RUNJS_STATEMENT, CLIENT_CALL });',
   sandbox
 );
-const { forgeJsPatchFor, injectForgeJsIntoHtml, resolveGameUrl } = api;
+const { forgeJsPatchFor, injectForgeJsIntoHtml, resolveGameUrl, FORGEJS_SPLICE_FN } = api;
 
 const HTML = '<html><body><div id="game"></div></body></html>';
 
-check('the patch only knows the patched instance', () => {
+group('the patch only knows the patched instance', () => {
   check('1.12.2-forgejs resolves to a patch of 1.12.2',
     forgeJsPatchFor('1.12.2-forgejs') && forgeJsPatchFor('1.12.2-forgejs').minecraft === '1.12.2');
   check('plain 1.12.2 is not patched', forgeJsPatchFor('1.12.2') === null);
   check('an unknown id is not patched', forgeJsPatchFor('nope') === null);
 });
 
-check('the loader script is injected before </body>', () => {
+group('the loader script is injected before </body>', () => {
   const out = injectForgeJsIntoHtml(HTML, '1.12.2-forgejs');
   check('the script tag is added', /data-forgejs="1\.12\.2-forgejs"/.test(out));
   check('the src is absolute, so a blob page can still load it',
@@ -120,25 +129,230 @@ check('the loader script is injected before </body>', () => {
     out.indexOf('<div id="game"></div>') > 0);
 });
 
-check('injecting twice does not add two loaders', () => {
+group('injecting twice does not add two loaders', () => {
   const once = injectForgeJsIntoHtml(HTML, '1.12.2-forgejs');
   const twice = injectForgeJsIntoHtml(once, '1.12.2-forgejs');
   check('one script tag', (twice.match(/data-forgejs=/g) || []).length === 1);
   check('unchanged on the second pass', once === twice);
 });
 
-check('an unpatched version is handed back untouched', () => {
+group('an unpatched version is handed back untouched', () => {
   check('1.12.2 unchanged', injectForgeJsIntoHtml(HTML, '1.12.2') === HTML);
   check('a wasm build unchanged', injectForgeJsIntoHtml(HTML, '26.2-wasm') === HTML);
 });
 
-check('HTML with no </body> still gets the loader', () => {
+group('HTML with no </body> still gets the loader', () => {
   const bare = '<html></html>';
   const out = injectForgeJsIntoHtml(bare, '1.12.2-forgejs');
   check('appended', /<\/html>$/.test(out) === false && /data-forgejs=/.test(out));
 });
 
-check('the boot script the patch points at exists', () => {
+/* ---------- the splice, against the real client page ----------
+ * The 1.12.2 page decodes its classes at runtime (`eaglerRunJS`), so nothing in
+ * the document is the client's code. These checks run the patch on the real file
+ * so the anchors are proven against this build, not against a fixture that can
+ * drift away from it. */
+const CLIENT_HTML = read(path.join('game', '1.12.2', 'index.html'));
+const EPILOGUE = '/*epilogue-marker*/';
+const BOOT = 'window.__bootMarker=1;';
+
+group('the real client page still has the two anchors the patch needs', () => {
+  check('the decode statement is present once',
+    CLIENT_HTML.split(api.RUNJS_STATEMENT).length === 2);
+  check('the runJS call site matches', api.CLIENT_CALL.test(CLIENT_HTML));
+});
+
+group('the real page is not patched by default', () => {
+  check('no splice helper yet', CLIENT_HTML.indexOf('__forgejsSplice') < 0);
+  check('no epilogue element yet', CLIENT_HTML.indexOf('id="forgejs-epilogue"') < 0);
+});
+
+const PATCHED = injectForgeJsIntoHtml(CLIENT_HTML, '1.12.2-forgejs', { epilogue: EPILOGUE, boot: BOOT });
+
+group('the epilogue is carried in the document, before the classes are decoded', () => {
+  const at = PATCHED.indexOf('id="forgejs-epilogue"');
+  const call = PATCHED.search(api.CLIENT_CALL);
+  check('epilogue element present', at > 0);
+  check('it comes before the eaglerRunJS call', at < call);
+  check('the epilogue text is in it', PATCHED.indexOf(EPILOGUE) > 0);
+});
+
+group('eaglerRunJS is taught to splice', () => {
+  check('the decode statement was replaced', PATCHED.indexOf('s.text=__forgejsSplice(id,') > 0);
+  check('the helper was inserted', PATCHED.indexOf('function __forgejsSplice(') > 0);
+  check('the original decode call is untouched',
+    PATCHED.indexOf('decode(eaglerDecode(id,len))') > 0);
+});
+
+group('the loader is carried inline, so no second request can fail', () => {
+  check('inline boot with the marker', PATCHED.indexOf(BOOT) > 0);
+  check('tagged with the instance', /data-forgejs="1\.12\.2-forgejs"/.test(PATCHED));
+  check('no external src fallback when the source was supplied',
+    PATCHED.indexOf('src="https://brahyangabi.github.io') < 0);
+  check('the patch notes say what happened',
+    /__forgejsPatchNotes=\["epilogue element","eaglerRunJS hook","boot inline"\]/.test(PATCHED));
+});
+
+group('the real page is patched only once', () => {
+  const twice = injectForgeJsIntoHtml(PATCHED, '1.12.2-forgejs', { epilogue: EPILOGUE, boot: BOOT });
+  check('unchanged on the second pass', twice === PATCHED);
+  check('one epilogue element', (twice.match(/id="forgejs-epilogue"/g) || []).length === 1);
+  check('one splice helper', (twice.match(/function __forgejsSplice\(/g) || []).length === 1);
+});
+
+group('the patched page, run for real, splices the epilogue into the classes', () => {
+  /* Not a string assertion: build a page shaped like the real one, patch it with
+   * the launcher's own patcher, then execute the patched script. If the hook is
+   * wired the text handed to the browser contains the epilogue; if it is not,
+   * this is the "nothing changed" launch. */
+  const classes = 'var nmc_Minecraft=function(){};\n/*classes*/\n}));';
+  const page = '<html><head><script>'
+    + 'function eaglerDecode(id,len){return new TextEncoder().encode(id==="eagler-js-0"?__classes:"")}'
+    + 'function eaglerRunJS(id,len){var s=document.createElement("script");'
+    + 's.text=new TextDecoder("utf-8",{ignoreBOM:true}).decode(eaglerDecode(id,len));'
+    + '(document.head||document.documentElement).appendChild(s);s.remove()}'
+    + 'function eaglerEPK(id,len){return "epk"}'
+    + '</script></head><body><script>eaglerRunJS("eagler-js-0",9)</script></body></html>';
+
+  const patched = injectForgeJsIntoHtml(page, '1.12.2-forgejs', { epilogue: EPILOGUE, boot: BOOT });
+  const head = patched.slice(patched.indexOf('<script>') + 8, patched.indexOf('</script>'));
+
+  const appended = [];
+  const node = () => ({
+    text: '',
+    set textContent(v) { this.text = v; }, get textContent() { return this.text; },
+    remove() {}
+  });
+  const documentStub = {
+    head: { appendChild: n => appended.push(n.text) },
+    documentElement: { appendChild: n => appended.push(n.text) },
+    createElement: () => node(),
+    getElementById: id => (id === 'forgejs-epilogue' ? { textContent: EPILOGUE } : null)
+  };
+  const sandbox = { __classes: classes, document: documentStub, TextEncoder, TextDecoder, console };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(head, sandbox);
+  sandbox.eaglerRunJS('eagler-js-0', classes.length);
+
+  const out = appended[0] || '';
+  check('the client script is still the client script', out.indexOf('var nmc_Minecraft=') === 0);
+  check('the epilogue is in the text the browser is given', out.indexOf(EPILOGUE) > 0);
+  check('and it is inside the class scope, before the closers',
+    out.indexOf(EPILOGUE) < out.lastIndexOf('}))'));
+  check('the splice runs once, not once per appended line', appended.length === 1);
+});
+
+group('spliced into a client-shaped script, the epilogue reaches the real classes', () => {
+  /* The parse test above proves the text is valid; this proves the *scope* is
+   * right. The splice point is the last `}))` of the client script — the end of
+   * the outermost IIFE body — so the epilogue can see nmc_Minecraft, and a
+   * button appended to the client's own list is the visible result. The splice
+   * itself is the shipped one, not a hand-rolled slice. */
+  const EPILOGUE_SRC = fs.readFileSync('tools/forgejs/page/epilogue.js', 'utf8');
+
+  const clientText = 'if(typeof window!=="undefined"){window.__clientLoaded=true}\n'
+    + '"use strict";\n'
+    /* the UMD shape the client actually ships: one paren around the whole call,
+     * so the text closes with `}))` and the classes sit in the factory body */
+    + '(function(root, factory) { factory(root); }(this, function(module) {\n'
+    + 'function nmc_GuiButton(){}\n'
+    + 'nmc_GuiButton.$meta = { name: "nmcg_GuiButton" };\n'
+    + 'function nmc_GuiIngameMenu(){}\n'
+    + 'nmc_GuiIngameMenu.$meta = { name: "nmcg_GuiIngameMenu" };\n'
+    + 'function jl_String(){}\n'
+    + 'jl_String.$meta = { name: "jl_String" };\n'
+    + 'function nmc_Minecraft(){}\n'
+    + 'nmc_Minecraft.$theMinecraft = { $currentScreen: null };\n'
+    + 'function __mkLabel(v){ var o = new jl_String();\n'
+    + '  o.$characters = { data: new Uint16Array(String(v).split("").map(function(c){return c.charCodeAt(0)})) };\n'
+    + '  o.$hashCode = 0; return o; }\n'
+    + 'function __mkButton(id,x,y,w,h,label){ var b = new nmc_GuiButton();\n'
+    + '  b.$id1=id; b.$xPosition2=x; b.$yPosition=y; b.$width19=w; b.$height21=h;\n'
+    + '  b.$visible0=1; b.$enabled1=1; b.$hovered=0; b.$displayString=__mkLabel(label); return b; }\n'
+    + 'var __menu = new nmc_GuiIngameMenu();\n'
+    + '__menu.$width7 = 854; __menu.$height10 = 480;\n'
+    + '__menu.$buttonList = { $size0: 4, $array1: { data: [\n'
+    + '  __mkButton(4,327,128,200,20,"Back to Game"),\n'
+    + '  __mkButton(0,327,200,98,20,"Options..."),\n'
+    + '  __mkButton(7,429,200,98,20,"Invite"),\n'
+    + '  __mkButton(1,327,224,200,20,"Save and Quit") ] } };\n'
+    + '__menu.clicks = [];\n'
+    + '__menu.actionPerformed = function(b){ this.clicks.push(b && b.$id1); };\n'
+    + 'nmc_Minecraft.$theMinecraft.$currentScreen = __menu;\n'
+    + 'window.__menu = __menu;\n'
+    + '}));\n'
+    + '//# sourceMappingURL=../classes.js.map\n';
+  /* ends like the real thing: the classes live in the UMD factory body, and
+   * the last two characters before the call's closing parens are `}))` */
+
+  const timers = [];
+  const sb = { console: { log() {}, warn() {} } };
+  sb.document = { getElementById: id => (id === 'forgejs-epilogue' ? { textContent: EPILOGUE_SRC } : null) };
+  sb.window = sb;
+  vm.createContext(sb);
+  const splice = vm.runInContext('(' + FORGEJS_SPLICE_FN + ')', sb);
+  const text = splice('eagler-js-0', clientText);
+  check('the shipped splice put the epilogue inside the client text',
+    text !== clientText && text.indexOf('forgejsBridge') > 0);
+  check('and it is still before the closing braces', text.indexOf('forgejsBridge') < text.lastIndexOf('}))'));
+
+  const sandbox = {
+    console: { log() {}, warn() {} },
+    setInterval: fn => { timers.push(fn); return timers.length; },
+    clearInterval() {},
+    document: { getElementById: () => null }
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  let threw = null;
+  try { vm.runInContext(text, sandbox); } catch (e) { threw = e; }
+  check('the client script runs with the epilogue in its scope', threw === null, threw && threw.message);
+  check('the client itself still starts', sandbox.__clientLoaded === true);
+  check('the epilogue is polling for the client it was spliced into',
+    sandbox.forgejsBridge && timers.length === 1, String(timers.length));
+
+  try { timers[0](); } catch (e) { threw = e; }
+  check('and installing the button does not throw there', threw === null, threw && threw.message);
+  const arr = sandbox.__menu.$buttonList.$array1.data;
+  const mine = arr.filter(b => b.$id1 === 4244)[0];
+  check('the button is in the menu the player actually sees', !!mine);
+  check('the epilogue reached nmc_Minecraft through that scope',
+    sandbox.forgejsBridge.ok === true);
+  check('named Mods, in the row above Options',
+    !!mine && String.fromCharCode.apply(null, mine.$displayString.$characters.data) === 'Mods'
+      && mine.$yPosition === 176 && mine.$yPosition < 200);
+});
+
+group('with no epilogue source the page is still loadable and says what is missing', () => {
+  const plain = injectForgeJsIntoHtml(CLIENT_HTML, '1.12.2-forgejs', {});
+  check('no splice attempted', plain.indexOf('__forgejsSplice') < 0);
+  check('boot falls back to a url', /data-forgejs="1\.12\.2-forgejs"/.test(plain));
+  check('notes admit it', /__forgejsPatchNotes=\["boot by url"\]/.test(plain));
+});
+
+group('the splice function itself puts the epilogue inside the class scope', () => {
+  const parts = 'AAA}))BB';
+  const localDoc = { getElementById: id => (id === 'forgejs-epilogue' ? { textContent: EPILOGUE } : null) };
+  const fn = vm.runInNewContext('(' + FORGEJS_SPLICE_FN + ')', { document: localDoc });
+  check('spliced before the last ))', fn('eagler-js-0', parts) === 'AAA\n' + EPILOGUE + '\n}))BB',
+    JSON.stringify(fn('eagler-js-0', parts)));
+  check('and the class closers survive', /\}\)\)BB$/.test(fn('eagler-js-0', parts)));
+  check('untouched for other payloads', fn('eagler-blob-1', parts) === parts);
+  const noElement = vm.runInNewContext('(' + FORGEJS_SPLICE_FN + ')',
+    { document: { getElementById: () => null } });
+  check('untouched when the epilogue is absent', noElement('eagler-js-0', parts) === parts);
+});
+
+group('neither page file can break the HTML it is carried in', () => {
+  ['tools/forgejs/page/epilogue.js', 'tools/forgejs/page/boot.js'].forEach(f => {
+    const src = read(f);
+    check(f + ' has no </script', src.indexOf('</script') < 0);
+    check(f + ' has no template literals', src.indexOf('`') < 0);
+  });
+});
+
+group('the boot script the patch points at exists', () => {
   check('tools/forgejs/page/boot.js is in the repo',
     fs.existsSync(path.join(ROOT, 'tools', 'forgejs', 'page', 'boot.js')));
   check('and it is published (tools/ is not excluded from the site)',
@@ -214,14 +428,14 @@ const ported = bootSandbox.forgejs.ported();
 check('it reports what node-side porting is actually done',
   ported.eventBus.length >= 3 && ported.config.length >= 2 && ported.menu.length >= 2 && ported.symbols.length >= 2);
 
-check('a panel is added to the document, outside the game canvas', () => {
+group('a panel is added to the document, outside the game canvas', () => {
   const panel = dom.bodyChildren.find(n => n.attrs && n.attrs.id === 'forgejs-panel');
   check('panel exists', !!panel);
   check('panel is fixed-position DOM', panel && /position:fixed/.test(panel.style.cssText || ''));
   check('panel names the build', panel && panel.children[0] && /ForgeJS/.test(panel.children[0].textContent));
 });
 
-check('createObjectURL is watched, and the big client script is noticed', () => {
+group('createObjectURL is watched, and the big client script is noticed', () => {
   const small = bootSandbox.URL.createObjectURL({ size: 1024, type: 'text/plain' });
   check('small blobs still get a URL', /^blob:test\//.test(small));
   bootSandbox.URL.createObjectURL({ size: 20 * 1024 * 1024, type: 'text/javascript' });
@@ -230,10 +444,176 @@ check('createObjectURL is watched, and the big client script is noticed', () => 
   check('both blobs are listed', st.blobs.length >= 2);
 });
 
-check('loading the boot script twice does not replace the first instance', () => {
+group('loading the boot script twice does not replace the first instance', () => {
   const before = bootSandbox.forgejs;
   vm.runInContext(bootSrc, bootSandbox);
   check('same object', bootSandbox.forgejs === before);
+});
+
+
+group('the real epilogue, run against a real-shaped pause menu, adds the button', () => {
+  const src = fs.readFileSync('tools/forgejs/page/epilogue.js', 'utf8');
+
+  function jlString(v) {
+    function JlString() {}
+    JlString.$meta = { name: 'jl_String' };
+    const o = new JlString();
+    o.$characters = { data: new Uint16Array(String(v).split('').map(c => c.charCodeAt(0))) };
+    o.$hashCode = String(v).length;
+    return o;
+  }
+  function GuiButton() {}
+  /* TeaVM reports the Java binary name here, not its own function name: the
+   * real value is net.minecraft.client.gui.GuiButton */
+  GuiButton.$meta = { name: 'net.minecraft.client.gui.GuiButton' };
+  function button(id, x, y, w, h, label) {
+    const b = new GuiButton();
+    b.$id1 = id; b.$xPosition2 = x; b.$yPosition = y;
+    b.$width19 = w; b.$height21 = h;
+    b.$visible0 = 1; b.$enabled1 = 1; b.$hovered = 0;
+    b.$displayString = jlString(label);
+    return b;
+  }
+  function GuiIngameMenu() {}
+  GuiIngameMenu.$meta = { name: 'net.minecraft.client.gui.GuiIngameMenu' };
+
+  /* the layout the client's own initGui builds (read out of the compiled
+   * GuiIngameMenu_initGui): Back to Game at H/4+24-16, Options and Invite at
+   * H/4+96-16, Save and Quit at H/4+120-16. Forge's LAN row, H/4+72-16, is the
+   * gap between Back to Game and Options, and this client leaves it empty. */
+  function menu(W, H) {
+    const sc = new GuiIngameMenu();
+    const rows = H / 4 | 0;
+    const arr = [
+      button(4, (W / 2 | 0) - 100, rows + 24 - 16, 200, 20, 'Back to Game'),
+      button(0, (W / 2 | 0) - 100, rows + 96 - 16, 98, 20, 'Options...'),
+      button(7, (W / 2 | 0) + 2, rows + 96 - 16, 98, 20, 'Invite'),
+      button(1, (W / 2 | 0) - 100, rows + 120 - 16, 200, 20, 'Save and Quit')
+    ];
+    sc.$width7 = W; sc.$height10 = H;
+    /* the shape of a real ju_ArrayList */
+    sc.$buttonList = { $monitor: {}, $id$: 1, $modCount0: 0, $array1: { data: arr }, $size0: arr.length };
+    sc.calls = [];
+    /* GuiScreen.mouseClicked dispatches as $this.$actionPerformed(button) */
+    sc.$actionPerformed = function (b) { this.calls.push(b && b.$id1); };
+    return sc;
+  }
+  function label(b) { return String.fromCharCode.apply(null, b.$displayString.$characters.data); }
+
+  function boot(screen, withClient) {
+    const timers = [];
+    const sb = {
+      console: { log() {}, warn() {} },
+      setInterval: fn => { timers.push(fn); return timers.length; },
+      clearInterval() {},
+      document: { getElementById: () => null }
+    };
+    if (withClient !== false) {
+      function Minecraft() {}
+      Minecraft.$theMinecraft = { $currentScreen: screen };
+      sb.nmc_Minecraft = Minecraft;
+    }
+    sb.window = sb;
+    vm.createContext(sb);
+    let threw = null;
+    try { vm.runInContext(src, sb); } catch (e) { threw = e; }
+    return { sb, timers, threw };
+  }
+
+  const W = 854, H = 480;
+  const sc = menu(W, H);
+  const run = boot(sc);
+  check('the epilogue can run inside the class scope without throwing', run.threw === null,
+    run.threw && run.threw.message);
+  check('it polls instead of assuming the menu exists yet', run.timers.length === 1);
+  check('nothing added before a screen exists', run.sb.forgejsBridge.state.added === false);
+
+  run.timers[0]();
+  const st = run.sb.forgejsBridge.state;
+  const arr = sc.$buttonList.$array1.data;
+  const mine = arr.find(b => b.$id1 === 4244);
+  check('the menu was recognised', st.screens === 1);
+  check('a button was appended', st.added === true && !!mine, JSON.stringify(st));
+  check('it went in the row Forge frees, not below the column', st.where === 'forge-lan-row', st.where);
+  check('that row is above Options and Invite', mine.$yPosition === ((H / 4 | 0) + 72 - 16));
+  check('it is full width like the LAN button', mine.$width19 === 200 && mine.$height21 === 20);
+  check('the label is a Java string, not a JS string', label(mine) === 'Mods');
+  check('the list grew by exactly one', sc.$buttonList.$size0 === 5);
+  check('the append went through the backing array, as TeaVM does it',
+    st.how === 'array slot 4', String(st.how));
+
+  run.timers[0]();
+  check('a second poll does not add a second button', sc.$buttonList.$size0 === 5);
+
+  check('the click handler was put where the client looks for it', st.handler === '$actionPerformed');
+  sc.$actionPerformed(mine);
+  check('clicking it is recorded', st.clicks === 1);
+  check('and the label changes, so the click is visible', label(mine) === 'Mods OK');
+  check('the client did not also handle that click', sc.calls.indexOf(4244) < 0);
+  check('other buttons still reach the client', (sc.$actionPerformed(arr[0]), sc.calls.indexOf(arr[0].$id1) === 0));
+
+  /* a LAN button of the client's own would sit in that row: step aside */
+  const busy = menu(W, H);
+  busy.$buttonList.$array1.data.push(button(12, (W / 2 | 0) - 100, (H / 4 | 0) + 72 - 16, 200, 20, 'Open to LAN'));
+  busy.$buttonList.$size0 = 5;
+  const run2 = boot(busy);
+  run2.timers[0]();
+  const st2 = run2.sb.forgejsBridge.state;
+  const arr2 = busy.$buttonList.$array1.data;
+  const mine2 = arr2.find(b => b.$id1 === 4244);
+  const hits = arr2.filter(b => b !== mine2 && b.$visible0).filter(b =>
+    mine2.$xPosition2 < b.$xPosition2 + b.$width19 && mine2.$xPosition2 + mine2.$width19 > b.$xPosition2 &&
+    mine2.$yPosition < b.$yPosition + b.$height21 && mine2.$yPosition + mine2.$height21 > b.$yPosition);
+  check('an occupied row is not used', st2.where !== 'forge-lan-row', st2.where);
+  check('and it never lands on another button', hits.length === 0,
+    hits.map(b => b.$id1 + '@' + b.$xPosition2 + ',' + b.$yPosition).join(' '));
+  check('it stays on screen', mine2.$xPosition2 >= 0 && mine2.$yPosition >= 0
+    && mine2.$xPosition2 + mine2.$width19 <= W && mine2.$yPosition + mine2.$height21 <= H,
+    mine2.$xPosition2 + ',' + mine2.$yPosition);
+  check('above the bottom of the column, not appended under it',
+    mine2.$yPosition < ((H / 4 | 0) + 112 - 16), String(mine2.$yPosition));
+
+  /* a list whose own add() is the only way in: TeaVM keeps one, arity 1 */
+  const withAdd = menu(W, H);
+  withAdd.$buttonList.add0 = function (b) {
+    this.$array1.data[this.$size0] = b;
+    this.$size0 += 1;
+  };
+  const run5 = boot(withAdd);
+  run5.timers[0]();
+  check('a java list add() is preferred over poking its array',
+    run5.sb.forgejsBridge.state.how === 'list.add0', String(run5.sb.forgejsBridge.state.how));
+  check('and that append also lands one button', withAdd.$buttonList.$size0 === 5);
+  const run6 = boot(menu(W, H));
+  check('the plain-array route is the fallback when there is no add()',
+    (run6.timers[0](), run6.sb.forgejsBridge.state.how === 'array slot 4'),
+    String(run6.sb.forgejsBridge.state.how));
+
+  /* screen size fields renamed by a rebuild: the canvas is still the truth */
+  const noGeometry = menu(W, H);
+  delete noGeometry.$width7;
+  delete noGeometry.$height10;
+  const run7 = boot(noGeometry);
+  run7.timers[0]();
+  check('missing screen geometry is recovered, not guessed',
+    run7.sb.forgejsBridge.state.geometry === 'canvas', String(run7.sb.forgejsBridge.state.geometry));
+  check('and the button is still placed inside the menu',
+    run7.sb.forgejsBridge.state.added === true && run7.sb.forgejsBridge.state.where === 'forge-lan-row');
+
+  /* no client at all: the epilogue waits and says so, it does not throw */
+  const run3 = boot(null, false);
+  for (let i = 0; i < 45; i++) run3.timers[0]();
+  check('no client is a reported wait, not an exception', run3.threw === null && run3.sb.forgejsBridge.ok === false);
+  check('it gives up loudly after a while', /Minecraft instance not found/.test(String(run3.sb.forgejsBridge.error)));
+
+  /* a screen that throws while being read must not escape into the client */
+  const bad = menu(W, H);
+  Object.defineProperty(bad, '$buttonList', { get() { throw new Error('boom'); } });
+  const run4 = boot(bad);
+  let escaped = null;
+  try { run4.timers[0](); } catch (e) { escaped = e; }
+  check('an error inside the menu is contained', escaped === null);
+  check('and it is reported on the bridge', /boom/.test(String(run4.sb.forgejsBridge.error)));
 });
 
 console.log('');
