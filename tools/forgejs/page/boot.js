@@ -174,10 +174,13 @@
    * but never executed looks identical to one that is simply not ported yet, so the
    * menu says which it is: the phases that passed, how many interpreted calls they
    * took, and the one symbol the render path stopped on. */
-  function describeRun() {
+  function describeRun(mod) {
     var run = global.__forgejsRun;
     if (!run || !run.stage) return null;
     var parts = [];
+    /* one client, one classpath, one launch: the frame and call counts are about the
+     * launch as a whole, and saying so keeps them from reading as this mod's own */
+    var many = !!(run.jars && run.jars.length > 1);
     if (run.calls) parts.push(run.calls + ' interpreted calls');
     if (run.config) parts.push(run.config);
     if (run.frames) parts.unshift(run.frames + (run.frames === 1 ? ' frame' : ' frames'));
@@ -235,12 +238,33 @@
      * and drawing nothing is often a mod whose mixin could not be placed, and the
      * difference matters — "no injections" and "five injections this build could
      * not honour" look identical on screen. */
-    if (run.mixins && run.mixins.summary && run.mixins.summary !== 'no mixins in this jar') {
-      var mixin = run.mixins.summary;
-      if (run.mixins.failed && run.mixins.failed.length) {
-        mixin += ' (' + String(run.mixins.failed[0].why || 'not placed') + ')';
+    /* Which mod the mixin numbers belong to.
+     *
+     * The plan covers every jar in the launch, so one mod's detail panel used to
+     * show another mod's mixins — a mod whose own weaving was perfect read as "15
+     * steps this launcher cannot do", because a second mod in the same instance
+     * asked for them. The per-jar split is exact (a config is a file, the file came
+     * from a jar), so this mod gets its own line, and the launch-wide one appears
+     * only when other jars also have mixins. */
+    var perJar = (run.mixins && run.mixins.perJar) || [];
+    var mine = null;
+    if (mod && mod.jar) {
+      for (var m = 0; m < perJar.length; m++) {
+        if (perJar[m].jar === mod.jar) { mine = perJar[m]; break; }
       }
-      parts.push('mixin: ' + mixin);
+    }
+    if (!mine && perJar.length === 1) mine = perJar[0];
+    if (mine && mine.summary && mine.summary !== 'no mixins in this jar') {
+      parts.push('mixin' + (many ? ' (this mod)' : '') + ': ' + mine.summary);
+    }
+    if (run.mixins && run.mixins.summary && run.mixins.summary !== 'no mixins in this jar'
+        && perJar.length > 1) {
+      /* the same report over every jar: only worth saying when it is not just this
+       * mod's own work repeated */
+      parts.push('mixin (every mod in this launch): ' + run.mixins.summary);
+    } else if (!perJar.length && run.mixins && run.mixins.summary
+        && run.mixins.summary !== 'no mixins in this jar') {
+      parts.push('mixin: ' + run.mixins.summary);
     }
 
     /* what the jar's own texture reads back as once uploaded: a texture of zeroes
@@ -304,7 +328,7 @@
     }
     box.appendChild(el('div', 'fj-desc', mod.description || 'This mod ships no description in mcmod.info.'));
 
-    var run = describeRun();
+    var run = describeRun(mod);
     if (run) {
       var status = el('div', 'fj-run');
       status.appendChild(el('span', 'fj-k', 'Load: '));

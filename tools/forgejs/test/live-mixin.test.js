@@ -137,6 +137,10 @@ const jarMeta = fs.readFileSync(path.join(ROOT, 'tools', 'forgejs', 'jar-meta.js
 /* ---------- the page's environment: a jar, a mapping table, a config store ---------- */
 
 const jarBytes = fs.readFileSync(JAR);
+/* a second jar, for the case that confused the panel: two mods in one launch, and
+ * one of them asking for injectors this build cannot honour */
+const ZUME = path.join(ROOT, 'zume-1.2.2.jar');
+const zumeBytes = fs.existsSync(ZUME) ? fs.readFileSync(ZUME) : null;
 const srgText = fs.readFileSync(SRG, 'utf8');
 const configs = new Map();
 const fetched = [];
@@ -144,6 +148,13 @@ const fetched = [];
 function pageFetch(url) {
     const text = String(url);
     fetched.push(text);
+    if (/zume[^/]*\.jar(\?|$)/i.test(text) && zumeBytes) {
+        return Promise.resolve({
+            ok: true, status: 200,
+            arrayBuffer: () => Promise.resolve(zumeBytes.buffer.slice(
+                zumeBytes.byteOffset, zumeBytes.byteOffset + zumeBytes.byteLength))
+        });
+    }
     if (/\.jar(\?|$)/.test(text)) {
         return Promise.resolve({
             ok: true, status: 200,
@@ -241,10 +252,11 @@ const waitFor = async (predicate, ms) => {
     check('the mixin config in the jar is read', !!R.mixins && R.mixins.planned >= 5,
         JSON.stringify(R.mixins && R.mixins.planned));
     const applied = (R.mixins && R.mixins.appliedList) || [];
-    check('its injections are placed on the client', R.mixins && R.mixins.applied === 4,
+
+    check('its injections are placed on the client', R.mixins && R.mixins.applied === 5,
         JSON.stringify(R.mixins && R.mixins.applied));
     check('and every one of them lands on a client symbol',
-        applied.length === 4 && applied.every(item => /^nmc/.test(String(item.where))),
+        applied.length === 5 && applied.every(item => /^nmc/.test(String(item.where))),
         JSON.stringify(applied.map(a => a.where)));
     check('the living-entity injection is on RenderLivingBase.renderModel',
         applied.some(item => /nmcre_RenderLivingBase.*renderModel/.test(String(item.where))),
@@ -260,9 +272,34 @@ const waitFor = async (predicate, ms) => {
         JSON.stringify(R.mixins && R.mixins.fields));
     check('and the one they shadow is an accessor, not a second field',
         R.mixins && R.mixins.fieldShadows === 1, JSON.stringify(R.mixins && R.mixins.fieldShadows));
-    check('a constructor injection is reported, not silently dropped',
-        R.mixins && R.mixins.failed.length === 1 && /constructor/.test(String(R.mixins.failed[0].why)),
-        JSON.stringify(R.mixins && R.mixins.failed));
+    /* `<init>*` is how this mod creates its two layer renderers: the injection has
+     * to land on the class's constructor *bodies*, or the mod loads and draws
+     * nothing. A wildcard covers every signature, so more than one name. */
+    const ctorInjection = applied.find(item => item.method === '<init>');
+    check('the `<init>` injection is placed, not reported as impossible',
+        !!ctorInjection && (R.mixins.failed || []).length === 0,
+        JSON.stringify([ctorInjection && ctorInjection.where, R.mixins && R.mixins.failed]));
+    check('and a wildcard `<init>*` wraps every constructor the build has',
+        !!ctorInjection && String(ctorInjection.where).split(',').length >= 4
+        && String(ctorInjection.where).split(',').every(name => /nmcre_RenderPlayer__init_/.test(name)),
+        ctorInjection && String(ctorInjection.where));
+
+    /* The injection is there for one reason: constructing a RenderPlayer must build
+     * the mod's two layer renderers. That construction is the constructor *body*, so
+     * what is checkable without a running game is that the client's own constructor
+     * bindings are the wrappers — the bodies and the factories that call them.
+     *
+     * Building a RenderPlayer here would go through `java.util.Calendar` (the mod
+     * logs), which needs the game's own startup to have initialised its timezone
+     * table; this harness loads the client without starting it, so the construction
+     * stops there. That is a harness limit, not the mod's. */
+    const wrappedNames = sb.forgejsClient.wrapped || {};
+    const wrappedCtors = Object.keys(wrappedNames).filter(name => /^nmcre_RenderPlayer__init_/.test(name));
+    check('the client\'s constructor bindings are the wrappers, not the originals',
+        wrappedCtors.length >= 4
+        && ['nmcre_RenderPlayer__init_', 'nmcre_RenderPlayer__init_0',
+            'nmcre_RenderPlayer__init_2', 'nmcre_RenderPlayer__init_3'].every(name => wrappedNames[name] === true),
+        JSON.stringify(wrappedCtors));
 
     /* The wrapper has to reach the jar, or nothing above mattered: calling the
      * client's own method must run the mixin's handler body, interpreted. */
@@ -299,6 +336,53 @@ const waitFor = async (predicate, ms) => {
     check('the mixin outcome is part of the run report, so the page can print it',
         !!R.mixins && typeof R.mixins.summary === 'string' && R.mixins.summary.length > 0,
         JSON.stringify(R.mixins && R.mixins.summary));
+    /* one jar: every mixin in the report is this jar's */
+    const perJar = (R.mixins && R.mixins.perJar) || [];
+    check('a one-jar launch attributes its mixins to that jar',
+        perJar.length === 1 && perJar[0].jar === '3dSkinLayers-forge-mc1.12.2-1.2.0.jar'
+        && perJar[0].applied === 5, JSON.stringify(perJar));
+
+    /* ---------- two jars: whose mixins are whose? ----------
+     * The panel is per mod and the report used to be one object over the whole
+     * launch, so a mod with perfect weaving could read as another mod's failures.
+     * The launcher is started a second time with both jars, which is the same code
+     * path the page takes, and only the report is read. */
+    if (zumeBytes) {
+        sb.__forgejsConfig.jars = [
+            { name: '3dSkinLayers-forge-mc1.12.2-1.2.0.jar',
+              url: 'http://localhost/3dSkinLayers-forge-mc1.12.2-1.2.0.jar' },
+            { name: 'zume-1.2.2.jar', url: 'http://localhost/zume-1.2.2.jar' }
+        ];
+        delete sb.__forgejsConfig.jarUrl;
+        try {
+            vm.runInContext(starter, sb, { timeout: 120000 });
+        } catch (e) { /* the run reports its own failure; the report is what is read */ }
+        await waitFor(() => {
+            const r = run();
+            return r && r.mixins && r.mixins.perJar && r.mixins.perJar.length > 1;
+        }, 60000);
+        const both = run().mixins || {};
+        if (process.env.SHOW_PANEL) {
+            (both.perJar || []).forEach(e => console.log('panel line (' + e.jar + '): mixin: ' + e.summary));
+            console.log('panel line (all): all mods together: ' + both.summary);
+        }
+        const byJar = new Map((both.perJar || []).map(entry => [entry.jar, entry]));
+        const skinEntry = byJar.get('3dSkinLayers-forge-mc1.12.2-1.2.0.jar');
+        const zumeEntry = byJar.get('zume-1.2.2.jar');
+        check('two jars in one launch are reported as two, not one combined figure',
+            (both.perJar || []).length === 2 && !!skinEntry && !!zumeEntry,
+            JSON.stringify(both.perJar));
+        check('and the 3dSkinLayers entry carries only 3dSkinLayers\' mixins',
+            !!skinEntry && skinEntry.unsupported === 0 && skinEntry.applied === 5
+            && !/cannot do/.test(String(skinEntry.summary)),
+            JSON.stringify(skinEntry && skinEntry.summary));
+        check('while the jar that asks for injectors this build lacks says so in its own line',
+            !!zumeEntry && zumeEntry.unsupported > 0
+            && /cannot do/.test(String(zumeEntry.summary)),
+            JSON.stringify(zumeEntry && zumeEntry.summary));
+        check('the launch-wide summary still adds both up',
+            /injection/.test(String(both.summary)), String(both.summary));
+    }
 
     if (failures.length) {
         failures.forEach(f => console.log('  FAIL ' + f));

@@ -66,6 +66,42 @@ async function planOf(jarName) {
   check('at TAIL is a place this port can inject',
     planned.injects.some(i => i.at === 'TAIL'), JSON.stringify(planned.injects.map(i => i.at)));
 
+  /* ---------- `<init>` ----------
+   * A constructor is not a method the class has a name for here: the build emits a
+   * body per signature (`X__init_($this, args...)`) plus a factory that makes the
+   * instance. 3dSkinLayers creates its two layer renderers in `@Inject` on
+   * `<init>*`, so a port that refuses constructors loads the mod and draws nothing.
+   */
+  const ctors = planned.injects.filter(i => i.isConstructor);
+  check('a `<init>` injection is planned as a constructor, not as a missing method',
+    ctors.length === 1 && ctors[0].method === '<init>*' && ctors[0].at === 'RETURN'
+    && ctors[0].target === 'net.minecraft.client.renderer.entity.RenderPlayer',
+    JSON.stringify(ctors.map(i => [i.method, i.at, i.target])));
+  check('and `<init>*` is read as "every constructor", not as one name',
+    ctors.length === 1 && ctors[0].wildcard === true, JSON.stringify(ctors.map(i => i.wildcard)));
+  check('the handler that builds the layer renderers is that injection',
+    ctors.length === 1 && ctors[0].handler.name === 'onCreate', JSON.stringify(ctors.map(i => i.handler.name)));
+
+  /* only the return of a constructor body is an edge here — HEAD has nowhere to go */
+  const ctorAt = point => mixins.plan(
+    new Map([['p.mixins.json', new TextEncoder().encode('{"package":"p","mixins":["M"]}')]]),
+    new Map([['p.M', {
+      annotations: [{ type: 'org.spongepowered.asm.mixin.Mixin',
+        values: { value: ['Lnet/minecraft/client/renderer/entity/RenderPlayer;'] }, values_order: [] }],
+      interfaces: [],
+      fields: [],
+      methods: new Map([['onCreate', { name: 'onCreate', desc: '()V', insns: [1],
+        annotations: [{ type: 'org.spongepowered.asm.mixin.injection.Inject',
+          values: { method: ['<init>*'], at: [{ annotation: { values: { value: point } } }] } }] }]])
+    }]]));
+  const headCtor = ctorAt('HEAD');
+  check('an injection inside a constructor body is refused with the reason',
+    headCtor.injects.length === 0
+    && headCtor.unsupported.some(u => /constructor/.test(u.why) && /return/.test(u.why)),
+    JSON.stringify(headCtor.unsupported));
+  check('and its return is accepted, so the two edges are not conflated',
+    ctorAt('RETURN').injects.length === 1, JSON.stringify(ctorAt('RETURN').unsupported));
+
   const mixinFields = planned.mixins.reduce((n, m) => n + m.fields.length, 0);
   const shadowFields = planned.mixins.reduce((n, m) => n + m.shadows.length, 0);
   check('the fields a mixin adds are told apart from the ones it shadows',
@@ -212,6 +248,11 @@ async function planOf(jarName) {
   const calls = [];
   const handlerCalls = [];
   const wrappers = new Map();
+  const ctorAsked = [];
+  const ctorWrapped = [];
+  const ctorRan = [];
+  const ctorBodies = new Map();
+  let ctorLast = null;
   const seam = {
     method: injection => (injection.method === 'renderRightArm'
       ? { ok: true, where: 'Fake.prototype.$renderRightArm', call: (self, args) => { calls.push('original'); return 'client'; } }
@@ -225,7 +266,28 @@ async function planOf(jarName) {
     field: (mixin, field) => ({ ok: true, mixin: mixin.name, field: field.name, shadow: !!field.shadow }),
     mergedMethod: () => ({ ok: true }),
     shadowMethod: () => ({ ok: true }),
-    invoke: (injection, target, args, info) => { handlerCalls.push({ injection: injection.handler.name, args: args, info: info }); },
+    invoke: (injection, target, args, info) => { handlerCalls.push({ injection: injection.handler.name, args: args, info: info, target: target }); },
+    /* the constructor side of the seam: the bodies the build has for the class,
+     * and a wrapper per body. `original` here stands in for the client's body: it
+     * returns nothing (a body fills the instance it was handed) or the instance (a
+     * factory), which is exactly the difference the wrapper has to tell apart. */
+    constructors: injection => {
+      ctorAsked.push(injection.target + ' ' + injection.method);
+      return { ok: true, jsClass: 'nmcr_RenderPlayer',
+        bodies: [{ name: 'nmcr_RenderPlayer__init_', params: 1 },
+          { name: 'nmcr_RenderPlayer__init_0', params: 3 }] };
+    },
+    wrapConstructor: (jsClass, name, factory) => {
+      ctorWrapped.push(jsClass + '.' + name);
+      ctorBodies.set(name, factory(function (instance) {
+        ctorRan.push(name);
+        /* a body fills the instance it was handed and answers nothing; the factory
+         * makes the instance and answers it */
+        ctorLast = instance;
+        return /_0$/.test(name) ? instance : undefined;
+      }));
+      return { ok: true };
+    },
     note: () => {}
   };
 
@@ -236,11 +298,93 @@ async function planOf(jarName) {
   check('the seam was asked for an address for each one',
     report.applied.length === planned.injects.length, JSON.stringify(report.failed));
   check('the summary says what happened', /injection/.test(mixins.summary(report)), mixins.summary(report));
+  /* The summary is what the Mods panel prints, and it used to print Mixin's own
+   * jargon ("4 merged fields, 28 shadow methods"), which reads as a decode fault.
+   * The words are the plain ones now, and a number is never without its reason. */
+  const plain = mixins.summary(report);
+  check('and it says it in plain words, not Mixin jargon',
+    !/merged|shadow/.test(plain), plain);
+  check('a shadowed method is not counted as one the mixin added',
+    !/methods? added to the client/.test(plain) || report.merged.length > 0,
+    plain + ' / merged ' + report.merged.length + ' / shadow ' + report.shadowMethods.length);
+  const withFailure = mixins.summary({
+    applied: [], failed: [{ mixin: 'M', method: 'x', why: 'this build has no such method' }],
+    fields: [], fieldShadows: [], shadows: [], merged: [], shadowMethods: [],
+    rewrites: [], missingTargets: [], unsupported: [], handlerErrors: []
+  });
+  check('an injection that did not land carries its reason into the summary',
+    /could not be placed/.test(withFailure) && /no such method/.test(withFailure), withFailure);
+  const withUnsupported = mixins.summary({
+    applied: [], failed: [], fields: [], fieldShadows: [], shadows: [], merged: [], shadowMethods: [],
+    rewrites: [], missingTargets: [], handlerErrors: [],
+    unsupported: [{ mixin: 'M', method: 'x', kind: '@Redirect',
+      why: '@Redirect at @At("FIELD") names something this build cannot swap' }]
+  });
+  check('and an unsupported step names itself once, with the reason',
+    /cannot do/.test(withUnsupported) && /FIELD/.test(withUnsupported)
+    && (withUnsupported.match(/@Redirect/g) || []).length === 1, withUnsupported);
+  const withMissing = mixins.summary({
+    applied: [], failed: [], fields: [], fieldShadows: [], shadows: [], merged: [], shadowMethods: [],
+    rewrites: [], unsupported: [], handlerErrors: [],
+    missingTargets: [{ mixin: 'M', target: 'net.minecraft.client.renderer.EntityRenderer', why: 'no target' }]
+  });
+  check('a mixin for another game version names an example class',
+    /classes this build does not have/.test(withMissing)
+    && /net\.minecraft\.client\.renderer\.EntityRenderer/.test(withMissing), withMissing);
   check('a shadowed field is placed as an accessor, not a second field',
     report.fieldShadows.length === shadowFields && report.fields.length === mixinFields,
     report.fieldShadows.length + ' shadow / ' + report.fields.length + ' added');
 
-  /* the wrapper the seam would install: handler first, then the client's method */
+  /* ---------- the constructor injection ---------- */
+  check('the seam is asked for the class\'s constructor bodies',
+    ctorAsked.length === 1 && /RenderPlayer/.test(ctorAsked[0]), JSON.stringify(ctorAsked));
+  check('a wildcard wraps every constructor body, not the first one',
+    ctorWrapped.length === 2, JSON.stringify(ctorWrapped));
+  check('and the constructor injection is reported as applied',
+    report.applied.some(a => a.method === '<init>' && /__init_/.test(a.where)),
+    JSON.stringify(report.applied.map(a => a.method + ' @ ' + a.where)));
+
+  const built = { $player: 1 };
+  const say = handlerCalls.length;
+  ctorBodies.get('nmcr_RenderPlayer__init_')(built);
+  check('constructing runs the client\'s body, then the handler on the new instance',
+    ctorRan[0] === 'nmcr_RenderPlayer__init_' && handlerCalls.length === say + 1
+    && handlerCalls[say].injection === 'onCreate' && handlerCalls[say].target === built,
+    JSON.stringify([ctorRan, handlerCalls.length, handlerCalls[say] && handlerCalls[say].target]));
+  check('a handler on a constructor is handed the arguments, not the instance',
+    handlerCalls[say].args.length === 0 && handlerCalls[say].info
+    && typeof handlerCalls[say].info.cancel === 'function',
+    JSON.stringify(handlerCalls[say].args));
+
+  /* the factory calls the body, so the construction passes through both wrappers:
+   * the handler still means "once, when it is built" */
+  ctorBodies.get('nmcr_RenderPlayer__init_0')(built);
+  check('a construction that goes through a factory as well runs the handler once',
+    handlerCalls.length === say + 1, String(handlerCalls.length - say));
+
+  /* a class whose constructors this build does not have is reported, not applied */
+  const noCtor = mixins.apply({
+    configs: [], notes: [], skipped: [], unsupported: [],
+    mixins: [{ name: 'M', targets: ['net.minecraft.client.renderer.entity.RenderPlayer'],
+      fields: [], shadows: [], shadowMethods: [], merged: [], injects: [], rewrites: [] }],
+    injects: [{ mixin: 'M', handler: { name: 'onCreate', desc: '()V' },
+      target: 'net.minecraft.client.renderer.entity.RenderPlayer', method: '<init>*',
+      at: 'RETURN', isConstructor: true, wildcard: true }]
+  }, {
+    method: () => ({ ok: true }), wrapAsMethod: () => ({ ok: true }),
+    constructors: () => ({ ok: false, why: 'this build has no constructor for RenderPlayer' }),
+    field: () => ({ ok: true }), shadowMethod: () => ({ ok: true }), mergedMethod: () => ({ ok: true }),
+    invoke: () => {}, note: () => {}
+  });
+  check('a constructor the build does not have is reported, never half-applied',
+    noCtor.applied.length === 0 && noCtor.failed.length === 1
+    && /no constructor/.test(noCtor.failed[0].why), JSON.stringify(noCtor.failed));
+
+  /* the wrapper the seam would install: handler first, then the client's method.
+   * The counts below are the wrapper's own, so the constructor checks above are
+   * cleared out of the way first. */
+  handlerCalls.length = 0;
+  ctorRan.length = 0;
   const wrapper = wrappers.get('renderRightArm:RETURN');
   check('an applied injection produced a wrapper', typeof wrapper === 'function');
   /* the seam's addresses carry how the client calls the method, which decides
