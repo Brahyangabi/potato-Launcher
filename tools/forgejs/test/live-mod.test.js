@@ -272,6 +272,21 @@ const waitFor = async (predicate, ms) => {
         bridge.lookup('nmcg_Gui_drawTexturedModalRect').length + '/'
         + bridge.lookup('nmcg_Gui_drawTexturedModalRect1').length);
 
+    /* `instanceof`, which is what decides whether a food overlay draws at all: for a
+     * client object the answer is the client's own prototype chain. */
+    const liveRuntime = sb.__forgejsRuntime;
+    const itemFoodCtor = bridge.lookup('nmi_ItemFood');
+    const itemCtor = bridge.lookup('nmi_Item');
+    check('the client has the item classes a mod tests against',
+        typeof itemFoodCtor === 'function' && typeof itemCtor === 'function',
+        typeof itemFoodCtor + '/' + typeof itemCtor);
+    if (liveRuntime && typeof itemFoodCtor === 'function' && typeof itemCtor === 'function') {
+        check('a client object answers instanceof against ItemFood',
+            liveRuntime.isInstance(Object.create(itemFoodCtor.prototype), 'net.minecraft.item.ItemFood') === true);
+        check('and a plain Item does not',
+            liveRuntime.isInstance(Object.create(itemCtor.prototype), 'net.minecraft.item.ItemFood') === false);
+    }
+
     check('the client answers the statics a texture upload needs',
         typeof bridge.lookup('nleo_GlStateManager_generateTexture') === 'function'
         && typeof bridge.lookup('nleo_GlStateManager_bindTexture') === 'function',

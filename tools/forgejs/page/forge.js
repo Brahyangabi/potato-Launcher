@@ -288,6 +288,14 @@
     var bridge = w.forgejsClient || null;
     if (bridge && typeof bridge.lookup === 'function') {
       runtime.client.useStaticResolver(staticLookup(bridge));
+      /* `stack.getItem() instanceof ItemFood` decides whether a mod draws at all,
+       * and only the client knows what its own objects are */
+      runtime.useClassResolver(function (java) {
+        var js = run.classTable && run.classTable[java];
+        if (!js) return null;
+        var ctor = bridge.lookup(js);
+        return typeof ctor === 'function' ? ctor : null;
+      });
       mounts.push('statics from the client\'s own table');
       note('symbols', run.classes + ' class names');
     } else {
@@ -601,8 +609,22 @@
         run.stage = 'render';
         run.waitingFor = null;
         run.texturePending = null;
+        /* a frame that drew is the latest word: an earlier miss that the game has
+         * since answered is not what the menu should say */
+        run.error = null;
+        run.notYet = null;
         run.ok = true;
       } catch (error) {
+        if (error && error.nullReceiver) {
+          /* the client has not made that object yet (a world is loading, or one is
+           * being torn down): the frame has nothing to draw and the next one will */
+          run.notYet = error.message.replace(/^runtime: /, '');
+          if (!run.notYetNote) {
+            note('render', 'skipping a frame: ' + run.notYet);
+            run.notYetNote = true;
+          }
+          return;
+        }
         if (error && error.pending) {
           /* the texture is being uploaded: this frame had nothing to draw with, and
            * the next one will — not a failure, and not something to give up on */
@@ -635,6 +657,17 @@
       : null;
     run.player = !!(mc && mc.$player);
 
+    if (resolution && !run.player) {
+      /* the HUD can be measured before a world exists, but the overlay's handlers
+       * ask the player for things: that is "not yet", not a failure */
+      run.waitingFor = 'a running game: the client has no player yet';
+      note('hud', 'waiting: ' + run.waitingFor);
+      if (attempt < 60) {
+        window.setTimeout(function () { probeHud(runtime, attempt + 1); }, 250);
+      }
+      return;
+    }
+
     if (!resolution) {
       run.waitingFor = mc
         ? 'a drawn frame: the client has no ScaledResolution yet'
@@ -657,6 +690,14 @@
         run.texturePending = error.texture;
         note('hud', 'the overlay is ready; ' + error.texture + ' is uploading');
         if (attempt < 120) {
+          window.setTimeout(function () { probeHud(runtime, attempt + 1); }, 250);
+        }
+        return;
+      }
+      if (error && error.nullReceiver) {
+        run.notYet = error.message.replace(/^runtime: /, '');
+        note('hud', 'not yet: ' + run.notYet);
+        if (attempt < 60) {
           window.setTimeout(function () { probeHud(runtime, attempt + 1); }, 250);
         }
         return;

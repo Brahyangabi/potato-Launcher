@@ -292,10 +292,49 @@
     if (e.stopPropagation) e.stopPropagation();
   }
 
+  /* ---------- fullscreen ----------
+   * The client asks the browser for fullscreen on its *canvas*, and only that
+   * element's subtree is drawn while fullscreen is on — a panel in <body> is
+   * simply not there. So opening the menu leaves fullscreen (the game shows its
+   * window for a moment), and closing it goes back: the click that closes the
+   * menu is a user gesture, which is exactly what a fullscreen request needs.
+   * Nothing else about the game's display is touched. */
+  function fullscreenElement() {
+    if (!doc) return null;
+    return doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement || null;
+  }
+
+  function leaveFullscreenForPanel() {
+    var fs = fullscreenElement();
+    if (!fs) return null;
+    var exit = doc.exitFullscreen || doc.webkitExitFullscreen || doc.mozCancelFullScreen;
+    if (!exit) return null;
+    try {
+      exit.call(doc);
+      state.returnTo = fs;
+      return fs;
+    } catch (e) {
+      state.returnTo = null;
+      return null;
+    }
+  }
+
+  function closeFullscreenForPanel() {
+    var target = state.returnTo;
+    state.returnTo = null;
+    if (!target) return false;
+    var request = target.requestFullscreen || target.webkitRequestFullscreen || target.mozRequestFullScreen;
+    if (!request) return false;
+    try { request.call(target); return true; } catch (e) { return false; }
+  }
+
   var api = {
     openMods: function () {
       if (!doc || !doc.createElement) return false;
       if (ui.back) { api.closeMods(); }
+      /* before building anything: while fullscreen the browser draws the canvas
+       * subtree only, so the panel has to be outside it */
+      leaveFullscreenForPanel();
       css();
       var back = el('div', 'fj-back');
       var panel = el('div', 'fj-panel');
@@ -349,6 +388,7 @@
     },
 
     closeMods: function () {
+      if (!ui.back) return true;
       if (ui.back && ui.back.parentNode) ui.back.parentNode.removeChild(ui.back);
       ui.back = null;
       ui.box = null;
@@ -358,6 +398,8 @@
         global.removeEventListener('keydown', ui.keys, true);
         ui.keys = null;
       }
+      /* and back to fullscreen, on the same element the client asked for */
+      if (!closeFullscreenForPanel()) { /* the gesture was not enough: stay windowed */ }
       return true;
     },
 

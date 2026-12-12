@@ -383,6 +383,21 @@ overloads by the argument, and where the client has no texture it names the miss
 location instead of binding whatever was left over. Loading it needs the jar's
 assets in the client's resource manager, which is the next piece of work.
 
+**`instanceof`, and the difference between "not yet" and "stopped".** A mod's
+`stack.getItem() instanceof ItemFood` decides whether it draws anything, and the old
+fallback answered *yes* for every object — which looks exactly like a mod that does
+nothing. The client links JS prototypes along the java hierarchy
+(`cls.prototype = Object.create(super.prototype)`), so a client object answers its
+own `instanceof`, a jar object answers from the jar's class chain, and only an
+object nobody claims falls back to "truthy".
+
+A frame is also allowed to be too early. A client method called on `null` is
+`the client has not made that object yet` — the HUD is measured before a world
+exists — so the frame hook skips it, the probe retries instead of failing, and a
+frame that later draws clears the earlier miss. The launch that reported
+`196 frames … stopped at getFoodStats() was called on null` was that: 196 good
+frames and one early one, with the menu reading the early one as the verdict.
+
 **Textures for assets the client never had.** A mod ships its own PNGs in its jar
 (`assets/<domain>/<path>`) and binds them exactly like a vanilla one —
 `TextureManager.bindTexture(new ResourceLocation(...))`. This build cannot answer

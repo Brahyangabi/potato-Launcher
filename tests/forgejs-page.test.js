@@ -88,7 +88,9 @@ const deobfClasses = [
     ['net.minecraft.client.renderer.texture.TextureManager', 'nmcrt_TextureManager'],
     ['net.minecraft.entity.player.EntityPlayer', 'nmep_EntityPlayer'],
     ['net.minecraft.util.FoodStats', 'nmu_FoodStats'],
-    ['net.minecraft.item.ItemStack', 'nmi_ItemStack']
+    ['net.minecraft.item.ItemStack', 'nmi_ItemStack'],
+    ['net.minecraft.item.Item', 'nmi_Item'],
+    ['net.minecraft.item.ItemFood', 'nmi_ItemFood']
 ];
 
 /* the methods this build declares, named the way it names them: the js function,
@@ -257,7 +259,7 @@ function makeSandbox(opts = {}) {
 
         clientScope.nmc_Minecraft_theMinecraft = {
             $scaledResolution: { $scaledWidth: 854, $scaledHeight: 480, $scaleFactor: 1 },
-            $player: player,
+            $player: opts.noPlayer ? null : player,
             /* the HUD object carries fields only: its methods are scope functions */
             $ingameGUI: {},
             $renderEngine: textureManager,
@@ -310,6 +312,19 @@ function makeSandbox(opts = {}) {
         /* a static *field* on a client class: `Gui.ICONS`, the location every
          * 1.12.2 overlay binds */
         clientScope.nmcg_Gui_ICONS = { toString: () => 'minecraft:textures/gui/icons.png' };
+
+        /* items, with the prototype chain this build links along the java hierarchy
+         * (`cls.prototype = Object.create(super.prototype)`), because a mod's
+         * `stack.getItem() instanceof ItemFood` is answered by exactly that */
+        var Item = function nmi_Item() {};
+        Item.$meta = { name: 'net.minecraft.item.Item', superclass: null };
+        Item.prototype = {};
+        clientScope.nmi_Item = Item;
+        var foodItem = function nmi_ItemFood() {};
+        foodItem.$meta = { name: 'net.minecraft.item.ItemFood', superclass: Item };
+        foodItem.prototype = Object.create(Item.prototype);
+        clientScope.nmi_ItemFood = foodItem;
+        sb.__items = { food: new foodItem(), plain: new Item() };
 
         clientScope.nmc_Minecraft = function () {};
         clientScope.nmc_Minecraft_getMinecraft = function () {
@@ -504,6 +519,17 @@ function waitFor(sb, predicate, ms) {
             /GuiIngame\.drawTexturedModalRect -> nmcg_Gui_drawTexturedModalRect$/.test(line)),
         JSON.stringify(richRun.inherited));
 
+    /* `instanceof`, which decides whether a mod draws anything at all: for a client
+     * object the answer is the client's own prototype chain, not "yes". */
+    check('a client object answers instanceof against the class the jar named',
+        clientRuntime.isInstance(rich.sb.__items.food, 'net.minecraft.item.ItemFood') === true
+        && clientRuntime.isInstance(rich.sb.__items.plain, 'net.minecraft.item.ItemFood') === false,
+        JSON.stringify([clientRuntime.isInstance(rich.sb.__items.food, 'net.minecraft.item.ItemFood'),
+            clientRuntime.isInstance(rich.sb.__items.plain, 'net.minecraft.item.ItemFood')]));
+    check('and a superclass still answers for its subclass',
+        clientRuntime.isInstance(rich.sb.__items.food, 'net.minecraft.item.Item') === true,
+        String(clientRuntime.isInstance(rich.sb.__items.food, 'net.minecraft.item.Item')));
+
     /* the descriptor decides between overloads of one name */
     const spriteCall = clientRuntime && clientRuntime.client.call(
         'net.minecraft.client.gui.GuiIngame', 'drawTexturedModalRect',
@@ -554,6 +580,21 @@ function waitFor(sb, predicate, ms) {
     check('a texture no loaded jar ships is still a named miss',
         !!assetMiss && /no texture loaded for appleskin:textures\/missing\.png/.test(assetMiss.message),
         assetMiss && assetMiss.message);
+
+    /* a client that has a resolution but no player: not a failure, just early */
+    const early = makeSandbox({ noPlayer: true });
+    load(early.sb, 'tools/forgejs/jar-meta.js');
+    load(early.sb, 'tools/forgejs/page/runtime.js');
+    load(early.sb, 'tools/forgejs/page/forge.js');
+    await waitFor(early.sb, () => {
+        const r = early.sb.__forgejsRun;
+        return r && (r.ok === true || r.error !== null || !!r.waitingFor);
+    }, 8000);
+    const earlyRun = early.sb.__forgejsRun || {};
+    check('a client with no player yet is reported as waiting, not as stopped',
+        earlyRun.stage === 'hud' && /no player yet/.test(String(earlyRun.waitingFor))
+        && !earlyRun.error,
+        JSON.stringify([earlyRun.stage, earlyRun.waitingFor, earlyRun.error]));
 
     /* a page with no client should report that, not crash */
     const bare = makeSandbox({ withClient: false, withBridge: false });

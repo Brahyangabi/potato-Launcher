@@ -110,6 +110,19 @@
     return false;
   }
 
+  /* The title screen is a screen like any other: same GuiScreen machinery, same
+   * button list, so the same Mods button can live there. A launcher that only
+   * appears once you are in a world is a launcher you cannot reach before it. */
+  function isTitleScreen(o) {
+    var names = [tn(o), rawName(o)];
+    for (var i = 0; i < names.length; i++) {
+      if (!names[i]) continue;
+      if (/(^|[.\/])nmcg_GuiMainMenu$/.test(names[i])) return true;
+      if (/(^|[.\/])GuiMainMenu$/.test(names[i])) return true;
+    }
+    return false;
+  }
+
   /* java.lang.String is an object with $characters.data, not a JS string: the
    * v1 demo of this button crashed the client by assigning a JS string to
    * $displayString and letting FontRenderer.getStringWidth read .data off it. */
@@ -142,6 +155,7 @@
   B.mc = mc;
   B.tn = tn;
   B.isPauseMenu = isPauseMenu;
+  B.isTitleScreen = isTitleScreen;
   B.isResumable = isResumable;
   B.str = cstr;
 
@@ -349,7 +363,9 @@
     B.ok = true;
     var screen = m.$currentScreen;
     if (!screen) return;
-    if (!isPauseMenu(screen)) return;
+    /* the pause menu and the title screen: the two places a person looks for a
+     * mod list before they have a world open */
+    if (!isPauseMenu(screen) && !isTitleScreen(screen)) return;
     B.state.screens++;
     try {
       var result = addButton(screen);
@@ -370,7 +386,9 @@
     var m = mc();
     if (!m) return 'no Minecraft instance';
     var screen = m.$currentScreen;
-    if (!screen || !isPauseMenu(screen)) return 'not in the pause menu: ' + tn(screen);
+    if (!screen || !(isPauseMenu(screen) || isTitleScreen(screen))) {
+      return 'not in the pause menu or title screen: ' + tn(screen);
+    }
     return addButton(screen);
   };
 
