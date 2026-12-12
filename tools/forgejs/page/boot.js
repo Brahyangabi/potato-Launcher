@@ -182,6 +182,9 @@
     if (run.config) parts.push(run.config);
     if (run.error) {
       parts.push('stopped at ' + String(run.error).replace(/^runtime: /, ''));
+    } else if (run.waitingFor) {
+      /* not a failure: the mod is loaded and the game has not started */
+      parts.push('waiting for ' + run.waitingFor);
     } else if (run.stage === 'hud') {
       parts.push('phases done, render path reached');
     } else {

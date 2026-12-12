@@ -73,6 +73,38 @@
    * port already paid for once. So the mounts below are the ones that cannot
    * suspend, and everything else is reported as wanted instead of guessed at.
    */
+  /**
+   * A static, found in the client by its own name.
+   *
+   * The mod asks for `net.minecraft.client.renderer.GlStateManager.enableBlend`;
+   * the client spells that `nleo_GlStateManager_enableBlend` and nothing indexes
+   * those, so the epilogue — which lives inside the client's own function body —
+   * evaluates the name for us. The java class -> js class direction is the
+   * client's own obfuscation map, decoded here; `aliases.js` covers the classes
+   * this build moved to another package (its GL is Eaglercraft's).
+   */
+  function staticLookup(bridge) {
+    var meta = window.ForgeJS.require('tools/forgejs/symbols/metadata.js');
+    var aliases = window.ForgeJS.require('tools/forgejs/symbols/aliases.js');
+    var raw = bridge && bridge.deobf ? bridge.deobf() : null;
+    var table = meta.classesFromDeobf(raw);
+    var javaToJs = Object.create(null);
+    table.classes.forEach(function (java, js) { javaToJs[java] = js; });
+    run.classes = table.classes.size;
+    return function (owner, member) {
+      var names = [owner];
+      var moved = aliases.get ? aliases.get(owner) : null;
+      if (moved) names.push(moved);
+      for (var i = 0; i < names.length; i++) {
+        var js = javaToJs[names[i]];
+        if (!js) continue;
+        var fn = bridge.lookup(js + '_' + member);
+        if (typeof fn === 'function') return fn;
+      }
+      return null;
+    };
+  }
+
   function mountClient(runtime) {
     var mounts = [];
     var client = runtime.client;
@@ -94,9 +126,37 @@
       return null;
     }, theMinecraft ? 'static instance' : 'getter');
 
+    /* every other static is found in the client itself, when it has it */
+    var bridge = w.forgejsClient || null;
+    if (bridge && typeof bridge.lookup === 'function') {
+      runtime.client.useStaticResolver(staticLookup(bridge));
+      mounts.push('statics from the client\'s own table');
+      note('symbols', run.classes + ' class names');
+    } else {
+      note('symbols', 'no client bridge (forgejsClient), only mounted symbols answer');
+    }
+
     run.client = mounts;
     note('client', mounts.length + ' symbol(s) mounted');
     return mounts.length;
+  }
+
+  /**
+   * Forge hands its overlay events a `ScaledResolution` made for that frame, and
+   * a mod reads the HUD geometry off it. The client already keeps exactly that
+   * object (`Minecraft.$scaledResolution`, updated every frame), so the event
+   * carries a view of the client's own numbers instead of a second calculation
+   * that could disagree with what is on screen.
+   */
+  function resolutionFrom(mc) {
+    var r = mc && mc.$scaledResolution;
+    if (!r) return null;
+    return {
+      $client: r,
+      getScaledWidth: function () { return r.$scaledWidth; },
+      getScaledHeight: function () { return r.$scaledHeight; },
+      getScaleFactor: function () { return r.$scaleFactor; }
+    };
   }
 
   function start() {
@@ -178,6 +238,9 @@
       instance = jar.instanceOf(modClass);
       note('instance', modClass);
     } catch (error) {
+      /* "does not ship it" and "could not read it" are different bugs */
+      var problems = jar.classes && jar.classes.problems ? jar.classes.problems : [];
+      run.jarProblems = problems.slice(0, 5);
       fail('instance', error);
       return run;
     }
@@ -209,10 +272,45 @@
 
     /* one HUD event, to find the next wall. If a client symbol is missing it throws
      * here, before any client code runs, and the list is the plan. */
+    probeHud(runtime, 0);
+    return run;
+  }
+
+  /**
+   * One overlay event, once there is a game to draw on.
+   *
+   * Forge fires this from `GuiIngameForge` every frame, with the frame's own
+   * `ScaledResolution` and a player holding a hunger bar. At launch the client
+   * has neither — the title screen has no world and no resolution — so posting it
+   * here and now would hand the mod a null and get a null-pointer exception out
+   * of the mod's own bytecode, which says nothing about the port.
+   *
+   * So the probe waits for a game (the shape Forge's event has: a resolution and a
+   * player), and says it is waiting. That is a different state from "stopped at a
+   * missing symbol", and the report distinguishes them.
+   */
+  function probeHud(runtime, attempt) {
+    var elementType = runtime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'];
+    var mc = window.nmc_Minecraft_theMinecraft || null;
+    var resolution = resolutionFrom(mc);
+    run.resolution = resolution
+      ? [resolution.getScaledWidth(), resolution.getScaledHeight(), resolution.getScaleFactor()]
+      : null;
+    run.player = !!(mc && mc.$player);
+
+    if (!resolution) {
+      run.waitingFor = 'a running game: the client has no ScaledResolution yet';
+      note('hud', 'waiting: ' + run.waitingFor);
+      if (attempt < 60) {
+        window.setTimeout(function () { probeHud(runtime, attempt + 1); }, 250);
+      }
+      return;
+    }
+    run.waitingFor = null;
+
     try {
-      var elementType = runtime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'];
       var pre = runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Pre',
-        { elementType: elementType.FOOD, partialTicks: 0 });
+        { elementType: elementType.FOOD, partialTicks: 0, resolution: resolution });
       runtime.bus.post(pre);
       note('hud', 'the food overlay handler ran without an unbound symbol');
       run.ok = true;
@@ -221,12 +319,11 @@
       run.wanted = runtime.client.wanted();
       run.unbound = runtime.unbound();
     }
-    return run;
   }
 
   /* start once the client has finished booting: the class table exists by then */
   function whenClientReady(callback, tries) {
-    var left = tries === undefined ? 120 : tries;
+    var left = tries === undefined ? 60 : tries;
     if (window.nmc_Minecraft_theMinecraft || window.nmc_Minecraft_getMinecraft
         || typeof window.nmc_Minecraft !== 'undefined') {
       callback();

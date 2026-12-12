@@ -98,12 +98,21 @@ function makeSandbox(opts = {}) {
     sb.globalThis = sb;
     vm.createContext(sb);
 
-    /* the client's globals: the instance a mod reaches for, and a player under it */
+    /* the client's globals, in the shape the real client has them: TeaVM keeps a
+     * field as `$name`, so the instance a mod reaches for is `$player`, and the
+     * frame's resolution is the client's own `$scaledResolution`. */
     if (opts.withClient !== false) {
+        const foodStats = { $foodLevel: 20, $foodSaturationLevel: 5, $foodExhaustionLevel: 2.5 };
+        const player = { $foodStats: foodStats };
+        player.$getFoodStats = function () { return this.$foodStats; };
         sb.nmc_Minecraft_theMinecraft = {
-            thePlayer: { foodStats: { foodLevel: 20 }, world: {} },
-            fontRenderer: {},
-            ingameGUI: {}
+            $scaledResolution: { $scaledWidth: 854, $scaledHeight: 480, $scaleFactor: 1 },
+            $player: player,
+            $ingameGUI: { $drawTexturedModalRect: function () {} },
+            $getTextureManager: function () { return this.$renderEngine; },
+            $renderEngine: { $bindTexture: function () {} },
+            $gameSettings: { $showDebugInfo: 0 },
+            $fontRendererObj: {}
         };
     }
 
@@ -160,7 +169,7 @@ function waitFor(sb, predicate, ms) {
 
     const finished = await waitFor(sb, () => {
         const r = sb.__forgejsRun;
-        return r && (r.ok === true || r.error !== null);
+        return r && (r.ok === true || r.error !== null || r.waitingFor);
     }, 8000);
 
     const run = sb.__forgejsRun || {};
@@ -171,16 +180,27 @@ function waitFor(sb, predicate, ms) {
     check('the client symbol it knows was mounted', (run.client || []).some(c => /Minecraft\.getMinecraft/.test(c)),
         JSON.stringify(run.client));
 
-    /* the HUD probe: either it ran, or it named the symbol it needed */
-    const hudVerdict = run.ok === true
-        ? 'ran'
-        : run.stage + ': ' + run.error;
-    check('the hud probe produced a real answer', run.ok === true || (run.stage === 'hud' && !!run.error), hudVerdict);
-    if (run.ok !== true) {
+    /* the resolution comes off the client, not out of a second calculation */
+    check('the event carried the client\'s own resolution',
+        Array.isArray(run.resolution) && run.resolution[0] === 854 && run.resolution[1] === 480
+        && run.resolution[2] === 1, JSON.stringify(run.resolution));
+    check('and the client\'s own player', run.player === true);
+
+    /* the HUD probe: either it ran, or it named the symbol it needed. In this
+     * sandbox there is no client bridge (the epilogue is not spliced in), so the
+     * answer has to be the first client *static* the render path wants. */
+    const hudVerdict = run.ok === true ? 'ran' : run.stage + ': ' + run.error;
+    check('the hud probe produced a real answer',
+        run.ok === true || (run.stage === 'hud' && (!!run.error || !!run.waitingFor)), hudVerdict);
+    if (run.ok !== true && run.error) {
         check('the answer names a client symbol, not an internal one',
-            /net\.minecraft\.|not bound|undefined/.test(String(run.error)), String(run.error));
+            /not bound/.test(String(run.error)) && /net\.minecraft\./.test(String(run.error)),
+            String(run.error));
+        check('it is the GL state the overlay needs first',
+            /GlStateManager\.enableBlend/.test(String(run.error)), String(run.error));
         check('and the wanted list is what a person can act on',
-            Array.isArray(run.wanted) && run.wanted.length > 0, JSON.stringify(run.wanted));
+            Array.isArray(run.wanted) && run.wanted.some(w => /GlStateManager/.test(w.symbol)),
+            JSON.stringify(run.wanted));
     }
 
     /* the mod wrote its config through localStorage, which is what the page has */
@@ -197,13 +217,12 @@ function waitFor(sb, predicate, ms) {
     load(bare.sb, 'tools/forgejs/page/forge.js');
     const bareFinished = await waitFor(bare.sb, () => {
         const r = bare.sb.__forgejsRun;
-        return r && (r.ok === true || r.error !== null);
+        return r && (r.ok === true || r.error !== null || r.stage === 'waiting');
     }, 8000);
-    check('without a client instance the run still reports', bareFinished,
-        (bare.sb.__forgejsRun || {}).stage);
-    check('and says the client was not found rather than claiming success',
-        bare.sb.__forgejsRun.ok !== true || (bare.sb.__forgejsRun.client || []).length > 0,
-        JSON.stringify(bare.sb.__forgejsRun.client));
+    const bareRun = bare.sb.__forgejsRun || {};
+    check('without a client instance the run waits instead of pretending', bareFinished, bareRun.stage);
+    check('and it says what it is waiting for', bareRun.ok !== true
+        && (bareRun.stage === 'waiting' || !!bareRun.error), JSON.stringify([bareRun.stage, bareRun.error]));
 
     console.log('');
     if (run.log && process.env.FORGEJS_VERBOSE) run.log.forEach(l => console.log('  ' + l));

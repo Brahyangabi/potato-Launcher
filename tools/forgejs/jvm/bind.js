@@ -178,16 +178,16 @@ class JarModule {
         }
         if (self.runtime && self.runtime.putStatic) self.runtime.putStatic(owner, name, desc, unwrap(value));
       },
-      getField(receiver, name) {
+      getField(receiver, name, desc, owner) {
         const obj = unwrap(receiver);
         if (obj && obj.$fields) return coerce(unwrap(obj.$fields.get(name)), desc);
-        if (self.runtime && self.runtime.getField) return unwrap(self.runtime.getField(obj, name));
-        return obj ? obj[name] : undefined;
+        if (self.runtime && self.runtime.getField) return coerce(unwrap(self.runtime.getField(obj, name, desc, owner)), desc);
+        return coerce(obj ? obj[name] : undefined, desc);
       },
-      putField(receiver, name, desc, value) {
+      putField(receiver, name, desc, value, owner) {
         const obj = unwrap(receiver);
         if (obj && obj.$fields) { obj.$fields.set(name, unwrap(value)); return; }
-        if (self.runtime && self.runtime.putField) { self.runtime.putField(obj, name, desc, unwrap(value)); return; }
+        if (self.runtime && self.runtime.putField) { self.runtime.putField(obj, name, desc, unwrap(value), owner); return; }
         if (obj) obj[name] = unwrap(value);
       },
       invoke(spec) {

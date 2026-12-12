@@ -98,6 +98,14 @@ check('a run report is shown when the loader has one', (() => {
     const text = withRun.doc.querySelector('.fj-run').textContent;
     return /25 interpreted calls/.test(text) && /Stopped|stopped at/.test(text);
 })());
+check('a run that is waiting for the game says so, not an error', (() => {
+    const w = run([{ id: 'appleskin', name: 'AppleSkin', version: '1.0.14', jar: 'a.jar' }]);
+    w.w.__forgejsRun = { stage: 'hud', calls: 25, config: '1026 bytes of config',
+        waitingFor: 'a running game: the client has no ScaledResolution yet' };
+    w.w.forgejsUI.openMods();
+    const text = w.doc.querySelector('.fj-run').textContent;
+    return /waiting for a running game/.test(text) && !/stopped at/.test(text);
+})());
 check('and no report when there is nothing to report', !run([{ id: 'b', name: 'B', version: '1', jar: 'b.jar' }])
     .doc.querySelector('.fj-run'));
 check('and what it would contribute as a resource pack',

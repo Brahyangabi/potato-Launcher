@@ -1,0 +1,276 @@
+#!/usr/bin/env node
+/**
+ * The mod, run by the client that actually ships.
+ *
+ * `tests/forgejs-page.test.js` answers "does the page code run" in a sandbox with
+ * a client shaped like the real one. This answers the other half: what happens
+ * when the mod's bytecode, the real runtime bundle, and the *real* client meet —
+ * the client's own TeaVM objects, its own GL class, its own field names.
+ *
+ * Same method as `live-client.test.js`: decode the `eagler-js-0` payload with the
+ * page's decoder, splice the epilogue in at the point the launcher uses, and
+ * evaluate. Then the launcher's other two pieces (the flattened runtime and the
+ * starter) are evaluated as ordinary scripts — because that is how the page runs
+ * them — with `fetch` serving the jar and the SRG table from disk and
+ * `localStorage` standing in for the config file.
+ *
+ * The point is not to pass a test. It is to find out, without a browser, exactly
+ * which symbol the mod stops at next, and to prove the ones before it are being
+ * answered by the client itself.
+ *
+ * Not part of `npm test`: it needs the 20 MB client and about a gigabyte of
+ * headroom. Run it with `npm run test:live-mod` when the page or the client
+ * changes.
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.join(__dirname, '..', '..', '..');
+const PAGE = path.join(ROOT, 'game', '1.12.2', 'index.html');
+const JAR = path.join(ROOT, 'AppleSkin-mc1.12-1.0.14.jar');
+const SRG = path.join(ROOT, 'tools/forgejs/data/mcp-1.12.2.json');
+const PAGE_DIR = path.join(ROOT, 'tools', 'forgejs', 'page');
+
+let pass = 0;
+const failures = [];
+const check = (label, cond, extra) => {
+    if (cond) pass++;
+    else failures.push(label + (extra !== undefined ? ' — ' + extra : ''));
+};
+
+function noop() {}
+
+function domStub() {
+    const el = () => ({
+        style: {}, dataset: {}, children: [], width: 854, height: 480,
+        appendChild: noop, removeChild: noop, remove: noop, insertBefore: noop,
+        setAttribute: noop, getAttribute: () => null,
+        addEventListener: noop, removeEventListener: noop,
+        querySelector: () => null, getContext: () => null,
+        classList: { add: noop, remove: noop }
+    });
+    return {
+        currentScript: {}, getElementById: el, createElement: el, createElementNS: el,
+        createTextNode: el, head: el(), body: el(), documentElement: el(),
+        addEventListener: noop, removeEventListener: noop,
+        querySelector: () => null, querySelectorAll: () => [], fonts: { add: noop }
+    };
+}
+
+function globals(overrides) {
+    const sb = Object.assign({
+        console: { log: noop, warn: noop, error: noop, info: noop, debug: noop },
+        Math, Date, JSON, Object, Array, String, Number, Boolean, Error, TypeError, RegExp,
+        Map, Set, WeakMap, Promise,
+        Uint8Array, Uint16Array, Uint32Array, Int8Array, Int16Array, Int32Array,
+        Float32Array, Float64Array, ArrayBuffer, DataView, TextDecoder, TextEncoder,
+        performance: { now: () => 0 },
+        requestAnimationFrame: noop, cancelAnimationFrame: noop,
+        setTimeout, clearTimeout, setInterval: () => 0, clearInterval: noop,
+        document: domStub(),
+        navigator: {
+            userAgent: 'node', platform: 'linux', hardwareConcurrency: 4,
+            language: 'en', languages: ['en'], onLine: true, maxTouchPoints: 0
+        },
+        location: {
+            href: 'http://localhost/', protocol: 'http:', host: 'localhost',
+            hostname: 'localhost', port: '', pathname: '/', search: '', hash: ''
+        },
+        screen: { width: 854, height: 480 },
+        history: { pushState: noop, replaceState: noop },
+        URL: { createObjectURL: () => 'blob:0', revokeObjectURL: noop },
+        /* a jar is inflated with the browser's own DecompressionStream, so the
+         * sandbox has to have that path available: node ships all three */
+        Blob: typeof Blob === 'function' ? Blob : function () {},
+        Response: typeof Response === 'function' ? Response : undefined,
+        DecompressionStream: typeof DecompressionStream === 'function' ? DecompressionStream : undefined,
+        Worker: function () { this.postMessage = noop; this.terminate = noop; },
+        WebSocket: function () { this.send = noop; this.close = noop; },
+        Image: function () {}, AudioContext: function () {},
+        crypto: { getRandomValues: a => a },
+        matchMedia: () => ({ matches: false, addListener: noop, addEventListener: noop }),
+        fetch: () => new Promise(noop),
+        addEventListener: noop, removeEventListener: noop, postMessage: noop
+    }, overrides || {});
+    sb.window = sb;
+    sb.self = sb;
+    sb.globalThis = sb;
+    return sb;
+}
+
+/* ---------- the client text, decoded the way the page decodes it ---------- */
+
+function decodeClient() {
+    const html = fs.readFileSync(PAGE, 'utf8');
+    const decoder = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
+    const at = html.indexOf('id="eagler-js-0"');
+    const from = html.indexOf('>', at) + 1;
+    const payload = html.slice(from, html.indexOf('</script>', from));
+
+    const sb = globals();
+    sb.document.getElementById = id => (id === 'eagler-js-0' ? { textContent: payload, remove: noop } : null);
+    vm.createContext(sb);
+    vm.runInContext(decoder, sb);
+
+    const call = /<script>eaglerRunJS\("([^"]+)",(\d+)\)<\/script>/.exec(html);
+    if (!call) throw new Error('the page has no eaglerRunJS call to follow');
+    const bytes = sb.eaglerDecode(call[1], parseInt(call[2], 10));
+    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+}
+
+if (!fs.existsSync(PAGE)) {
+    console.log('live mod: game/1.12.2/index.html is not here — skipped');
+    process.exit(0);
+}
+
+const client = decodeClient();
+const epilogue = fs.readFileSync(path.join(PAGE_DIR, 'epilogue.js'), 'utf8');
+const runtime = fs.readFileSync(path.join(PAGE_DIR, 'runtime.js'), 'utf8');
+const starter = fs.readFileSync(path.join(PAGE_DIR, 'forge.js'), 'utf8');
+/* the launcher page loads the jar reader as a script, before any of this runs */
+const jarMeta = fs.readFileSync(path.join(ROOT, 'tools', 'forgejs', 'jar-meta.js'), 'utf8');
+
+/* ---------- the page's environment: a jar, a mapping table, a config store ---------- */
+
+const jarBytes = fs.readFileSync(JAR);
+const srgText = fs.readFileSync(SRG, 'utf8');
+const configs = new Map();
+const fetched = [];
+
+function pageFetch(url) {
+    const text = String(url);
+    fetched.push(text);
+    if (/\.jar(\?|$)/.test(text)) {
+        return Promise.resolve({
+            ok: true, status: 200,
+            arrayBuffer: () => Promise.resolve(jarBytes.buffer.slice(
+                jarBytes.byteOffset, jarBytes.byteOffset + jarBytes.byteLength))
+        });
+    }
+    if (/mcp-1\.12\.2\.json(\?|$)/.test(text)) {
+        return Promise.resolve({
+            ok: true, status: 200,
+            json: () => Promise.resolve(JSON.parse(srgText))
+        });
+    }
+    return Promise.resolve({ ok: false, status: 404, arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)) });
+}
+
+const sb = globals({
+    fetch: pageFetch,
+    localStorage: {
+        getItem: k => (configs.has(k) ? configs.get(k) : null),
+        setItem: (k, v) => { configs.set(k, String(v)); },
+        removeItem: k => { configs.delete(k); }
+    }
+});
+sb.__forgejsConfig = {
+    instance: '1.12.2-forgejs',
+    jarUrl: 'http://localhost/AppleSkin-mc1.12-1.0.14.jar',
+    srgUrl: 'http://localhost/tools/forgejs/data/mcp-1.12.2.json',
+    modClass: 'squeek.appleskin.AppleSkin'
+};
+sb.__forgejsMods = [{ id: 'appleskin', name: 'AppleSkin', jar: 'AppleSkin-mc1.12-1.0.14.jar',
+    mainClass: 'squeek.appleskin.AppleSkin' }];
+
+/* the pause menu is not what this measures; the epilogue still publishes the
+ * client bridge and the mod list does not need a DOM here */
+sb.forgejsUI = { openMods: () => true, isOpen: () => false };
+
+const at = client.lastIndexOf('}))');
+if (at < 0) {
+    console.log('live mod: the client does not end where the launcher assumes — skipped');
+    process.exit(1);
+}
+
+vm.createContext(sb);
+let loadError = null;
+const t0 = Date.now();
+try {
+    /* the epilogue goes where the launcher puts it: inside the client's body, so
+     * it can see the classes; the other two are ordinary scripts on the page */
+    vm.runInContext(client.slice(0, at) + '\n' + epilogue + '\n' + client.slice(at), sb, { timeout: 180000 });
+    vm.runInContext(jarMeta, sb, { timeout: 60000 });
+    vm.runInContext(runtime, sb, { timeout: 60000 });
+    vm.runInContext(starter, sb, { timeout: 60000 });
+} catch (e) {
+    loadError = e;
+}
+
+/* the starter is asynchronous (two fetches, then the phases): let its promises
+ * settle before reading the report */
+const waitFor = async (predicate, ms) => {
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+        if (predicate()) return true;
+        await new Promise(r => setTimeout(r, 25));
+    }
+    return predicate();
+};
+
+(async () => {
+    const run = () => sb.__forgejsRun || {};
+    await waitFor(() => {
+        const r = run();
+        return r && (r.ok === true || r.error || r.stage === 'hud');
+    }, 60000);
+
+    const R = run();
+    const bridge = sb.forgejsClient || {};
+
+    check('the client loads with the epilogue spliced in', loadError === null, loadError && loadError.message);
+    check('the epilogue publishes a symbol lookup', typeof bridge.lookup === 'function');
+    check('and it finds the client own functions by name',
+        typeof bridge.lookup('nleo_GlStateManager_enableBlend') === 'function',
+        String(typeof bridge.lookup('nleo_GlStateManager_enableBlend')));
+    check('the client ships its own class table', Array.isArray(bridge.deobf && bridge.deobf()),
+        bridge.deobf && typeof bridge.deobf());
+    check('the starter ran', !!R.stage, JSON.stringify(Object.keys(R)));
+    check('it read the jar from the launcher', fetched.some(u => /\.jar$/.test(u)), fetched.join(' '));
+    check('both phases finished', !/^(preInit|init)$/.test(String(R.stage)), R.error || R.stage);
+
+    console.log('');
+    console.log('  stage:      ' + R.stage);
+    console.log('  calls:      ' + R.calls);
+    console.log('  classes:    ' + R.classes);
+    console.log('  config:     ' + R.config);
+    console.log('  resolution: ' + JSON.stringify(R.resolution));
+    console.log('  player:     ' + R.player);
+    console.log('  client:     ' + JSON.stringify(R.client));
+    if (R.error) console.log('  stopped at: ' + R.error);
+    if (R.jarProblems && R.jarProblems.length) console.log('  jar:        ' + JSON.stringify(R.jarProblems));
+    if (R.wanted && R.wanted.length) console.log('  wanted:     ' + JSON.stringify(R.wanted.slice(0, 8)));
+    console.log('  log:        ' + (R.log || []).join(' | '));
+    console.log('');
+
+    const real = R.stage === 'hud' && R.ok;
+    check('the report says what it did', typeof R.calls === 'number' && R.calls > 20, String(R.calls));
+    check('both FML phases ran against the real client with nothing unbound',
+        R.calls === 25 && (R.unbound || []).length === 0,
+        R.calls + ' calls, unbound ' + JSON.stringify(R.unbound));
+    check('the mod wrote its config through the page store', /bytes of config/.test(String(R.config)),
+        String(R.config));
+    check('the class table came from the client itself, not a file', R.classes > 5000, String(R.classes));
+
+    /* At this point the client has loaded but no world has: there is no
+     * `ScaledResolution` and no player, so Forge would not have fired an overlay
+     * event either. The run has to say that, not hand the mod a null. */
+    check('the overlay probe waits for a game instead of inventing one',
+        R.waitingFor ? /ScaledResolution/.test(R.waitingFor) : R.ok === true,
+        JSON.stringify([R.waitingFor, R.error]));
+    check('and it reports the missing game, not a stack trace',
+        R.ok === true || !R.error || !/Cannot read properties/.test(R.error), String(R.error));
+
+    if (failures.length) {
+        failures.forEach(f => console.log('  FAIL ' + f));
+        console.log('\nlive mod: ' + pass + ' passed, ' + failures.length + ' failed');
+        process.exit(1);
+    }
+    console.log('live mod: ' + pass + ' passed, 0 failed (' + (Date.now() - t0) + ' ms, '
+        + Math.round(client.length / 1024) + ' KB of client)');
+    console.log(real ? 'LIVE MOD OK — the overlay ran' : 'LIVE MOD OK — stopped where the report says');
+    process.exit(0);
+})();

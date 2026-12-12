@@ -16,6 +16,7 @@ const { Configuration, ConfigCategory, Property } = require('./config');
 const { NetworkRegistry, SimpleNetworkWrapper } = require('./network');
 const JDK_COLLECTIONS = require('./jdk');
 const MINECRAFT = require('./minecraft');
+const { createReflection } = require('./reflect');
 const { createClientBindings } = require('./client');
 const { EventBus, Event, EventPriority } = require('../eventbus');
 const { memoryFile } = require('./file');
@@ -420,11 +421,37 @@ function createRuntime(opts = {}) {
       return fmlStub[spec.name](...args);
     }
 
+    /* Forge's reflection helper, and a Field/Method receiver */
+    if (owner === 'net.minecraftforge.fml.relauncher.ReflectionHelper') {
+      const helped = reflection.helper(spec, args);
+      if (helped && helped.handled !== false) return helped;
+    }
+    const reflected = reflection.reflective(spec, receiver, args);
+    if (reflected.handled) return reflected.value;
+
     /* anything with a JS method of that name: Forge's own objects, and the
      * lifecycle event we just handed the mod. Argument count is not checked
      * because Java overloads are erased here. */
     if (receiver && typeof receiver[spec.name] === 'function') {
       return receiver[spec.name](...args);
+    }
+
+    /* the same object, named the way Forge names it: a mod calls `func_78326_a`
+     * and the thing that answers is a model built in MCP terms
+     * (`getScaledWidth`). Forge's own events need no translation; anything
+     * carrying client data does.
+     *
+     * A client object is the other spelling: TeaVM installs a virtual method on
+     * the prototype as `$getFoodStats`, so the `$` form is tried too. Both are
+     * name lookups on an object the mod already holds — no dispatch table, and
+     * nothing that can suspend before the call itself. */
+    if (receiver) {
+      const deobf = client.translate(spec.name);
+      const candidates = deobf === spec.name ? [deobf] : [deobf, spec.name];
+      for (const name of candidates) {
+        if (typeof receiver[name] === 'function') return receiver[name](...args);
+        if (typeof receiver['$' + name] === 'function') return receiver['$' + name](...args);
+      }
     }
 
     /* a JS class asked to answer a static call */
@@ -516,6 +543,14 @@ function createRuntime(opts = {}) {
 
   const terrainBus = new EventBus();
 
+  /* `java.lang.reflect` and Forge's helper: a reflected read is the same `$name`
+   * lookup a direct one is, so it is the same seam. */
+  const reflection = createReflection({
+    client,
+    miss: (owner, name, desc, what) => miss(owner, name, desc, what),
+    invokeClient: spec => invoke(spec)
+  });
+
   return {
     bus,
     terrainBus,
@@ -535,7 +570,20 @@ function createRuntime(opts = {}) {
     invoke,
     getStatic,
     putStatic,
-    getField: (obj, name) => (obj ? obj[name] : undefined),
+    /* A field read: the object's own property first (jar objects and Forge's
+     * models keep their fields under the java name), then anything in
+     * `net.minecraft` is the client's, whose fields are `$mcpName`. */
+    getField: (obj, name, desc, owner) => {
+      if (obj === undefined || obj === null) return undefined;
+      if (obj.$fields) return obj.$fields.get(name);
+      if (Object.prototype.hasOwnProperty.call(obj, name)) return obj[name];
+      if (/^net\.minecraft\./.test(String(owner || ''))) {
+        const attempt = client.field(owner, obj, name);
+        if (attempt.found) return attempt.value;
+        throw miss(owner, attempt.name, desc, 'client field (' + name + ')');
+      }
+      return obj[name];
+    },
     putField: (obj, name, desc, value) => { if (obj) obj[name] = value; },
     newArray: (kind, length) => new Array(length).fill(kind === 'ref' ? null : 0),
     getResourceStream: () => null,

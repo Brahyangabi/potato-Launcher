@@ -134,6 +134,81 @@ check('mounting the mcp name answers the srg call',
 check('and the wanted list is in the names a person can search for',
     client.wanted().some(w => /Minecraft#getMinecraft/.test(w.symbol)), JSON.stringify(client.wanted()));
 
+/* ---------- client fields, named the way the client names them ---------- */
+/* a TeaVM object: a field is a plain property, `$` + the java field name */
+/* a runtime with the mapping table, which is what the page builds */
+const fieldRuntime = createRuntime({ srg, loadedMods: [] });
+const mc = {
+    $player: { $foodStats: { $foodLevel: 20 } },
+    $fontRendererObj: { name: 'font' },
+    $scaledResolution: { $scaledWidth: 854, $scaledHeight: 480, $scaleFactor: 1 }
+};
+check('a field read finds the client\'s `$name`',
+    fieldRuntime.getField(mc, 'field_71439_g', 'Lnet/minecraft/client/entity/EntityPlayerSP;', 'net.minecraft.client.Minecraft')
+    === mc.$player);
+check('an exact name needs no translation',
+    fieldRuntime.getField(mc, 'player', '', 'net.minecraft.client.Minecraft') === mc.$player);
+check('a spelling this build disagrees with is data, and it works',
+    fieldRuntime.getField(mc, 'field_71466_p', 'Lnet/minecraft/client/renderer/FontRenderer;', 'net.minecraft.client.Minecraft')
+    === mc.$fontRendererObj);
+check('a missing client field is named, not silently undefined', (() => {
+    try {
+        fieldRuntime.getField(mc, 'field_999999_x', '', 'net.minecraft.client.Minecraft');
+        return false;
+    } catch (e) { return /client field/.test(e.message) && /field_999999_x|Minecraft/.test(e.message); }
+})());
+check('and it lands on the wanted list as a field',
+    fieldRuntime.client.wanted().some(w => w.kind === 'field' && /Minecraft#/.test(w.symbol)),
+    JSON.stringify(fieldRuntime.client.wanted().slice(-3)));
+
+/* ---------- java.lang.reflect, the way a mod reads a private field ---------- */
+const field = call('net.minecraftforge.fml.relauncher.ReflectionHelper', 'findField',
+    '(Ljava/lang/Class;[Ljava/lang/String;)Ljava/lang/reflect/Field;',
+    ['net/minecraft/util/FoodStats', ['foodExhaustionLevel', 'field_75126_c', 'c']], undefined, 'invokestatic');
+check('ReflectionHelper.findField answers a field', !!field && field.$reflection === 'field', JSON.stringify(field));
+check('and it kept the names in the order the mod trusts them',
+    field.names[0] === 'foodExhaustionLevel' && field.names.length === 3);
+const foodStats = { $foodExhaustionLevel: 2.5, $foodLevel: 20 };
+check('Field.getFloat reads the first name that exists',
+    call('java.lang.reflect.Field', 'getFloat', '(Ljava/lang/Object;)F', [foodStats], field) === 2.5);
+check('a write goes to the same field',
+    (call('java.lang.reflect.Field', 'set', '(Ljava/lang/Object;Ljava/lang/Object;)V', [foodStats, 4.5], field),
+        foodStats.$foodExhaustionLevel === 4.5));
+check('Field.getName answers the name Forge would show', field.names[0] === 'foodExhaustionLevel');
+check('a field on an object that lacks it is an error, not a zero', (() => {
+    try { call('java.lang.reflect.Field', 'getFloat', '(Ljava/lang/Object;)F', [{}], field); return false; }
+    catch (e) { return /reflected field/.test(e.message); }
+})());
+
+const method = call('net.minecraftforge.fml.relauncher.ReflectionHelper', 'findMethod',
+    '(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;',
+    ['net/minecraft/client/Minecraft', 'getTextureManager', ['']], undefined, 'invokestatic');
+check('ReflectionHelper.findMethod answers a method', !!method && method.$reflection === 'method');
+check('and invoking it reaches the client object\'s own method',
+    call('java.lang.reflect.Method', 'invoke', '(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;',
+        [{ $renderEngine: 'textures', $getTextureManager: function () { return this.$renderEngine; } }], method)
+    === 'textures');
+
+/* ---------- statics the client finds in its own scope ---------- */
+const found = [];
+const scoped = createClientBindings({ srg });
+scoped.useStaticResolver((owner, member) => {
+    found.push(owner + '#' + member);
+    return owner === 'net.minecraft.client.renderer.GlStateManager' && member === 'enableBlend'
+        ? () => 'blended'
+        : null;
+});
+check('an unmounted static is looked for in the client',
+    scoped.call('net.minecraft.client.renderer.GlStateManager', 'func_179147_l', [], undefined).value === 'blended',
+    JSON.stringify(found));
+check('and the lookup was asked in mcp terms', found[0].endsWith('#enableBlend'), String(found[0]));
+check('what the client answered is reported as such',
+    scoped.fromClient().some(s => /GlStateManager#enableBlend/.test(s)), JSON.stringify(scoped.fromClient()));
+check('a symbol the client does not have is still a miss, once',
+    scoped.call('net.minecraft.client.renderer.GlStateManager', 'func_9999999_z', [], undefined).called === false
+    && scoped.wanted().some(w => /GlStateManager/.test(w.symbol)),
+    JSON.stringify(scoped.wanted()));
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

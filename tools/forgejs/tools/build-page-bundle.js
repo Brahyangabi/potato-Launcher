@@ -34,6 +34,8 @@ const ENTRIES = [
   'tools/forgejs/forge/file.js',
   'tools/forgejs/eventbus.js',
   'tools/forgejs/symbols/srg.js',
+  'tools/forgejs/symbols/metadata.js',
+  'tools/forgejs/symbols/aliases.js',
   'tools/forgejs/loader-context.js'
 ];
 
