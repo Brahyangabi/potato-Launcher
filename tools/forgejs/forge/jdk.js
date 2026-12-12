@@ -157,15 +157,38 @@ class JavaDecimalFormat {
   parse(text) { return parseFloat(String(text).replace(/[^0-9.\-]/g, '')); }
 }
 
+const isChar = value => !!value && value.$char === true;
+
+/* A `char[]` reaches this as an array of codes — the parser that builds a string
+ * one chunk at a time passes `append(char[])`, and each entry is the number Java
+ * would have put in the array. */
+const clientText = (value, offset, length) => {
+  if (isChar(value)) return String.fromCharCode(value.code);
+  if (Array.isArray(value)) {
+    const from = Math.max(0, Number(offset) || 0);
+    const to = length === undefined ? value.length : from + Number(length);
+    return value.slice(from, to).map(code => String.fromCharCode(code)).join('');
+  }
+  return String(value);
+};
+
 class JavaStringBuilder {
   constructor(initial) {
     this.parts = initial === undefined ? [] : [String(initial)];
+    /* `char` is a number in this port, so `append(char c)` cannot be told from
+     * `append(int i)` by the value alone — the runtime reads the descriptor and
+     * hands a char over tagged. See `charArgs` there. */
+    this.$chars = true;
   }
-  append(value) { this.parts.push(String(value)); return this; }
+  append(value, offset, length) {
+    this.parts.push(clientText(value, offset, length));
+    return this;
+  }
   appendCodePoint(code) { this.parts.push(String.fromCharCode(code)); return this; }
   insert(at, value) {
     const text = this.toString();
-    this.parts = [text.slice(0, at) + String(value) + text.slice(at)];
+    const chunk = clientText(value);
+    this.parts = [text.slice(0, at) + chunk + text.slice(at)];
     return this;
   }
   reverse() { this.parts = [[...this.toString()].reverse().join('')]; return this; }
@@ -177,7 +200,44 @@ class JavaStringBuilder {
 
 /* java.util.Objects and friends are used constantly around collections */
 const STATICS = {
+  /* the charsets a mod names when it opens a reader or writes bytes */
+  'java.nio.charset.StandardCharsets': {
+    UTF_8: { $javaClass: 'java.nio.charset.Charset', name: () => 'UTF-8', toString: () => 'UTF-8', displayName: () => 'UTF-8' },
+    US_ASCII: { $javaClass: 'java.nio.charset.Charset', name: () => 'US-ASCII', toString: () => 'US-ASCII', displayName: () => 'US-ASCII' },
+    ISO_8859_1: { $javaClass: 'java.nio.charset.Charset', name: () => 'ISO-8859-1', toString: () => 'ISO-8859-1', displayName: () => 'ISO-8859-1' },
+    UTF_16: { $javaClass: 'java.nio.charset.Charset', name: () => 'UTF-16', toString: () => 'UTF-16', displayName: () => 'UTF-16' },
+    UTF_16BE: { $javaClass: 'java.nio.charset.Charset', name: () => 'UTF-16BE', toString: () => 'UTF-16BE', displayName: () => 'UTF-16BE' },
+    UTF_16LE: { $javaClass: 'java.nio.charset.Charset', name: () => 'UTF-16LE', toString: () => 'UTF-16LE', displayName: () => 'UTF-16LE' }
+  },
+  /* the boxed primitives' constants, which a jar pushes with `getstatic` */
+  'java.lang.Boolean': { TRUE: true, FALSE: false },
+  'java.lang.Integer': { MAX_VALUE: 2147483647, MIN_VALUE: -2147483648, SIZE: 32, BYTES: 4, TYPE: { $class: 'int' } },
+  'java.lang.Long': { MAX_VALUE: Number.MAX_SAFE_INTEGER, MIN_VALUE: -Number.MAX_SAFE_INTEGER, SIZE: 64, BYTES: 8, TYPE: { $class: 'long' } },
+  'java.lang.Short': { MAX_VALUE: 32767, MIN_VALUE: -32768, SIZE: 16, BYTES: 2, TYPE: { $class: 'short' } },
+  'java.lang.Byte': { MAX_VALUE: 127, MIN_VALUE: -128, SIZE: 8, BYTES: 1, TYPE: { $class: 'byte' } },
+  'java.lang.Double': { MAX_VALUE: Number.MAX_VALUE, MIN_VALUE: Number.MIN_VALUE, NaN: NaN, POSITIVE_INFINITY: Infinity, NEGATIVE_INFINITY: -Infinity, SIZE: 64, BYTES: 8, TYPE: { $class: 'double' } },
+  'java.lang.Float': { MAX_VALUE: 3.4028235e38, MIN_VALUE: 1.4e-45, NaN: NaN, POSITIVE_INFINITY: Infinity, NEGATIVE_INFINITY: -Infinity, SIZE: 32, BYTES: 4, TYPE: { $class: 'float' } },
+  'java.lang.Character': { MIN_VALUE: 0, MAX_VALUE: 65535, SIZE: 16, BYTES: 2, TYPE: { $class: 'char' } },
+  /* `Character`'s category constants, as the class file numbers them */
+  'java.lang.Character': {
+    UNASSIGNED: 0, UPPERCASE_LETTER: 1, LOWERCASE_LETTER: 2, TITLECASE_LETTER: 3,
+    MODIFIER_LETTER: 4, OTHER_LETTER: 5, NON_SPACING_MARK: 6, ENCLOSING_MARK: 7,
+    COMBINING_SPACING_MARK: 8, DECIMAL_DIGIT_NUMBER: 9, LETTER_NUMBER: 10,
+    OTHER_NUMBER: 11, SPACE_SEPARATOR: 12, LINE_SEPARATOR: 13, PARAGRAPH_SEPARATOR: 14,
+    CONTROL: 15, FORMAT: 16, PRIVATE_USE: 18, SURROGATE: 19, DASH_PUNCTUATION: 20,
+    START_PUNCTUATION: 21, END_PUNCTUATION: 22, CONNECTOR_PUNCTUATION: 23,
+    OTHER_PUNCTUATION: 24, MATH_SYMBOL: 25, CURRENCY_SYMBOL: 26, MODIFIER_SYMBOL: 27,
+    OTHER_SYMBOL: 28,
+    MIN_RADIX: 2, MAX_RADIX: 36, MIN_VALUE: 0, MAX_VALUE: 65535,
+    MIN_CODE_POINT: 0, MAX_CODE_POINT: 1114111
+  },
   'java.util.Objects': {
+    /* a lambda handed to `anyMatch` is usually a null check, and `isNull`/`nonNull`
+     * are the two a Java 8 method starts with */
+    isNull: value => value === null || value === undefined,
+    nonNull: value => value !== null && value !== undefined,
+    requireNonNullElse: (value, fallback) => (value === null || value === undefined ? fallback : value),
+    compare: (a, b) => (a === b ? 0 : (a < b ? -1 : 1)),
     requireNonNull: value => {
       if (value === null || value === undefined) throw new Error('java.lang.NullPointerException');
       return value;
@@ -209,7 +269,187 @@ const STATICS = {
   }
 };
 
+/* ---------- java.util.concurrent ----------
+ * A mod that writes its config off the render thread guards it with a Semaphore and
+ * counts with an AtomicInteger. There is one thread inside this port, so a permit
+ * never has to wait for anyone; the counters and the lock still answer correctly,
+ * which is all the mod's own logic reads back. */
+class JavaSemaphore {
+  constructor(permits) { this.permits = Number(permits === undefined || permits === null ? 1 : permits); }
+  acquire(count) { this.permits -= Number(count === undefined ? 1 : count); }
+  tryAcquire(count) {
+    const wanted = Number(count === undefined ? 1 : count);
+    if (this.permits >= wanted) { this.permits -= wanted; return true; }
+    return false;
+  }
+  release(count) { this.permits += Number(count === undefined ? 1 : count); }
+  availablePermits() { return this.permits; }
+  drainPermits() { const taken = this.permits; this.permits = 0; return taken; }
+  isFair() { return false; }
+  hasQueuedThreads() { return false; }
+  getQueueLength() { return 0; }
+  toString() { return 'Semaphore[' + this.permits + ']'; }
+}
+
+class JavaAtomic {
+  constructor(value) { this.value = value === undefined || value === null ? 0 : value; }
+  get() { return this.value; }
+  set(value) { this.value = value; }
+  lazySet(value) { this.value = value; }
+  getAndSet(value) { const previous = this.value; this.value = value; return previous; }
+  compareAndSet(expected, update) {
+    if (this.value === expected) { this.value = update; return true; }
+    return false;
+  }
+  weakCompareAndSet(expected, update) { return this.compareAndSet(expected, update); }
+  incrementAndGet() { this.value = Number(this.value) + 1; return this.value; }
+  decrementAndGet() { this.value = Number(this.value) - 1; return this.value; }
+  getAndIncrement() { const previous = this.value; this.value = Number(previous) + 1; return previous; }
+  getAndDecrement() { const previous = this.value; this.value = Number(previous) - 1; return previous; }
+  addAndGet(delta) { this.value = Number(this.value) + Number(delta); return this.value; }
+  getAndAdd(delta) { const previous = this.value; this.value = Number(previous) + Number(delta); return previous; }
+  updateAndGet(fn) { this.value = fn(this.value); return this.value; }
+  toString() { return String(this.value); }
+}
+
+class JavaLock {
+  constructor() { this.holds = 0; }
+  lock() { this.holds++; }
+  lockInterruptibly() { this.holds++; }
+  unlock() { if (this.holds > 0) this.holds--; }
+  tryLock() { this.holds++; return true; }
+  isLocked() { return this.holds > 0; }
+  isHeldByCurrentThread() { return this.holds > 0; }
+  getHoldCount() { return this.holds; }
+  newCondition() { return new JavaCondition(); }
+  readLock() { return this; }
+  writeLock() { return this; }
+}
+
+class JavaCondition {
+  await() { return undefined; }
+  awaitNanos() { return 0; }
+  signal() { return undefined; }
+  signalAll() { return undefined; }
+}
+
+/* ---------- java.lang.String ----------
+ * A JS string already answers most of java's String methods by the same name, which
+ * is why the runtime lets a receiver answer for itself. The ones it does not answer,
+ * or answers with the wrong type, live here: a `char` is a code unit in this port
+ * (java's `char` is a number), so `charAt` and `toCharArray` must not hand back
+ * JS one-character strings, and `toCharArray` does not exist at all.
+ */
+const javaStringHash = text => {
+  let hash = 0;
+  for (let i = 0; i < text.length; i++) hash = (Math.imul(31, hash) + text.charCodeAt(i)) | 0;
+  return hash;
+};
+
+/* A boxed primitive is a JS number here, so `((Short) value).shortValue()` has
+ * nothing to receive it. The declared owner does not matter — every widening and
+ * narrowing conversion a mod asks for is the same arithmetic. */
+const BOOLEAN_METHODS = {
+  booleanValue: self => !!self,
+  toString: self => String(!!self),
+  equals: (self, other) => (typeof other === 'boolean' ? other : String(other) === 'true') === !!self,
+  hashCode: self => (self ? 1231 : 1237),
+  compareTo: (self, other) => (!!self === !!other ? 0 : (self ? 1 : -1))
+};
+
+const NUMBER_METHODS = {
+  intValue: self => Math.trunc(self) | 0,
+  longValue: self => Math.trunc(self),
+  shortValue: self => ((Math.trunc(self) << 16) >> 16),
+  byteValue: self => ((Math.trunc(self) << 24) >> 24),
+  doubleValue: self => Number(self),
+  floatValue: self => Math.fround(Number(self)),
+  charValue: self => self,
+  booleanValue: self => !!self,
+  isNaN: self => Number.isNaN(Number(self)),
+  isInfinite: self => !Number.isFinite(Number(self)) && !Number.isNaN(Number(self)),
+  compareTo: (self, other) => (Number(self) < Number(other) ? -1 : (Number(self) > Number(other) ? 1 : 0)),
+  equals: (self, other) => Number(self) === Number(other),
+  hashCode: self => javaStringHash(String(self)),
+  toString: self => String(self)
+};
+
+const STRING_METHODS = {
+  charAt: (self, index) => {
+    const at = Number(index) | 0;
+    return at >= 0 && at < self.length ? self.charCodeAt(at) : 0;
+  },
+  toCharArray: self => {
+    const out = new Array(self.length);
+    for (let i = 0; i < self.length; i++) out[i] = self.charCodeAt(i);
+    return out;
+  },
+  getBytes: (self) => {
+    const out = new Array(self.length);
+    for (let i = 0; i < self.length; i++) out[i] = self.charCodeAt(i) & 0xff;
+    return out;
+  },
+  codePointAt: (self, index) => self.codePointAt(Number(index) | 0) | 0,
+  codePointBefore: (self, index) => self.codePointAt((Number(index) | 0) - 1) | 0,
+  codePointCount: (self, from, to) => (Number(to) - Number(from)) | 0,
+  length: self => self.length,
+  isEmpty: self => self.length === 0,
+  isBlank: self => /^\s*$/.test(self),
+  substring: (self, from, to) => self.substring(Number(from) | 0, to === undefined ? self.length : (Number(to) | 0)),
+  subSequence: (self, from, to) => self.substring(Number(from) | 0, Number(to) | 0),
+  indexOf: (self, needle, from) => self.indexOf(String(needle), from === undefined ? 0 : (Number(from) | 0)),
+  lastIndexOf: (self, needle, from) => (from === undefined
+    ? self.lastIndexOf(String(needle))
+    : self.lastIndexOf(String(needle), Number(from) | 0)),
+  startsWith: (self, prefix, from) => self.startsWith(String(prefix), from === undefined ? 0 : (Number(from) | 0)),
+  endsWith: (self, suffix) => self.endsWith(String(suffix)),
+  contains: (self, needle) => self.indexOf(String(needle)) >= 0,
+  equals: (self, other) => self === other,
+  equalsIgnoreCase: (self, other) => typeof other === 'string' && self.toLowerCase() === other.toLowerCase(),
+  compareTo: (self, other) => {
+    const text = String(other);
+    return self === text ? 0 : (self < text ? -1 : 1);
+  },
+  compareToIgnoreCase: (self, other) => {
+    const a = self.toLowerCase();
+    const b = String(other).toLowerCase();
+    return a === b ? 0 : (a < b ? -1 : 1);
+  },
+  toLowerCase: self => self.toLowerCase(),
+  toUpperCase: self => self.toUpperCase(),
+  trim: self => self.trim(),
+  strip: self => self.trim(),
+  concat: (self, other) => self + String(other),
+  intern: self => self,
+  toString: self => self,
+  hashCode: self => javaStringHash(self),
+  matches: (self, pattern) => new RegExp('^(?:' + String(pattern) + ')$').test(self),
+  split: (self, pattern, limit) => {
+    /* a java regex is close enough to a JS one for the patterns a config reader
+     * uses; `split("")` is the one that differs, and it means "every character" */
+    const text = String(pattern);
+    const parts = text === '' ? self.split('') : self.split(new RegExp(text));
+    return limit === undefined || Number(limit) <= 0 ? parts : parts.slice(0, Number(limit) | 0);
+  },
+  replace: (self, from, to) => self.split(String(from)).join(String(to)),
+  replaceAll: (self, pattern, to) => self.replace(new RegExp(String(pattern), 'g'), String(to)),
+  replaceFirst: (self, pattern, to) => self.replace(new RegExp(String(pattern)), String(to)),
+  chars: self => ({
+    $stream: self,
+    forEach: fn => { for (let i = 0; i < self.length; i++) fn(self.charCodeAt(i)); },
+    count: () => self.length
+  })
+};
+
 const CLASSES = {
+  'java.util.concurrent.Semaphore': JavaSemaphore,
+  'java.util.concurrent.locks.ReentrantLock': JavaLock,
+  'java.util.concurrent.locks.ReentrantReadWriteLock': JavaLock,
+  'java.util.concurrent.locks.Lock': JavaLock,
+  'java.util.concurrent.atomic.AtomicInteger': JavaAtomic,
+  'java.util.concurrent.atomic.AtomicLong': JavaAtomic,
+  'java.util.concurrent.atomic.AtomicBoolean': JavaAtomic,
+  'java.util.concurrent.atomic.AtomicReference': JavaAtomic,
   'java.util.HashMap': JavaMap,
   'java.util.Map': JavaMap,
   'java.util.LinkedHashMap': JavaMap,
@@ -254,7 +494,52 @@ const STATIC_METHODS = {
   },
   'java.lang.Long': {
     toString: value => String(value),
-    valueOf: value => value
+    valueOf: value => value,
+    parseLong: text => Math.trunc(Number(String(text).trim())),
+    max: (a, b) => Math.max(a, b),
+    min: (a, b) => Math.min(a, b)
+  },
+  /* `parse`/`valueOf`: every primitive a config file can hold arrives as text,
+   * and a mapper converts it with the type's own parser */
+  'java.lang.Double': {
+    parseDouble: text => Number(String(text).trim()),
+    valueOf: text => Number(String(text).trim()),
+    toString: value => String(Number(value)),
+    isNaN: value => Number.isNaN(Number(value)),
+    isInfinite: value => !Number.isFinite(Number(value)) && !Number.isNaN(Number(value)),
+    compare: (a, b) => (Number(a) < Number(b) ? -1 : (Number(a) > Number(b) ? 1 : 0)),
+    max: (a, b) => Math.max(a, b),
+    min: (a, b) => Math.min(a, b),
+    doubleToLongBits: value => Number(value)
+  },
+  'java.lang.Float': {
+    parseFloat: text => Math.fround(Number(String(text).trim())),
+    valueOf: text => Math.fround(Number(String(text).trim())),
+    toString: value => String(Math.fround(Number(value))),
+    isNaN: value => Number.isNaN(Number(value)),
+    isInfinite: value => !Number.isFinite(Number(value)) && !Number.isNaN(Number(value))
+  },
+  'java.lang.Short': {
+    parseShort: text => ((Math.trunc(Number(String(text).trim())) << 16) >> 16),
+    valueOf: text => ((Math.trunc(Number(text)) << 16) >> 16),
+    toString: value => String(value),
+    compare: (a, b) => (Number(a) < Number(b) ? -1 : (Number(a) > Number(b) ? 1 : 0)),
+    max: (a, b) => Math.max(a, b),
+    min: (a, b) => Math.min(a, b)
+  },
+  'java.lang.Byte': {
+    parseByte: text => ((Math.trunc(Number(String(text).trim())) << 24) >> 24),
+    valueOf: text => ((Math.trunc(Number(text)) << 24) >> 24),
+    toString: value => String(value)
+  },
+  'java.lang.Boolean': {
+    parseBoolean: text => String(text).trim().toLowerCase() === 'true',
+    valueOf: text => (typeof text === 'boolean' ? text : String(text).trim().toLowerCase() === 'true'),
+    toString: value => String(!!value),
+    compare: (a, b) => (a === b ? 0 : (a ? 1 : -1))
+  },
+  'java.lang.Number': {
+    parseInt: text => parseInt(String(text), 10)
   },
   'java.lang.System': {
     currentTimeMillis: () => Date.now(),
@@ -267,11 +552,55 @@ const STATIC_METHODS = {
     exit: () => { /* a mod does not get to stop the launcher */ }
   },
   'java.lang.Character': {
+    /* `Character.getType` answers the java category, and a tokenizer compares it
+     * with the constants below to decide what may appear in a bare identifier */
+    getType: c => {
+      const ch = String.fromCharCode(c);
+      if (ch === '\u0000') return 0;
+      if (/[A-Z]/.test(ch)) return 1;
+      if (/[a-z]/.test(ch)) return 2;
+      if (/[0-9]/.test(ch)) return 9;
+      if (ch === '_') return 23;
+      if (ch === '$') return 26;
+      if (/\s/.test(ch)) return 12;
+      if (/[\u0000-\u001f\u007f-\u009f]/.test(ch)) return 15;
+      if (/[\u2000-\u206f]/.test(ch)) return 16;
+      if (/[!,.;:?]/.test(ch)) return 24;
+      if (/[(){}\[\]]/.test(ch)) return 21;
+      if (/[-]/.test(ch)) return 20;
+      if (/[+*/=%<>|&^~]/.test(ch)) return 25;
+      if (/[\u00a2-\u00a5\u20a0-\u20bf]/.test(ch)) return 26;
+      if (/[\u00a0-\u00bf\u00d7\u00f7]/.test(ch)) return 28;
+      return 5;
+    },
+    isJavaIdentifierStart: c => /[A-Za-z$_\u00a2-\u00a5\u00aa\u00b5\u00ba\u00c0-\u00f6\u00f8-\u02ff\u0370-\u1fff\u20a0-\u20bf]/.test(String.fromCharCode(c)),
     isDigit: c => /[0-9]/.test(String.fromCharCode(c)),
-    isLetter: c => /[a-zA-Z]/.test(String.fromCharCode(c)),
+    isLetter: c => /[a-zA-Z\u00c0-\u024f\u0370-\u1fff]/.test(String.fromCharCode(c)),
+    isLetterOrDigit: c => /[0-9a-zA-Z\u00c0-\u024f\u0370-\u1fff]/.test(String.fromCharCode(c)),
+    isAlphabetic: c => /[a-zA-Z\u00c0-\u024f\u0370-\u1fff]/.test(String.fromCharCode(c)),
     isWhitespace: c => /\s/.test(String.fromCharCode(c)),
+    isSpaceChar: c => /\s/.test(String.fromCharCode(c)),
+    isUpperCase: c => /[A-Z\u00c0-\u00d6]/.test(String.fromCharCode(c)),
+    isLowerCase: c => /[a-z\u00df-\u00f6]/.test(String.fromCharCode(c)),
+    isTitleCase: () => false,
+    isDefined: () => true,
+    /* the identifiers a JSON writer checks before it decides to quote a key */
+    isJavaIdentifierPart: c => /[0-9A-Za-z$_\u00a2-\u00a5\u00aa\u00b5\u00ba\u00c0-\u00f6\u00f8-\u02ff\u0300-\u036f\u0370-\u1fff\u20a0-\u20bf]/.test(String.fromCharCode(c)),
+    isUnicodeIdentifierStart: c => /[A-Za-z]/.test(String.fromCharCode(c)),
+    isUnicodeIdentifierPart: c => /[0-9A-Za-z]/.test(String.fromCharCode(c)),
     toLowerCase: c => String.fromCharCode(c).toLowerCase().charCodeAt(0),
-    toUpperCase: c => String.fromCharCode(c).toUpperCase().charCodeAt(0)
+    toUpperCase: c => String.fromCharCode(c).toUpperCase().charCodeAt(0),
+    toChars: c => [c],
+    toString: c => String.fromCharCode(c),
+    digit: (c, radix) => {
+      const value = parseInt(String.fromCharCode(c), radix || 10);
+      return isNaN(value) ? -1 : value;
+    },
+    forDigit: (digit, radix) => Number(digit).toString(radix || 10).charCodeAt(0),
+    getNumericValue: c => {
+      const value = parseInt(String.fromCharCode(c), 10);
+      return isNaN(value) ? -1 : value;
+    }
   },
   'java.util.UUID': {
     fromString: text => text,
@@ -282,4 +611,8 @@ const STATIC_METHODS = {
   }
 };
 
-module.exports = { CLASSES, STATICS, STATIC_METHODS, JavaMap, JavaList, JavaSet, JavaIterator, JavaDecimalFormat, JavaStringBuilder };
+module.exports = {
+  CLASSES, STATICS, STATIC_METHODS, STRING_METHODS, NUMBER_METHODS, BOOLEAN_METHODS, javaStringHash,
+  JavaMap, JavaList, JavaSet, JavaIterator,
+  JavaDecimalFormat, JavaStringBuilder, JavaSemaphore, JavaAtomic, JavaLock
+};

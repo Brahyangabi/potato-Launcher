@@ -219,6 +219,11 @@
       var members = [member];
       if (spelled && spelled !== member) members.push(spelled);
       var wanted = arity(desc);
+      /* An exact match wins; when there is none, the first member of that name is
+       * still the member — this build sometimes passes an extra parameter a jar's
+       * descriptor does not mention, and refusing to wrap it would be refusing the
+       * method the jar named. */
+      var fallback = null;
 
       for (var js = javaToJs[owner], guard = 0; js && guard < 16; guard++) {
         var ctor = bridge.lookup(js);
@@ -229,15 +234,18 @@
             var key = '$' + members[m] + suffix;
             var fn = proto ? proto[key] : null;
             if (typeof fn !== 'function') continue;
-            if (wanted >= 0 && fn.length !== wanted) continue;
-            var answer = {
+            var candidate = {
               ok: true, kind: 'virtual', jsClass: js, key: key, java: javaToJs[owner],
               where: js + '.prototype.' + key,
               call: (function (target, key2) { return function (self, args) { return target[key2].apply(self, args || []); }; })(proto, key),
               fn: fn
             };
-            missed[cacheKey] = answer;
-            return answer;
+            if (wanted >= 0 && fn.length !== wanted) {
+              if (!fallback) fallback = candidate;
+              continue;
+            }
+            missed[cacheKey] = candidate;
+            return candidate;
           }
         }
         js = superJs(js);
@@ -250,19 +258,22 @@
           var name = javaToJs[owner] + '_' + members[c] + (k < 0 ? '' : String(k));
           var found = bridge.lookup(name);
           if (typeof found !== 'function') continue;
-          if (wanted >= 0 && found.length - 1 !== wanted && found.length !== wanted) continue;
           var stat = {
             ok: true, kind: 'static', name: name, jsClass: javaToJs[owner],
             where: name, fn: found,
             call: function (self, args) { return found.apply(null, [self].concat(args || [])); }
           };
+          if (wanted >= 0 && found.length - 1 !== wanted && found.length !== wanted) {
+            if (!fallback) fallback = stat;
+            continue;
+          }
           missed[cacheKey] = stat;
           return stat;
         }
       }
 
-      missed[cacheKey] = null;
-      return null;
+      missed[cacheKey] = fallback;
+      return fallback;
     }
 
     lookup.address = address;
@@ -359,6 +370,9 @@
     if (bridge && typeof bridge.lookup === 'function') {
       var resolve = staticLookup(bridge);
       clientLookup = resolve;
+      /* kept where a report or a test can ask it the same questions the loader
+       * asks: "where is this client method", and "does this class exist" */
+      window.__forgejsLookup = resolve;
       runtime.client.useStaticResolver(resolve);
       /* `stack.getItem() instanceof ItemFood` decides whether a mod draws at all,
        * and only the client knows what its own objects are */
@@ -666,6 +680,16 @@
         keyDown: function (key) {
           var b = window.forgejsClient;
           return b && typeof b.keyDown === 'function' ? b.keyDown(key) : null;
+        },
+        /* `Class.forName`: is this class in the client? Answered from the same class
+         * table every other client symbol comes from, so a jar probing for an
+         * optional integration gets the truth about *this* build. */
+        hasClass: function (name) {
+          if (!clientLookup || !clientLookup.javaToJs) return false;
+          var js = clientLookup.javaToJs[String(name)];
+          if (!js) return false;
+          var b = window.forgejsClient;
+          return !!(b && typeof b.lookup === 'function' && b.lookup(js));
         }
       });
       var jar = new bindModule.JarModule({ files: files, runtime: runtime });
@@ -677,6 +701,8 @@
       mountClient(runtime);
       runPhases(runtime, jar, fileModule);
       applyMixins(runtime, jar, srg);
+      /* a binding is registered during preInit/init, before any frame exists */
+      tickKeybinds(runtime);
       return run;
     }).catch(function (error) {
       fail('runtime', error);
@@ -775,13 +801,28 @@
       return run.mixins;
     }
 
+    var methodAliases = window.ForgeJS.require('tools/forgejs/symbols/method-aliases.js');
     var translate = function (name) {
+      var alias = methodAliases.get(name);
+      if (alias) return alias;
       if (!srg || typeof srg.translate !== 'function') return name;
       return srg.translate(name) || name;
     };
 
     var seam = {
       note: function (text) { note('mixin', text); },
+      /* does this build have the class the mixin patches? A variant list for other
+       * game versions is not a list of failures, and saying which classes are absent
+       * is one line instead of one per injection inside them. */
+      target: function (mixin) {
+        var name = mixin.targets[0];
+        if (!name) return { ok: false, why: 'the mixin names no target class' };
+        if (!clientLookup || !clientLookup.javaToJs) return { ok: false, why: 'no client class table' };
+        var js = clientLookup.javaToJs[name];
+        var ctor = js ? bridge.lookup(js) : null;
+        if (!ctor) return { ok: false, why: 'this build has no class ' + name };
+        return { ok: true, jsClass: js };
+      },
       method: function (injection) {
         if (!clientLookup) return { ok: false, why: 'no client class table, so no mixin can be placed' };
         if (injection.method === '<init>' || injection.method === '<clinit>') {
@@ -868,6 +909,7 @@
       shadows: report.shadows.length,
       fieldShadows: report.fieldShadows.length,
       failed: report.failed.slice(0, 8),
+      missingTargets: report.missingTargets.slice(0, 8),
       unsupported: report.unsupported.slice(0, 8),
       appliedList: report.applied.slice(0, 6),
       summary: mixinModule.summary(report)
@@ -1066,6 +1108,9 @@
 
     window.forgejsRenderFrame = function (gui, partialTicks) {
       if (run.frameFailures >= 3) return;
+      /* the client ticks its own keybinds every frame; the mod's are ticked here,
+       * so `isPressed()` is an edge and `isKeyDown()` is this frame's truth */
+      tickKeybinds(runtime);
       var mc = clientInstance();
       if (!mc || !mc.$scaledResolution || !mc.$player) return;
       var resolution = resolutionFrom(mc);
@@ -1152,6 +1197,34 @@
     run.frameHook = verdict;
     note('frame', verdict + ' (' + jsClass + '_renderGameOverlay)');
     return verdict;
+  }
+
+  /**
+   * One tick of the mod's keybinds.
+   *
+   * Runs before the frame's handlers rather than after, because a key pressed this
+   * frame is exactly what those handlers are supposed to see. Cheap and guarded:
+   * a key state the client cannot answer reads as not held, and the count of
+   * bindings is reported once so the Mods menu can show them.
+   */
+  function tickKeybinds(runtime) {
+    if (!runtime || !runtime.keybinds) return 0;
+    var count = runtime.keybinds.count();
+    if (!count) return 0;
+    try {
+      runtime.keybinds.tick();
+    } catch (error) {
+      if (!run.keybindError) {
+        run.keybindError = String(error && error.message || error);
+        note('keybinds', 'the tick failed: ' + run.keybindError);
+      }
+      return 0;
+    }
+    if (!run.keybinds) {
+      run.keybinds = { count: count, rows: runtime.keybinds.rows() };
+      note('keybinds', count + ' binding' + (count === 1 ? '' : 's') + ' registered by the jar');
+    }
+    return count;
   }
 
   /**

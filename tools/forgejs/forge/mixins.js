@@ -362,13 +362,39 @@ function resolveSpec(spec, mixinClass, refmap, targets) {
 function apply(planned, seam) {
   const report = {
     applied: [], failed: [], fields: [], fieldShadows: [], shadows: [],
-    unsupported: planned.unsupported.slice()
+    missingTargets: [], unsupported: planned.unsupported.slice()
   };
   const note = typeof seam.note === 'function' ? seam.note : () => {};
 
+  /* A mixin whose target class is not in this build cannot apply at all, and saying
+   * so once per mixin is the truth — where one line per injection would say the same
+   * thing in six slightly different ways. This is also how a jar's variant list
+   * reads: the mixins for other game versions are *for other game versions*, not
+   * broken. Their injectors are not "unsupported", they are moot, so they leave the
+   * unsupported list with the mixin. */
+  const placed = new Set();
+  if (typeof seam.target === 'function') {
+    for (const mixin of planned.mixins) {
+      let verdict;
+      try {
+        verdict = seam.target(mixin);
+      } catch (e) {
+        verdict = { ok: false, why: e && e.message ? e.message : String(e) };
+      }
+      if (verdict && verdict.ok) { placed.add(mixin.name); continue; }
+      report.missingTargets.push({ mixin: mixin.name, target: mixin.targets[0] || null, why: (verdict && verdict.why) || 'no target' });
+    }
+    if (report.missingTargets.length) {
+      report.unsupported = report.unsupported.filter(item => placed.has(item.mixin));
+    }
+  } else {
+    planned.mixins.forEach(mixin => placed.add(mixin.name));
+  }
+  const live = planned.mixins.filter(mixin => placed.has(mixin.name));
+
   /* fields first: an injection's handler reads the fields the same mixin adds */
   if (typeof seam.field === 'function') {
-    for (const mixin of planned.mixins) {
+    for (const mixin of live) {
       /* the ones it adds, and the ones it only shadows: the second is the
        * target's own field, so it is an accessor rather than a second field */
       for (const field of mixin.fields.concat((mixin.shadows || []).map(f => Object.assign({}, f, { shadow: true })))) {
@@ -389,7 +415,7 @@ function apply(planned, seam) {
 
   /* the interfaces a mixin makes the target implement, and the methods it merges */
   if (typeof seam.mergedMethod === 'function') {
-    for (const mixin of planned.mixins) {
+    for (const mixin of live) {
       for (const merged of mixin.merged || []) {
         try {
           const verdict = seam.mergedMethod(mixin, merged);
@@ -404,7 +430,7 @@ function apply(planned, seam) {
 
   /* then the shadow methods, which the injections call */
   if (typeof seam.shadowMethod === 'function') {
-    for (const mixin of planned.mixins) {
+    for (const mixin of live) {
       for (const shadow of mixin.shadowMethods || []) {
         try {
           const verdict = seam.shadowMethod(mixin, shadow);
@@ -418,6 +444,7 @@ function apply(planned, seam) {
   }
 
   for (const injection of planned.injects) {
+    if (!placed.has(injection.mixin)) continue;
     const label = injection.mixin + '.' + injection.handler.name;
     try {
       const address = seam.method(injection);
@@ -475,6 +502,7 @@ function summary(report) {
   if (report.fields.length) parts.push(report.fields.length + ' merged field' + (report.fields.length === 1 ? '' : 's'));
   if (report.shadows.length) parts.push(report.shadows.length + ' shadow method' + (report.shadows.length === 1 ? '' : 's'));
   if (report.fieldShadows.length) parts.push(report.fieldShadows.length + ' shadow field' + (report.fieldShadows.length === 1 ? '' : 's'));
+  if (report.missingTargets.length) parts.push(report.missingTargets.length + ' mixin' + (report.missingTargets.length === 1 ? '' : 's') + ' for classes this build does not have');
   if (report.applied.length) parts.push(report.applied.length + ' injection' + (report.applied.length === 1 ? '' : 's'));
   if (report.failed.length) parts.push(report.failed.length + ' not placed');
   if (report.unsupported.length) parts.push(report.unsupported.length + ' unsupported');

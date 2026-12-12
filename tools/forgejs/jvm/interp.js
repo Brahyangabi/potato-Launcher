@@ -94,8 +94,9 @@ const impl = names => names.forEach(n => {
   const index = NAMES.indexOf(n);
   if (index >= 0) IMPLEMENTED.add(index);
 });
-impl(['nop', 'aconst_null',
+impl(['nop', 'aconst_null', 'monitorenter', 'monitorexit',
   'iconst_m1', 'iconst_0', 'iconst_1', 'iconst_2', 'iconst_3', 'iconst_4', 'iconst_5',
+  'lconst_0', 'lconst_1',
   'fconst_0', 'fconst_1', 'fconst_2', 'dconst_0', 'dconst_1',
   'bipush', 'sipush', 'ldc', 'ldc_w', 'ldc2_w',
   'iload', 'fload', 'aload', 'lload', 'dload',
@@ -120,7 +121,8 @@ impl(['nop', 'aconst_null',
   'new', 'newarray', 'anewarray', 'arraylength',
   'iaload', 'faload', 'aaload', 'baload', 'caload', 'saload', 'daload',
   'iastore', 'fastore', 'aastore', 'bastore', 'castore', 'sastore', 'dastore',
-  'checkcast', 'instanceof', 'athrow']);
+  'checkcast', 'instanceof', 'athrow',
+  'invokedynamic']);
 
 class JsException extends Error {
   constructor(value) {
@@ -194,198 +196,305 @@ function run(spec) {
     if (!IMPLEMENTED.has(insn.op)) throw new Error('interpreter: ' + nameOf(insn.op) + ' is not implemented yet');
   };
 
+  /* ---------- exceptions ----------
+   * A class file's exception table says which ranges of a method are guarded and
+   * where their handler starts. A jar guards what it cannot be sure of — the
+   * clearest case is `try { Class.forName(...) } catch (ClassNotFoundException e)`,
+   * which is how a mod asks whether an optional integration exists. Without this,
+   * such a guard reads as an uncaught throw and the mod loses the method.
+   *
+   * `athrow` throws `JsException` (a java object), and the host throws
+   * `JavaThrowable` (see forge/java-lang.js) for the JDK classes it raises; both
+   * carry `$throwable`, so matching is by java type and not by JS class. */
+  const handlers = spec.handlers || [];
+
+  const thrownType = error => {
+    if (error instanceof JsException) {
+      const value = error.value;
+      if (value && typeof value === 'object') return String(value.$throwable || value.$javaClass || '');
+      return '';
+    }
+    if (error && error.$throwable) return String(error.$throwable);
+    return null;                      /* a port bug, not a java exception */
+  };
+
+  /* the supertypes a `catch` in a jar actually names */
+  const THROWABLE_PARENTS = {
+    'java.lang.ClassNotFoundException': 'java.lang.ReflectiveOperationException',
+    'java.lang.NoSuchMethodException': 'java.lang.ReflectiveOperationException',
+    'java.lang.NoSuchFieldException': 'java.lang.ReflectiveOperationException',
+    'java.lang.IllegalAccessException': 'java.lang.ReflectiveOperationException',
+    'java.lang.InstantiationException': 'java.lang.ReflectiveOperationException',
+    'java.lang.reflect.InvocationTargetException': 'java.lang.ReflectiveOperationException',
+    'java.lang.ReflectiveOperationException': 'java.lang.Exception',
+    'java.lang.RuntimeException': 'java.lang.Exception',
+    'java.lang.IllegalArgumentException': 'java.lang.RuntimeException',
+    'java.lang.IllegalStateException': 'java.lang.RuntimeException',
+    'java.lang.NullPointerException': 'java.lang.RuntimeException',
+    'java.lang.Exception': 'java.lang.Throwable',
+    'java.lang.Error': 'java.lang.Throwable'
+  };
+
+  const isCaughtBy = (type, catchType) => {
+    const wanted = String(catchType).replace(/\//g, '.');
+    let current = String(type);
+    for (let guard = 0; current && guard < 16; guard++) {
+      if (current === wanted) return true;
+      if (wanted === 'java.lang.Throwable') return true;
+      current = THROWABLE_PARENTS[current] || null;
+    }
+    return false;
+  };
+
+  const handlerAt = (at, error) => {
+    if (!handlers.length) return null;
+    const type = thrownType(error);
+    if (type === null) return null;
+    for (const handler of handlers) {
+      if (at < handler.startPc || at >= handler.endPc) continue;
+      if (!handler.catchType) return handler;              /* a finally-style catch-all */
+      if (isCaughtBy(type, handler.catchType)) return handler;
+    }
+    return null;
+  };
+
+  const javaValueOf = error => (error instanceof JsException ? error.value : error);
+
   let pc = 0;
-  while (pc < insns.length) {
-    if (++steps > maxSteps) throw new Error('interpreter: step limit reached at pc ' + insns[pc].pc);
-    const insn = insns[pc];
-    const op = insn.op;
-    checkOp(insn);
-    const name = NAMES[op];
-    let next = pc + 1;
+  while (true) {
+    try {
+      while (pc < insns.length) {
+              if (++steps > maxSteps) throw new Error('interpreter: step limit reached at pc ' + insns[pc].pc);
+          const insn = insns[pc];
+          const op = insn.op;
+          checkOp(insn);
+          const name = NAMES[op];
+          let next = pc + 1;
 
-    /* ---------- constants ---------- */
-    if (op === 0x00) { /* nop */ }
-    else if (op === 0x01) push(null);
-    else if (op >= 0x02 && op <= 0x08) push(op - 0x03);
-    else if (op === 0x0b) push(0);
-    else if (op === 0x0c) push(1);
-    else if (op === 0x0d) push(2);
-    else if (op === 0x0e) push2(0);
-    else if (op === 0x0f) push2(1);
-    else if (op === 0x10 || op === 0x11) push(insn.value | 0);
-    else if (op === 0x12 || op === 0x13) push(insn.value);
-    else if (op === 0x14) push2(insn.value);        /* ldc2_w: the double/long case */
-    else if (op === 0x09 || op === 0x0a) throw new Error('interpreter: long constants are not supported');
+          /* ---------- constants ---------- */
+          if (op === 0x00) { /* nop */ }
+          else if (op === 0x01) push(null);
+          else if (op >= 0x02 && op <= 0x08) push(op - 0x03);
+          else if (op === 0x0b) push(0);
+          else if (op === 0x0c) push(1);
+          else if (op === 0x0d) push(2);
+          else if (op === 0x0e) push2(0);
+          else if (op === 0x0f) push2(1);
+          else if (op === 0x10 || op === 0x11) push(insn.value | 0);
+          else if (op === 0x12 || op === 0x13) push(insn.value);
+          else if (op === 0x14) push2(insn.value);        /* ldc2_w: the double/long case */
+          /* a long is one JS number here, so the two-slot layout is the only part of
+           * `lconst` that matters: `push2` keeps the stack depth a descriptor expects */
+          else if (op === 0x09) push2(0);
+          else if (op === 0x0a) push2(1);
 
-    /* ---------- locals ---------- */
-    else if (op >= 0x15 && op <= 0x19) {
-      const v = locals[insn.index];
-      if (NAMES[op] === 'dload') push2(v); else push(v);
+          /* ---------- locals ---------- */
+          else if (op >= 0x15 && op <= 0x19) {
+            const v = locals[insn.index];
+            if (NAMES[op] === 'dload') push2(v); else push(v);
+          }
+          else if (op >= 0x1a && op <= 0x2d) {
+            /* iload_n lload_n fload_n dload_n within each group of four */
+            const group = Math.floor((op - 0x1a) / 4);
+            const slot = (op - 0x1a) % 4;
+            if (group === 3) push2(locals[slot]); else push(locals[slot]);
+          }
+          else if (op >= 0x36 && op <= 0x3a) {
+            locals[insn.index] = pop();
+          }
+          else if (op >= 0x3b && op <= 0x4e) {
+            const group = Math.floor((op - 0x3b) / 4);
+            const slot = (op - 0x3b) % 4;
+            locals[slot] = pop();
+            if (group === 3) locals[slot + 1] = HOLE;
+          }
+          else if (op === 0x84) { locals[insn.index] = ((locals[insn.index] | 0) + insn.value) | 0; }
+
+          /* ---------- stack ---------- */
+          else if (op === 0x57) pop();
+          else if (op === 0x58) { pop(); pop(); }
+          else if (op === 0x59) push(peek(0));
+          else if (op === 0x5a) { const a = pop(); const b = pop(); push(a); push(b); push(a); }
+          else if (op === 0x5f) { const a = pop(); const b = pop(); push(a); push(b); }
+          else if (op === 0x5c) { const a = pop(); const b = pop(); push(b); push(a); push(b); push(a); }
+
+          /* ---------- arithmetic ---------- */
+          else if (op === 0x60) { const b = pop(); const a = pop(); push((a + b) | 0); }
+          else if (op === 0x64) { const b = pop(); const a = pop(); push((a - b) | 0); }
+          else if (op === 0x68) { const b = pop(); const a = pop(); push(Math.imul(a, b)); }
+          else if (op === 0x6c) { const b = pop(); const a = pop(); push(b === 0 ? 0 : (a / b) | 0); }
+          else if (op === 0x70) { const b = pop(); const a = pop(); push(b === 0 ? 0 : (a % b) | 0); }
+          else if (op === 0x74) push(-pop());
+          else if (op === 0x62) { const b = pop(); const a = pop(); push(a + b); }
+          else if (op === 0x66) { const b = pop(); const a = pop(); push(a - b); }
+          else if (op === 0x6a) { const b = pop(); const a = pop(); push(a * b); }
+          else if (op === 0x6e) { const b = pop(); const a = pop(); push(a / b); }
+          else if (op === 0x72) { const b = pop(); const a = pop(); push(a % b); }
+          else if (op === 0x76) push(-pop());
+          else if (op === 0x63) { const b = pop(); const a = pop(); push2(a + b); }
+          else if (op === 0x67) { const b = pop(); const a = pop(); push2(a - b); }
+          else if (op === 0x6b) { const b = pop(); const a = pop(); push2(a * b); }
+          else if (op === 0x6f) { const b = pop(); const a = pop(); push2(a / b); }
+          else if (op === 0x73) { const b = pop(); const a = pop(); push2(a % b); }
+          else if (op === 0x77) push2(-pop());
+
+          /* ---------- shifts and bitwise ---------- */
+          else if (op === 0x78) { const b = pop(); const a = pop(); push(a << (b & 31)); }
+          else if (op === 0x7a) { const b = pop(); const a = pop(); push(a >> (b & 31)); }
+          else if (op === 0x7c) { const b = pop(); const a = pop(); push(a >>> (b & 31)); }
+          else if (op === 0x7e) { const b = pop(); const a = pop(); push(a & b); }
+          else if (op === 0x80) { const b = pop(); const a = pop(); push(a | b); }
+          else if (op === 0x82) { const b = pop(); const a = pop(); push(a ^ b); }
+
+          /* ---------- conversions ---------- */
+          else if (op === 0x86) push(pop());
+          else if (op === 0x87) push2(pop() | 0);
+          else if (op === 0x8b) push(pop() | 0);
+          else if (op === 0x8d) push2(pop());
+          else if (op === 0x8e) push(pop() | 0);
+          else if (op === 0x90) push(pop());
+          else if (op === 0x91) { const v = pop(); push((v << 24) >> 24); }
+          else if (op === 0x92) { const v = pop(); push(v & 0xffff); }
+          else if (op === 0x93) { const v = pop(); push((v << 16) >> 16); }
+
+          /* ---------- compare ---------- */
+          else if (op === 0x95 || op === 0x96) {
+            const b = pop(); const a = pop();
+            push(a > b ? 1 : (a < b ? -1 : (op === 0x95 && (a !== a || b !== b) ? -1 : (op === 0x96 && (a !== a || b !== b) ? 1 : 0))));
+          }
+          else if (op === 0x97 || op === 0x98) {
+            const b = pop(); const a = pop();
+            push(a > b ? 1 : (a < b ? -1 : (op === 0x97 && (a !== a || b !== b) ? -1 : (op === 0x98 && (a !== a || b !== b) ? 1 : 0))));
+          }
+
+          /* ---------- branches ---------- */
+          else if (op === 0x99) next = pop() === 0 ? jump(insn) : next;
+          else if (op === 0x9a) next = pop() !== 0 ? jump(insn) : next;
+          else if (op === 0x9b) next = pop() < 0 ? jump(insn) : next;
+          else if (op === 0x9c) next = pop() >= 0 ? jump(insn) : next;
+          else if (op === 0x9d) next = pop() > 0 ? jump(insn) : next;
+          else if (op === 0x9e) next = pop() <= 0 ? jump(insn) : next;
+          else if (op === 0x9f) { const b = pop(); const a = pop(); next = a === b ? jump(insn) : next; }
+          else if (op === 0xa0) { const b = pop(); const a = pop(); next = a !== b ? jump(insn) : next; }
+          else if (op === 0xa1) { const b = pop(); const a = pop(); next = a < b ? jump(insn) : next; }
+          else if (op === 0xa2) { const b = pop(); const a = pop(); next = a >= b ? jump(insn) : next; }
+          else if (op === 0xa3) { const b = pop(); const a = pop(); next = a > b ? jump(insn) : next; }
+          else if (op === 0xa4) { const b = pop(); const a = pop(); next = a <= b ? jump(insn) : next; }
+          else if (op === 0xa5) { const b = pop(); const a = pop(); next = a === b ? jump(insn) : next; }
+          else if (op === 0xa6) { const b = pop(); const a = pop(); next = a !== b ? jump(insn) : next; }
+          else if (op === 0xc6) next = pop() === null ? jump(insn) : next;
+          else if (op === 0xc7) next = pop() !== null ? jump(insn) : next;
+          else if (op === 0xa7) next = jump(insn);
+          else if (op === 0xaa) {
+            const key = pop();
+            const hit = (insn.cases || []).find(c => c[0] === key);
+            next = indexAt.get(hit ? hit[1] : insn.defaultTarget);
+          }
+          else if (op === 0xab) {
+            const key = pop();
+            const hit = (insn.cases || []).find(c => c[0] === key);
+            next = indexAt.get(hit ? hit[1] : insn.defaultTarget);
+          }
+
+          /* ---------- fields ---------- */
+          else if (op === 0xb2) push(host.getStatic(insn.ref.owner, insn.ref.name, insn.ref.desc));
+          else if (op === 0xb3) host.putStatic(insn.ref.owner, insn.ref.name, insn.ref.desc, pop());
+          else if (op === 0xb4) { const receiver = pop(); push(host.getField(receiver, insn.ref.name, insn.ref.desc, insn.ref.owner)); }
+          else if (op === 0xb5) { const value = pop(); const receiver = pop(); host.putField(receiver, insn.ref.name, insn.ref.desc, value, insn.ref.owner); }
+
+          /* ---------- calls ---------- */
+          else if (op >= 0xb6 && op <= 0xb9) {
+            /* arguments are converted to the types the descriptor declares, the way
+             * the JVM's typed stack would: `Character.isJavaIdentifierStart(int)`
+             * given a `char` must see the code, not the one-character string */
+            const types = descriptorArgs(insn.ref.desc);
+            const args = types.map(() => pop()).reverse().map((v, at) => coerce(v, types[at]));
+            const receiver = op === 0xb8 ? undefined : pop();
+            const value = host.invoke({
+              kind: name,
+              owner: insn.ref.owner,
+              name: insn.ref.name,
+              desc: insn.ref.desc,
+              args,
+              receiver
+            });
+            const ret = insn.ref.desc.slice(insn.ref.desc.indexOf(')') + 1);
+            /* A JS boolean is not a Java `int`: `Loader.isModLoaded` answers true/false,
+             * and `ifne` on that value would branch for `false` too. So the return is
+             * converted by its descriptor before it reaches the stack. */
+            if (ret === 'V') { /* nothing */ }
+            else if (ret === 'D' || ret === 'J') push2(coerce(value, ret));
+            else push(coerce(value, ret));
+          }
+
+          /* ---------- objects ---------- */
+          else if (op === 0xbb) push(host.newObject(insn.className));
+          else if (op === 0xbc) push(host.newArray(arrayKind(insn.atype), pop()));
+          else if (op === 0xbd) push(host.newArray('ref', pop(), insn.className));
+          else if (op === 0xbe) push(pop().length);
+          else if (op === 0x2e || op === 0x30 || op === 0x31 || op === 0x32 || op === 0x33 || op === 0x34 || op === 0x35) {
+            const index = pop(); const array = pop();
+            let v = array[index];
+            if (op === 0x31) v = (v << 24) >> 24;
+            if (op === 0x34) v = (v << 24) >> 24;
+            if (op === 0x35) v = (v << 16) >> 16;
+            if (op === 0x2f) push2(v); else push(v);
+          }
+          else if (op === 0x2f) { const index = pop(); const array = pop(); push2(array[index]); }
+          else if (op === 0x4f || op === 0x50 || op === 0x51 || op === 0x52 || op === 0x53 || op === 0x54 || op === 0x55 || op === 0x56) {
+            const value = pop(); const index = pop(); const array = pop();
+            array[index] = op === 0x54 ? ((value << 24) >> 24) : (op === 0x55 ? (value & 0xffff) : (op === 0x56 ? ((value << 16) >> 16) : value));
+          }
+          else if (op === 0xc0) push(host.checkCast ? host.checkCast(pop(), insn.className) : stack.pop());
+          else if (op === 0xc1) push(host.isInstance ? (host.isInstance(pop(), insn.className) ? 1 : 0) : 0);
+          /* `synchronized` blocks. There is one thread inside this port, so a monitor
+           * is held by definition: entering pops the object and leaving does nothing.
+           * A mod's config writer guards itself this way and must not stop on it. */
+          else if (op === 0xc2 || op === 0xc3) pop();
+
+          /* `athrow`: the object on the stack may be a new-object holder, and the
+           * thing a `catch` matches is the instance inside it */
+          else if (op === 0xbf) {
+            const thrown = pop();
+            const value = host.unwrap ? host.unwrap(thrown) : thrown;
+            throw new JsException(value === undefined ? thrown : value);
+          }
+
+          /* ---------- returns ---------- */
+          else if (op === 0xac) return pop();
+          else if (op === 0xad || op === 0xaf) return pop();
+          else if (op === 0xae) return pop();
+          else if (op === 0xb0) return pop();
+          else if (op === 0xb1) return undefined;
+
+          /* `invokedynamic`: a lambda. The call site's descriptor says what is captured,
+     * its name is the interface method the object has to answer, and the bootstrap
+     * names the method body. The host builds the object; this only pops what the
+     * call site captured and pushes it. */
+    else if (op === 0xba) {
+      if (!insn.indy) throw new Error('interpreter: invokedynamic at pc ' + insn.pc + ' has no bootstrap');
+      if (typeof host.lambda !== 'function') throw new Error('interpreter: invokedynamic needs a lambda seam');
+      const captures = [];
+      const count = descriptorArgs(insn.indy.desc).length;
+      for (let c = 0; c < count; c++) captures.unshift(pop());
+      push(host.lambda(insn.indy, captures));
     }
-    else if (op >= 0x1a && op <= 0x2d) {
-      /* iload_n lload_n fload_n dload_n within each group of four */
-      const group = Math.floor((op - 0x1a) / 4);
-      const slot = (op - 0x1a) % 4;
-      if (group === 3) push2(locals[slot]); else push(locals[slot]);
-    }
-    else if (op >= 0x36 && op <= 0x3a) {
-      locals[insn.index] = pop();
-    }
-    else if (op >= 0x3b && op <= 0x4e) {
-      const group = Math.floor((op - 0x3b) / 4);
-      const slot = (op - 0x3b) % 4;
-      locals[slot] = pop();
-      if (group === 3) locals[slot + 1] = HOLE;
-    }
-    else if (op === 0x84) { locals[insn.index] = ((locals[insn.index] | 0) + insn.value) | 0; }
-
-    /* ---------- stack ---------- */
-    else if (op === 0x57) pop();
-    else if (op === 0x58) { pop(); pop(); }
-    else if (op === 0x59) push(peek(0));
-    else if (op === 0x5a) { const a = pop(); const b = pop(); push(a); push(b); push(a); }
-    else if (op === 0x5f) { const a = pop(); const b = pop(); push(a); push(b); }
-    else if (op === 0x5c) { const a = pop(); const b = pop(); push(b); push(a); push(b); push(a); }
-
-    /* ---------- arithmetic ---------- */
-    else if (op === 0x60) { const b = pop(); const a = pop(); push((a + b) | 0); }
-    else if (op === 0x64) { const b = pop(); const a = pop(); push((a - b) | 0); }
-    else if (op === 0x68) { const b = pop(); const a = pop(); push(Math.imul(a, b)); }
-    else if (op === 0x6c) { const b = pop(); const a = pop(); push(b === 0 ? 0 : (a / b) | 0); }
-    else if (op === 0x70) { const b = pop(); const a = pop(); push(b === 0 ? 0 : (a % b) | 0); }
-    else if (op === 0x74) push(-pop());
-    else if (op === 0x62) { const b = pop(); const a = pop(); push(a + b); }
-    else if (op === 0x66) { const b = pop(); const a = pop(); push(a - b); }
-    else if (op === 0x6a) { const b = pop(); const a = pop(); push(a * b); }
-    else if (op === 0x6e) { const b = pop(); const a = pop(); push(a / b); }
-    else if (op === 0x72) { const b = pop(); const a = pop(); push(a % b); }
-    else if (op === 0x76) push(-pop());
-    else if (op === 0x63) { const b = pop(); const a = pop(); push2(a + b); }
-    else if (op === 0x67) { const b = pop(); const a = pop(); push2(a - b); }
-    else if (op === 0x6b) { const b = pop(); const a = pop(); push2(a * b); }
-    else if (op === 0x6f) { const b = pop(); const a = pop(); push2(a / b); }
-    else if (op === 0x73) { const b = pop(); const a = pop(); push2(a % b); }
-    else if (op === 0x77) push2(-pop());
-
-    /* ---------- shifts and bitwise ---------- */
-    else if (op === 0x78) { const b = pop(); const a = pop(); push(a << (b & 31)); }
-    else if (op === 0x7a) { const b = pop(); const a = pop(); push(a >> (b & 31)); }
-    else if (op === 0x7c) { const b = pop(); const a = pop(); push(a >>> (b & 31)); }
-    else if (op === 0x7e) { const b = pop(); const a = pop(); push(a & b); }
-    else if (op === 0x80) { const b = pop(); const a = pop(); push(a | b); }
-    else if (op === 0x82) { const b = pop(); const a = pop(); push(a ^ b); }
-
-    /* ---------- conversions ---------- */
-    else if (op === 0x86) push(pop());
-    else if (op === 0x87) push2(pop() | 0);
-    else if (op === 0x8b) push(pop() | 0);
-    else if (op === 0x8d) push2(pop());
-    else if (op === 0x8e) push(pop() | 0);
-    else if (op === 0x90) push(pop());
-    else if (op === 0x91) { const v = pop(); push((v << 24) >> 24); }
-    else if (op === 0x92) { const v = pop(); push(v & 0xffff); }
-    else if (op === 0x93) { const v = pop(); push((v << 16) >> 16); }
-
-    /* ---------- compare ---------- */
-    else if (op === 0x95 || op === 0x96) {
-      const b = pop(); const a = pop();
-      push(a > b ? 1 : (a < b ? -1 : (op === 0x95 && (a !== a || b !== b) ? -1 : (op === 0x96 && (a !== a || b !== b) ? 1 : 0))));
-    }
-    else if (op === 0x97 || op === 0x98) {
-      const b = pop(); const a = pop();
-      push(a > b ? 1 : (a < b ? -1 : (op === 0x97 && (a !== a || b !== b) ? -1 : (op === 0x98 && (a !== a || b !== b) ? 1 : 0))));
-    }
-
-    /* ---------- branches ---------- */
-    else if (op === 0x99) next = pop() === 0 ? jump(insn) : next;
-    else if (op === 0x9a) next = pop() !== 0 ? jump(insn) : next;
-    else if (op === 0x9b) next = pop() < 0 ? jump(insn) : next;
-    else if (op === 0x9c) next = pop() >= 0 ? jump(insn) : next;
-    else if (op === 0x9d) next = pop() > 0 ? jump(insn) : next;
-    else if (op === 0x9e) next = pop() <= 0 ? jump(insn) : next;
-    else if (op === 0x9f) { const b = pop(); const a = pop(); next = a === b ? jump(insn) : next; }
-    else if (op === 0xa0) { const b = pop(); const a = pop(); next = a !== b ? jump(insn) : next; }
-    else if (op === 0xa1) { const b = pop(); const a = pop(); next = a < b ? jump(insn) : next; }
-    else if (op === 0xa2) { const b = pop(); const a = pop(); next = a >= b ? jump(insn) : next; }
-    else if (op === 0xa3) { const b = pop(); const a = pop(); next = a > b ? jump(insn) : next; }
-    else if (op === 0xa4) { const b = pop(); const a = pop(); next = a <= b ? jump(insn) : next; }
-    else if (op === 0xa5) { const b = pop(); const a = pop(); next = a === b ? jump(insn) : next; }
-    else if (op === 0xa6) { const b = pop(); const a = pop(); next = a !== b ? jump(insn) : next; }
-    else if (op === 0xc6) next = pop() === null ? jump(insn) : next;
-    else if (op === 0xc7) next = pop() !== null ? jump(insn) : next;
-    else if (op === 0xa7) next = jump(insn);
-    else if (op === 0xaa) {
-      const key = pop();
-      const hit = (insn.cases || []).find(c => c[0] === key);
-      next = indexAt.get(hit ? hit[1] : insn.defaultTarget);
-    }
-    else if (op === 0xab) {
-      const key = pop();
-      const hit = (insn.cases || []).find(c => c[0] === key);
-      next = indexAt.get(hit ? hit[1] : insn.defaultTarget);
-    }
-
-    /* ---------- fields ---------- */
-    else if (op === 0xb2) push(host.getStatic(insn.ref.owner, insn.ref.name, insn.ref.desc));
-    else if (op === 0xb3) host.putStatic(insn.ref.owner, insn.ref.name, insn.ref.desc, pop());
-    else if (op === 0xb4) { const receiver = pop(); push(host.getField(receiver, insn.ref.name, insn.ref.desc, insn.ref.owner)); }
-    else if (op === 0xb5) { const value = pop(); const receiver = pop(); host.putField(receiver, insn.ref.name, insn.ref.desc, value, insn.ref.owner); }
-
-    /* ---------- calls ---------- */
-    else if (op >= 0xb6 && op <= 0xb9) {
-      const args = descriptorArgs(insn.ref.desc).map(() => pop()).reverse();
-      const receiver = op === 0xb8 ? undefined : pop();
-      const value = host.invoke({
-        kind: name,
-        owner: insn.ref.owner,
-        name: insn.ref.name,
-        desc: insn.ref.desc,
-        args,
-        receiver
-      });
-      const ret = insn.ref.desc.slice(insn.ref.desc.indexOf(')') + 1);
-      /* A JS boolean is not a Java `int`: `Loader.isModLoaded` answers true/false,
-       * and `ifne` on that value would branch for `false` too. So the return is
-       * converted by its descriptor before it reaches the stack. */
-      if (ret === 'V') { /* nothing */ }
-      else if (ret === 'D' || ret === 'J') push2(coerce(value, ret));
-      else push(coerce(value, ret));
-    }
-
-    /* ---------- objects ---------- */
-    else if (op === 0xbb) push(host.newObject(insn.className));
-    else if (op === 0xbc) push(host.newArray(arrayKind(insn.atype), pop()));
-    else if (op === 0xbd) push(host.newArray('ref', pop(), insn.className));
-    else if (op === 0xbe) push(pop().length);
-    else if (op === 0x2e || op === 0x30 || op === 0x31 || op === 0x32 || op === 0x33 || op === 0x34 || op === 0x35) {
-      const index = pop(); const array = pop();
-      let v = array[index];
-      if (op === 0x31) v = (v << 24) >> 24;
-      if (op === 0x34) v = (v << 24) >> 24;
-      if (op === 0x35) v = (v << 16) >> 16;
-      if (op === 0x2f) push2(v); else push(v);
-    }
-    else if (op === 0x2f) { const index = pop(); const array = pop(); push2(array[index]); }
-    else if (op === 0x4f || op === 0x50 || op === 0x51 || op === 0x52 || op === 0x53 || op === 0x54 || op === 0x55 || op === 0x56) {
-      const value = pop(); const index = pop(); const array = pop();
-      array[index] = op === 0x54 ? ((value << 24) >> 24) : (op === 0x55 ? (value & 0xffff) : (op === 0x56 ? ((value << 16) >> 16) : value));
-    }
-    else if (op === 0xc0) push(host.checkCast ? host.checkCast(pop(), insn.className) : stack.pop());
-    else if (op === 0xc1) push(host.isInstance ? (host.isInstance(pop(), insn.className) ? 1 : 0) : 0);
-    else if (op === 0xbf) throw new JsException(pop());
-
-    /* ---------- returns ---------- */
-    else if (op === 0xac) return pop();
-    else if (op === 0xad || op === 0xaf) return pop();
-    else if (op === 0xae) return pop();
-    else if (op === 0xb0) return pop();
-    else if (op === 0xb1) return undefined;
-
     else need(name);
 
-    pc = next;
+              pc = next;
+      }
+      return undefined;
+    } catch (error) {
+      /* a caught java exception enters the handler with a cleared stack and the
+       * exception itself as the only value, which is the JVM's rule */
+      const handler = handlerAt(insns[pc] ? insns[pc].pc : -1, error);
+      if (!handler) throw error;
+      stack.length = 0;
+      push(javaValueOf(error));
+      pc = indexAt.get(handler.handlerPc);
+      if (pc === undefined) throw new Error('interpreter: exception handler at ' + handler.handlerPc + ' is not an instruction');
+    }
   }
-  return undefined;
 }
 
 /** Convert a JS value into the type a Java descriptor promises. */
@@ -393,7 +502,14 @@ function coerce(value, type) {
   const t = String(type || '');
   if (value === undefined || value === null) return value;
   if (t === 'Z') return value ? 1 : 0;
-  if (t === 'I' || t === 'S' || t === 'B' || t === 'C') {
+  /* a `char` is a numeric type in Java, so it is a code unit here. A JS string
+   * method answering one character has to become its code, or `charAt(0)` would
+   * read as 0 and a mod's own escaping logic would take the wrong branch. */
+  if (t === 'C') {
+    if (typeof value === 'string') return value.length ? value.charCodeAt(0) : 0;
+    return typeof value === 'boolean' ? (value ? 1 : 0) : (value | 0);
+  }
+  if (t === 'I' || t === 'S' || t === 'B') {
     return typeof value === 'boolean' ? (value ? 1 : 0) : (value | 0);
   }
   if (t === 'F' || t === 'D' || t === 'J') return typeof value === 'number' ? value : Number(value);

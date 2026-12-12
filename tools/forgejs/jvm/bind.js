@@ -174,10 +174,18 @@ class JarModule {
       this.interpretedMount = found.cls.name;
       this.calls.push(found.cls.name + '.' + name + desc);
       this.interpreted++;
-      const isStatic = receiver === undefined || receiver === null;
+      /* A static method has no `this`: local 0 is its first argument. Reading the
+       * class file's own flags is what keeps a caller that passed a receiver out of
+       * curiosity from shifting every argument by one — `aload_0` would have been
+       * that receiver instead of the value the method was written for. */
+      const isStatic = (found.method.access & 0x0008) !== 0
+        || receiver === undefined || receiver === null;
       const methodArgs = isStatic ? args.slice() : [receiver].concat(args);
       return unwrap(interp.run({
         insns: found.method.insns,
+        /* a jar's own `try { ... } catch (...)`: the ranges and handlers that say
+         * which throws this method catches instead of passing on */
+        handlers: found.method.handlers || [],
         args: methodArgs,
         host: this.host()
       }));
@@ -200,6 +208,51 @@ class JarModule {
   /** `Mod.init()` from the outside: an entry point with no arguments */
   callStatic(className, name, desc, args = []) {
     return this.invokeJar(className, name, desc, args, undefined);
+  }
+
+  /**
+   * A lambda, built from its `invokedynamic` call site.
+   *
+   * Java's `LambdaMetafactory` turns a call site into an object whose one method
+   * calls the body the bootstrap names. That is exactly what this does: the object
+   * answers the call site's name (`test`, `accept`, `run`), and calling it goes back
+   * through the same dispatch every other call takes, so a lambda that calls the
+   * client suspends no differently from a method that does.
+   *
+   * @param {{name: string, desc: string, bootstrap: ?object}} indy
+   * @param {Array} captures  values the call site closed over, in order
+   */
+  lambdaOf(indy, captures) {
+    const bootstrap = indy && indy.bootstrap;
+    const args = (bootstrap && bootstrap.args) || [];
+    const impl = args[1] || null;
+    const holder = String(indy.desc || '');
+    const iface = holder.slice(holder.indexOf(')') + 1).replace(/^L/, '').replace(/;$/, '').replace(/\//g, '.');
+    if (!impl || !impl.name) {
+      throw new Error('bind: ' + String(indy.name) + ' has no lambda body — this bootstrap ('
+        + String(bootstrap && bootstrap.method && bootstrap.method.name) + ') is not LambdaMetafactory');
+    }
+    const KIND = { 5: 'invokevirtual', 6: 'invokestatic', 7: 'invokespecial', 8: 'invokespecial', 9: 'invokeinterface' };
+    const kind = KIND[impl.kind] || 'invokestatic';
+    const closed = captures || [];
+    const target = {
+      $lambda: iface,
+      $impl: impl.name + impl.desc,
+      $captured: closed.length
+    };
+    target[String(indy.name)] = (...passed) => {
+      const list = closed.concat(passed);
+      if (kind === 'invokestatic') {
+        return unwrap(this.invokeFromHost({ owner: impl.owner, name: impl.name, desc: impl.desc, args: list, kind }));
+      }
+      /* an instance body: the receiver was captured when the lambda was made */
+      const receiver = closed.length ? closed[0] : passed.shift();
+      const rest = closed.length ? list.slice(1) : passed;
+      return unwrap(this.invokeFromHost({ owner: impl.owner, name: impl.name, desc: impl.desc, args: rest, receiver, kind }));
+    };
+    /* the compiler's own naming of the body, so a report can name the code that runs */
+    Object.defineProperty(target, 'toString', { value: () => 'lambda:' + impl.owner + '.' + impl.name });
+    return target;
   }
 
   /* ---------- the interpreter's host ---------- */
@@ -255,6 +308,9 @@ class JarModule {
         if (self.runtime && self.runtime.newArray) return self.runtime.newArray(kind, length, component);
         return new Array(length).fill(kind === 'ref' ? null : 0);
       },
+      lambda(indy, captures) { return self.lambdaOf(indy, captures); },
+      /* a new-object holder -> the instance the runtime built for it */
+      unwrap(value) { return unwrap(value); },
       checkCast(value) { return unwrap(value); },
       isInstance(value, className) {
         const obj = unwrap(value);
