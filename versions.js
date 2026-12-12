@@ -60,6 +60,9 @@ function itemMeta(item) {
     return parts.join(' · ');
   }
   if (item.group === 'clients') return (item.tag ? item.tag + ' · ' : '') + 'Client';
+  /* an instance is a patch of another build, and the card should say so rather
+     than calling it a release of Minecraft "1.12.2 ForgeJS" */
+  if (item.patch) return 'ForgeJS · Minecraft ' + (item.base || item.name);
   return (HOME_GROUP_LABEL[item.group] || 'Release') + ' · ' + (item.wasm ? 'WASM' : 'JavaScript');
 }
 
@@ -249,6 +252,12 @@ function describeItem(item) {
   }
   if (item.group === 'clients') {
     return item.name + ' is a community client' + (item.tag ? ' built on Minecraft ' + item.tag : '') + '.';
+  }
+  if (item.patch === 'forgejs') {
+    const base = item.base || item.name;
+    return 'Minecraft ' + base + ' with the ForgeJS loader patched into the page. It asks the mirror '
+      + 'for the same client files as the plain ' + base + ' entry — no extra download, no separate folder — '
+      + 'and boots the loader alongside the game.';
   }
   if (item.group === 'release') {
     return 'Release build of Minecraft ' + item.name + ', running on the ' + runtime + ' runtime.';
