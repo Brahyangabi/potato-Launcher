@@ -65,7 +65,10 @@ function createClientBindings(opts = {}) {
         const mcp = translate(member);
         let found = resolved.get(key(owner, mcp));
         if (found === undefined && staticResolver) {
-          found = staticResolver(owner, mcp) || null;
+          /* both spellings: this build names some of its own functions with the SRG
+           * name (`nmi_ItemStack_func_190926_b` for `isEmpty`), because MCP never
+           * named it for the code that was compiled away */
+          found = staticResolver(owner, mcp, String(member)) || null;
           if (found) resolved.set(key(owner, mcp), found);
         }
         if (found) {

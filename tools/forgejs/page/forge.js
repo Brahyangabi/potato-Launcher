@@ -140,25 +140,34 @@
       declaredOnce[java] = js;
     });
 
-    return function (owner, member) {
-      var names = [owner];
+    return function (owner, member, spelled) {
+      /* the build names some of its own functions with the SRG name, because MCP
+       * never named a method whose only callers were compiled away — so both
+       * spellings are tried, and the one that answers is the one the client has */
+      var members = [member];
+      if (spelled && spelled !== member) members.push(spelled);
+      var owners = [owner];
       var moved = aliases.get ? aliases.get(owner) : null;
-      if (moved) names.push(moved);
-      for (var i = 0; i < names.length; i++) {
-        var js = javaToJs[names[i]];
+      if (moved) owners.push(moved);
+
+      for (var o = 0; o < owners.length; o++) {
+        var js = javaToJs[owners[o]];
         if (!js) continue;
-        /* a static is not always a method: `Gui.ICONS` is a field holding the
-         * texture location a mod binds, and it is answered the same way */
-        var found = bridge.lookup(js + '_' + member);
-        if (found !== null && found !== undefined) return found;
+        for (var m = 0; m < members.length; m++) {
+          /* a static is not always a method: `Gui.ICONS` is a field holding the
+           * texture location a mod binds, and it is answered the same way */
+          var found = bridge.lookup(js + '_' + members[m]);
+          if (found !== null && found !== undefined) return found;
+        }
       }
       /* an inherited method: declared once, on the class that owns it */
-      var inherited = declaredOnce[member];
-      if (inherited) {
+      for (var i = 0; i < members.length; i++) {
+        var inherited = declaredOnce[members[i]];
+        if (!inherited) continue;
         var byDeclaration = bridge.lookup(inherited);
         if (byDeclaration !== null && byDeclaration !== undefined) {
           if (!run.inherited) run.inherited = [];
-          if (run.inherited.length < 8) run.inherited.push(owner + '.' + member + ' -> ' + inherited);
+          if (run.inherited.length < 8) run.inherited.push(owner + '.' + members[i] + ' -> ' + inherited);
           return byDeclaration;
         }
       }
@@ -254,6 +263,99 @@
     throw new Error('no jar reader in the page (jar-meta.js)');
   }
 
+  /**
+   * The game's own WebGL context.
+   *
+   * The client made its canvas itself and holds the context; asking the same canvas
+   * for the same kind of context answers that context, not a second one. Both kinds
+   * are tried because the build asks for `webgl2` and falls back to `webgl`, and a
+   * canvas answers `null` for the kind it was not created with.
+   */
+  function gameContext() {
+    var doc = window.document;
+    if (!doc || !doc.getElementsByTagName) return null;
+    var canvases = doc.getElementsByTagName('canvas') || [];
+    for (var i = 0; i < canvases.length; i++) {
+      var gl = null;
+      try { gl = canvases[i].getContext('webgl2') || canvases[i].getContext('webgl'); } catch (e) { gl = null; }
+      if (gl) return gl;
+    }
+    return null;
+  }
+
+  /** `assets/<domain>/<path>` in a loaded jar, or null */
+  function assetIn(files, shown) {
+    if (!files || !files.has) return null;
+    var text = String(shown);
+    var colon = text.indexOf(':');
+    var domain = colon < 0 ? 'minecraft' : text.slice(0, colon);
+    var path = colon < 0 ? text : text.slice(colon + 1);
+    var entry = 'assets/' + domain + '/' + path;
+    return files.has(entry) ? files.get(entry) : null;
+  }
+
+  /** a PNG from the jar, decoded by the browser that is already running */
+  function decodeImage(bytes) {
+    var copy = new Uint8Array(bytes.length);
+    copy.set(bytes);
+    var blob = new window.Blob([copy], { type: 'image/png' });
+    if (typeof window.createImageBitmap === 'function') {
+      return Promise.resolve(window.createImageBitmap(blob));
+    }
+    return new Promise(function (resolve, reject) {
+      var url = window.URL.createObjectURL(blob);
+      var image = new window.Image();
+      image.onload = function () { window.URL.revokeObjectURL(url); resolve(image); };
+      image.onerror = function () {
+        window.URL.revokeObjectURL(url);
+        var error = new Error('the browser could not decode the image');
+        error.missingAsset = true;
+        reject(error);
+      };
+      image.src = url;
+    });
+  }
+
+  /**
+   * Upload a jar asset as a texture the *client* owns.
+   *
+   * The handle has to come from the client (`GlStateManager.generateTexture`), because
+   * `GlStateManager.bindTexture(int)` translates handles through the client's own
+   * texture map: a texture this page created on its own would be a number the client
+   * has never heard of. Uploading the pixels is then a plain WebGL call on that same
+   * object — no client code reads anything, so nothing can suspend.
+   */
+  function uploadAsset(files, shown, done) {
+    var bytes = assetIn(files, shown);
+    if (!bytes) return null;                       /* not our asset: reported as a miss */
+    var gl = gameContext();
+    if (!gl) {
+      var noGl = new Error('the page found no WebGL context to upload into');
+      noGl.missingAsset = false;
+      throw noGl;
+    }
+    var bridge = window.forgejsClient || {};
+    var generate = bridge.lookup ? bridge.lookup('nleo_GlStateManager_generateTexture') : null;
+    var bind = bridge.lookup ? bridge.lookup('nleo_GlStateManager_bindTexture') : null;
+    if (typeof generate !== 'function' || typeof bind !== 'function') {
+      throw new Error('the client does not answer generateTexture/bindTexture');
+    }
+    return decodeImage(bytes).then(function (image) {
+      var handle = generate();
+      if (!handle) throw new Error('the client refused to generate a texture');
+      bind(handle);
+      var texture = gl.getParameter(gl.TEXTURE_BINDING_2D);
+      if (!texture) throw new Error('the client did not bind the texture it generated');
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return handle;
+    });
+  }
+
   function begin(jarBytes, srg) {
     var runtimeModule = window.ForgeJS.require('tools/forgejs/forge/runtime.js');
     var bindModule = window.ForgeJS.require('tools/forgejs/jvm/bind.js');
@@ -262,7 +364,16 @@
     note('unzip');
     return unzip(jarBytes).then(function (files) {
       note('unzip', files.size + ' entries');
-      var runtime = runtimeModule.createRuntime({ srg: srg, loadedMods: [] });
+      /* the jars this launch loaded, so a texture the client lacks can still be
+       * uploaded from the mod's own assets */
+      run.files = files;
+      var textureModule = window.ForgeJS.require('tools/forgejs/forge/textures.js');
+      var textures = textureModule.createTextureCache({
+        upload: function (shown) { return uploadAsset(files, shown); },
+        note: note
+      });
+      run.textures = textures;
+      var runtime = runtimeModule.createRuntime({ srg: srg, loadedMods: [], textures: textures });
       var jar = new bindModule.JarModule({ files: files, runtime: runtime });
       runtime.useJar(jar);
       window.__forgejsJarModule = jar;
@@ -401,8 +512,19 @@
         }
         run.stage = 'render';
         run.waitingFor = null;
+        run.texturePending = null;
         run.ok = true;
       } catch (error) {
+        if (error && error.pending) {
+          /* the texture is being uploaded: this frame had nothing to draw with, and
+           * the next one will — not a failure, and not something to give up on */
+          run.texturePending = error.texture;
+          if (!run.textureNote) {
+            note('render', 'the overlay is ready; ' + error.texture + ' is uploading');
+            run.textureNote = true;
+          }
+          return;
+        }
         run.frameFailures = (run.frameFailures || 0) + 1;
         fail('render', error);
         run.wanted = runtime.client.wanted();
@@ -440,8 +562,17 @@
     try {
       postOverlay(runtime, resolution, 0);
       note('hud', 'the food overlay handler ran without an unbound symbol');
+      run.texturePending = null;
       run.ok = true;
     } catch (error) {
+      if (error && error.pending) {
+        run.texturePending = error.texture;
+        note('hud', 'the overlay is ready; ' + error.texture + ' is uploading');
+        if (attempt < 120) {
+          window.setTimeout(function () { probeHud(runtime, attempt + 1); }, 250);
+        }
+        return;
+      }
       fail('hud', error);
       run.wanted = runtime.client.wanted();
       run.unbound = runtime.unbound();

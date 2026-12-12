@@ -87,7 +87,8 @@ const deobfClasses = [
     ['net.minecraft.client.renderer.GlStateManager', 'nleo_GlStateManager'],
     ['net.minecraft.client.renderer.texture.TextureManager', 'nmcrt_TextureManager'],
     ['net.minecraft.entity.player.EntityPlayer', 'nmep_EntityPlayer'],
-    ['net.minecraft.util.FoodStats', 'nmu_FoodStats']
+    ['net.minecraft.util.FoodStats', 'nmu_FoodStats'],
+    ['net.minecraft.item.ItemStack', 'nmi_ItemStack']
 ];
 
 /* the methods this build declares, named the way it names them: the js function,
@@ -101,7 +102,11 @@ const deobfMethods = [
     ['nmu_FoodStats_getFoodLevel', 'getFoodLevel'],
     ['nmu_FoodStats_getSaturationLevel', 'getSaturationLevel'],
     ['nmc_Minecraft_getTextureManager', 'getTextureManager'],
-    ['nmcrt_TextureManager_getTexture', 'getTexture']
+    ['nmcrt_TextureManager_getTexture', 'getTexture'],
+    ['nmi_ItemStack_getItem', 'getItem'],
+    /* this build names `ItemStack.isEmpty` with the SRG name: MCP never named it,
+     * because nothing inside the client called it */
+    ['nmi_ItemStack_func_190926_b', 'func_190926_b']
 ];
 
 /* ---------- a page, minus the browser ---------- */
@@ -111,6 +116,23 @@ function makeSandbox(opts = {}) {
     const jarBytes = new Uint8Array(fs.readFileSync(JAR));
     const srgText = fs.readFileSync(SRG, 'utf8');
     const logs = [];
+
+    /* A WebGL context, in the shape the page uses to upload a jar's PNG: the pixels
+     * go into the texture the *client* generated, so only the handful of calls
+     * `forge/textures.js` needs are modelled, and each one is recorded. */
+    const glCalls = [];
+    const realTexture = { name: 'WebGLTexture' };
+    const gl = {
+        TEXTURE_2D: 3553, RGBA: 6408, UNSIGNED_BYTE: 5121, NEAREST: 9728, CLAMP_TO_EDGE: 33071,
+        TEXTURE_BINDING_2D: 32873, TEXTURE_MIN_FILTER: 10241, TEXTURE_MAG_FILTER: 10240,
+        TEXTURE_WRAP_S: 10242, TEXTURE_WRAP_T: 10243,
+        getParameter: () => realTexture,
+        bindTexture: () => glCalls.push('bindTexture'),
+        texImage2D: (target, level, internal, format, type, image) =>
+            glCalls.push('texImage2D ' + (image && image.width)),
+        texParameteri: () => glCalls.push('texParameteri')
+    };
+    const canvas = { getContext: kind => (kind === 'webgl2' ? gl : null) };
 
     const sb = {
         console: {
@@ -166,6 +188,10 @@ function makeSandbox(opts = {}) {
         isFinite,
         Infinity,
         NaN,
+        document: {
+            getElementsByTagName: name => (name === 'canvas' ? [canvas] : [])
+        },
+        createImageBitmap: () => Promise.resolve({ width: 16, height: 16 }),
         performance: { now: () => Date.now() },
         location: { href: 'https://example.test/potato-Launcher/index.html' }
     };
@@ -196,9 +222,11 @@ function makeSandbox(opts = {}) {
         function TextureManager() {}
         TextureManager.$meta = { name: 'net.minecraft.client.renderer.texture.TextureManager' };
         const textureManager = Object.create(TextureManager.prototype);
-        /* no texture is loaded in this sandbox: the map is empty, like a client
-         * that has never bound this location */
-        textureManager.$textures = new Map();
+        /* the client's own sheet is loaded (the game binds it every frame); the mod's
+         * is not, which is the case the port uploads for */
+        textureManager.$textures = new Map([
+            ['minecraft:textures/gui/icons.png', { $getGlTextureId: () => 3 }]
+        ]);
 
         clientScope.nmc_Minecraft_theMinecraft = {
             $scaledResolution: { $scaledWidth: 854, $scaledHeight: 480, $scaleFactor: 1 },
@@ -232,14 +260,28 @@ function makeSandbox(opts = {}) {
         scopeMethod('nmu_FoodStats_getFoodLevel', $this => $this.$foodLevel);
         scopeMethod('nmu_FoodStats_getSaturationLevel', $this => $this.$foodSaturationLevel);
         scopeMethod('nmu_FoodStats_getFoodExhaustionLevel', $this => $this.$foodExhaustionLevel);
+        /* an empty hand: what the food-values overlay asks about first, and the
+         * method this build only answers under its SRG name */
+        scopeMethod('nmi_ItemStack_getItem', $this => $this.$item);
+        scopeMethod('nmi_ItemStack_func_190926_b', $this => ($this.$item === null ? 1 : 0));
         scopeMethod('nmcrt_TextureManager_getTexture', ($this, location) => {
             const at = location && typeof location.toString === 'function' ? String(location.toString()) : null;
             return ($this.$textures && $this.$textures.get(at)) || null;
         });
 
+        /* the two client statics an upload needs: a handle the client will accept
+         * afterwards, and the bind that keeps its own texture state in step */
+        clientScope.nleo_GlStateManager_generateTexture = function () {
+            clientCalls.push('generateTexture');
+            return 7;
+        };
+        clientScope.nleo_GlStateManager_bindTexture = function (id) {
+            clientCalls.push('bindTexture(' + id + ')');
+        };
+
         /* a static *field* on a client class: `Gui.ICONS`, the location every
          * 1.12.2 overlay binds */
-        clientScope.nmcg_Gui_ICONS = { toString: () => 'textures/gui/icons.png' };
+        clientScope.nmcg_Gui_ICONS = { toString: () => 'minecraft:textures/gui/icons.png' };
 
         clientScope.nmc_Minecraft = function () {};
         clientScope.nmc_Minecraft_getMinecraft = function () {
@@ -247,6 +289,8 @@ function makeSandbox(opts = {}) {
         };
         sb.__clientScope = clientScope;
         sb.__clientCalls = clientCalls;
+        sb.__textureManager = textureManager;
+        sb.__glCalls = glCalls;
     }
     if (opts.withBridge !== false) {
         const raw = opts.withSymbols ? deobfTable(deobfClasses, deobfMethods) : null;
@@ -382,20 +426,20 @@ function waitFor(sb, predicate, ms) {
     load(rich.sb, 'tools/forgejs/jar-meta.js');
     load(rich.sb, 'tools/forgejs/page/runtime.js');
     load(rich.sb, 'tools/forgejs/page/forge.js');
-    const richFinished = await waitFor(rich.sb, () => {
+    await waitFor(rich.sb, () => {
         const r = rich.sb.__forgejsRun;
         return r && (r.ok === true || r.error !== null || r.waitingFor);
     }, 8000);
     const richRun = rich.sb.__forgejsRun || {};
     const richCalls = rich.sb.__clientCalls || [];
     if (process.env.FORGEJS_DEBUG) {
-        console.log('  rich: ' + JSON.stringify({ stage: richRun.stage, error: richRun.error,
-            ok: richRun.ok, classes: richRun.classes, calls: richCalls, inherited: richRun.inherited }));
+        console.log('  rich: ' + JSON.stringify({ stage: richRun.stage, error: richRun.error, ok: richRun.ok,
+            classes: richRun.classes, calls: richCalls, gl: rich.sb.__glCalls,
+            pending: richRun.texturePending }));
     }
     check('the client\'s own class table is read as classes', (richRun.classes || 0) >= 7, String(richRun.classes));
     check('the run got past the overlay\'s first call instead of dying inside the client',
-        richRun.stage === 'hud' && !!richRun.error && !/^Cannot read properties/.test(String(richRun.error)),
-        String(richRun.error));
+        !richRun.error || !/^Cannot read properties/.test(String(richRun.error)), String(richRun.error));
 
     /* The receiver: a client method is a scope function taking `$this` first, so a
      * call that drops it reads a field of `undefined`. This is the check that
@@ -407,9 +451,7 @@ function waitFor(sb, predicate, ms) {
         && richCalls.indexOf('nmcrt_TextureManager_getTexture') >= 0, JSON.stringify(richCalls));
 
     /* The resolver itself, on the case a jar hits constantly: the jar names the
-     * class it called, this build declares the method on the class that owns it.
-     * (`getHeldItemMainhand` is declared on `EntityLivingBase` in 1.12.2, and the
-     * client's own table says so: it is the build's only declaration.) */
+     * class it called, this build declares the method on the class that owns it. */
     const clientRuntime = rich.sb.__forgejsRuntime;
     const sentinel = { $heldItemMainhand: 'the main hand', $heldItemOffhand: 'the other hand' };
     const answer = clientRuntime && clientRuntime.client.call(
@@ -421,13 +463,47 @@ function waitFor(sb, predicate, ms) {
             /EntityPlayer\.getHeldItemMainhand -> nme_EntityLivingBase_getHeldItemMainhand/.test(line)),
         JSON.stringify(richRun.inherited));
 
-    /* the honest wall: the client has no such texture, and the report says which */
-    check('and it stops at the texture the client has not loaded',
-        /no texture loaded for appleskin:textures\/icons\.png/.test(String(richRun.error)),
-        String(richRun.error));
-    check('with the location named the way the mod asked for it',
-        /no texture loaded/.test(String(richRun.error)) && !/\$foodStats/.test(String(richRun.error)),
-        String(richRun.error));
+    /* The mod's own asset: the client has never had it, so the page uploads the
+     * jar's PNG into a texture the *client* generated. The first frame that asks is
+     * told "not this frame"; the upload is what fixes it. */
+    check('the port uploaded the mod\'s own texture into the client',
+        (rich.sb.__glCalls || []).some(call => /^texImage2D 16$/.test(call)),
+        JSON.stringify(rich.sb.__glCalls));
+    check('through a handle the client generated, and bound it',
+        richCalls.indexOf('generateTexture') >= 0 && richCalls.indexOf('bindTexture(7)') >= 0,
+        JSON.stringify(richCalls));
+    check('the frame that asked before the upload finished was told to retry, not failed',
+        (richRun.log || []).some(line => /is uploading/.test(line)),
+        JSON.stringify((richRun.log || []).slice(-4)));
+
+    /* and once it is there, the overlay draws on the client's own frame */
+    if (typeof rich.sb.forgejsRenderFrame === 'function') rich.sb.forgejsRenderFrame({}, 0);
+    const drawn = await waitFor(rich.sb, () => {
+        const r = rich.sb.__forgejsRun;
+        return r && r.stage === 'render' && r.ok === true;
+    }, 4000);
+    check('the overlay then runs on the client\'s own frame', drawn
+        && rich.sb.__forgejsRun.frames >= 1,
+        JSON.stringify([rich.sb.__forgejsRun.stage, rich.sb.__forgejsRun.frames, rich.sb.__forgejsRun.error]));
+    check('with nothing pending and no error left over',
+        !rich.sb.__forgejsRun.texturePending && !rich.sb.__forgejsRun.error,
+        JSON.stringify([rich.sb.__forgejsRun.texturePending, rich.sb.__forgejsRun.error]));
+
+    /* a location no loaded jar ships is still a miss that names itself */
+    let assetMiss = null;
+    try {
+        rich.sb.__forgejsRuntime.invoke({
+            kind: 'invokevirtual',
+            owner: 'net.minecraft.client.renderer.texture.TextureManager',
+            name: 'bindTexture',
+            desc: '(Lnet/minecraft/util/ResourceLocation;)V',
+            args: [{ toString: () => 'appleskin:textures/missing.png' }],
+            receiver: rich.sb.__textureManager
+        });
+    } catch (error) { assetMiss = error; }
+    check('a texture no loaded jar ships is still a named miss',
+        !!assetMiss && /no texture loaded for appleskin:textures\/missing\.png/.test(assetMiss.message),
+        assetMiss && assetMiss.message);
 
     /* a page with no client should report that, not crash */
     const bare = makeSandbox({ withClient: false, withBridge: false });

@@ -32,6 +32,7 @@ const ENTRIES = [
   'tools/forgejs/forge/client.js',
   'tools/forgejs/forge/config.js',
   'tools/forgejs/forge/file.js',
+  'tools/forgejs/forge/textures.js',
   'tools/forgejs/eventbus.js',
   'tools/forgejs/symbols/srg.js',
   'tools/forgejs/symbols/metadata.js',

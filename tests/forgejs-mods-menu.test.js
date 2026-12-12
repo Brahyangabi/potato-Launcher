@@ -113,6 +113,15 @@ check('a run that reached the client\'s own frames says how many', (() => {
     const text = w.doc.querySelector('.fj-run').textContent;
     return /7 frames/.test(text) && /HUD render/.test(text);
 })());
+check('a texture the port is uploading says that, and is not an error', (() => {
+    const w = run([{ id: 'appleskin', name: 'AppleSkin', version: '1.0.14', jar: 'a.jar' }]);
+    w.w.__forgejsRun = { stage: 'hud', calls: 25, config: '1026 bytes of config',
+        texturePending: 'appleskin:textures/icons.png', ok: false };
+    w.w.forgejsUI.openMods();
+    const text = w.doc.querySelector('.fj-run').textContent;
+    return /its texture is uploading/.test(text) && /appleskin:textures\/icons\.png/.test(text)
+        && !/stopped at/.test(text);
+})());
 check('and a missing texture is named as a texture, not a symbol', (() => {
     const w = run([{ id: 'appleskin', name: 'AppleSkin', version: '1.0.14', jar: 'a.jar' }]);
     w.w.__forgejsRun = { stage: 'render', calls: 25, frames: 1,
