@@ -1206,6 +1206,16 @@ function createRuntime(opts = {}) {
       }
       const attempt = client.call(owner, spec.name, args, receiver, spec.desc);
       if (attempt.called) return attempt.value;
+      /* The client's own code is asked first, and only then the methods this build
+       * pruned but the 1.12.2 API has. A static method has no receiver to carry the
+       * shim lookup above (`bindTexture` is an instance method and gets there), so
+       * the pruned statics a mod calls — `DefaultPlayerSkin.getDefaultSkin(UUID)` —
+       * are answered here, in the client's terms, and only when it has no answer of
+       * its own. */
+      if (spec.kind === 'invokestatic') {
+        const shim = shims.get(owner, client.translate(spec.name));
+        if (shim) return shim(spec);
+      }
       throw miss(owner, attempt.name, spec.desc, 'client method (' + spec.name + ')');
     }
 

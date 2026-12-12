@@ -325,6 +325,41 @@ const waitFor = async (predicate, ms) => {
             liveRuntime.isInstance(Object.create(itemCtor.prototype), 'net.minecraft.item.ItemFood') === false);
     }
 
+    /* A method this build pruned, asked for by a mod. `DefaultPlayerSkin.getDefaultSkin
+     * (UUID)` is public 1.12.2 API; the client kept only `getDefaultSkinLegacy()`, so
+     * the call has to be answered in the client's own terms. The check is that the
+     * answer is a ResourceLocation the client made, and that the method a jar names
+     * really is absent — otherwise this test would pass on a build that has it. */
+    if (liveRuntime && typeof liveRuntime.invoke === 'function') {
+        const skinOwner = 'net.minecraft.client.resources.DefaultPlayerSkin';
+        check('the method the jar names is not in this build',
+            typeof bridge.lookup('nmcr_DefaultPlayerSkin_getDefaultSkin') !== 'function',
+            String(typeof bridge.lookup('nmcr_DefaultPlayerSkin_getDefaultSkin')));
+        check('but the method it was replaced by is',
+            typeof bridge.lookup('nmcr_DefaultPlayerSkin_getDefaultSkinLegacy') === 'function',
+            String(typeof bridge.lookup('nmcr_DefaultPlayerSkin_getDefaultSkinLegacy')));
+        let skin = null;
+        let skinError = null;
+        try {
+            skin = liveRuntime.invoke({
+                kind: 'invokestatic', owner: skinOwner, name: 'func_177334_a',
+                desc: '(Ljava/util/UUID;)Lnet/minecraft/util/ResourceLocation;',
+                args: [{ $mostSigBits: 1, $leastSigBits: 2 }]
+            });
+        } catch (error) { skinError = String(error && error.message || error); }
+        check('a mod asking for a default skin gets one', !!skin, skinError || String(skin));
+        /* The strongest claim available: the object handed to the mod is the very
+         * field the client keeps as its default skin — not a location rebuilt here
+         * out of a string. (A TeaVM ResourceLocation keeps `$resourceDomain` and
+         * `$resourcePath`, and its strings are objects, hence `String()`.) */
+        const clientSkin = bridge.lookup('nmcr_DefaultPlayerSkin_Skin');
+        check('and it is the very object the client keeps as its default skin',
+            !!skin && skin === clientSkin, String(!!clientSkin));
+        const shown = skin ? String(skin.$resourceDomain) + ':' + String(skin.$resourcePath) : '';
+        check('which is one of the skins this build actually ships',
+            /(^|:)skins\/\d*\.?default_steve\.png$/.test(shown), shown);
+    }
+
     check('the client answers the statics a texture upload needs',
         typeof bridge.lookup('nleo_GlStateManager_generateTexture') === 'function'
         && typeof bridge.lookup('nleo_GlStateManager_bindTexture') === 'function',
