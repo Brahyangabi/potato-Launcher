@@ -253,6 +253,86 @@ check('and the texture it cannot read is reported missing, not drawn as nothing'
     broken.layers[0].problems.some(p => /not in any pack/.test(p)),
     broken.layers[0].problems.join('; '));
 
+/* ---------- the folder every pack in the wild actually uses ---------- */
+/* `assets/minecraft/mcpatcher/sky/world0/` is MCPatcher's folder and the one pack
+ * editors kept writing after OptiFine moved to `optifine/sky/`. Same files, same
+ * properties, same atlas — a different path. A pack that ships only this one is the
+ * same pack, and reading only the newer folder would call it "no custom sky". */
+
+const legacy = new Map([
+    ['assets/minecraft/mcpatcher/sky/world0/sky1.properties', enc('source=./dusk.png\nblend=add\n')],
+    ['assets/minecraft/mcpatcher/sky/world0/dusk.png', png()],
+    ['assets/minecraft/mcpatcher/sky/world0/sky2.properties', enc('blend=alpha\n')],
+    ['assets/minecraft/mcpatcher/sky/world0/sky2.png', png()],
+    ['assets/minecraft/mcpatcher/sky/world0/cloud1.png', png()],
+    ['assets/minecraft/textures/environment/clouds.png', png()]
+]);
+const oldFolder = skyModule.createCustomSky({ packs: packs.openPack({ modid: 'legacy', files: legacy }) });
+const legacyPlan = oldFolder.plan(0);
+check('a pack in mcpatcher/sky is a sky pack, not an empty one',
+    legacyPlan.layers.length === 2 && legacyPlan.startedAt === 1,
+    JSON.stringify([legacyPlan.layers.length, legacyPlan.startedAt, legacyPlan.problems]));
+check('its folder is reported as the mcpatcher one',
+    oldFolder.family() === 'mcpatcher' && /mcpatcher/.test(oldFolder.summary()),
+    oldFolder.summary());
+check('./ in an mcpatcher layer resolves inside mcpatcher, not under optifine',
+    legacyPlan.layers[0].source === 'minecraft:mcpatcher/sky/world0/dusk.png',
+    legacyPlan.layers[0].source);
+check('a layer with no source= beside it looks for skyN.png in the same family',
+    legacyPlan.layers[1].source === 'minecraft:mcpatcher/sky/world0/sky2.png',
+    legacyPlan.layers[1].source);
+check('an mcpatcher pack\'s own pictures are found, so nothing is called missing',
+    legacyPlan.problems.length === 0, legacyPlan.problems.join('; '));
+
+/* the cloud image is part of the format, and is not a sky layer */
+check('cloud1.png is read as the pack\'s cloud image, not as a stray layer',
+    legacyPlan.clouds.layers === 1 && legacyPlan.clouds.images.join(',') === 'cloud1.png'
+    && !legacyPlan.problems.some(p => /cloud1\.png/.test(p)),
+    JSON.stringify([legacyPlan.clouds, legacyPlan.problems]));
+check('textures/environment/clouds.png is noticed as the other cloud path',
+    !!legacyPlan.clouds.environment, JSON.stringify(legacyPlan.clouds));
+check('and the clouds are named as not drawn, rather than silently ignored',
+    legacyPlan.unsupported.some(w => /clouds/.test(w) && /does not swap/.test(w)),
+    legacyPlan.unsupported.join('; '));
+check('the summary mentions the clouds instead of pretending the sky is complete',
+    /cloud image/.test(oldFolder.summary()), oldFolder.summary());
+
+/* ---------- the folder the user's pack actually has ---------- */
+/* A real 1.12 legacy pack: three properties and a cloud picture, and no skyN.png at
+ * all. It is readable, and what it lacks has to be the sentence the report prints. */
+const userPack = new Map([
+    ['assets/minecraft/mcpatcher/sky/world0/cloud1.png', png()],
+    ['assets/minecraft/mcpatcher/sky/world0/sky1.properties', enc('blend=add\ndays=0-3\n')],
+    ['assets/minecraft/mcpatcher/sky/world0/sky2.properties', enc('blend=add\nstartFadeIn=19:00\nendFadeIn=20:00\n')],
+    ['assets/minecraft/mcpatcher/sky/world0/sky3.properties', enc('blend=multiply\n')],
+    ['assets/minecraft/textures/environment/clouds.png', png()]
+]);
+const theirs = skyModule.createCustomSky({ packs: packs.openPack({ modid: 'unpack', files: userPack }) });
+const theirsPlan = theirs.plan(0, { time: 0, day: 0, weather: 'clear' });
+check('the three-layer pack is read as three layers', theirsPlan.layers.length === 3,
+    JSON.stringify(theirsPlan.layers.map(l => l.index)));
+check('a layer whose picture the pack does not ship says exactly that',
+    theirsPlan.layers.every(l => l.problems.some(p => /not in any pack/.test(p))),
+    JSON.stringify(theirsPlan.layers.map(l => l.problems)));
+check('and the summary says every layer is missing its texture',
+    /every one names a texture the pack does not ship/.test(theirs.summary()), theirs.summary());
+
+/* ---------- both folders in one pack: OptiFine's own wins ---------- */
+
+const both = new Map([
+    ['assets/minecraft/optifine/sky/world0/sky0.properties', enc('blend=add\n')],
+    ['assets/minecraft/optifine/sky/world0/sky0.png', png()],
+    ['assets/minecraft/mcpatcher/sky/world0/sky0.properties', enc('blend=screen\n')],
+    ['assets/minecraft/mcpatcher/sky/world0/sky0.png', png()]
+]);
+const bothPack = skyModule.createCustomSky({ packs: packs.openPack({ modid: 'both', files: both }) });
+const precedence = bothPack.plan(0);
+check('a pack with both folders is read once, and optifine/ wins the layer',
+    precedence.layers.length === 1 && precedence.layers[0].blend === 'add'
+    && bothPack.family() === 'optifine',
+    JSON.stringify([precedence.layers.length, precedence.layers[0] && precedence.layers[0].blend,
+        bothPack.family()]));
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

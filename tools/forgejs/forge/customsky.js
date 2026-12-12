@@ -14,6 +14,11 @@
  *     assets/minecraft/optifine/sky/world0/sun.properties    the sun's blend mode
  *     assets/minecraft/optifine/sky/world0/moonphases.properties
  *
+ * The same files are also read from `assets/minecraft/mcpatcher/sky/world0/`, the
+ * older MCPatcher path (`optifine/` wins when a pack ships both), and a pack in
+ * that older folder may also replace the clouds with `cloud1.png`; that is a cloud
+ * texture, not a sky layer, and is reported as such.
+ *
  * The folder is the dimension, and only dimensions with a sky get one: `world0`
  * is the overworld, `world1` the end, `world<N>` a modded world that draws one.
  * **The nether is not a sky** — OptiFine says so plainly (`world-1` is invalid),
@@ -54,7 +59,15 @@
  */
 
 const CLIENT_NS = 'minecraft';
+/* Two locations, one format. OptiFine reads its own `optifine/sky/<dim>/` first and
+ * the same files from `mcpatcher/sky/<dim>/` — the folder MCPatcher introduced and
+ * most packs in the wild still ship in, because it is what 1.8.9 and the pack
+ * editors that followed it wrote. A pack using one of them is the same pack; the
+ * difference is a path. Anything else about the two (properties keys, the 3x2 face
+ * atlas, the way layers stack) is identical, which is why this is a root list and
+ * not a second reader. */
 const ROOT = 'optifine/sky/';
+const ROOTS = ['optifine/sky/', 'mcpatcher/sky/'];
 
 /** blend modes, and whether fixed-function GL can do them at all */
 const BLENDS = {
@@ -197,10 +210,17 @@ function brightnessAt(fade, hour) {
   return 0;
 }
 
-/** a `source=` path in any of the four forms the format allows */
-function resolveSource(raw, propertiesPath) {
+/**
+ * A `source=` path in any of the four forms the format allows.
+ *
+ * `root` is the sky folder family the properties file came from — `./file` means
+ * "beside this properties file", so it has to resolve inside the same family, or a
+ * pack in `mcpatcher/` would look for its own picture under `optifine/`.
+ */
+function resolveSource(raw, propertiesPath, root) {
   const text = String(raw || '').trim();
   if (!text) return null;
+  const family = ROOTS.indexOf(root) >= 0 ? root : ROOT;
   const at = text.indexOf(':');
   if (at > 0 && !/^[.~]/.test(text)) {
     const ns = text.slice(0, at);
@@ -209,7 +229,7 @@ function resolveSource(raw, propertiesPath) {
   if (text.slice(0, 2) === '~/') return CLIENT_NS + ':optifine/' + text.slice(2);
   if (text.slice(0, 2) === './') {
     const folder = String(propertiesPath || '').replace(/[^/]*$/, '');
-    return CLIENT_NS + ':' + ROOT + folder + text.slice(2);
+    return CLIENT_NS + ':' + family + folder + text.slice(2);
   }
   return CLIENT_NS + ':' + text.replace(/^\/+/, '');
 }
@@ -284,30 +304,58 @@ function createCustomSky(opts = {}) {
     return [packs];
   }
 
-  /** every `optifine/sky/<folder>/…` entry the packs have, first pack wins */
+  /**
+   * Every `<family>/<world folder>/…` entry the packs have, keyed by the path below
+   * the family.
+   *
+   * The two families are searched in OptiFine's own order — `optifine/sky` before
+   * `mcpatcher/sky` — and within a family the first pack that ships a path wins, the
+   * same rule the rest of the port's pack search uses. So a pack that has only the
+   * older folder is read exactly like one that has the newer, and a pack with both
+   * is not read twice.
+   */
   function entries() {
     if (cache) return cache;
     const found = new Map();
-    packList().forEach(pack => {
-      if (!pack || typeof pack.listResources !== 'function') return;
-      let names = [];
-      try { names = pack.listResources('assets') || []; } catch (e) { names = []; }
-      const prefix = 'assets/' + CLIENT_NS + '/' + ROOT;
-      names.forEach(name => {
-        if (name.indexOf(prefix) !== 0) return;
-        const rest = name.slice(prefix.length);
-        if (rest.indexOf('/') < 0) return;              /* no world folder */
-        if (!found.has(rest)) found.set(rest, { path: rest, pack });
+    const packs2 = packList().filter(pack => pack && typeof pack.listResources === 'function');
+    ROOTS.forEach(root => {
+      const prefix = 'assets/' + CLIENT_NS + '/' + root;
+      packs2.forEach(pack => {
+        let names = [];
+        try { names = pack.listResources('assets') || []; } catch (e) { names = []; }
+        names.forEach(name => {
+          if (name.indexOf(prefix) !== 0) return;
+          const rest = name.slice(prefix.length);
+          if (rest.indexOf('/') < 0) return;              /* no world folder */
+          if (!found.has(rest)) found.set(rest, { path: rest, pack, root });
+        });
       });
     });
     cache = found;
     return found;
   }
 
+  /** the family a path inside `entries()` came from, for `./` and default `source=` */
+  function rootOf(relative) {
+    const entry = entries().get(String(relative));
+    return (entry && entry.root) || ROOT;
+  }
+
   function bytesOf(relative) {
     const entry = entries().get(String(relative));
     if (!entry) return null;
-    try { return entry.pack.getResource(ROOT + String(relative), 'assets'); } catch (e) { return null; }
+    try { return entry.pack.getResource(entry.root + String(relative), 'assets'); } catch (e) { return null; }
+  }
+
+  /** a full path in any loaded pack, e.g. the cloud image, first pack wins */
+  function packHas(path) {
+    const packs2 = packList().filter(pack => pack && typeof pack.listResources === 'function');
+    for (let i = 0; i < packs2.length; i++) {
+      let names = [];
+      try { names = packs2[i].listResources('assets') || []; } catch (e) { names = []; }
+      if (names.indexOf(path) >= 0) return { path, pack: packs2[i] };
+    }
+    return null;
   }
 
   function textOf(relative) {
@@ -350,11 +398,14 @@ function createCustomSky(opts = {}) {
       unknown: [], unsupported: [], problems: []
     };
 
+    const root = rootOf(relativeProperties);
     const rawSource = properties.source;
     if (rawSource === undefined) {
-      out.source = CLIENT_NS + ':' + ROOT + folder + '/sky' + index + '.png';
+      /* the format's default is the picture beside the properties file, so it has to
+       * be looked for in the family the properties file came from */
+      out.source = CLIENT_NS + ':' + root + folder + '/sky' + index + '.png';
     } else {
-      const resolved = resolveSource(rawSource, relativeProperties);
+      const resolved = resolveSource(rawSource, relativeProperties, root);
       if (!resolved) out.problems.push('source= is empty');
       else out.source = resolved;
     }
@@ -423,9 +474,13 @@ function createCustomSky(opts = {}) {
 
     if (out.source) {
       const path = out.source.indexOf(CLIENT_NS + ':') === 0 ? out.source.slice(CLIENT_NS.length + 1) : null;
-      if (path && path.indexOf(ROOT) === 0) {
-        const relative = path.slice(ROOT.length);
+      if (path && path.indexOf(root) === 0) {
+        const relative = path.slice(root.length);
         if (!entries().has(relative)) out.problems.push('the texture ' + out.source + ' is not in any pack');
+      } else if (path) {
+        /* a picture outside the sky folder (`minecraft:textures/environment/…`) is
+         * the pack's business, not this folder's: it is named, not called missing */
+        if (!packHas('assets/' + path)) out.problems.push('the texture ' + out.source + ' is not in any pack');
       }
     }
     return out;
@@ -457,7 +512,7 @@ function createCustomSky(opts = {}) {
     }
     const all = entries();
     if (!all.size) {
-      out.problems.push('no pack ships optifine/sky');
+      out.problems.push('no pack ships optifine/sky or mcpatcher/sky');
       return out;
     }
 
@@ -479,6 +534,29 @@ function createCustomSky(opts = {}) {
     if (start === null) {
       out.problems.push(folder + ' has no sky0.properties or sky1.properties, so it has no first layer');
       return out;
+    }
+
+    /* Clouds are the other thing these folders carry. `cloud<N>.png` next to the sky
+     * layers, and `textures/environment/clouds.png`, replace the cloud image — a
+     * picture, not a layer: it has no properties file and must not be read as one
+     * (a sky made of a cloud texture's six faces is nonsense on screen). The client
+     * draws its clouds from its own texture, so having the picture is not the same as
+     * drawing it; that gap is stated rather than papered over. */
+    const cloudImages = [...present].filter(name => /^cloud\d+\.png$/i.test(name)).sort();
+    out.clouds = {
+      images: cloudImages,
+      layers: cloudImages.length,
+      environment: null,
+      drawn: false
+    };
+    const environmentClouds = packHas('assets/' + CLIENT_NS + '/textures/environment/clouds.png');
+    if (environmentClouds) {
+      out.clouds.environment = { source: CLIENT_NS + ':textures/environment/clouds.png', from: environmentClouds.pack.modid || null };
+    }
+    if (cloudImages.length || out.clouds.environment) {
+      out.unsupported.push('clouds: the pack replaces the cloud image ('
+        + [].concat(cloudImages, out.clouds.environment ? ['textures/environment/clouds.png'] : []).join(', ')
+        + '), but the client draws its clouds from its own texture — this port does not swap that in yet');
     }
 
     for (let index = start; ; index++) {
@@ -535,11 +613,28 @@ function createCustomSky(opts = {}) {
       layer.unsupported.forEach(why => out.unsupported.push('sky' + layer.index + ': ' + why));
     });
 
+    /* A picture a layer named is not a stray, whatever its name is (`source=./dusk.png`
+     * is a perfectly ordinary way to write a pack) — so the names in use are collected
+     * first, and only what is left over is reported. */
+    const used = new Set();
+    out.layers.forEach(layer => {
+      if (!layer.source) return;
+      const path = layer.source.indexOf(CLIENT_NS + ':') === 0
+        ? layer.source.slice(CLIENT_NS.length + 1) : null;
+      const familyRoot = path ? ROOTS.find(root => path.indexOf(root) === 0) : null;
+      if (familyRoot && path.indexOf(folder + '/', familyRoot.length) === familyRoot.length) {
+        used.add(path.slice(familyRoot.length));
+      }
+    });
+
     /* unnumbered pictures sitting in a sky folder are what a pack editor leaves
      * behind; naming them beats drawing six faces of the wrong image */
     present.forEach(name => {
+      if (used.has(folder + '/' + name)) return;
       if (!/\.(png|properties)$/i.test(name)) return;
       if (name.slice(-11) === '.properties' || name === 'sun.png' || name === 'moon_phases.png') return;
+      /* a cloud image is part of the format, so it is named by the cloud report */
+      if (/^cloud\d+\.png$/i.test(name) || /^clouds?\.png$/i.test(name)) return;
       if (/^sky\d+\.png$/i.test(name)) {
         const index = parseInt(/^sky(\d+)\./.exec(name)[1], 10);
         if (present.has('sky' + index + '.properties')) return;
@@ -549,8 +644,20 @@ function createCustomSky(opts = {}) {
     return out;
   }
 
+  /** which family the sky folder came from: 'optifine', 'mcpatcher', or null */
+  function family() {
+    let which = null;
+    entries().forEach(entry => {
+      if (which) return;
+      const at = entry.root.indexOf('/');
+      if (at > 0) which = entry.root.slice(0, at);
+    });
+    return which;
+  }
+
   return {
     isEnabled: () => enabled,
+    family,
     setEnabled(value) {
       enabled = !!value;
       note('sky', enabled ? 'custom sky on' : 'custom sky off');
@@ -566,16 +673,33 @@ function createCustomSky(opts = {}) {
     summary() {
       if (!enabled) return 'off (the pack is not asked)';
       const found = this.folders();
-      if (!found.length) return 'no pack ships optifine/sky';
+      if (!found.length) return 'no pack ships optifine/sky or mcpatcher/sky';
       const overworld = plan(0);
-      const parts = [found.join(', ')];
+      const which = family();
+      const parts = [found.join(', ') + (which ? ' (' + which + '/sky)' : '')];
       if (overworld.layers.length) {
+        /* a pack can ship the properties without the pictures — the properties name
+         * the texture, the folder has no such file, and drawing six faces of nothing
+         * would look like a broken sky rather than an incomplete pack */
+        const missing = overworld.layers.filter(layer =>
+          (layer.problems || []).some(why => /is not in any pack/.test(why))).length;
         parts.push(overworld.layers.length + ' layer' + (overworld.layers.length === 1 ? '' : 's')
-          + ' in world0, from sky' + overworld.startedAt);
+          + ' in world0, from sky' + overworld.startedAt
+          + (missing === overworld.layers.length
+            ? ', but every one names a texture the pack does not ship'
+            : (missing ? ', ' + missing + ' with a texture the pack does not ship' : '')));
       } else if (overworld.problems.length) {
         parts.push(overworld.problems[0]);
       }
-      if (overworld.unsupported.length) parts.push(overworld.unsupported[0]);
+      const clouds = overworld.clouds;
+      if (clouds && (clouds.layers || clouds.environment)) {
+        const names = []
+          .concat(clouds.images || [])
+          .concat(clouds.environment ? ['textures/environment/clouds.png'] : []);
+        parts.push('a cloud image (' + names.join(', ') + ') that is not drawn');
+      } else if (overworld.unsupported.length) {
+        parts.push(overworld.unsupported[0]);
+      }
       return parts.join(' · ');
     }
   };
