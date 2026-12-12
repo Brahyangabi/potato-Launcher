@@ -675,9 +675,47 @@ function apply(planned, seam) {
           else report.failed.push({ mixin: injection.mixin, method: '<init>',
             why: (verdict && verdict.why) || 'the constructor body was not wrapped' });
         }
+        /* A constructor that already ran cannot be wrapped back into existence.
+         *
+         * On the JVM a mixin is in place before the class is first loaded, so every
+         * instance is built through it. Here the client is already running when the
+         * mods are read — `Minecraft.init` has made the render manager and its two
+         * `RenderPlayer`s long before any jar is fetched — so wrapping the body only
+         * reaches objects built *after* the launch. The seam is asked for the
+         * instances that already exist, and the handler runs on them once, which is
+         * the same state the JVM would have produced. */
+        let replayed = 0;
+        if (wrapped.length && typeof seam.instances === 'function') {
+          let found = [];
+          try {
+            found = seam.instances(bodies.jsClass) || [];
+          } catch (error) {
+            found = [];
+            note('mixin ' + label + ': the objects already built could not be listed ('
+              + (error && error.message ? error.message : error) + ')');
+          }
+          for (const instance of found) {
+            if (!instance || typeof instance !== 'object' || built.has(instance)) continue;
+            built.add(instance);
+            try {
+              seam.invoke(injection, instance, [], makeCallbackInfo(injection));
+              replayed++;
+            } catch (error) {
+              recordHandlerError(report, seam, injection, error);
+            }
+          }
+        }
         if (wrapped.length) {
           report.applied.push({ mixin: injection.mixin, target: injection.target, method: '<init>',
-            at: injection.at, where: wrapped.join(', ') });
+            at: injection.at, where: wrapped.join(', '), replayed,
+            /* the objects this caught up on are named in the panel: a mod whose
+             * renderers predate the launch is otherwise indistinguishable from one
+             * that never built them */
+            existing: typeof seam.instances === 'function' ? replayed : null });
+          if (replayed) {
+            note('mixin ' + label + ': ' + replayed + ' object(s) of '
+              + bodies.jsClass + ' already existed and were caught up');
+          }
         }
         continue;
       }

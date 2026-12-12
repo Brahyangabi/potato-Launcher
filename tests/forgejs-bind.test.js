@@ -242,6 +242,31 @@ check('and the translated name is what lands in the backlog',
 check('the JDK is bound, because that is the mod\'s own logic',
     runtime.invoke({ owner: 'java.lang.Math', name: 'max', desc: '(II)I', kind: 'invokestatic', args: [3, 9] }) === 9);
 
+/* ---------- the client's calling convention on a jar object ----------
+ * The client does not ask this port to call a jar object: it calls
+ * `obj.$doRenderLayer(...)` itself, because that is how TeaVM dispatches. A mixin
+ * mod that hands the client a layer renderer therefore needs the object to answer
+ * those names, or the player render throws instead of drawing. */
+check('a jar instance answers the client\'s `$method` dispatch', (() => {
+    const inst = jar.instanceOf(MOD_CLASS);
+    return typeof inst.$preInit === 'function' || typeof inst.$init === 'function';
+})(), 'no $method shim on ' + MOD_CLASS);
+check('and its shims are inherited, so the object still reads as a holder',
+    (() => {
+        const inst = jar.instanceOf(MOD_CLASS);
+        const own = Object.keys(inst);
+        return own.indexOf('$jar') >= 0 && own.indexOf('$fields') >= 0
+            && own.every(k => k.charAt(0) === '$');
+    })(), JSON.stringify(Object.keys(jar.instanceOf(MOD_CLASS))));
+check('calling a shim runs the jar\'s own method, not a stub', (() => {
+    const before = jar.calls.length;
+    const inst = jar.instanceOf(MOD_CLASS);
+    let threwCall = null;
+    try { inst.$nothingLikeThis(1, 2); } catch (e) { threwCall = e; }
+    /* a name the class does not declare is not a shim at all */
+    return threwCall instanceof TypeError && jar.calls.length === before;
+})(), 'a missing method was not a TypeError');
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

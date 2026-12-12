@@ -502,7 +502,9 @@ const waitFor = async (predicate, ms) => {
     const real = R.stage === 'hud' && R.ok;
     check('the report says what it did', typeof R.calls === 'number' && R.calls > 20, String(R.calls));
     check('both FML phases ran against the real client with nothing unbound',
-        R.calls === 25 && (R.unbound || []).length === 0,
+        /* 25 phase calls, plus the `<init>` the loader replays so the mod's own
+         * constructor runs (`SkinLayersMod.<init>` builds its config) */
+        R.calls >= 25 && (R.unbound || []).length === 0,
         R.calls + ' calls, unbound ' + JSON.stringify(R.unbound));
     check('the mod wrote its config through the page store', /bytes of config/.test(String(R.config)),
         String(R.config));

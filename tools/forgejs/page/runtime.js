@@ -830,6 +830,7 @@
     const requestedFields = new Map();
     const resolved = new Map();       /* 'owner#mcpMember' -> function, found in the client */
     let staticResolver = null;        /* (owner, mcpName) -> function|null */
+    let classInitializer = null;      /* (owner) -> true when a <clinit> ran */
 
     const key = (owner, member) => String(owner) + '#' + String(member);
 
@@ -951,6 +952,31 @@
       useStaticResolver(resolver) {
         staticResolver = typeof resolver === 'function' ? resolver : null;
         return staticResolver !== null;
+      },
+
+      /**
+       * Run a client class's static initialiser, the way `getstatic` does on the JVM.
+       *
+       * TeaVM keeps `<clinit>` as `jsClass_$callClinit`, and the client calls it before
+       * the first use of any static it owns. A mod reading a static this build has not
+       * touched yet would otherwise see `null` — an enum constant is the plain case:
+       * `EnumPlayerModelParts.LEFT_PANTS_LEG` is a variable that `$callClinit` fills.
+       *
+       * @param {(owner: string) => boolean} fn
+       */
+      useClassInitializer(fn) {
+        classInitializer = typeof fn === 'function' ? fn : null;
+        return classInitializer !== null;
+      },
+
+      /** initialise a client class once; false when this build has no `<clinit>` */
+      initClass(owner) {
+        if (!classInitializer) return false;
+        try {
+          return !!classInitializer(String(owner));
+        } catch (e) {
+          return false;
+        }
       },
 
       /** symbols the client itself answered, so the report can tell them apart */
@@ -4304,8 +4330,50 @@
     }
   };
 
+  /**
+   * Guava's collection factories.
+   *
+   * Forge itself ships Guava, so a mod may call it freely — 3dSkinLayers builds the
+   * set of head items that hide the 3D layers with `Sets.newHashSet(Items.SKULL)`
+   * and its model parts with `Lists.newArrayList(...)`. The port supplies those two
+   * factories (and the arity variants that share the name), built on the same
+   * `JavaList`/`JavaSet` the rest of the JDK layer uses, so a mod's set behaves like
+   * the client's sets: `contains` on a client item, `iterator` in insertion order.
+   *
+   * The varargs form arrives as a Java array (a JS array, or a TeaVM one with `.data`),
+   * and the Iterable form arrives as one of those collections — both are unwrapped by
+   * `guavaItems`, because guessing which overload was meant is how a set ends up
+   * containing one array instead of its elements.
+   */
+  const guavaItems = args => {
+    const list = Array.isArray(args) ? args : [];
+    if (list.length !== 1) return list.slice();
+    const only = list[0];
+    if (only === null || only === undefined) return [];
+    if (Array.isArray(only)) return only.slice();
+    if (only.data && Array.isArray(only.data)) return only.data.slice();
+    if (only instanceof JavaList) return only.items.slice();
+    if (only instanceof JavaSet) return [...only.set];
+    if (only.items && Array.isArray(only.items)) return only.items.slice();
+    return [only];
+  };
+
+  const GUAVA_STATIC_METHODS = {
+    'com.google.common.collect.Sets': {
+      newHashSet: (...args) => new JavaSet(guavaItems(args)),
+      newHashSetWithExpectedSize: () => new JavaSet(),
+      newConcurrentHashSet: () => new JavaSet(),
+      newLinkedHashSet: (...args) => new JavaSet(guavaItems(args))
+    },
+    'com.google.common.collect.Lists': {
+      newArrayList: (...args) => new JavaList(guavaItems(args)),
+      newArrayListWithCapacity: () => new JavaList(),
+      newLinkedList: (...args) => new JavaList(guavaItems(args))
+    }
+  };
+
   module.exports = {
-    CLASSES, STATICS, STATIC_METHODS, STRING_METHODS, NUMBER_METHODS, BOOLEAN_METHODS, javaStringHash,
+    CLASSES, STATICS, STATIC_METHODS, GUAVA_STATIC_METHODS, STRING_METHODS, NUMBER_METHODS, BOOLEAN_METHODS, javaStringHash,
     JavaMap, JavaList, JavaSet, JavaIterator,
     JavaDecimalFormat, JavaStringBuilder, JavaSemaphore, JavaAtomic, JavaLock
   };
@@ -5305,9 +5373,47 @@
             else report.failed.push({ mixin: injection.mixin, method: '<init>',
               why: (verdict && verdict.why) || 'the constructor body was not wrapped' });
           }
+          /* A constructor that already ran cannot be wrapped back into existence.
+           *
+           * On the JVM a mixin is in place before the class is first loaded, so every
+           * instance is built through it. Here the client is already running when the
+           * mods are read — `Minecraft.init` has made the render manager and its two
+           * `RenderPlayer`s long before any jar is fetched — so wrapping the body only
+           * reaches objects built *after* the launch. The seam is asked for the
+           * instances that already exist, and the handler runs on them once, which is
+           * the same state the JVM would have produced. */
+          let replayed = 0;
+          if (wrapped.length && typeof seam.instances === 'function') {
+            let found = [];
+            try {
+              found = seam.instances(bodies.jsClass) || [];
+            } catch (error) {
+              found = [];
+              note('mixin ' + label + ': the objects already built could not be listed ('
+                + (error && error.message ? error.message : error) + ')');
+            }
+            for (const instance of found) {
+              if (!instance || typeof instance !== 'object' || built.has(instance)) continue;
+              built.add(instance);
+              try {
+                seam.invoke(injection, instance, [], makeCallbackInfo(injection));
+                replayed++;
+              } catch (error) {
+                recordHandlerError(report, seam, injection, error);
+              }
+            }
+          }
           if (wrapped.length) {
             report.applied.push({ mixin: injection.mixin, target: injection.target, method: '<init>',
-              at: injection.at, where: wrapped.join(', ') });
+              at: injection.at, where: wrapped.join(', '), replayed,
+              /* the objects this caught up on are named in the panel: a mod whose
+               * renderers predate the launch is otherwise indistinguishable from one
+               * that never built them */
+              existing: typeof seam.instances === 'function' ? replayed : null });
+            if (replayed) {
+              note('mixin ' + label + ': ' + replayed + ' object(s) of '
+                + bodies.jsClass + ' already existed and were caught up');
+            }
           }
           continue;
         }
@@ -6544,6 +6650,9 @@
     const statics = new Map();                 /* owner.name -> value */
     const eventClasses = new Map();
     const unbound = new Map();                 /* 'owner.name(desc)' -> count */
+    /* client classes whose `<clinit>` this port has already asked for: `getstatic`
+     * initialises a class once, and asking twice would re-run a static initialiser */
+    const clientClassesInitialized = new Set();
     let jarModule = null;
     /* Gson is built on the jar reflection above, because what it serialises is a mod's
      * own class: `fromJson(reader, Config.class)` fills the fields the class file
@@ -7395,6 +7504,13 @@
         return JDK_COLLECTIONS.STATIC_METHODS[owner][spec.name](...args);
       }
 
+      /* Guava's collection factories: `Sets.newHashSet(...)` is how a Forge mod
+       * builds a set, and Forge ships Guava, so a mod is entitled to it */
+      if (own(JDK_COLLECTIONS.GUAVA_STATIC_METHODS, owner)
+          && own(JDK_COLLECTIONS.GUAVA_STATIC_METHODS[owner], spec.name)) {
+        return JDK_COLLECTIONS.GUAVA_STATIC_METHODS[owner][spec.name](...args);
+      }
+
       /* the libraries this port supplies: Gson's `JsonParser`, `java.math`'s factories */
       if (own(gsonModule().STATIC_METHODS, owner) && own(gsonModule().STATIC_METHODS[owner], spec.name)) {
         return gsonModule().STATIC_METHODS[owner][spec.name](...args);
@@ -7541,6 +7657,14 @@
       const jdkStatics = JDK_COLLECTIONS.STATICS[owner];
       if (jdkStatics && Object.prototype.hasOwnProperty.call(jdkStatics, name)) return jdkStatics[name];
       if (/^net\.minecraft\./.test(owner)) {
+        /* `getstatic` initialises the class on the JVM, and a mod is entitled to that:
+         * `EnumPlayerModelParts.LEFT_PANTS_LEG` is a variable this build fills in its
+         * `<clinit>`, and reading it before the client touched the class would hand
+         * the mod `null` for a constant it treats as present. */
+        if (!clientClassesInitialized.has(owner)) {
+          clientClassesInitialized.add(owner);
+          if (typeof client.initClass === 'function') client.initClass(owner);
+        }
         const attempt = client.call(owner, name, [], undefined, '');
         if (attempt.called) return attempt.value;
         throw miss(owner, attempt.name, desc, 'client static (' + name + ')');
@@ -7949,6 +8073,23 @@
 
   const coerce = interp.coerce;
 
+  /**
+   * Interface methods a jar class inherits as a *default*, which this build compiled
+   * into each of its own implementing classes instead of keeping once.
+   *
+   * The client calls every layer as `obj.$shouldCombineTextures()`, and for its own
+   * layers that method exists per class. A jar class that implements the interface
+   * declares only what it overrides, so there is no function to find for the default —
+   * and the JVM's answer is the interface's, which is `false` here. Written out by
+   * name rather than guessed: an invented default would be a wrong answer that looks
+   * like a working one.
+   */
+  const INTERFACE_DEFAULTS = {
+    'net.minecraft.client.renderer.entity.layers.LayerRenderer': {
+      shouldCombineTextures: false
+    }
+  };
+
   const unwrap = value => (value && value.$instance !== undefined ? value.$instance : value);
 
   let instanceIDs = 0;
@@ -7972,6 +8113,7 @@
       this.initialized = new Set();      /* classes whose <clinit> has run */
       this.clinitRuns = new Map();       /* class -> how many times, for tests */
       this.aliases = new Map();          /* 'mixin#name(desc)' -> the class that has it */
+      this.protos = new Map();            /* class -> the prototype its instances share */
       this.mixinInterfaces = new Map();  /* interface a mixin adds -> the class it mixes into */
     }
 
@@ -8014,6 +8156,59 @@
       return this.mixinInterfaces.get(dotted(name)) || null;
     }
 
+    /**
+     * The prototype every instance of a jar class shares.
+     *
+     * The client does not go through this port to call a jar object: it calls it the
+     * way it calls its own, `obj.$doRenderLayer(...)` / `obj.$shouldCombineTextures()`,
+     * because that is TeaVM's calling convention. A jar instance is a holder
+     * (`$jar`, `$fields`), so without these shims the first client method that stores
+     * one and calls it throws `$doRenderLayer is not a function` — and a mixin mod
+     * that hands the client a layer renderer gets it back as a type error mid-frame.
+     *
+     * The shims are non-enumerable and inherited, so a jar object still looks like
+     * `{ $jar, $fields }` to anything that enumerates it (gson, `for..in`), and the
+     * client's virtual dispatch finds them where it looks: on the instance.
+     */
+    protoOf(name) {
+      const dottedName = dotted(name);
+      if (this.protos.has(dottedName)) return this.protos.get(dottedName);
+      const proto = Object.create(null);
+      const jar = this;
+      const reserved = new Set(['$jar', '$class', '$fields', '$id', '$instance']);
+      const define = (holder, fn) => {
+        if (reserved.has(holder) || Object.prototype.hasOwnProperty.call(proto, holder)) return;
+        Object.defineProperty(proto, holder, {
+          value: fn, enumerable: false, writable: true, configurable: true
+        });
+      };
+      for (const cls of this.classes.chain(dottedName)) {
+        for (const [key, method] of cls.methods) {
+          const at = key.indexOf('(');
+          if (at <= 0) continue;
+          const member = key.slice(0, at);
+          if (member.charCodeAt(0) === 0x3C) continue;      /* <init>, <clinit> */
+          define('$' + member, function () {
+            return jar.invokeJar(cls.name, member, key.slice(at),
+              Array.prototype.slice.call(arguments), this);
+          });
+        }
+      }
+      /* the interface defaults, by the class's own `implements` list */
+      for (const cls of this.classes.chain(dottedName)) {
+        for (const iface of cls.interfaces || []) {
+          const defaults = INTERFACE_DEFAULTS[dotted(iface)];
+          if (!defaults) continue;
+          for (const member of Object.keys(defaults)) {
+            const value = defaults[member];
+            define('$' + member, () => value);
+          }
+        }
+      }
+      this.protos.set(dottedName, proto);
+      return proto;
+    }
+
     instanceOf(name) {
       const cls = this.classes.get(name);
       if (!cls) throw new Error('bind: the jar does not ship ' + name);
@@ -8024,7 +8219,11 @@
       };
       let cur = fill(cls);
       while (cur) cur = fill(cur);
-      return { $jar: cls.name, $fields: fields, $id: ++instanceIDs };
+      const instance = Object.create(this.protoOf(cls.name));
+      instance.$jar = cls.name;
+      instance.$fields = fields;
+      instance.$id = ++instanceIDs;
+      return instance;
     }
 
     /**

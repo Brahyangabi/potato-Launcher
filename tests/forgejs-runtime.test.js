@@ -364,6 +364,62 @@ check('calling a client method on a null object says so',
     !!nullError && /on null/.test(nullError.message) && /GuiIngame/.test(nullError.message),
     nullError && nullError.message);
 
+/* ---------- Guava: the collection factories Forge ships ----------
+ * 3dSkinLayers builds the set of items that hide its 3D layers with
+ * `Sets.newHashSet(Items.SKULL)` and its model parts with `Lists.newArrayList(...)`.
+ * Both arrive as the varargs array, and the answer has to be a Java collection the
+ * client's own `contains`/`iterator` can take — not a JS Set a mod cannot read.
+ */
+const guava = createRuntime({ srg, loadedMods: [] });
+const skull = { $class: 'net.minecraft.item.Item', $name: 'skull' };
+const hashSet = guava.invoke({ kind: 'invokestatic', owner: 'com.google.common.collect.Sets',
+    name: 'newHashSet', desc: '([Ljava/lang/Object;)Ljava/util/HashSet;', args: [[skull]] });
+check('Sets.newHashSet(Object...) answers with a java Set holding the argument',
+    hashSet && typeof hashSet.contains === 'function' && hashSet.contains(skull)
+    && hashSet.size() === 1, JSON.stringify(hashSet && hashSet.size && hashSet.size()));
+check('and it is not a one-element set of the array itself',
+    hashSet && !hashSet.contains([skull]));
+const emptySet = guava.invoke({ kind: 'invokestatic', owner: 'com.google.common.collect.Sets',
+    name: 'newHashSet', desc: '()Ljava/util/HashSet;', args: [] });
+check('the no-argument overload is an empty set, not a miss',
+    emptySet && emptySet.size() === 0);
+const fromIterable = guava.invoke({ kind: 'invokestatic', owner: 'com.google.common.collect.Lists',
+    name: 'newArrayList', desc: '(Ljava/lang/Iterable;)Ljava/util/ArrayList;', args: [hashSet] });
+check('Lists.newArrayList(Iterable) copies the elements out of that collection',
+    fromIterable && fromIterable.size() === 1 && fromIterable.get(0) === skull,
+    JSON.stringify(fromIterable && fromIterable.size && fromIterable.size()));
+const listed = guava.invoke({ kind: 'invokestatic', owner: 'com.google.common.collect.Lists',
+    name: 'newArrayList', desc: '([Ljava/lang/Object;)Ljava/util/ArrayList;', args: [[1, 2, 3]] });
+check('and the varargs form keeps the order it was given',
+    listed && listed.size() === 3 && listed.get(0) === 1 && listed.get(2) === 3);
+
+/* ---------- `getstatic` initialises the class, as the JVM does ----------
+ * `EnumPlayerModelParts.LEFT_PANTS_LEG` is a static variable this build fills in
+ * `<clinit>`; a mod that reads it before the client touched the class would get
+ * `null` for a constant it treats as present. So the port runs the class's
+ * initialiser once, on the first read, and never twice.
+ */
+const initRuntime = createRuntime({ srg, loadedMods: [] });
+const PARTS = 'net.minecraft.entity.player.EnumPlayerModelParts';
+let partInits = 0;
+initRuntime.client.useClassInitializer(function (owner) {
+    if (owner !== PARTS) return false;
+    partInits += 1;
+    /* the client's `<clinit>` fills the variable; the resolver then finds it */
+    initRuntime.client.mount(PARTS, 'LEFT_PANTS_LEG', function () {
+        return { $enum: 'LEFT_PANTS_LEG' };
+    });
+    return true;
+});
+const part = initRuntime.getStatic(PARTS, 'LEFT_PANTS_LEG',
+    'Lnet/minecraft/entity/player/EnumPlayerModelParts;');
+check('a static read before the client touched the class is initialised, not null',
+    part && part.$enum === 'LEFT_PANTS_LEG', JSON.stringify(part));
+check('and the class is initialised once, not on every read',
+    partInits === 1 && (initRuntime.getStatic(PARTS, 'LEFT_PANTS_LEG',
+        'Lnet/minecraft/entity/player/EnumPlayerModelParts;') || {}).$enum === 'LEFT_PANTS_LEG'
+    && partInits === 1, String(partInits));
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));
