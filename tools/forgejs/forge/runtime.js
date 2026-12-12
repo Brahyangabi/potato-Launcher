@@ -13,6 +13,10 @@
  */
 
 const { Configuration, ConfigCategory, Property } = require('./config');
+const { NetworkRegistry, SimpleNetworkWrapper } = require('./network');
+const JDK_COLLECTIONS = require('./jdk');
+const MINECRAFT = require('./minecraft');
+const { createClientBindings } = require('./client');
 const { EventBus, Event, EventPriority } = require('../eventbus');
 const { memoryFile } = require('./file');
 
@@ -23,8 +27,109 @@ const CLASSES = {
   'net.minecraftforge.common.config.Configuration': Configuration,
   'net.minecraftforge.common.config.ConfigCategory': ConfigCategory,
   'net.minecraftforge.common.config.Property': Property,
-  'net.minecraftforge.fml.common.eventhandler.EventBus': EventBus
+  'net.minecraftforge.fml.common.eventhandler.EventBus': EventBus,
+  'net.minecraftforge.fml.common.network.simpleimpl.SimpleNetworkWrapper': SimpleNetworkWrapper,
+  'net.minecraft.util.ResourceLocation': MINECRAFT.ResourceLocation
 };
+
+/* A mod logs, and log4j is what Forge gives it. The logger is a real object with
+ * real methods, so `logger.info(...)` from bytecode works; the output goes to the
+ * console until the page wants to show it in the Mods menu instead. */
+class Logger {
+  constructor(name) {
+    this.name = String(name || 'mod');
+    this.lines = [];
+  }
+  _write(level, args) {
+    const message = args.map(a => (typeof a === 'string' ? a : String(a))).join(' ');
+    this.lines.push({ level, message });
+    if (typeof console !== 'undefined' && console.log) console.log('[' + this.name + '/' + level + '] ' + message);
+  }
+  trace(...a) { this._write('TRACE', a); }
+  debug(...a) { this._write('DEBUG', a); }
+  info(...a) { this._write('INFO', a); }
+  warn(...a) { this._write('WARN', a); }
+  error(...a) { this._write('ERROR', a); }
+  fatal(...a) { this._write('FATAL', a); }
+  isDebugEnabled() { return false; }
+  isInfoEnabled() { return true; }
+  getName() { return this.name; }
+}
+
+/* Forge's enums. A mod compares against these constants and switches on them, so
+ * each one is an object with a name and an ordinal (Java gives enums both). */
+const makeEnum = (typeName, names) => {
+  const constants = {};
+  names.forEach((name, ordinal) => {
+    constants[name] = { name, ordinal, toString: () => name, $enum: typeName };
+  });
+  return constants;
+};
+
+const ENUMS = {
+  'net.minecraftforge.fml.relauncher.Side': makeEnum('Side', ['CLIENT', 'SERVER', 'BUKKIT']),
+  'net.minecraftforge.fml.common.gameevent.TickEvent$Phase': makeEnum('Phase', ['START', 'END']),
+  'net.minecraftforge.fml.common.gameevent.TickEvent$Type': makeEnum('Type', ['WORLD', 'PLAYER', 'CLIENT', 'SERVER', 'RENDER']),
+  'net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType': makeEnum('ElementType', [
+    'ALL', 'HELMET', 'PORTAL', 'CROSSHAIRS', 'HOTBAR', 'ARMOR', 'HEALTH', 'FOOD', 'AIR',
+    'EXPERIENCE', 'TEXT', 'HEALTHMOUNT', 'JUMPBAR', 'CHAT', 'PLAYER_LIST', 'DEBUG',
+    'POTION_ICONS', 'SUBTITLES', 'FPS_GRAPH', 'BOSSHEALTH', 'BOSSINFO', 'SLEEP'
+  ]),
+  'net.minecraftforge.fml.common.eventhandler.EventPriority': makeEnum('EventPriority',
+    ['HIGHEST', 'HIGH', 'NORMAL', 'LOW', 'LOWEST'])
+};
+
+/* `GuiIngameForge`'s layout counters.
+ *
+ * Forge's own class holds ints that say how tall the HUD has grown on each side;
+ * mods read them to place their overlay under the hunger bar. In a running client
+ * these are written by the HUD renderer each frame — so these defaults are the
+ * vanilla 1.12.2 values, and the page overwrites them as the client draws. They
+ * are Forge state, not client objects, which is why they can live here at all. */
+const FORGE_STATICS = {
+  'net.minecraftforge.client.GuiIngameForge': {
+    left_height: 39,
+    right_height: 39,
+    recordImages: false,
+    renderCrosshairs: true,
+    renderHotbar: true,
+    renderHealth: true,
+    renderFood: true,
+    renderAir: true,
+    renderArmor: true,
+    renderExperience: true
+  }
+};
+
+/* Locale is an object here only so it can be handed back to String methods */
+const LOCALES = {
+  ROOT: { name: 'ROOT', tag: '' },
+  ENGLISH: { name: 'ENGLISH', tag: 'en' },
+  US: { name: 'US', tag: 'en-US' }
+};
+
+const loggers = new Map();
+const loggerFor = name => {
+  const key = String(name || 'mod');
+  if (!loggers.has(key)) loggers.set(key, new Logger(key));
+  return loggers.get(key);
+};
+
+const LOG4J = {
+  'org.apache.logging.log4j.LogManager': {
+    getLogger: name => loggerFor(name),
+    getRootLogger: () => loggerFor('root')
+  },
+  'org.apache.logging.log4j.Logger': {
+    getLogger: name => loggerFor(name)
+  }
+};
+
+/* the JDK's collections, which are the mod's own language runtime */
+const { JavaMap, JavaList, JavaSet } = JDK_COLLECTIONS;
+
+/* the singleton a mod reaches for by name; Forge has exactly one registry */
+const registry = new NetworkRegistry();
 
 /* Forge's event classes, only as far as their methods: a mod calls these from
  * bytecode, so they have to exist for a handler to run at all. */
@@ -145,6 +250,8 @@ function createRuntime(opts = {}) {
   const eventClasses = new Map();
   const unbound = new Map();                 /* 'owner.name(desc)' -> count */
   let jarModule = null;
+  /* the client symbols: mounted by the page, empty in Node */
+  const client = opts.client || createClientBindings({ srg: opts.srg });
 
   /**
    * A Forge event class, made on demand (the listener list is per class).
@@ -198,6 +305,8 @@ function createRuntime(opts = {}) {
     if (owner === FML_PRE_INIT || owner === FML_INIT || owner === FML_POST_INIT) return { $new: owner };
     if (owner === 'java.io.File') return { $new: owner };
     if (owner === 'java.lang.Object') return {};
+    if (JDK_COLLECTIONS.CLASSES[owner]) return { $new: owner };
+    if (MINECRAFT.CLASSES[owner]) return { $new: owner };
     if (owner === 'net.minecraftforge.fml.common.eventhandler.EventBus') return { $new: owner };
     /* a class the runtime cannot allocate yet: still throw by name, but keep the
      * box so the caller sees which class it was */
@@ -219,6 +328,12 @@ function createRuntime(opts = {}) {
     else if (CLASSES[owner]) {
       const Ctor = CLASSES[owner];
       built = new Ctor(...args);
+    }
+    else if (JDK_COLLECTIONS.CLASSES[owner]) {
+      built = new JDK_COLLECTIONS.CLASSES[owner](...args);
+    }
+    else if (MINECRAFT.CLASSES[owner]) {
+      built = new MINECRAFT.CLASSES[owner](...args);
     } else {
       throw miss(owner, '<init>', desc, 'constructor');
     }
@@ -240,6 +355,15 @@ function createRuntime(opts = {}) {
       getSide() { return this.side; },
       getModLogFile() { return null; },
       describeTo() {}
+    };
+  }
+
+  function postInitEvent(args) {
+    const mod = args[0] || null;
+    return {
+      modMetadata: mod,
+      getModMetadata() { return this.modMetadata; },
+      getSide() { return SIDE.CLIENT; }
     };
   }
 
@@ -308,12 +432,39 @@ function createRuntime(opts = {}) {
       return CLASSES[owner][spec.name](...args);
     }
 
+    if (LOG4J[owner] && LOG4J[owner][spec.name]) {
+      return LOG4J[owner][spec.name](...args);
+    }
+
+    if (MINECRAFT.STATICS[owner] && MINECRAFT.STATICS[owner][spec.name]) {
+      return MINECRAFT.STATICS[owner][spec.name](...args);
+    }
+
+    if (JDK_COLLECTIONS.STATICS[owner] && JDK_COLLECTIONS.STATICS[owner][spec.name]) {
+      return JDK_COLLECTIONS.STATICS[owner][spec.name](...args);
+    }
+
+    /* a static call on a JDK class: String.format, System.currentTimeMillis */
+    if (spec.kind === 'invokestatic' && JDK_COLLECTIONS.STATIC_METHODS[owner]
+        && JDK_COLLECTIONS.STATIC_METHODS[owner][spec.name]) {
+      return JDK_COLLECTIONS.STATIC_METHODS[owner][spec.name](...args);
+    }
+
     /* the JDK: the mod's own logic, not the client's. A static call has no
      * receiver; an instance call has the JS primitive (a string) as one. */
     if (JDK[owner] && JDK[owner][spec.name]) {
       return spec.kind === 'invokestatic'
         ? JDK[owner][spec.name](...args)
         : JDK[owner][spec.name](receiver, ...args);
+    }
+
+    /* anything in Minecraft is the client's, and is either bound by the page or
+     * reported by its *translated* name, so the message is about MCP and not about
+     * an srg string nobody can search for */
+    if (/^net\.minecraft\./.test(owner)) {
+      const attempt = client.call(owner, spec.name, args, receiver);
+      if (attempt.called) return attempt.value;
+      throw miss(owner, attempt.name, spec.desc, 'client method (' + spec.name + ')');
     }
 
     throw miss(owner, spec.name, spec.desc, 'method');
@@ -339,11 +490,23 @@ function createRuntime(opts = {}) {
     if (owner === 'net.minecraftforge.common.MinecraftForge' && name === 'EVENT_BUS') return bus;
     if (owner === 'net.minecraftforge.common.MinecraftForge' && name === 'TERRAIN_GEN_BUS') return terrainBus;
     if (owner === 'net.minecraftforge.fml.relauncher.Side' && (name === 'CLIENT' || name === 'SERVER')) return SIDE[name];
+    if (owner === 'net.minecraftforge.fml.common.network.NetworkRegistry' && name === 'INSTANCE') return registry;
+    if (ENUMS[owner] && ENUMS[owner][name]) return ENUMS[owner][name];
+    /* Locale constants are only ever passed back into String.toLowerCase(locale) */
+    if (owner === 'java.util.Locale') return LOCALES[name] || LOCALES.ROOT;
     if (owner === 'net.minecraftforge.fml.common.Loader') {
       if (name === 'instance') return () => loaderStub;
     }
     const key = owner + '.' + name + (desc || '');
     if (statics.has(key)) return statics.get(key);
+    if (FORGE_STATICS[owner] && Object.prototype.hasOwnProperty.call(FORGE_STATICS[owner], name)) {
+      return FORGE_STATICS[owner][name];
+    }
+    if (/^net\.minecraft\./.test(owner)) {
+      const attempt = client.call(owner, name, [], undefined);
+      if (attempt.called) return attempt.value;
+      throw miss(owner, attempt.name, desc, 'client static (' + name + ')');
+    }
     throw miss(owner, name, desc, 'static field');
   }
 
@@ -359,6 +522,11 @@ function createRuntime(opts = {}) {
     loadedMods,
     SIDE,
     CLASSES,
+    jdkClasses: JDK_COLLECTIONS.CLASSES,
+    minecraftClasses: MINECRAFT.CLASSES,
+    ENUMS,
+    client,
+    registry,
     eventType,
     makeEvent,
     eventTypes: eventClasses,
@@ -370,6 +538,7 @@ function createRuntime(opts = {}) {
     getField: (obj, name) => (obj ? obj[name] : undefined),
     putField: (obj, name, desc, value) => { if (obj) obj[name] = value; },
     newArray: (kind, length) => new Array(length).fill(kind === 'ref' ? null : 0),
+    getResourceStream: () => null,
     isInstance: (value, className) => {
       const cls = eventClasses.get(String(className).replace(/\//g, '.'));
       return cls ? value instanceof cls : !!value;
@@ -381,6 +550,8 @@ function createRuntime(opts = {}) {
       return [...unbound.entries()].sort((a, b) => b[1] - a[1]).map(([symbol, count]) => ({ symbol, count }));
     },
     preInitEvent,
+    initEvent,
+    postInitEvent,
     log
   };
 }
