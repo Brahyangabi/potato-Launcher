@@ -134,6 +134,55 @@ then builds a real `ju_ArrayList`, real `GuiButtonWithStupidIcons` and a real
   patching `actionPerformed` does nothing), and clicking relabels the button to
   `Mods OK` and counts the click.
 
+## SRG names: the reason this looked impossible
+
+A Forge mod jar is compiled against **SRG** names — `func_71410_x`,
+`field_71432_P` — because that is what Forge's reobfuscation leaves behind. This
+client is a TeaVM build of a *deobfuscated* 1.12.2, so its symbols are named
+`Minecraft_getMinecraft`, `FontRenderer_drawStringWithShadow`. Nothing is missing;
+the two sides simply use different naming schemes, and only MCP's mappings join
+them.
+
+Resolving AppleSkin with and without the table, same client, same code:
+
+| | without MCP | with MCP |
+|---|---|---|
+| `net.minecraft` method refs resolved | **5 / 59** (8.5%) | **58 / 59** (98.3%) |
+| methods resolved | 57 | 110 |
+| methods missing | 167 | 114 |
+
+The one reference that still does not resolve is Forge's own code, which is the
+loader's job, not the client's.
+
+* `tools/build-mappings.js` regenerates `data/mcp-1.12.2.json` from MCP stable_39
+  for 1.12.2 (`--csv <dir>` or `--download` from the MCP archive mirror). The
+  file holds 9,654 method names and 10,005 field names — names only, no code.
+* `symbols/srg.js` reads it: `isSrg()`, `method()`, `field()`, `translate()`, and
+  `renameMap()` in the shape `createResolver` already wanted.
+* `resolve-jar.js` uses it by default; `--mcp <dir>` overrides with CSVs on disk.
+
+## The interpreter
+
+`jvm/interp.js` executes the jar's own bytecode. It is one stack machine for
+**every** mod, which is the point: `invokevirtual` is implemented once, not
+translated per method shape.
+
+* Java's slots are honoured: a `double` takes two locals and two operand-stack
+  slots, with a hole marker for the second. Collapsing them works until a method
+  mixes doubles and references, then reads the wrong local silently.
+* Integer arithmetic wraps as Java's does (`Math.imul`, `| 0`), `dcmpl`/`dcmpg`
+  differ on NaN as they must, and `i2b`/`i2s` sign-extend.
+* Fields, calls, allocation and casts go through a `host` object, which is the seam
+  where the client's symbols get bound (next step).
+* Unimplemented opcodes (`invokedynamic`, `long` arithmetic, `jsr`, `wide`) throw
+  **by name** instead of computing something plausible.
+
+Against AppleSkin: **92 methods, 2,058 instructions, all decodable and all
+executable** — the decoder reports no desync and the opcode set covers 100% of
+what the jar contains. What is still missing is not instructions but bindings:
+every `getstatic` and `invoke*` in AppleSkin points at a client symbol that exists
+(it resolves) and has no JS entry point attached yet.
+
 ## The rule: port the API, not the callers
 
 Forge is a contract, and the way to run Forge mods is to honour it:

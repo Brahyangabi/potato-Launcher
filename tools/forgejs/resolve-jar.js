@@ -28,16 +28,29 @@ const [jarPath, bundlePath] = positional;
 const mcpIndex = args.indexOf('--mcp');
 const mcpDir = mcpIndex >= 0 ? args[mcpIndex + 1] : null;
 if (!jarPath || !bundlePath) {
-  console.error('usage: node tools/forgejs/resolve-jar.js <jar> <bundle> [--mcp <dir with methods.csv>] [--json] [--all]');
+  console.error('usage: node tools/forgejs/resolve-jar.js <jar> <bundle> [--mcp <dir with methods.csv>] [--no-mcp] [--json] [--all]');
   process.exit(2);
 }
 
 /* srg -> deobf, from MCP's own CSVs: the jar is compiled against srg names
  * (`func_71410_x`), the client is compiled against deobf names (`getMinecraft`),
- * and nothing else can bridge the two without guessing. */
+ * and nothing else can bridge the two without guessing.
+ *
+ * Without a table every `func_` reference reads as missing, which is a lie about
+ * the code: most of a jar's net.minecraft references are in this client
+ * under their deobf names. So the committed table is the default; --mcp overrides
+ * it with CSVs on disk. */
 function loadMcp(dir) {
   const map = new Map();
-  if (!dir) return map;
+  if (!dir) {
+    const bundled = path.join(__dirname, 'data', 'mcp-1.12.2.json');
+    if (fs.existsSync(bundled)) {
+      const srg = require('./symbols/srg');
+      const table = srg.fromJson(fs.readFileSync(bundled, 'utf8'));
+      return { map: table.renameMap(), source: 'bundled MCP stable_39/1.12.2 (' + table.size + ' names)' };
+    }
+    return { map, source: 'none' };
+  }
   for (const f of ['methods.csv', 'fields.csv']) {
     const file = path.join(dir, f);
     if (!fs.existsSync(file)) continue;
@@ -46,9 +59,10 @@ function loadMcp(dir) {
       if (srg && name && srg !== name) map.set(srg.trim(), name.trim());
     });
   }
-  return map;
+  return { map, source: 'MCP CSVs from ' + dir + ' (' + map.size + ' names)' };
 }
-const rename = loadMcp(mcpDir);
+const mcp = loadMcp(mcpDir);
+const rename = mcp.map;
 
 const bundle = fs.readFileSync(bundlePath, 'utf8');
 const started = Date.now();
@@ -140,7 +154,7 @@ console.log('jar     ' + path.basename(jarPath));
 console.log('bundle  ' + path.basename(bundlePath) + '  (' + table.total + ' classes, '
   + table.named + ' named, ' + table.deobfClasses.size + ' from the deobf table, '
   + functions.size + ' functions, table in ' + tableMs + 'ms)');
-console.log('mapping ' + (rename.size ? rename.size + ' srg names from MCP' : 'none (pass --mcp <dir>)'));
+console.log('mapping ' + mcp.source);
 console.log('');
 console.log('net.minecraft method references');
 console.log('  flat owner#member      ' + direct + '/' + mcTotal + '  ' + pct(direct, mcTotal));

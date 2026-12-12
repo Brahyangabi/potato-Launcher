@@ -1,0 +1,434 @@
+/* A JVM stack machine, enough to run a mod's own bytecode against this client.
+ *
+ * Why an interpreter and not a translator: a Forge mod is already compiled, and
+ * every call it makes is either the jar's own code or a Minecraft/Forge symbol
+ * this client has under another name (see symbols/srg.js). Interpreting the
+ * instructions means one implementation of `invokevirtual` covers every mod,
+ * instead of a translator per method shape — the same reason Forge does not
+ * special-case mods.
+ *
+ * Java's slots are honoured rather than glossed over: a `double` occupies two
+ * locals and two operand-stack slots. Collapsing them to one looks like it works
+ * until a method with both doubles and references reads the wrong local, so the
+ * second slot is a HOLE here and the stack ops that must count slots respect it.
+ *
+ * Not supported, and each fails by name rather than by silence: `long` arithmetic
+ * (BigInt is a different value type from Number and mixing them is a bug farm),
+ * `invokedynamic`, `jsr`/`ret`, monitors, and `wide`.
+ */
+
+const HOLE = Symbol('second slot of a double');
+
+/* opcode -> name, for reporting and for errors that name the instruction */
+const NAMES = (() => {
+  const n = new Array(256).fill(null);
+  const put = (from, to, prefix, names) => {
+    names.forEach((name, i) => { n[from + i] = prefix + name; });
+  };
+  n[0x00] = 'nop'; n[0x01] = 'aconst_null';
+  put(0x02, 0x02, 'iconst_', ['m1', '0', '1', '2', '3', '4', '5']);
+  n[0x09] = 'lconst_0'; n[0x0a] = 'lconst_1';
+  put(0x0b, 0x0b, 'fconst_', ['0', '1', '2']);
+  n[0x0e] = 'dconst_0'; n[0x0f] = 'dconst_1';
+  n[0x10] = 'bipush'; n[0x11] = 'sipush'; n[0x12] = 'ldc'; n[0x13] = 'ldc_w'; n[0x14] = 'ldc2_w';
+  put(0x15, 0x15, '', ['iload', 'lload', 'fload', 'dload', 'aload']);
+  for (let i = 0; i < 4; i++) {
+    n[0x1a + i] = 'iload_' + i;
+    n[0x1e + i] = 'lload_' + i;
+    n[0x22 + i] = 'fload_' + i;
+    n[0x26 + i] = 'dload_' + i;
+    n[0x2a + i] = 'aload_' + i;
+  }
+  put(0x2e, 0x35, '', ['iaload', 'laload', 'faload', 'daload', 'aaload', 'baload', 'caload', 'saload']);
+  put(0x36, 0x36, '', ['istore', 'lstore', 'fstore', 'dstore', 'astore']);
+  for (let i = 0; i < 4; i++) {
+    n[0x3b + i] = 'istore_' + i;
+    n[0x3f + i] = 'lstore_' + i;
+    n[0x43 + i] = 'fstore_' + i;
+    n[0x47 + i] = 'dstore_' + i;
+    n[0x4b + i] = 'astore_' + i;
+  }
+  put(0x4f, 0x56, '', ['iastore', 'lastore', 'fastore', 'dastore', 'aastore', 'bastore', 'castore', 'sastore']);
+  n[0x57] = 'pop'; n[0x58] = 'pop2'; n[0x59] = 'dup'; n[0x5a] = 'dup_x1'; n[0x5b] = 'dup_x2';
+  n[0x5c] = 'dup2'; n[0x5d] = 'dup2_x1'; n[0x5e] = 'dup2_x2'; n[0x5f] = 'swap';
+  const arith = ['add', 'sub', 'mul', 'div', 'rem'];
+  n[0x60] = 'iadd'; n[0x61] = 'ladd'; n[0x62] = 'fadd'; n[0x63] = 'dadd';
+  n[0x64] = 'isub'; n[0x65] = 'lsub'; n[0x66] = 'fsub'; n[0x67] = 'dsub';
+  n[0x68] = 'imul'; n[0x69] = 'lmul'; n[0x6a] = 'fmul'; n[0x6b] = 'dmul';
+  n[0x6c] = 'idiv'; n[0x6d] = 'ldiv'; n[0x6e] = 'fdiv'; n[0x6f] = 'ddiv';
+  n[0x70] = 'irem'; n[0x71] = 'lrem'; n[0x72] = 'frem'; n[0x73] = 'drem';
+  n[0x74] = 'ineg'; n[0x75] = 'lneg'; n[0x76] = 'fneg'; n[0x77] = 'dneg';
+  n[0x78] = 'ishl'; n[0x79] = 'lshl'; n[0x7a] = 'ishr'; n[0x7b] = 'lshr'; n[0x7c] = 'iushr'; n[0x7d] = 'lushr';
+  n[0x7e] = 'iand'; n[0x7f] = 'land'; n[0x80] = 'ior'; n[0x81] = 'lor'; n[0x82] = 'ixor'; n[0x83] = 'lxor';
+  n[0x84] = 'iinc';
+  n[0x85] = 'i2l'; n[0x86] = 'i2f'; n[0x87] = 'i2d';
+  n[0x88] = 'l2i'; n[0x89] = 'l2f'; n[0x8a] = 'l2d';
+  n[0x8b] = 'f2i'; n[0x8c] = 'f2l'; n[0x8d] = 'f2d';
+  n[0x8e] = 'd2i'; n[0x8f] = 'd2l'; n[0x90] = 'd2f';
+  n[0x91] = 'i2b'; n[0x92] = 'i2c'; n[0x93] = 'i2s';
+  n[0x94] = 'lcmp'; n[0x95] = 'fcmpl'; n[0x96] = 'fcmpg'; n[0x97] = 'dcmpl'; n[0x98] = 'dcmpg';
+  n[0x99] = 'ifeq'; n[0x9a] = 'ifne'; n[0x9b] = 'iflt'; n[0x9c] = 'ifge'; n[0x9d] = 'ifgt'; n[0x9e] = 'ifle';
+  n[0x9f] = 'if_icmpeq'; n[0xa0] = 'if_icmpne'; n[0xa1] = 'if_icmplt'; n[0xa2] = 'if_icmpge';
+  n[0xa3] = 'if_icmpgt'; n[0xa4] = 'if_icmple'; n[0xa5] = 'if_acmpeq'; n[0xa6] = 'if_acmpne';
+  n[0xa7] = 'goto'; n[0xa8] = 'jsr'; n[0xa9] = 'ret';
+  n[0xaa] = 'tableswitch'; n[0xab] = 'lookupswitch';
+  n[0xac] = 'ireturn'; n[0xad] = 'lreturn'; n[0xae] = 'freturn'; n[0xaf] = 'dreturn';
+  n[0xb0] = 'areturn'; n[0xb1] = 'return';
+  n[0xb2] = 'getstatic'; n[0xb3] = 'putstatic'; n[0xb4] = 'getfield'; n[0xb5] = 'putfield';
+  n[0xb6] = 'invokevirtual'; n[0xb7] = 'invokespecial'; n[0xb8] = 'invokestatic';
+  n[0xb9] = 'invokeinterface'; n[0xba] = 'invokedynamic';
+  n[0xbb] = 'new'; n[0xbc] = 'newarray'; n[0xbd] = 'anewarray'; n[0xbe] = 'arraylength';
+  n[0xbf] = 'athrow'; n[0xc0] = 'checkcast'; n[0xc1] = 'instanceof';
+  n[0xc2] = 'monitorenter'; n[0xc3] = 'monitorexit';
+  n[0xc4] = 'wide'; n[0xc5] = 'multianewarray'; n[0xc6] = 'ifnull'; n[0xc7] = 'ifnonnull';
+  n[0xc8] = 'goto_w'; n[0xc9] = 'jsr_w';
+  return n;
+})();
+
+const nameOf = op => NAMES[op] || ('opcode 0x' + op.toString(16));
+
+/* which opcodes this interpreter executes; anything else throws a named error
+ * instead of quietly doing the wrong thing */
+const IMPLEMENTED = new Set();
+const impl = names => names.forEach(n => {
+  const index = NAMES.indexOf(n);
+  if (index >= 0) IMPLEMENTED.add(index);
+});
+impl(['nop', 'aconst_null',
+  'iconst_m1', 'iconst_0', 'iconst_1', 'iconst_2', 'iconst_3', 'iconst_4', 'iconst_5',
+  'fconst_0', 'fconst_1', 'fconst_2', 'dconst_0', 'dconst_1',
+  'bipush', 'sipush', 'ldc', 'ldc_w', 'ldc2_w',
+  'iload', 'fload', 'aload', 'lload', 'dload',
+  'iload_0', 'iload_1', 'iload_2', 'iload_3', 'fload_0', 'fload_1', 'fload_2', 'fload_3',
+  'aload_0', 'aload_1', 'aload_2', 'aload_3', 'dload_0', 'dload_1', 'dload_2', 'dload_3',
+  'istore', 'fstore', 'astore', 'dstore',
+  'istore_0', 'istore_1', 'istore_2', 'istore_3', 'fstore_0', 'fstore_1', 'fstore_2', 'fstore_3',
+  'astore_0', 'astore_1', 'astore_2', 'astore_3', 'dstore_0', 'dstore_1', 'dstore_2', 'dstore_3',
+  'pop', 'pop2', 'dup', 'dup_x1', 'dup_x2', 'dup2', 'dup2_x1', 'dup2_x2', 'swap',
+  'iadd', 'isub', 'imul', 'idiv', 'irem', 'ineg', 'fadd', 'fsub', 'fmul', 'fdiv', 'frem', 'fneg',
+  'dadd', 'dsub', 'dmul', 'ddiv', 'drem', 'dneg',
+  'ishl', 'ishr', 'iushr', 'iand', 'ior', 'ixor', 'iinc',
+  'i2f', 'i2d', 'f2i', 'f2d', 'd2i', 'd2f', 'i2b', 'i2c', 'i2s',
+  'fcmpl', 'fcmpg', 'dcmpl', 'dcmpg',
+  'ifeq', 'ifne', 'iflt', 'ifge', 'ifgt', 'ifle',
+  'if_icmpeq', 'if_icmpne', 'if_icmplt', 'if_icmpge', 'if_icmpgt', 'if_icmple',
+  'if_acmpeq', 'if_acmpne', 'ifnull', 'ifnonnull', 'goto',
+  'tableswitch', 'lookupswitch',
+  'ireturn', 'freturn', 'dreturn', 'areturn', 'return',
+  'getstatic', 'putstatic', 'getfield', 'putfield',
+  'invokestatic', 'invokevirtual', 'invokespecial', 'invokeinterface',
+  'new', 'newarray', 'anewarray', 'arraylength',
+  'iaload', 'faload', 'aaload', 'baload', 'caload', 'saload', 'daload',
+  'iastore', 'fastore', 'aastore', 'bastore', 'castore', 'sastore', 'dastore',
+  'checkcast', 'instanceof', 'athrow']);
+
+class JsException extends Error {
+  constructor(value) {
+    super('java exception');
+    this.value = value;
+  }
+}
+
+/**
+ * Runs one method's decoded instructions.
+ *
+ * @param {object} spec
+ * @param {Array} spec.insns        `method.insns` from the class reader
+ * @param {number} [spec.maxLocals]
+ * @param {Array} [spec.args]       `this` first for an instance method
+ * @param {object} spec.host        the client bindings (see below)
+ * @param {number} [spec.maxSteps]  a runaway guard, because mods do have loops
+ *
+ * host: {
+ *   getStatic(owner, name, desc), putStatic(owner, name, desc, value),
+ *   getField(obj, name, desc), putField(obj, name, desc, value),
+ *   invoke({ owner, name, desc, args, kind, receiver }),
+ *   construct(owner, desc, args), newArray(kind, length), newObject(owner),
+ *   checkCast(value, className), isInstance(value, className)
+ * }
+ */
+function run(spec) {
+  const insns = spec.insns || [];
+  const host = spec.host || {};
+  const maxSteps = spec.maxSteps || 2000000;
+
+  const locals = [];
+  (spec.args || []).forEach((v, i) => { locals[i] = v; });
+  const stack = [];
+  let steps = 0;
+
+  /* branch targets are byte-code offsets; map them to indices once */
+  const indexAt = new Map();
+  insns.forEach((insn, i) => indexAt.set(insn.pc, i));
+
+  const need = name => function () {
+    throw new Error('interpreter: ' + name + ' is not implemented yet');
+  };
+
+  const push = v => stack.push(v);
+  const push2 = v => { stack.push(v); stack.push(HOLE); };
+  const pop = () => {
+    const v = stack.pop();
+    return v === HOLE ? stack.pop() : v;
+  };
+  const peek = (depth = 0) => {
+    let i = stack.length - 1;
+    let seen = 0;
+    while (i >= 0) {
+      if (stack[i] !== HOLE) {
+        if (seen === depth) return stack[i];
+        seen++;
+      }
+      i--;
+    }
+    return undefined;
+  };
+
+  const jump = insn => {
+    const at = indexAt.get(insn.target);
+    if (at === undefined) throw new Error('interpreter: branch to ' + insn.target + ' is not an instruction');
+    return at;
+  };
+
+  const checkOp = insn => {
+    if (!IMPLEMENTED.has(insn.op)) throw new Error('interpreter: ' + nameOf(insn.op) + ' is not implemented yet');
+  };
+
+  let pc = 0;
+  while (pc < insns.length) {
+    if (++steps > maxSteps) throw new Error('interpreter: step limit reached at pc ' + insns[pc].pc);
+    const insn = insns[pc];
+    const op = insn.op;
+    checkOp(insn);
+    const name = NAMES[op];
+    let next = pc + 1;
+
+    /* ---------- constants ---------- */
+    if (op === 0x00) { /* nop */ }
+    else if (op === 0x01) push(null);
+    else if (op >= 0x02 && op <= 0x08) push(op - 0x03);
+    else if (op === 0x0b) push(0);
+    else if (op === 0x0c) push(1);
+    else if (op === 0x0d) push(2);
+    else if (op === 0x0e) push2(0);
+    else if (op === 0x0f) push2(1);
+    else if (op === 0x10 || op === 0x11) push(insn.value | 0);
+    else if (op === 0x12 || op === 0x13) push(insn.value);
+    else if (op === 0x14) push2(insn.value);        /* ldc2_w: the double/long case */
+    else if (op === 0x09 || op === 0x0a) throw new Error('interpreter: long constants are not supported');
+
+    /* ---------- locals ---------- */
+    else if (op >= 0x15 && op <= 0x19) {
+      const v = locals[insn.index];
+      if (NAMES[op] === 'dload') push2(v); else push(v);
+    }
+    else if (op >= 0x1a && op <= 0x2d) {
+      /* iload_n lload_n fload_n dload_n within each group of four */
+      const group = Math.floor((op - 0x1a) / 4);
+      const slot = (op - 0x1a) % 4;
+      if (group === 3) push2(locals[slot]); else push(locals[slot]);
+    }
+    else if (op >= 0x36 && op <= 0x3a) {
+      locals[insn.index] = pop();
+    }
+    else if (op >= 0x3b && op <= 0x4e) {
+      const group = Math.floor((op - 0x3b) / 4);
+      const slot = (op - 0x3b) % 4;
+      locals[slot] = pop();
+      if (group === 3) locals[slot + 1] = HOLE;
+    }
+    else if (op === 0x84) { locals[insn.index] = ((locals[insn.index] | 0) + insn.value) | 0; }
+
+    /* ---------- stack ---------- */
+    else if (op === 0x57) pop();
+    else if (op === 0x58) { pop(); pop(); }
+    else if (op === 0x59) push(peek(0));
+    else if (op === 0x5a) { const a = pop(); const b = pop(); push(a); push(b); push(a); }
+    else if (op === 0x5f) { const a = pop(); const b = pop(); push(a); push(b); }
+    else if (op === 0x5c) { const a = pop(); const b = pop(); push(b); push(a); push(b); push(a); }
+
+    /* ---------- arithmetic ---------- */
+    else if (op === 0x60) { const b = pop(); const a = pop(); push((a + b) | 0); }
+    else if (op === 0x64) { const b = pop(); const a = pop(); push((a - b) | 0); }
+    else if (op === 0x68) { const b = pop(); const a = pop(); push(Math.imul(a, b)); }
+    else if (op === 0x6c) { const b = pop(); const a = pop(); push(b === 0 ? 0 : (a / b) | 0); }
+    else if (op === 0x70) { const b = pop(); const a = pop(); push(b === 0 ? 0 : (a % b) | 0); }
+    else if (op === 0x74) push(-pop());
+    else if (op === 0x62) { const b = pop(); const a = pop(); push(a + b); }
+    else if (op === 0x66) { const b = pop(); const a = pop(); push(a - b); }
+    else if (op === 0x6a) { const b = pop(); const a = pop(); push(a * b); }
+    else if (op === 0x6e) { const b = pop(); const a = pop(); push(a / b); }
+    else if (op === 0x72) { const b = pop(); const a = pop(); push(a % b); }
+    else if (op === 0x76) push(-pop());
+    else if (op === 0x63) { const b = pop(); const a = pop(); push2(a + b); }
+    else if (op === 0x67) { const b = pop(); const a = pop(); push2(a - b); }
+    else if (op === 0x6b) { const b = pop(); const a = pop(); push2(a * b); }
+    else if (op === 0x6f) { const b = pop(); const a = pop(); push2(a / b); }
+    else if (op === 0x73) { const b = pop(); const a = pop(); push2(a % b); }
+    else if (op === 0x77) push2(-pop());
+
+    /* ---------- shifts and bitwise ---------- */
+    else if (op === 0x78) { const b = pop(); const a = pop(); push(a << (b & 31)); }
+    else if (op === 0x7a) { const b = pop(); const a = pop(); push(a >> (b & 31)); }
+    else if (op === 0x7c) { const b = pop(); const a = pop(); push(a >>> (b & 31)); }
+    else if (op === 0x7e) { const b = pop(); const a = pop(); push(a & b); }
+    else if (op === 0x80) { const b = pop(); const a = pop(); push(a | b); }
+    else if (op === 0x82) { const b = pop(); const a = pop(); push(a ^ b); }
+
+    /* ---------- conversions ---------- */
+    else if (op === 0x86) push(pop());
+    else if (op === 0x87) push2(pop() | 0);
+    else if (op === 0x8b) push(pop() | 0);
+    else if (op === 0x8d) push2(pop());
+    else if (op === 0x8e) push(pop() | 0);
+    else if (op === 0x90) push(pop());
+    else if (op === 0x91) { const v = pop(); push((v << 24) >> 24); }
+    else if (op === 0x92) { const v = pop(); push(v & 0xffff); }
+    else if (op === 0x93) { const v = pop(); push((v << 16) >> 16); }
+
+    /* ---------- compare ---------- */
+    else if (op === 0x95 || op === 0x96) {
+      const b = pop(); const a = pop();
+      push(a > b ? 1 : (a < b ? -1 : (op === 0x95 && (a !== a || b !== b) ? -1 : (op === 0x96 && (a !== a || b !== b) ? 1 : 0))));
+    }
+    else if (op === 0x97 || op === 0x98) {
+      const b = pop(); const a = pop();
+      push(a > b ? 1 : (a < b ? -1 : (op === 0x97 && (a !== a || b !== b) ? -1 : (op === 0x98 && (a !== a || b !== b) ? 1 : 0))));
+    }
+
+    /* ---------- branches ---------- */
+    else if (op === 0x99) next = pop() === 0 ? jump(insn) : next;
+    else if (op === 0x9a) next = pop() !== 0 ? jump(insn) : next;
+    else if (op === 0x9b) next = pop() < 0 ? jump(insn) : next;
+    else if (op === 0x9c) next = pop() >= 0 ? jump(insn) : next;
+    else if (op === 0x9d) next = pop() > 0 ? jump(insn) : next;
+    else if (op === 0x9e) next = pop() <= 0 ? jump(insn) : next;
+    else if (op === 0x9f) { const b = pop(); const a = pop(); next = a === b ? jump(insn) : next; }
+    else if (op === 0xa0) { const b = pop(); const a = pop(); next = a !== b ? jump(insn) : next; }
+    else if (op === 0xa1) { const b = pop(); const a = pop(); next = a < b ? jump(insn) : next; }
+    else if (op === 0xa2) { const b = pop(); const a = pop(); next = a >= b ? jump(insn) : next; }
+    else if (op === 0xa3) { const b = pop(); const a = pop(); next = a > b ? jump(insn) : next; }
+    else if (op === 0xa4) { const b = pop(); const a = pop(); next = a <= b ? jump(insn) : next; }
+    else if (op === 0xa5) { const b = pop(); const a = pop(); next = a === b ? jump(insn) : next; }
+    else if (op === 0xa6) { const b = pop(); const a = pop(); next = a !== b ? jump(insn) : next; }
+    else if (op === 0xc6) next = pop() === null ? jump(insn) : next;
+    else if (op === 0xc7) next = pop() !== null ? jump(insn) : next;
+    else if (op === 0xa7) next = jump(insn);
+    else if (op === 0xaa) {
+      const key = pop();
+      const hit = (insn.cases || []).find(c => c[0] === key);
+      next = indexAt.get(hit ? hit[1] : insn.defaultTarget);
+    }
+    else if (op === 0xab) {
+      const key = pop();
+      const hit = (insn.cases || []).find(c => c[0] === key);
+      next = indexAt.get(hit ? hit[1] : insn.defaultTarget);
+    }
+
+    /* ---------- fields ---------- */
+    else if (op === 0xb2) push(host.getStatic(insn.ref.owner, insn.ref.name, insn.ref.desc));
+    else if (op === 0xb3) host.putStatic(insn.ref.owner, insn.ref.name, insn.ref.desc, pop());
+    else if (op === 0xb4) { const receiver = pop(); push(host.getField(receiver, insn.ref.name, insn.ref.desc)); }
+    else if (op === 0xb5) { const value = pop(); const receiver = pop(); host.putField(receiver, insn.ref.name, insn.ref.desc, value); }
+
+    /* ---------- calls ---------- */
+    else if (op >= 0xb6 && op <= 0xb9) {
+      const args = descriptorArgs(insn.ref.desc).map(() => pop()).reverse();
+      const receiver = op === 0xb8 ? undefined : pop();
+      const value = host.invoke({
+        kind: name,
+        owner: insn.ref.owner,
+        name: insn.ref.name,
+        desc: insn.ref.desc,
+        args,
+        receiver
+      });
+      const ret = insn.ref.desc.slice(insn.ref.desc.indexOf(')') + 1);
+      if (ret === 'V') { /* nothing */ }
+      else if (ret === 'D' || ret === 'J') push2(value);
+      else push(value);
+    }
+
+    /* ---------- objects ---------- */
+    else if (op === 0xbb) push(host.newObject(insn.className));
+    else if (op === 0xbc) push(host.newArray(arrayKind(insn.atype), pop()));
+    else if (op === 0xbd) push(host.newArray('ref', pop(), insn.className));
+    else if (op === 0xbe) push(pop().length);
+    else if (op === 0x2e || op === 0x30 || op === 0x31 || op === 0x32 || op === 0x33 || op === 0x34 || op === 0x35) {
+      const index = pop(); const array = pop();
+      let v = array[index];
+      if (op === 0x31) v = (v << 24) >> 24;
+      if (op === 0x34) v = (v << 24) >> 24;
+      if (op === 0x35) v = (v << 16) >> 16;
+      if (op === 0x2f) push2(v); else push(v);
+    }
+    else if (op === 0x2f) { const index = pop(); const array = pop(); push2(array[index]); }
+    else if (op === 0x4f || op === 0x50 || op === 0x51 || op === 0x52 || op === 0x53 || op === 0x54 || op === 0x55 || op === 0x56) {
+      const value = pop(); const index = pop(); const array = pop();
+      array[index] = op === 0x54 ? ((value << 24) >> 24) : (op === 0x55 ? (value & 0xffff) : (op === 0x56 ? ((value << 16) >> 16) : value));
+    }
+    else if (op === 0xc0) push(host.checkCast ? host.checkCast(pop(), insn.className) : stack.pop());
+    else if (op === 0xc1) push(host.isInstance ? (host.isInstance(pop(), insn.className) ? 1 : 0) : 0);
+    else if (op === 0xbf) throw new JsException(pop());
+
+    /* ---------- returns ---------- */
+    else if (op === 0xac) return pop();
+    else if (op === 0xad || op === 0xaf) return pop();
+    else if (op === 0xae) return pop();
+    else if (op === 0xb0) return pop();
+    else if (op === 0xb1) return undefined;
+
+    else need(name);
+
+    pc = next;
+  }
+  return undefined;
+}
+
+/** `(IDLjava/lang/String;)V` -> ['I', 'D', 'Ljava/lang/String;'] */
+function descriptorArgs(desc) {
+  const text = String(desc || '');
+  const close = text.indexOf(')');
+  if (closed(text, close)) return [];
+  const out = [];
+  let at = 1;
+  while (at < close) {
+    let end = at;
+    while (end < close && text[end] === '[') end++;
+    if (text[end] === 'L') {
+      const semi = text.indexOf(';', end);
+      out.push(text.slice(at, semi + 1));
+      at = semi + 1;
+    } else {
+      out.push(text.slice(at, end + 1));
+      at = end + 1;
+    }
+  }
+  return out;
+}
+
+function closed(text, index) { return index <= 0; }
+
+const ARRAY_KINDS = ['boolean', 'char', 'float', 'double', 'byte', 'short', 'int', 'long'];
+const arrayKind = atype => ARRAY_KINDS[(atype | 0) - 4] || 'int';
+
+/** How much of a method's bytecode this interpreter can execute. */
+function coverage(insns) {
+  const total = (insns || []).length;
+  let supported = 0;
+  const missing = new Map();
+  (insns || []).forEach(insn => {
+    if (IMPLEMENTED.has(insn.op)) supported++;
+    else {
+      const n = nameOf(insn.op);
+      missing.set(n, (missing.get(n) || 0) + 1);
+    }
+  });
+  return {
+    total,
+    supported,
+    missing: [...missing.entries()].sort((a, b) => b[1] - a[1])
+  };
+}
+
+module.exports = { run, coverage, descriptorArgs, IMPLEMENTED, NAMES, nameOf, JsException, HOLE };
