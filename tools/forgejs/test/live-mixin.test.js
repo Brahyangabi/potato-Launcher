@@ -371,6 +371,14 @@ const waitFor = async (predicate, ms) => {
     check('the mixin outcome is part of the run report, so the page can print it',
         !!R.mixins && typeof R.mixins.summary === 'string' && R.mixins.summary.length > 0,
         JSON.stringify(R.mixins && R.mixins.summary));
+    /* The mod's own constructor is where its config is built; the report carries
+     * whether it ran, so the panel can say "config was never created" instead of
+     * leaving it in the log. */
+    const modReports = R.mods || [];
+    check('the report says the mod\'s constructor ran and did not stop',
+        modReports.length === 1 && modReports[0].mainClass === 'dev.tr7zw.skinlayers.SkinLayersMod'
+        && !modReports[0].constructorError, JSON.stringify(modReports));
+
     /* one jar: every mixin in the report is this jar's */
     const perJar = (R.mixins && R.mixins.perJar) || [];
     check('a one-jar launch attributes its mixins to that jar',
