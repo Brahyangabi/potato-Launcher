@@ -413,6 +413,25 @@
   }
 
   /**
+   * The client's own WebGLTexture for the handle its texture map gave out.
+   *
+   * `GlStateManager.generateTexture` answers a java-side handle; the GL object it
+   * stands for lives in `EaglercraftGPU.mapTexturesGL`, and that object's `$ptr0`
+   * is the WebGLTexture. Going through it means the upload lands on the texture
+   * the client will bind, with no question about what GL happens to have bound.
+   */
+  function clientTexture(handle) {
+    var bridge = window.forgejsClient || {};
+    if (typeof bridge.lookup !== 'function') return null;
+    var get = bridge.lookup('nlei_GLObjectMap_get');
+    var map = bridge.lookup('nleo_EaglercraftGPU_mapTexturesGL');
+    if (typeof get !== 'function' || !map) return null;
+    var object = null;
+    try { object = get(map, handle); } catch (error) { return null; }
+    return (object && object.$ptr0) ? object.$ptr0 : null;
+  }
+
+  /**
    * Upload a jar asset as a texture the *client* owns.
    *
    * The handle has to come from the client (`GlStateManager.generateTexture`), because
@@ -440,7 +459,13 @@
       var handle = generate();
       if (!handle) throw new Error('the client refused to generate a texture');
       bind(handle);
-      var texture = gl.getParameter(gl.TEXTURE_BINDING_2D);
+      /* The client's own texture object, out of its own object map: that is the
+       * WebGLTexture the client will draw with, and uploads should go to exactly
+       * that one. Asking GL what is bound is the fallback, because the client's
+       * bindTexture defers through its GL emulation and the query can answer
+       * nothing (or another texture) depending on what it has flushed. */
+      var texture = clientTexture(handle);
+      if (!texture) texture = gl.getParameter(gl.TEXTURE_BINDING_2D);
       if (!texture) throw new Error('the client did not bind the texture it generated');
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
@@ -469,7 +494,14 @@
         note: note
       });
       run.textures = textures;
-      var runtime = runtimeModule.createRuntime({ srg: srg, loadedMods: [], textures: textures });
+      var runtime = runtimeModule.createRuntime({
+        srg: srg, loadedMods: [], textures: textures,
+        /* LWJGL's keyboard, answered by the client's own input state */
+        keyDown: function (key) {
+          var b = window.forgejsClient;
+          return b && typeof b.keyDown === 'function' ? b.keyDown(key) : null;
+        }
+      });
       var jar = new bindModule.JarModule({ files: files, runtime: runtime });
       runtime.useJar(jar);
       window.__forgejsJarModule = jar;

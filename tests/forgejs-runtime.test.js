@@ -121,6 +121,32 @@ check('a GL constant nobody declared is still a named miss', (() => {
     catch (error) { return /GL_NOT_A_THING.* is not bound/.test(error.message); }
 })(), 'expected a named miss');
 check('the jar ordering is preserved', elementType.ordinal === 7, String(elementType.ordinal));
+/* LWJGL's keyboard: a mod's tooltip gate is `Keyboard.isKeyDown(42)`, and no JS
+ * build ships LWJGL's input class. The page answers from the client's own input
+ * state; with no such seam the answer stays a named miss, because "no key is
+ * held" would look exactly like a working gate. */
+const keyboardRuntime = createRuntime({ loadedMods: [], keyDown: key => key === 42 });
+check('a key the browser does not have as LWJGL is answered by the page',
+    keyboardRuntime.invoke({
+        kind: 'invokestatic', owner: 'org.lwjgl.input.Keyboard',
+        name: 'isKeyDown', desc: '(I)Z', args: [42]
+    }) === 1,
+    String(keyboardRuntime.invoke({
+        kind: 'invokestatic', owner: 'org.lwjgl.input.Keyboard',
+        name: 'isKeyDown', desc: '(I)Z', args: [42]
+    })));
+check('and a key that is not held reads as not held', keyboardRuntime.invoke({
+    kind: 'invokestatic', owner: 'org.lwjgl.input.Keyboard',
+    name: 'isKeyDown', desc: '(I)Z', args: [43]
+}) === 0);
+check('with no input seam the keyboard stays a named miss', (() => {
+    try {
+        runtime.invoke({ kind: 'invokestatic', owner: 'org.lwjgl.input.Keyboard',
+            name: 'isKeyDown', desc: '(I)Z', args: [42] });
+        return false;
+    } catch (error) { return /Keyboard\.isKeyDown\(I\)Z is not bound/.test(error.message); }
+})(), 'expected a named miss');
+
 
 /* ---------- ResourceLocation is a value, and behaves like one ---------- */
 const RL = runtime.minecraftClasses['net.minecraft.util.ResourceLocation'];

@@ -467,6 +467,31 @@
    * direction comes from the client too. Both are lazy: nothing is scanned or
    * copied unless a mod actually asks for a symbol. */
   var C = window.forgejsClient = window.forgejsClient || {};
+  /**
+   * Is a key held, from the client's own input state.
+   *
+   * A 1.12.2 mod asks LWJGL: org.lwjgl.input.Keyboard.isKeyDown(42). No JS build
+   * ships LWJGL's input class, and the client keeps the same answer in its platform
+   * input layer (nlei_PlatformInput_keyboardIsKeyDown, which is what its own
+   * Keyboard.isKeyDown is). null means this build has no such function: the
+   * caller reports that instead of answering "not held", because "not held" would
+   * look exactly like a working gate.
+   */
+  C.keyDown = function (key) {
+    /* resolved through the same lookup every other client symbol goes through: this
+     * build keeps the platform functions in a scope a plain reference here does not
+     * reach, while the direct eval in lookup does */
+    var press = C.lookup('nlei_PlatformInput_keyboardIsKeyDown');
+    if (typeof press !== 'function') return null;
+    try {
+      return !!press(key | 0);
+    } catch (e) {
+      /* the browser has no keyboard state until the page has focus: that is a
+       * miss to report, not a "no key is held" */
+      return null;
+    }
+  };
+
   C.lookup = function (name) {
     if (typeof name !== 'string' || !name) return null;
     try {
@@ -516,6 +541,41 @@
     }
     C.wrapped = C.wrapped || {};
     C.wrapped[name] = true;
+    return 'wrapped';
+  };
+
+  /**
+   * Wrap a *virtual* method, the way the client actually dispatches one.
+   *
+   * Rebinding a global function only reaches the call sites that name it: the
+   * client's own class metadata captured every method once, at load time, in
+   * $rt_wrapFunction3(...), and dispatch goes obj.$drawScreen(...) through the
+   * prototype. So GuiMainMenu.drawScreen — drawn through $currentScreen in
+   * EntityRenderer — never sees a wrapper installed on the global name, while a
+   * direct call like GuiIngame.renderPlayerStats does. This replaces the
+   * prototype entry instead, which is the object dispatch reads.
+   */
+  C.wrapMethod = function (jsClass, method, factory) {
+    if (typeof jsClass !== 'string' || typeof method !== 'string' || typeof factory !== 'function') {
+      return 'wrapMethod: bad arguments';
+    }
+    var cls = null;
+    try { cls = eval(jsClass); } catch (e) { cls = null; }
+    if (typeof cls !== 'function' || !cls.prototype) return 'wrapMethod: no class named ' + jsClass;
+    var original = cls.prototype[method];
+    if (typeof original !== 'function') {
+      return 'wrapMethod: ' + jsClass + '.prototype.' + method + ' is not a function';
+    }
+    var replacement;
+    try {
+      replacement = factory(original);
+    } catch (e) {
+      return 'wrapMethod: factory failed: ' + (e && e.message ? e.message : String(e));
+    }
+    if (typeof replacement !== 'function') return 'wrapMethod: the factory did not answer a function';
+    cls.prototype[method] = replacement;
+    C.wrappedMethods = C.wrappedMethods || {};
+    C.wrappedMethods[jsClass + '.' + method] = true;
     return 'wrapped';
   };
 
@@ -654,7 +714,10 @@
   var titleLine = { text: null, drawn: 0, error: null, hooked: null };
 
   C.titleLineState = function () {
-    return { text: titleLine.text, drawn: titleLine.drawn, error: titleLine.error, hooked: titleLine.hooked };
+    return {
+      text: titleLine.text, drawn: titleLine.drawn, error: titleLine.error,
+      hooked: titleLine.hooked, x: titleLine.x, y: titleLine.y
+    };
   };
 
   C.setTitleLine = function (text) {
@@ -662,43 +725,72 @@
     return titleLine.text;
   };
 
+  /* the drawing itself, so it can be exercised on its own: a screen with a font
+   * and a size is all this needs, and everything it uses is the client's */
+  /* the client's string methods take a java String (a jl_String with a
+   * $characters.data), not a JS string: handing one a JS string is what made the
+   * first version of this line fail inside FontRenderer.getStringWidth and draw
+   * nothing at all, silently, because the throw was caught and reported as text
+   * nobody was looking at. $rt_str is the client's own JS -> String conversion. */
+  function javaString(js) {
+    if (js === null || js === undefined) return js;
+    var make = C.lookup('$rt_str');
+    if (typeof make === 'function') return make(String(js));
+    return js;
+  }
+
+  function drawTitleLine(screen) {
+    if (!screen || !titleLine.text) return false;
+    var font = screen.$fontRendererObj0 || screen.$fontRenderer || screen.$fontRendererObj;
+    if (!font) { titleLine.error = 'the title screen has no font renderer yet'; return false; }
+    var widthFn = C.lookup('nmcg_FontRenderer_getStringWidth');
+    var drawFn = C.lookup('nmcg_Gui_drawString');
+    if (typeof widthFn !== 'function' || typeof drawFn !== 'function') {
+      titleLine.error = 'no FontRenderer.getStringWidth / Gui.drawString in this build';
+      return false;
+    }
+    var text = javaString(titleLine.text);
+    var w = widthFn(font, text) | 0;
+    var x = (screen.$width7 | 0) - w - 2;
+    var y = (screen.$height10 | 0) - 20;
+    drawFn(screen, font, text, x, y, 0xFFFF55);
+    titleLine.drawn++;
+    titleLine.x = x;
+    titleLine.y = y;
+    return true;
+  }
+
+  C.drawTitleLine = function (screen) {
+    try {
+      return drawTitleLine(screen);
+    } catch (e) {
+      titleLine.error = 'title line: ' + (e && e.message ? e.message : String(e));
+      return false;
+    }
+  };
+
   C.hookTitleLine = function () {
     if (titleLine.hooked) return titleLine.hooked;
-    var drawnName = memberName('nmcg_GuiMainMenu', 'drawScreen', 3);
-    if (!drawnName) {
-      titleLine.error = 'this build has no GuiMainMenu.drawScreen';
-      return (titleLine.hooked = 'no drawScreen');
-    }
-    var verdict = C.wrap(drawnName, function (original) {
-      return function ($this, $mouseX, $mouseY, $partialTicks) {
-        var out = original($this, $mouseX, $mouseY, $partialTicks);
+    /* the *virtual* seam: this screen is drawn as $currentScreen.$drawScreen(..),
+     * so the prototype entry the client captured at load time is what has to be
+     * replaced — the global function name is only used by direct calls */
+    var verdict = C.wrapMethod('nmcg_GuiMainMenu', '$drawScreen', function (original) {
+      return function (mouseX, mouseY, partialTicks) {
+        var out = original.call(this, mouseX, mouseY, partialTicks);
         var busy = false;
         try { busy = typeof $rt_suspending === 'function' && $rt_suspending(); } catch (e) { busy = true; }
-        if (busy || !titleLine.text) return out;
-        try {
-          var font = $this.$fontRendererObj0 || $this.$fontRenderer
-            || $this.$fontRendererObj;
-          if (!font) { titleLine.error = 'the title screen has no font renderer yet'; return out; }
-          var widthFn = C.lookup('nmcg_FontRenderer_getStringWidth');
-          var drawFn = C.lookup('nmcg_Gui_drawString');
-          if (typeof widthFn !== 'function' || typeof drawFn !== 'function') {
-            titleLine.error = 'no FontRenderer.getStringWidth / Gui.drawString in this build';
-            return out;
+        if (!busy) {
+          try {
+            drawTitleLine(this);
+          } catch (e) {
+            titleLine.error = 'title line: ' + (e && e.message ? e.message : String(e));
+            if (window.console) window.console.warn('[forgejs] ' + titleLine.error);
           }
-          var text = titleLine.text;
-          var w = widthFn(font, text) | 0;
-          var x = ($this.$width7 | 0) - w - 2;
-          var y = ($this.$height10 | 0) - 20;
-          drawFn($this, font, text, x, y, 0xFFFF55);     /* Forge's yellow */
-          titleLine.drawn++;
-        } catch (e) {
-          titleLine.error = 'title line: ' + (e && e.message ? e.message : String(e));
-          if (window.console) window.console.warn('[forgejs] ' + titleLine.error);
         }
         return out;
       };
     });
-    titleLine.hooked = verdict + ' (' + drawnName + ')';
+    titleLine.hooked = verdict + ' (nmcg_GuiMainMenu.prototype.$drawScreen)';
     return titleLine.hooked;
   };
 

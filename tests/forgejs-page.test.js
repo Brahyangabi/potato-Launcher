@@ -629,6 +629,39 @@ function waitFor(sb, predicate, ms) {
         !!empty && empty.w === 0 && empty.x === 518 && empty.y === 441,
         JSON.stringify((rich.sb.__draws || []).slice(beforeZero)));
 
+    /* The client's texture map is keyed by java ResourceLocations; the location in a
+     * mod's hand was made by the *jar*, so asking the client's own HashMap for it can
+     * throw inside the client. A lookup that cannot answer means "not in the map" —
+     * which is exactly when the mod's own asset gets bound — and it must not take the
+     * frame down with it. */
+    const savedTextures = rich.sb.__textureManager.$textures;
+    rich.sb.__textureManager.$textures = {
+        get(at) {
+            /* the location the jar made is the one the client's map chokes on */
+            if (/appleskin/.test(String(at))) {
+                throw new TypeError("Cannot read properties of undefined (reading '$elementData')");
+            }
+            return savedTextures.get(at);
+        }
+    };
+    stats.$foodExhaustionLevel = 3.0;
+    const beforeHostile = (rich.sb.__draws || []).length;
+    let hostileError = null;
+    try {
+        rich.sb.__forgejsRuntime.bus.post(rich.sb.__forgejsRuntime.makeEvent(
+            'net.minecraftforge.client.event.RenderGameOverlayEvent$Pre', {
+                elementType: rich.sb.__forgejsRuntime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'].FOOD,
+                partialTicks: 1,
+                resolution: { getScaledWidth: () => 854, getScaledHeight: () => 480 }
+            }));
+    } catch (error) { hostileError = error; }
+    const hostileDraw = (rich.sb.__draws || []).slice(beforeHostile).pop();
+    check('a client map that cannot answer still lets the mod\'s own texture through',
+        !hostileError && !!hostileDraw && hostileDraw.w === 60
+        && hostileDraw.x === 458 && hostileDraw.y === 441 && hostileDraw.u === 21,
+        hostileError ? hostileError.message : JSON.stringify(hostileDraw));
+    rich.sb.__textureManager.$textures = savedTextures;
+
     /* a location no loaded jar ships is still a miss that names itself */
     let assetMiss = null;
     try {

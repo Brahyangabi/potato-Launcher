@@ -192,7 +192,15 @@ const t0 = Date.now();
 try {
     /* the epilogue goes where the launcher puts it: inside the client's body, so
      * it can see the classes; the other two are ordinary scripts on the page */
-    vm.runInContext(client.slice(0, at) + '\n' + epilogue + '\n' + client.slice(at), sb, { timeout: 180000 });
+    /* The harness never starts the game, so nobody creates the Minecraft instance the
+     * client keeps in that static. Two lines spliced in next to the epilogue (in the
+     * client's own scope, where the name lives) let a check stand in for the game
+     * creating it. Nothing is added to the page: this is the harness playing the
+     * part of `Minecraft.<init>` and nothing else. */
+    const rig = '\n;window.__rig = { setMinecraft: function (m) {'
+        + ' nmc_Minecraft_theMinecraft = m; return true; },'
+        + ' setKeyDown: function (fn) { nlei_PlatformInput_keyboardIsKeyDown = fn; return true; } };\n';
+    vm.runInContext(client.slice(0, at) + '\n' + epilogue + rig + '\n' + client.slice(at), sb, { timeout: 180000 });
     vm.runInContext(jarMeta, sb, { timeout: 60000 });
     vm.runInContext(runtime, sb, { timeout: 60000 });
     vm.runInContext(starter, sb, { timeout: 60000 });
@@ -420,6 +428,117 @@ const waitFor = async (predicate, ms) => {
         JSON.stringify([R.waitingFor, R.error]));
     check('and it reports the missing game, not a stack trace',
         R.ok === true || !R.error || !/Cannot read properties/.test(R.error), String(R.error));
+
+    /* ---------- the exhaustion bar, bytecode to blit ----------
+     *
+     * Everything above stops where a game has not been started yet. Give the mod
+     * the objects Forge gives it — a Minecraft with a player, a hunger bar and a
+     * texture manager — and its own handler runs all the way to the client's
+     * drawTexturedModalRect. The numbers that come out are the bar: left of the
+     * hunger row, `ScaledResolution.getScaledHeight() - GuiIngameForge.right_height`
+     * down, `exhaustion / 4 * 81` wide, sampled from the mod's icons.png.
+     *
+     * A miss here is not "the harness is incomplete": every symbol between the
+     * event and the blit is answered by the real client, and a name it cannot
+     * answer is the same named miss the browser would report.
+     */
+    const seam = liveRuntime && liveRuntime.client;
+    const rects = [];
+    const binds = [];
+    const glCalls = [];
+    let fakeTextureManager = {};      /* filled in below, once the class is known */
+    const fakeIcons = { toString: () => 'minecraft:textures/gui/icons.png' };
+    if (seam && typeof seam.mount === 'function') {
+        /* NOT mounted: the client's own getTexture has to be the one that answers,
+         * with a hash map and a ResourceLocation the jar made */
+        seam.mount('net.minecraft.client.renderer.GlStateManager', 'bindTexture',
+            (receiver, handle) => { binds.push(handle); });
+        seam.mount('net.minecraft.client.renderer.GlStateManager', 'enableBlend',
+            () => { glCalls.push('enableBlend'); });
+        seam.mount('net.minecraft.client.renderer.GlStateManager', 'disableBlend',
+            () => { glCalls.push('disableBlend'); });
+        seam.mount('net.minecraft.client.renderer.GlStateManager', 'blendFunc',
+            (receiver, src, dst) => { glCalls.push('blendFunc(' + src + ',' + dst + ')'); });
+        seam.mount('net.minecraft.client.renderer.GlStateManager', 'color',
+            (receiver, r, g, b, a) => { glCalls.push('color(' + [r, g, b, a].join(',') + ')'); });
+        seam.mount('net.minecraft.client.gui.GuiIngame', 'drawTexturedModalRect',
+            (receiver, x, y, u, v, w, h) => { rects.push([x, y, u, v, w, h]); });
+        seam.mount('net.minecraft.client.Minecraft', 'getTextureManager', () => fakeTextureManager);
+        seam.mount('net.minecraft.client.gui.Gui', 'ICONS', () => fakeIcons);
+    }
+    /* the two textures the underlay binds: the mod's own (uploaded by the page in a
+     * browser, already bound here) and the vanilla icons it rebinds afterwards */
+    if (R.textures && typeof R.textures.entries === 'function') {
+        const entries = R.textures.entries();
+        entries.set('appleskin:textures/icons.png',
+            { state: 'bound', handle: 12, location: 'appleskin:textures/icons.png' });
+        entries.set('minecraft:textures/gui/icons.png',
+            { state: 'bound', handle: 13, location: 'minecraft:textures/gui/icons.png' });
+    }
+    const exhaustion = 3.0;
+    /* the texture manager has to be one of the client's own objects: the page's
+     * shim for bindTexture(ResourceLocation) is keyed on the receiver being a
+     * client class (that is how it tells the two overloads apart), and a bare {}
+     * falls through to the client's bindTexture(ITextureObject) instead */
+    const tmClass = bridge.lookup ? bridge.lookup('nmcrt_TextureManager') : null;
+    fakeTextureManager = (typeof tmClass === 'function' && tmClass.prototype)
+        ? Object.create(tmClass.prototype) : {};
+    if (process.env.FJ_STACK) console.log('  tm class: ' + typeof tmClass + ' meta=' + (tmClass && !!tmClass.$meta) + ' protoMeta=' + !!(tmClass && tmClass.prototype && tmClass.prototype.constructor && tmClass.prototype.constructor.$meta));
+    const fakeMinecraft = {
+        $player: { $foodStats: { $foodLevel: 20, $foodSaturationLevel: 5, $foodExhaustionLevel: exhaustion } },
+        $ingameGUI: {},
+        $renderEngine: fakeTextureManager,
+        $world: {}
+    };
+    let underlayError = null;
+    if (sb.__rig && typeof sb.__rig.setMinecraft === 'function' && liveRuntime) {
+        sb.__rig.setMinecraft(fakeMinecraft);
+        const foodType = liveRuntime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'].FOOD;
+        try {
+            liveRuntime.bus.post(liveRuntime.makeEvent(
+                'net.minecraftforge.client.event.RenderGameOverlayEvent$Pre',
+                { elementType: foodType, partialTicks: 1,
+                    resolution: { getScaledWidth: () => 854, getScaledHeight: () => 480 } }));
+        } catch (error) {
+            underlayError = String(error && error.message || error);
+            if (process.env.FJ_STACK) console.log('  stack: ' + String(error && error.stack).slice(0, 2500));
+        }
+    }
+    check('the mod\'s own exhaustion handler reaches the client\'s blit with no miss',
+        underlayError === null, String(underlayError));
+    check('and the bar is where the hunger row is: 518-60, 480-39, from 81-60',
+        JSON.stringify(rects) === JSON.stringify([[458, 441, 21, 18, 60, 9]]),
+        JSON.stringify(rects));
+    check('behind it, the blend AppleSkin asks for, on its own texture',
+        binds[0] === 12 && glCalls.indexOf('blendFunc(770,771)') >= 0
+        && glCalls.indexOf('enableBlend') >= 0 && glCalls.indexOf('disableBlend') >= 0,
+        JSON.stringify([binds, glCalls]));
+    check('and it puts the vanilla icons texture back afterwards',
+        binds[binds.length - 1] === 13, JSON.stringify(binds));
+    /* LWJGL's keyboard, which is what gates AppleSkin's tooltip: the mod asks
+     * `Keyboard.isKeyDown(42)` and no JS build ships LWJGL's input class. The page
+     * answers from the client's own input layer, so this must not be a miss. */
+    if (sb.__rig && typeof sb.__rig.setKeyDown === 'function') {
+        sb.__rig.setKeyDown(key => key === 42);
+    }
+    let shiftAnswer = null;
+    let otherAnswer = null;
+    try {
+        shiftAnswer = liveRuntime.invoke({
+            kind: 'invokestatic', owner: 'org.lwjgl.input.Keyboard',
+            name: 'isKeyDown', desc: '(I)Z', args: [42]
+        });
+        otherAnswer = liveRuntime.invoke({
+            kind: 'invokestatic', owner: 'org.lwjgl.input.Keyboard',
+            name: 'isKeyDown', desc: '(I)Z', args: [43]
+        });
+    } catch (error) {
+        shiftAnswer = String(error && error.message || error);
+    }
+    check('the shift key a tooltip gate asks for is answered by the client\'s input state',
+        (shiftAnswer === 1 || shiftAnswer === true) && (otherAnswer === 0 || otherAnswer === false),
+        JSON.stringify([shiftAnswer, otherAnswer]));
+    sb.__rig && typeof sb.__rig.setMinecraft === 'function' && sb.__rig.setMinecraft(null);
 
     if (failures.length) {
         failures.forEach(f => console.log('  FAIL ' + f));
