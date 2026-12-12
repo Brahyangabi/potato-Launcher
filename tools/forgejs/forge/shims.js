@@ -50,15 +50,29 @@ function createShims({ invoke, log, textures }) {
       }
 
       const shown = (arg && typeof arg.toString === 'function') ? String(arg.toString()) : String(arg);
-      /* TextureObject tex = mapTextureObjects.get(location) */
-      const found = invoke({
-        kind: 'invokevirtual',
-        owner: 'net.minecraft.client.renderer.texture.TextureManager',
-        name: 'getTexture',
-        desc: '(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/client/renderer/texture/ITextureObject;',
-        args: [arg],
-        receiver: spec.receiver
-      });
+      /* TextureObject tex = mapTextureObjects.get(location)
+       *
+       * The client's map is a java HashMap keyed by ResourceLocation, and the
+       * location in hand was made by the *jar*: asking for it can throw inside the
+       * client (a jar object has no java hashCode/equals in this build). A lookup
+       * that cannot answer is not a broken frame — it means this location is not
+       * in the client's map, which is exactly the case the mod's own jar assets
+       * are for. Swallowing a *suspension* would hide a real one, so only ordinary
+       * errors are treated as "not there". */
+      let found = null;
+      try {
+        found = invoke({
+          kind: 'invokevirtual',
+          owner: 'net.minecraft.client.renderer.texture.TextureManager',
+          name: 'getTexture',
+          desc: '(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/client/renderer/texture/ITextureObject;',
+          args: [arg],
+          receiver: spec.receiver
+        });
+      } catch (error) {
+        if (error && (error.pending === true || error.unbound === true)) throw error;
+        found = null;
+      }
       if (!found) {
         /* Not in the client's map. The mod may have shipped this asset in its jar,
          * in which case the page has uploaded (or is uploading) it into a texture

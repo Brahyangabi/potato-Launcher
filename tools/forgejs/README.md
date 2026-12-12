@@ -629,13 +629,45 @@ menu. The epilogue wraps `GuiMainMenu.drawScreen` and draws
 `ForgeJS <version> (<n> mods installed)` with the client's own `FontRenderer` and
 `Gui.drawString`, one line above the copyright, in Forge's yellow (`0xFFFF55`).
 
-What is verified where: `tools/forgejs/test/live-client.test.js` asserts the two
-seams wrap the client's own functions and that nothing is posted for a tooltip
-with no `ItemStack` behind it; `tools/forgejs/test/live-mod.test.js` asserts the
-mod's own `onPreRender`/`onRender`/`onClientTick`/`onRenderTooltip` are the
-handlers the bus holds; and `tests/forgejs-page.test.js` posts `Pre(FOOD)` with a
-player at exhaustion 3.0 and checks the bar the mod draws — 60 px wide,
-`(458, 441)`, sprite `(21, 18)` — which is the number, not a picture of one.
+**Two more classes of miss, found the same way.**
+
+*The client's texture map cannot be keyed by a jar object.* `bindTexture(ResourceLocation)`
+is a shim, and its first move is the client's own `TextureManager.getTexture(location)`
+— a java `HashMap` lookup with a `ResourceLocation` the *jar* made. Asking for that
+key can throw inside the client (a jar object has no java `hashCode`), and the throw
+used to take the whole frame with it. A lookup that cannot answer means "this
+location is not in the client's map", which is exactly the case the mod's own
+`assets/` are for; only a suspension is re-thrown. `forge/shims.js`.
+
+*A keyboard no browser has.* The tooltip gate is `Keyboard.isKeyDown(42)` on
+`org.lwjgl.input.Keyboard`. `forge/runtime.js` now answers it from the client's own
+platform input state (`nlei_PlatformInput_keyboardIsKeyDown`, via `forgejsClient.keyDown`),
+and keeps it a named miss when the page has no input state yet — "not held" would
+look exactly like a working gate. The upload also targets the client's own
+`WebGLTexture` (the `$ptr0` inside `EaglercraftGPU.mapTexturesGL`) instead of asking
+GL what happens to be bound.
+
+**The title line is a *virtual* draw, and the string is a java String.** Rebinding a
+global function only reaches call sites that name it. `GuiMainMenu.drawScreen` is
+dispatched as `$currentScreen.$drawScreen(..)`, and its prototype entry came out of
+`$rt_wrapFunction3` at load time — so `C.wrapMethod` replaces the prototype entry,
+and wrapping the global name (the first attempt) reported "wrapped" and drew
+nothing. `Gui.drawString` and `FontRenderer.getStringWidth` take a `jl_String`, not
+a JS string: passing one is a `Cannot read properties of undefined (reading 'data')`
+inside the font, caught and reported as text nobody read. `$rt_str` is the client's
+own conversion and is what the line now goes through.
+
+What is verified where: `tools/forgejs/test/live-client.test.js` asserts both seams
+replace what the client actually dispatches, that the title line is drawn at
+`(854 - width - 2, 460)` in `0xFFFF55` with the version string, and that nothing is
+posted for a tooltip with no `ItemStack` behind it; `tools/forgejs/test/live-mod.test.js`
+gives the mod the objects Forge would (a Minecraft, a player at exhaustion 3.0, a
+texture manager) and checks the blit its own handler issues — `(458, 441)`, sprite
+`(21, 18)`, 60x9, after `blendFunc(770,771)`, with the mod's texture bound first and
+the vanilla icons rebound after — and that `Keyboard.isKeyDown(42)` answers from the
+client's input state; `tests/forgejs-page.test.js` posts the same `Pre(FOOD)` and
+checks the same numbers, including when the client's texture map throws on the
+location the jar made.
 
 ### Never call a resumable client method from a timer
 

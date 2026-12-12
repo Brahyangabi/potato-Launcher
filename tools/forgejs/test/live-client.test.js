@@ -284,9 +284,36 @@ const probe = `
   /* the loader's line on the title screen: drawn by the client's own drawScreen,
    * with the client's own font and colour */
   R.titleDrawFn = typeof nmcg_GuiMainMenu_drawScreen;
+  /* the client dispatches a screen as $currentScreen.$drawScreen(..), and that
+   * method came out of $rt_wrapFunction3 at load time — so the prototype entry is
+   * what has to change. Wrapping the global name would be a wrapper nothing calls,
+   * which is what the first version of this did: it reported "wrapped" and drew
+   * nothing on the screen. */
+  R.titleProtoBefore = nmcg_GuiMainMenu.prototype.$drawScreen;
   R.setTitleLine = window.forgejsClient.setTitleLine('ForgeJS 1.0.0 (2 mods installed)');
   R.hookTitleLine = window.forgejsClient.hookTitleLine();
-  R.titleWrapped = !!(window.forgejsClient.wrapped && window.forgejsClient.wrapped.nmcg_GuiMainMenu_drawScreen);
+  R.titleProtoAfter = nmcg_GuiMainMenu.prototype.$drawScreen;
+  R.titleSeam = R.titleProtoBefore !== R.titleProtoAfter;
+  R.titleWrapped = !!(window.forgejsClient.wrappedMethods
+    && window.forgejsClient.wrappedMethods['nmcg_GuiMainMenu.$drawScreen']);
+  R.titleGlobalUntouched = !(window.forgejsClient.wrapped
+    && window.forgejsClient.wrapped.nmcg_GuiMainMenu_drawScreen);
+  /* and the drawing itself: the client's own getStringWidth and drawString, the
+   * client's own screen size fields, Forge's yellow, one line above the copyright */
+  R.titleDrawn = [];
+  var realMeasureWidth = nmcg_FontRenderer_getStringWidth;
+  var realDrawString = nmcg_Gui_drawString;
+  nmcg_FontRenderer_getStringWidth = function (font, text) { return 156; };
+  nmcg_Gui_drawString = function (gui, font, text, x, y, colour) {
+    R.titleDrawn.push([String.fromCharCode.apply(null, text.$characters.data), x, y, colour]);
+  };
+  try {
+    R.titleDrewIt = window.forgejsClient.drawTitleLine({ $width7: 854, $height10: 480, $fontRendererObj0: {} });
+  } catch (e) {
+    R.titleDrewIt = String(e && e.message || e);
+  }
+  nmcg_FontRenderer_getStringWidth = realMeasureWidth;
+  nmcg_Gui_drawString = realDrawString;
   R.titleState = window.forgejsClient.titleLineState();
   R.hookTooltip = window.forgejsClient.hookTooltip();
   R.hookTooltipAgain = window.forgejsClient.hookTooltip();
@@ -393,12 +420,20 @@ check('hooking it twice does not wrap the wrapper', R.hookTooltipAgain === R.hoo
 check('a tooltip with no ItemStack behind it posts nothing',
     R.postedWithNoStack === 0 && R.tooltipState && R.tooltipState.posts === 0
     && !R.tooltipState.error, JSON.stringify([R.hoverCall, R.postedWithNoStack, R.tooltipState]));
-check('the loader\'s line is drawn by the client\'s own title-screen draw',
-    R.titleDrawFn === 'function' && R.hookTitleLine === 'wrapped (nmcg_GuiMainMenu_drawScreen)'
-    && R.titleWrapped === true, JSON.stringify([R.titleDrawFn, R.hookTitleLine, R.titleWrapped]));
+check('the loader\'s line hooks the method the client dispatches, not its global name',
+    R.titleDrawFn === 'function'
+    && R.hookTitleLine === 'wrapped (nmcg_GuiMainMenu.prototype.$drawScreen)'
+    && R.titleSeam === true && R.titleWrapped === true && R.titleGlobalUntouched === true,
+    JSON.stringify([R.hookTitleLine, R.titleSeam, R.titleWrapped, R.titleGlobalUntouched]));
 check('and it carries the version and the mod count',
     R.titleState && R.titleState.text === 'ForgeJS 1.0.0 (2 mods installed)',
     JSON.stringify(R.titleState));
+check('drawn with the client\'s own font, right-aligned above the copyright',
+    R.titleDrewIt === true && R.titleDrawn.length === 1
+    && R.titleDrawn[0][0] === 'ForgeJS 1.0.0 (2 mods installed)'
+    && R.titleDrawn[0][1] === 854 - 156 - 2 && R.titleDrawn[0][2] === 480 - 20
+    && R.titleDrawn[0][3] === 0xFFFF55 && R.titleState.drawn === 1,
+    JSON.stringify([R.titleDrewIt, R.titleDrawn, R.titleState]));
 check('through the client\'s own append function',
     R.state && R.state.how === 'ju_ArrayList_add', R.state && String(R.state.how));
 check('into Forge\'s LAN row', R.pauseWhere === 'forge-lan-row', String(R.pauseWhere));

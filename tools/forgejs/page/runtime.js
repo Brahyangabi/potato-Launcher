@@ -2008,6 +2008,12 @@
     let classResolver = null;               /* java class name -> the client's constructor */
     /* the client symbols: mounted by the page, empty in Node */
     const client = opts.client || createClientBindings({ srg: opts.srg });
+    /* the keyboard, which a browser does not have as org.lwjgl.input.Keyboard:
+     * a 1.12.2 mod gates its tooltip on Keyboard.isKeyDown(42), and LWJGL's input
+     * class is not part of any JS build. The page answers from the client's own
+     * input state; null means this build has none, and that stays a named miss
+     * rather than a guess at "not held". */
+    const keys = typeof opts.keyDown === 'function' ? opts.keyDown : null;
 
     /**
      * A Forge event class, made on demand (the listener list is per class).
@@ -2174,6 +2180,13 @@
 
       if (fmlStub[spec.name] && owner === 'net.minecraftforge.fml.common.FMLCommonHandler') {
         return fmlStub[spec.name](...args);
+      }
+
+      /* LWJGL's input: `Keyboard.isKeyDown(int)`, which the client keeps in its own
+       * platform input state under another name */
+      if (owner === 'org.lwjgl.input.Keyboard' && spec.name === 'isKeyDown' && keys) {
+        const down = keys(args[0] | 0);
+        if (down !== null && down !== undefined) return down ? 1 : 0;
       }
 
       /* A pruned client method, before anything asks the object for it: the build
@@ -2484,15 +2497,29 @@
         }
 
         const shown = (arg && typeof arg.toString === 'function') ? String(arg.toString()) : String(arg);
-        /* TextureObject tex = mapTextureObjects.get(location) */
-        const found = invoke({
-          kind: 'invokevirtual',
-          owner: 'net.minecraft.client.renderer.texture.TextureManager',
-          name: 'getTexture',
-          desc: '(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/client/renderer/texture/ITextureObject;',
-          args: [arg],
-          receiver: spec.receiver
-        });
+        /* TextureObject tex = mapTextureObjects.get(location)
+         *
+         * The client's map is a java HashMap keyed by ResourceLocation, and the
+         * location in hand was made by the *jar*: asking for it can throw inside the
+         * client (a jar object has no java hashCode/equals in this build). A lookup
+         * that cannot answer is not a broken frame — it means this location is not
+         * in the client's map, which is exactly the case the mod's own jar assets
+         * are for. Swallowing a *suspension* would hide a real one, so only ordinary
+         * errors are treated as "not there". */
+        let found = null;
+        try {
+          found = invoke({
+            kind: 'invokevirtual',
+            owner: 'net.minecraft.client.renderer.texture.TextureManager',
+            name: 'getTexture',
+            desc: '(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/client/renderer/texture/ITextureObject;',
+            args: [arg],
+            receiver: spec.receiver
+          });
+        } catch (error) {
+          if (error && (error.pending === true || error.unbound === true)) throw error;
+          found = null;
+        }
         if (!found) {
           /* Not in the client's map. The mod may have shipped this asset in its jar,
            * in which case the page has uploaded (or is uploading) it into a texture
