@@ -207,6 +207,35 @@
     return out;
   }
 
+  /**
+   * The mod's main class, from Forge's own annotation cache.
+   *
+   * A jar built with ForgeGradle carries `META-INF/fml_cache_annotation.json`, which
+   * is exactly what FML reads to find `@Mod` classes without opening every class
+   * file. Using it means discovery here agrees with discovery in the game, and costs
+   * one small entry.
+   */
+  function mainClassFrom(files) {
+    var cacheName = find(files, 'META-INF/fml_cache_annotation.json');
+    if (!cacheName) return null;
+    var raw = files.get ? files.get(cacheName) : files[cacheName];
+    var json;
+    try { json = JSON.parse(text(raw)); } catch (e) { return null; }
+    var found = null;
+    Object.keys(json || {}).forEach(function (className) {
+      if (found) return;
+      var annotations = (json[className] && json[className].annotations) || [];
+      for (var i = 0; i < annotations.length; i++) {
+        var name = String(annotations[i].name || '');
+        if (name === 'Lnet/minecraftforge/fml/common/Mod;') {
+          found = String(className).replace(/\//g, '.');
+          break;
+        }
+      }
+    });
+    return found;
+  }
+
   function metaFromFiles(files, jarName) {
     var infoName = find(files, 'mcmod.info');
     if (!infoName) {
@@ -241,9 +270,11 @@
       };
     }
     var mods = modsFromInfo(json, jarName);
+    var mainClass = mainClassFrom(files);
     mods.forEach(function (m) {
       m.logo = logoDataUrl(files, m.logoFile);
       m.resources = resourceCounts(files, m.id);
+      m.mainClass = mainClass;
     });
     return { jar: jarName, mods: mods, note: mods.length ? null : 'mcmod.info lists no mods' };
   }
@@ -294,6 +325,17 @@
     parsed.mods.forEach(function (m) {
       m.resources = resourceCounts(entryNames, m.id || jarName.replace(/\.jar$/i, ''));
     });
+
+    /* the annotation cache is a few KB and names the @Mod class */
+    var cacheEntry = pick('META-INF/fml_cache_annotation.json');
+    if (cacheEntry) {
+      try {
+        var cacheMap = new Map([['META-INF/fml_cache_annotation.json',
+          await entryBytes(bytes, records, cacheEntry)]]);
+        var mainClass = mainClassFrom(cacheMap);
+        if (mainClass) parsed.mods.forEach(function (m) { m.mainClass = mainClass; });
+      } catch (e) { /* a broken cache is not worth failing the mod over */ }
+    }
 
     /* fetch each logo by name, one entry at a time */
     for (var i = 0; i < parsed.mods.length; i++) {

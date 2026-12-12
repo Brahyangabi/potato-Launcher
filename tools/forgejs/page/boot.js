@@ -134,6 +134,7 @@
       '.fj-name{color:#ffff55;font-size:20px;text-shadow:2px 2px 0 #3f3f3f}',
       '.fj-line{font-size:12px;line-height:1.7;color:#e6e6e6;white-space:pre-wrap}',
       '.fj-k{color:#a8a8a8}',
+      '.fj-run{margin-top:8px;padding-top:6px;border-top:1px solid #2a2a2a;color:#a0a0a0;font-size:12px;line-height:1.5;word-break:break-word}',
       '.fj-desc{margin-top:8px;font-size:12px;line-height:1.6;color:#d6d6d6;white-space:pre-wrap}',
       '.fj-empty{color:#9a9a9a;font-size:13px;line-height:1.6}',
       '.fj-foot{margin-top:10px;display:flex;flex-direction:column;gap:7px}',
@@ -167,6 +168,26 @@
     if (r.lang) parts.push(r.lang + ' lang');
     if (r.data) parts.push(r.data + ' data');
     return parts.join(', ') + ' \u2014 shipped as a resource pack, not read yet';
+  }
+
+  /* What the loader managed to run, in the page, right now. A mod that is listed
+   * but never executed looks identical to one that is simply not ported yet, so the
+   * menu says which it is: the phases that passed, how many interpreted calls they
+   * took, and the one symbol the render path stopped on. */
+  function describeRun() {
+    var run = global.__forgejsRun;
+    if (!run || !run.stage) return null;
+    var parts = [];
+    if (run.calls) parts.push(run.calls + ' interpreted calls');
+    if (run.config) parts.push(run.config);
+    if (run.error) {
+      parts.push('stopped at ' + String(run.error).replace(/^runtime: /, ''));
+    } else if (run.stage === 'hud') {
+      parts.push('phases done, render path reached');
+    } else {
+      parts.push(run.stage);
+    }
+    return parts.join(' · ');
   }
 
   function detailFor(mod) {
@@ -213,6 +234,14 @@
       box.appendChild(line);
     }
     box.appendChild(el('div', 'fj-desc', mod.description || 'This mod ships no description in mcmod.info.'));
+
+    var run = describeRun();
+    if (run) {
+      var status = el('div', 'fj-run');
+      status.appendChild(el('span', 'fj-k', 'Load: '));
+      status.appendChild(el('span', null, run));
+      box.appendChild(status);
+    }
     return box;
   }
 

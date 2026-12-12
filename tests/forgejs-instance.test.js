@@ -172,6 +172,16 @@ group('the real page is not patched by default', () => {
 });
 
 const PATCHED = injectForgeJsIntoHtml(CLIENT_HTML, '1.12.2-forgejs', { epilogue: EPILOGUE, boot: BOOT });
+/* the launch that carries the whole loader: the page runs the mod itself, so these
+ * three sources are what a real launch now has */
+const PATCHED_FULL = injectForgeJsIntoHtml(CLIENT_HTML, '1.12.2-forgejs', {
+  epilogue: EPILOGUE,
+  boot: BOOT,
+  forge: '/*forge starter*/',
+  runtime: 'window.ForgeJS = {};',
+  mods: { list: [{ id: 'appleskin', name: 'AppleSkin', jar: 'AppleSkin-mc1.12-1.0.14.jar',
+    mainClass: 'squeek.appleskin.AppleSkin' }], notes: [] }
+});
 
 group('the epilogue is carried in the document, before the classes are decoded', () => {
   const at = PATCHED.indexOf('id="forgejs-epilogue"');
@@ -250,6 +260,17 @@ group('the loader is carried inline, so no second request can fail', () => {
     PATCHED.indexOf('src="https://brahyangabi.github.io') < 0);
   check('the patch notes say what happened',
     /__forgejsPatchNotes=\["epilogue element","eaglerRunJS hook","boot inline"\]/.test(PATCHED));
+  check('a launch carrying the loader inlines all of it, in order',
+    /__forgejsPatchNotes=\["epilogue element","eaglerRunJS hook","boot inline","runtime inline","forge starter inline"\]/.test(PATCHED_FULL),
+    (PATCHED_FULL.match(/__forgejsPatchNotes=[^;]*/) || [''])[0]);
+  check('the runtime bundle travels with the page, before the starter',
+    PATCHED_FULL.indexOf('window.ForgeJS = {};') > 0
+    && PATCHED_FULL.indexOf('window.ForgeJS = {};') < PATCHED_FULL.indexOf('/*forge starter*/'));
+  check('the launch hands over the jar and the mapping table',
+    /"jarUrl":"[^"]*AppleSkin-mc1\.12-1\.0\.14\.jar"/.test(PATCHED_FULL)
+    && /"srgUrl":"[^"]*mcp-1\.12\.2\.json"/.test(PATCHED_FULL),
+    (PATCHED_FULL.match(/"jarUrl":"[^"]*"/) || [''])[0]);
+  check('and the mod class the jar declares', /"modClass":"squeek\.appleskin\.AppleSkin"/.test(PATCHED_FULL));
 });
 
 group('the real page is patched only once', () => {
