@@ -244,6 +244,24 @@ check('a wrapped constructor is not reported as a miss',
     /RenderPlayer\.<init> — wrapped/.test(report), report.slice(0, 240));
 check('and the client\'s own instance is the thing it catches',
     /none existed when the mod was read/.test(report));
+check('a handler count is shown when more than one mixin targets the same body', (() => {
+    const many = run(MODS);
+    many.w.__forgejsRun = {
+        stage: 'hud', frames: 1, calls: 1, error: null,
+        mixins: { summary: 'x', appliedList: [
+            { mixin: 'A', method: '<init>', where: 'nmcre_RenderPlayer__init_', replayed: 0 },
+            { mixin: 'B', method: '<init>', where: 'nmcre_RenderPlayer__init_', replayed: 0 },
+            { mixin: 'C', method: '<init>', where: 'nmcre_RenderPlayer__init_', replayed: 0 },
+            { mixin: 'D', method: '<init>', where: 'nmcre_RenderPlayer__init_', replayed: 0 }
+        ] }
+    };
+    many.w.forgejsUI.openMods();
+    const text = many.doc.querySelector('.fj-detail').textContent;
+    windows.push(many.dom);
+    return (text.match(/RenderPlayer\.<init>/g) || []).length === 1
+        && /\(4 handlers\)/.test(text);
+})(), 'one line, four handlers');
+
 check('a replay says how many objects it caught up',
     /EntityRenderer\.<init> — 2 object\(s\) caught up|EntityRenderer\.<init> — 2 object/.test(report), report.slice(0, 240));
 check('a layer that ran says how often it was asked',

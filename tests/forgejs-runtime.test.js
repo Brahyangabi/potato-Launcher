@@ -488,6 +488,49 @@ check('and a name the enum does not have is an IllegalArgumentException',
         } catch (e) { return /IllegalArgumentException/.test(String(e.$throwable)); }
     })(), 'expected IllegalArgumentException');
 
+/* ---------- LWJGL's vectors ----------
+ * 3dSkinLayers builds its cube vertices out of `new Vector3f(x, y, z)` and reads
+ * `getX()`/`x` off them; LWJGL ships with the game, not with Minecraft, so no build
+ * of the client has the class and the port has to answer it.
+ */
+const V = 'org.lwjgl.util.vector.Vector3f';
+const vec = createRuntime({ srg, loadedMods: [] });
+const makeVec = (x, y, z) => {
+    const holder = vec.newObject(V);
+    vec.construct(holder, V, '(FFF)V', [x, y, z]);
+    return holder.$instance;
+};
+const vertex = makeVec(0.5, -1, 2);
+check('a Vector3f keeps the three numbers it was built with',
+    vertex.x === 0.5 && vertex.y === -1 && vertex.z === 2 && vertex.getX() === 0.5,
+    JSON.stringify([vertex.x, vertex.y, vertex.z]));
+check('and the field a jar writes is the field it reads back',
+    (vertex.setX(3), vertex.x === 3 && vertex.getX() === 3));
+check('components are stored at float precision, like a float field',
+    makeVec(0.1, 0, 0).x === Math.fround(0.1) && makeVec(0.1, 0, 0).x !== 0.1,
+    String(makeVec(0.1, 0, 0).x));
+
+/* LWJGL's chaining habit: the arithmetic mutates the receiver *and* returns it */
+const moved = makeVec(1, 2, 3);
+check('add mutates in place and answers the same object',
+    moved.add({ x: 1, y: 1, z: 1 }) === moved && moved.x === 2 && moved.y === 3 && moved.z === 4,
+    JSON.stringify([moved.x, moved.y, moved.z]));
+check('normalise answers a unit vector in place',
+    Math.abs(makeVec(0, 3, 4).normalise().length() - 1) < 1e-6);
+check('a zero vector normalises to itself rather than NaN',
+    makeVec(0, 0, 0).normalise().y === 0);
+check('cross product is right-handed, as LWJGL computes it',
+    JSON.stringify((() => { const v = makeVec(1, 0, 0).cross({ x: 0, y: 1, z: 0 }); return [v.x, v.y, v.z]; })())
+    === '[0,0,1]');
+
+check('the class is on the classpath, so a mod probing for it is told yes',
+    (() => {
+        try {
+            return vec.invoke({ kind: 'invokestatic', owner: 'java.lang.Class', name: 'forName',
+                desc: '(Ljava/lang/String;)Ljava/lang/Class;', args: [V] }).$class === V;
+        } catch (e) { return false; }
+    })());
+
 /* ---------- a stopped method says which java exception it was ----------
  * `zume.b.<init>` throws `AssertionError("Mixins did not load! …")` when it cannot
  * recognise the loader. The panel prints the error's message, so "java exception"

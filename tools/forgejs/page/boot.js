@@ -282,10 +282,25 @@
       var ctorName = function (name) {
         return String(name).replace(/^nmc[a-z0-9]*_/, '').replace(/__init[_0-9]*$/, '.<init>');
       };
-      add('Constructors', ctor.map(function (one) {
+      /* one row per *target*, not per handler: four mixins can all ask to run at
+       * the top of RenderPlayer's constructor, and four identical sentences read like
+       * four different things happened */
+      var byTarget = [];
+      var index = {};
+      ctor.forEach(function (one) {
         var where = String(one.where).split(', ').map(ctorName).join(', ');
-        return where + (one.replayed
-          ? ' — ' + one.replayed + ' object(s) built before the mod was read were caught up'
+        if (!(where in index)) {
+          index[where] = byTarget.length;
+          byTarget.push({ where: where, handlers: 0, replayed: 0 });
+        }
+        var entry = byTarget[index[where]];
+        entry.handlers += 1;
+        entry.replayed = Math.max(entry.replayed, Number(one.replayed) || 0);
+      });
+      add('Constructors', byTarget.map(function (entry) {
+        var count = entry.handlers > 1 ? ' (' + entry.handlers + ' handlers)' : '';
+        return entry.where + count + (entry.replayed
+          ? ' — ' + entry.replayed + ' object(s) built before the mod was read were caught up'
           : ' — wrapped; none existed when the mod was read, so the client\'s own instance runs it');
       }).join(' · '));
     }

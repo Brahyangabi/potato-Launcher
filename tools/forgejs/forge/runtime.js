@@ -22,6 +22,8 @@ const BIGMATH = require('./bigmath');
 const NIO = require('./nio');
 const { createGson } = require('./gson');
 const { createKeyBindings, KEY_BINDING } = require('./keybinds');
+/* LWJGL's vectors: geometry a mod builds itself, in LWJGL 2's own terms */
+const VECMATH = require('./vecmath');
 const { createJavaLang, JavaThrowable } = require('./java-lang');
 const { createFileSystem } = require('./files');
 const { createShims } = require('./shims');
@@ -401,6 +403,9 @@ function createRuntime(opts = {}) {
        * would be a lie the mod then acts on (zume refuses to start without it). */
       if (name === KEY_BINDING || (keybinds && typeof keybinds.isRegistry === 'function'
           && keybinds.isRegistry(name))) return true;
+      /* LWJGL's own classes ship with the game, not with Minecraft: a mod that
+       * builds a `Vector3f` is using its loader's library, so this host has it */
+      if (VECMATH.CLASSES[name]) return true;
       if (name === 'net.minecraftforge.fml.common.eventhandler.EventBus') return true;
       if (eventClasses.has(name)) return true;
       if (jarModule && typeof jarModule.classes.has === 'function' && jarModule.classes.has(name)) return true;
@@ -658,6 +663,7 @@ function createRuntime(opts = {}) {
     if (BIGMATH.CLASSES[owner]) return { $new: owner };
     if (gsonModule().CLASSES[owner]) return { $new: owner };
     if (owner === KEY_BINDING) return { $new: owner };
+    if (VECMATH.CLASSES[owner]) return { $new: owner };
     if (owner === 'java.lang.Object') return {};
     /* a String built in bytecode: `new String(char[])` is how a jar assembles text */
     if (owner === 'java.lang.String') return { $new: owner };
@@ -714,6 +720,7 @@ function createRuntime(opts = {}) {
       if (cause) built.$cause = cause;
     }
     else if (owner === KEY_BINDING) built = new keybinds.KeyBinding(args[0], args[1], args[2]);
+    else if (VECMATH.CLASSES[owner]) built = new VECMATH.CLASSES[owner](...args);
     else if (CLASSES[owner]) {
       const Ctor = CLASSES[owner];
       built = new Ctor(...args);
@@ -1405,6 +1412,7 @@ function createRuntime(opts = {}) {
     CLASSES,
     jdkClasses: JDK_COLLECTIONS.CLASSES,
     minecraftClasses: MINECRAFT.CLASSES,
+    vecmathClasses: VECMATH.CLASSES,
     shims,
     keybinds,
     files,
