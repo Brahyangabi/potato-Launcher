@@ -31,6 +31,7 @@ const ENTRIES = [
   'tools/forgejs/forge/minecraft.js',
   'tools/forgejs/forge/client.js',
   'tools/forgejs/forge/config.js',
+  'tools/forgejs/forge/mixins.js',
   'tools/forgejs/forge/file.js',
   'tools/forgejs/forge/textures.js',
   'tools/forgejs/eventbus.js',

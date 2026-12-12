@@ -48,12 +48,47 @@ class JarModule {
     this.statics = new Map();          /* dottedClass -> Map(nameDesc -> value) */
     this.initialized = new Set();      /* classes whose <clinit> has run */
     this.clinitRuns = new Map();       /* class -> how many times, for tests */
+    this.aliases = new Map();          /* 'mixin#name(desc)' -> the class that has it */
+    this.mixinInterfaces = new Map();  /* interface a mixin adds -> the class it mixes into */
   }
 
   /* ---------- the jar's own objects ---------- */
 
   isJarClass(name) {
     return this.classes.has(dotted(name));
+  }
+
+  /**
+   * Point a method this jar only *declares* at the class that actually has it.
+   *
+   * @param {string} owner dotted class in the jar (a mixin)
+   * @param {string} name
+   * @param {string} desc
+   * @param {string} target dotted class the mixin patches
+   */
+  aliasMethod(owner, name, desc, target) {
+    if (!target) return false;
+    this.aliases.set(dotted(owner) + '#' + name + String(desc || ''), dotted(target));
+    return true;
+  }
+
+  /**
+   * Record that a mixin makes its target implement an interface.
+   *
+   * `Mixin implements PlayerSettings` means the target class *is* a
+   * `PlayerSettings`, but only after weaving — so `instanceof` against the client's
+   * object has to answer from the mixin's `implements`, not from the client's own
+   * prototype chain (which never heard of it).
+   */
+  addMixinInterface(iface, target) {
+    if (!iface || !target) return false;
+    this.mixinInterfaces.set(dotted(iface), dotted(target));
+    return true;
+  }
+
+  /** the class a mixin-declared interface was merged into, if any */
+  mixinInterfaceTarget(name) {
+    return this.mixinInterfaces.get(dotted(name)) || null;
   }
 
   instanceOf(name) {
@@ -118,6 +153,12 @@ class JarModule {
    * @param {object} [receiver] `this` for an instance method
    */
   invokeJar(className, name, desc, args, receiver) {
+    /* A `@Shadow` method has no body in the jar: the mixin class declares the
+     * target's method so its own code can call it, and Mixin resolves that call to
+     * the target class. The alias is what makes that resolution the port's job
+     * rather than a "method is not bound" at the first shadow call. */
+    const alias = this.aliases.get(dotted(className) + '#' + name + String(desc || ''));
+    if (alias) return this.invokeJar(alias, name, desc, args, receiver);
     this.ensureInitialized(className);
     const found = this.findMethod(className, name, desc);
     if (!found || !found.method.insns) {

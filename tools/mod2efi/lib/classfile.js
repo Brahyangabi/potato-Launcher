@@ -410,7 +410,9 @@ function parse(buf, opts) {
     name: className(thisIndex),
     superName: className(superIndex),
     interfaces,
-    fields: fields.map(f => ({ name: f.name, desc: f.desc, access: f.access })),
+    /* field annotations too: a Mixin's `@Shadow` and `@Final` sit on fields, and a
+     * reader that drops them sees a mixin with no shadowed state */
+    fields: fields.map(f => ({ name: f.name, desc: f.desc, access: f.access, annotations: f.annotations || [] })),
     methods: methods.map(m => ({
       name: m.name, desc: m.desc, access: m.access,
       annotations: m.annotations,
