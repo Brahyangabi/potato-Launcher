@@ -1979,15 +1979,46 @@
       return bound.data[unit] | 0;
     }
 
-    /** the client's wrapper for a texture id: `{ $texture, $width5, $height6 }` */
+    /**
+     * The client's wrapper for a texture id.
+     *
+     * The build keeps its textures in a `GLObjectMap` whose ids are 1-based, and its
+     * own getter is a resumable TeaVM function — so the map is read the way the
+     * client's getter reads it (`values[id - 1]`), with no call into the VM from
+     * here. The wrapper carries the raw WebGL texture in `$ptr0` (the field the
+     * client hands to `bindTexture`) and the size it recorded at upload.
+     */
     function textureOf(id) {
+      const numeric = id | 0;
+      const map = look('nleo_EaglercraftGPU_mapTexturesGL');
+      const values = map && map.$values4 && map.$values4.data;
+      const size = map && map.$size6;
+      if (values && typeof size === 'number') {
+        const at = numeric - 1;
+        return (at >= 0 && at < size) ? (values[at] || null) : null;
+      }
+      /* an older build without that map: ask the client's own getter */
       const get = look('nleo_EaglercraftGPU_getNativeTexture');
       if (typeof get !== 'function') return null;
       try {
-        return get(id | 0) || null;
+        return get(numeric) || null;
       } catch (error) {
         return null;
       }
+    }
+
+    /**
+     * The raw WebGL texture inside the client's wrapper.
+     *
+     * This build names it `$ptr0` — it is what `bindTexture` hands the context — and
+     * looking for anything else means every read fails while the texture is right
+     * there, so both spellings are accepted rather than one assumed.
+     */
+    function rawTextureOf(wrapper) {
+      if (!wrapper) return null;
+      if (wrapper.$ptr0) return wrapper.$ptr0;
+      if (wrapper.$texture) return wrapper.$texture;
+      return null;
     }
 
     function context() {
@@ -2093,8 +2124,12 @@
 
         const id = boundTexture();
         const texture = id ? textureOf(id) : null;
-        if (!texture || !texture.$texture) {
+        if (!texture) {
           throw new Error('runtime: glGetTexImage with no texture bound (the client has no texture ' + id + ')');
+        }
+        const glTexture = rawTextureOf(texture);
+        if (!glTexture) {
+          throw new Error('runtime: the client\'s texture ' + id + ' has no GPU handle to read');
         }
         const width = texture.$width5 | 0;
         const height = texture.$height6 | 0;
@@ -2102,7 +2137,7 @@
           throw new Error('runtime: the client has no size for texture ' + id
             + ', so its pixels cannot be read back');
         }
-        const pixelsOut = readTexture(texture.$texture, width, height);
+        const pixelsOut = readTexture(glTexture, width, height);
         copyInto(pixelsOut, storage, format | 0);
         return undefined;
       },
@@ -2139,6 +2174,7 @@
       unpack,
       readTexture,
       textureOf,
+      rawTextureOf,
       boundTexture,
       context,
       constants: { GL_TEXTURE_2D, GL_RGBA, GL_RGB, GL_BGRA, GL_UNSIGNED_BYTE }
@@ -5167,9 +5203,19 @@
             const run = () => (typeof wrapped === 'function' ? wrapped.apply(this, callArgs) : address.call(target, args));
             if (rewrite.form === 'returnValue') {
               const value = run();
-              return seam.invokeValue(rewrite, target, args, value);
+              try {
+                return seam.invokeValue(rewrite, target, args, value);
+              } catch (error) {
+                recordHandlerError(report, seam, rewrite, error);
+                return value;
+              }
             }
-            return seam.withCall(rewrite, site, target, args, run);
+            try {
+              return seam.withCall(rewrite, site, target, args, run);
+            } catch (error) {
+              recordHandlerError(report, seam, rewrite, error);
+              return run();
+            }
           };
         });
         if (verdict && verdict.ok) {
@@ -5221,7 +5267,16 @@
              * a merged field is a property on that object, and a @Shadow field is
              * the client's own field. `info` carries the one thing the handler can
              * say back: cancel, or answer a return value. */
-            seam.invoke(injection, target, args, info);
+            /* A handler that throws is a handler whose frame does not finish. On the
+             * JVM the exception would leave the injection and land in the client's own
+             * render — which is a dead game in a browser — so here it is recorded, said
+             * once, and the client's method runs as the client wrote it. A mod whose
+             * overlay breaks disappears from the screen; the world does not. */
+            try {
+              seam.invoke(injection, target, args, info);
+            } catch (error) {
+              recordHandlerError(report, seam, injection, error);
+            }
             if (info.cancelled) return info.value;
             if (typeof wrapped === 'function') return wrapped.apply(this, callArgs);
             return address.call(target, args);
@@ -5237,6 +5292,31 @@
       }
     }
     return report;
+  }
+
+  /**
+   * A handler that threw, said once per handler and counted.
+   *
+   * The first failure is the one worth naming — it carries the symbol and the reason
+   * — and the count is what tells the menu whether a mod is broken or merely noisy.
+   * Nothing here swallows a *suspension*: TeaVM's resumable throw is how a call hands
+   * control back to the page, and it is re-thrown untouched.
+   */
+  function recordHandlerError(report, seam, injection, error) {
+    if (error && (error.pending === true || error.suspended === true)) throw error;
+    const handler = injection.mixin + '.' + injection.handler.name;
+    const why = error && error.message ? error.message : String(error);
+    report.handlerErrors = report.handlerErrors || [];
+    const known = report.handlerErrors.find(item => item.handler === handler && item.why === why);
+    if (known) {
+      known.calls += 1;
+      return;
+    }
+    report.handlerErrors.push({ handler, mixin: injection.mixin, target: injection.target,
+      method: injection.method, why, calls: 1 });
+    if (seam && typeof seam.note === 'function') {
+      seam.note('mixin ' + handler + ' stopped: ' + why);
+    }
   }
 
   /** `CallbackInfo` / `CallbackInfoReturnable`, as the handler sees it */
@@ -5269,6 +5349,14 @@
     if (report.rewrites.length) parts.push(report.rewrites.length + ' rewritten call' + (report.rewrites.length === 1 ? '' : 's'));
     if (report.failed.length) parts.push(report.failed.length + ' not placed');
     if (report.unsupported.length) parts.push(report.unsupported.length + ' unsupported');
+    /* A handler that threw while running is the one state that looks identical to a
+     * working mod from the outside: the injection is placed, the client runs, and
+     * only the handler's own work is missing. Name it here, with the symbol. */
+    if (report.handlerErrors && report.handlerErrors.length) {
+      const first = report.handlerErrors[0];
+      parts.push(report.handlerErrors.length + ' handler' + (report.handlerErrors.length === 1 ? '' : 's')
+        + ' stopped (' + first.handler + ': ' + first.why + ')');
+    }
     return parts.join(', ') || 'nothing to apply';
   }
 
@@ -5469,7 +5557,11 @@
     hasRemaining() { return this.lim > this.pos; }
     isReadOnly() { return this.readOnly; }
     isDirect() { return this.direct; }
-    hasArray() { return !this.direct && !this.readOnly; }
+    /* In a browser there is no native memory, so every buffer really is backed by an
+     * array — including one a mod asked to be "direct". `isDirect()` still answers
+     * what was asked for, because that is what java's contract asks; `hasArray()`
+     * answers whether there are elements to reach, and here there always are. */
+    hasArray() { return true; }
     arrayOffset() { return this.offset; }
 
     order(value) {

@@ -276,6 +276,35 @@
       return fallback;
     }
 
+    /**
+     * Is this member in the client's own name table but absent from the build?
+     *
+     * TeaVM keeps only what the client still calls, and its deobfuscation table is
+     * generated *before* that pruning — so a name can be listed with no function
+     * behind it (`DefaultPlayerSkin.getDefaultSkin`, `ActiveRenderInfo
+     * .projectViewFromEntity`). That is a different answer from "this class never
+     * had the method", and the difference is the whole question a report asks: one
+     * is a build this port cannot reach into, the other is a name that was never
+     * there.
+     */
+    var prunedCache = Object.create(null);
+    lookup.pruned = function (owner, member) {
+      var js = javaToJs[owner];
+      if (!js) return false;
+      var key = js + '#' + member;
+      if (key in prunedCache) return prunedCache[key];
+      var wanted = js + '_' + member;
+      var found = false;
+      table.functions.forEach(function (java, name) {
+        if (found) return;
+        if (name === wanted) found = true;
+        else if (name.length > wanted.length && name.indexOf(wanted) === 0
+          && /^\d+$/.test(name.slice(wanted.length))) found = true;
+      });
+      prunedCache[key] = found;
+      return found;
+    };
+
     lookup.address = address;
     lookup.javaToJs = javaToJs;
     lookup.chainOf = chainOf;
@@ -845,7 +874,15 @@
           return { ok: false, why: 'the target is a constructor, and this port wraps methods' };
         }
         var found = clientLookup.address(injection.target, translate(name), name, injection.desc);
-        if (!found) return { ok: false, why: 'this build has no ' + injection.target + '.' + name };
+        if (!found) {
+          /* "never had it" and "had it and the build pruned it" are different
+           * reports, and only one of them is about this port's reach */
+          if (typeof clientLookup.pruned === 'function' && clientLookup.pruned(injection.target, name)) {
+            return { ok: false, why: 'the client names ' + injection.target + '.' + name
+              + ' but this build pruned it, so there is no function to wrap' };
+          }
+          return { ok: false, why: 'this build has no ' + injection.target + '.' + name };
+        }
         return found;
       },
       wrapAsMethod: function (address, injection, factory) {
@@ -995,6 +1032,9 @@
       shadows: report.shadows.length,
       fieldShadows: report.fieldShadows.length,
       failed: report.failed.slice(0, 8),
+      /* the handlers that ran and threw: the injection is placed, so this is the
+       * only place that difference can be reported */
+      handlerErrors: (report.handlerErrors || []).slice(0, 6),
       missingTargets: report.missingTargets.slice(0, 8),
       unsupported: report.unsupported.slice(0, 8),
       appliedList: report.applied.slice(0, 6),
