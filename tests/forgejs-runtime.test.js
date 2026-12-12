@@ -246,6 +246,45 @@ check('a symbol the client does not have is still a miss, once',
     && scoped.wanted().some(w => /GlStateManager/.test(w.symbol)),
     JSON.stringify(scoped.wanted()));
 
+/* ---------- a *static* method this client build pruned ----------
+ * `DefaultPlayerSkin.getDefaultSkin(UUID)` is public 1.12.2 API and is exactly
+ * what a mod skins a player without a skin with. This build kept only
+ * `getDefaultSkinLegacy()`, because that is all the client itself still calls —
+ * so the pruned method has to be answered, in the client's own terms, and only
+ * after the client has been asked and cannot answer.
+ */
+const skinRuntime = createRuntime({ srg, loadedMods: [] });
+const SKIN_OWNER = 'net.minecraft.client.resources.DefaultPlayerSkin';
+const SKIN_DESC = '(Ljava/util/UUID;)Lnet/minecraft/util/ResourceLocation;';
+check('the pruned static is a shim, not an invention',
+    skinRuntime.shims.names().indexOf(SKIN_OWNER + '#getDefaultSkin') >= 0,
+    JSON.stringify(skinRuntime.shims.names()));
+
+const skinAsked = [];
+skinRuntime.client.useStaticResolver((owner, member) => {
+    skinAsked.push(owner + '#' + member);
+    return owner === SKIN_OWNER && member === 'getDefaultSkinLegacy'
+        ? () => 'the client\'s own default skin'
+        : null;
+});
+const skin = skinRuntime.invoke({ kind: 'invokestatic', owner: SKIN_OWNER, name: 'func_177334_a',
+    desc: SKIN_DESC, args: [{ $mostSigBits: 1, $leastSigBits: 2 }] });
+check('a mod\'s getDefaultSkin answers with a skin the client itself made',
+    skin === 'the client\'s own default skin', String(skin));
+check('and it is read from the method this build kept, not built here',
+    skinAsked.indexOf(SKIN_OWNER + '#getDefaultSkinLegacy') >= 0, JSON.stringify(skinAsked));
+check('the client was asked for the method the mod named, first',
+    skinAsked.indexOf(SKIN_OWNER + '#getDefaultSkin') === 0, JSON.stringify(skinAsked));
+
+/* a build that does keep the method is answered by its own code: the shim is a
+ * fallback for a pruned method, not a replacement for a present one */
+const presentRuntime = createRuntime({ srg, loadedMods: [] });
+presentRuntime.client.mount(SKIN_OWNER, 'getDefaultSkin', () => 'the client\'s own answer');
+const presentSkin = presentRuntime.invoke({ kind: 'invokestatic', owner: SKIN_OWNER,
+    name: 'func_177334_a', desc: SKIN_DESC, args: [{}] });
+check('a client that has the method is never overruled by the shim',
+    presentSkin === 'the client\'s own answer', String(presentSkin));
+
 /* ---------- methods this client build pruned ---------- */
 const shimRuntime = createRuntime({ srg, loadedMods: [] });
 const callShim = (owner, name, desc, args, receiver) => shimRuntime.invoke({

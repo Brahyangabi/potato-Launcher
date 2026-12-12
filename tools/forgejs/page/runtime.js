@@ -6516,6 +6516,16 @@
         }
         const attempt = client.call(owner, spec.name, args, receiver, spec.desc);
         if (attempt.called) return attempt.value;
+        /* The client's own code is asked first, and only then the methods this build
+         * pruned but the 1.12.2 API has. A static method has no receiver to carry the
+         * shim lookup above (`bindTexture` is an instance method and gets there), so
+         * the pruned statics a mod calls — `DefaultPlayerSkin.getDefaultSkin(UUID)` —
+         * are answered here, in the client's terms, and only when it has no answer of
+         * its own. */
+        if (spec.kind === 'invokestatic') {
+          const shim = shims.get(owner, client.translate(spec.name));
+          if (shim) return shim(spec);
+        }
         throw miss(owner, attempt.name, spec.desc, 'client method (' + spec.name + ')');
       }
 
@@ -6822,6 +6832,39 @@
             args: [],
             receiver: found
           })],
+          receiver: undefined
+        });
+      },
+
+      /**
+       * 1.12.2 `DefaultPlayerSkin.getDefaultSkin(UUID)`:
+       *
+       *     public static ResourceLocation getDefaultSkin(UUID uniqueId) {
+       *         return getSkinType(uniqueId).getTexture();
+       *     }
+       *
+       * Both `getDefaultSkin` and `getSkinType` were pruned from this build: the only
+       * thing left in the client that wants a default skin asks for the *legacy* one,
+       * so TeaVM kept `getDefaultSkinLegacy()` and nothing else. A mod that skins a
+       * player without a skin calls the UUID overload, and in 1.12.2 that is public
+       * API — which is how a world launch stopped on it.
+       *
+       * The client's own `getDefaultSkinLegacy()` returns exactly the field the
+       * pruned method would have returned when the skin type is STEVE
+       * (`DefaultPlayerSkin.Skin`), and this build ships one default skin: it has the
+       * steve texture and no alex texture at all. So the answer is the client's own,
+       * not a ResourceLocation made up here — and it is *read*, not chosen, so nobody
+       * gets a texture the build cannot draw.
+       */
+      'net.minecraft.client.resources.DefaultPlayerSkin#getDefaultSkin'(spec) {
+        /* the UUID is deliberately unused: it can only pick between two skins, and
+         * this build has one. Saying so is not the same as ignoring a parameter. */
+        return invoke({
+          kind: 'invokestatic',
+          owner: 'net.minecraft.client.resources.DefaultPlayerSkin',
+          name: 'getDefaultSkinLegacy',
+          desc: '()Lnet/minecraft/util/ResourceLocation;',
+          args: [],
           receiver: undefined
         });
       }

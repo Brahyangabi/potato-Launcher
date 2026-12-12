@@ -123,6 +123,39 @@ function createShims({ invoke, log, textures }) {
         })],
         receiver: undefined
       });
+    },
+
+    /**
+     * 1.12.2 `DefaultPlayerSkin.getDefaultSkin(UUID)`:
+     *
+     *     public static ResourceLocation getDefaultSkin(UUID uniqueId) {
+     *         return getSkinType(uniqueId).getTexture();
+     *     }
+     *
+     * Both `getDefaultSkin` and `getSkinType` were pruned from this build: the only
+     * thing left in the client that wants a default skin asks for the *legacy* one,
+     * so TeaVM kept `getDefaultSkinLegacy()` and nothing else. A mod that skins a
+     * player without a skin calls the UUID overload, and in 1.12.2 that is public
+     * API — which is how a world launch stopped on it.
+     *
+     * The client's own `getDefaultSkinLegacy()` returns exactly the field the
+     * pruned method would have returned when the skin type is STEVE
+     * (`DefaultPlayerSkin.Skin`), and this build ships one default skin: it has the
+     * steve texture and no alex texture at all. So the answer is the client's own,
+     * not a ResourceLocation made up here — and it is *read*, not chosen, so nobody
+     * gets a texture the build cannot draw.
+     */
+    'net.minecraft.client.resources.DefaultPlayerSkin#getDefaultSkin'(spec) {
+      /* the UUID is deliberately unused: it can only pick between two skins, and
+       * this build has one. Saying so is not the same as ignoring a parameter. */
+      return invoke({
+        kind: 'invokestatic',
+        owner: 'net.minecraft.client.resources.DefaultPlayerSkin',
+        name: 'getDefaultSkinLegacy',
+        desc: '()Lnet/minecraft/util/ResourceLocation;',
+        args: [],
+        receiver: undefined
+      });
     }
   };
 
