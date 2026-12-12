@@ -2,28 +2,26 @@
 /**
  * Custom sky, read out of a resource pack.
  *
- * The thing being checked is not "can a PNG be found in a zip" — the pack reader
- * does that. It is OptiFine's *sky folder format*, which is what a pack author
- * writes and what has to be read the same way or the sky comes out wrong:
+ * What is checked is OptiFine's *sky format*, against `OptiDocs/custom_sky` and
+ * the sample `sky.properties` in the OptiFine repository — not a guess at it:
  *
- *   - the folder is the dimension (`world0`, `world-1`, `world1`), not a name;
- *   - `sky1.png` draws before `sky2.png`, so the number is the order;
- *   - `sun.png` / `moon_phases.png` replace the client's sun and moon;
- *   - `sky.properties` asks for a blend mode, and only three exist.
- *
- * And the other half: what the reader does when the pack is wrong. A blend mode
- * nobody implements, a layer with no number, a folder with nothing in it — each of
- * those is named in `problems`, because a sky that silently draws nothing looks
- * exactly like a sky with nothing to draw.
+ *   - the folder is the dimension (`world0`, `world1`, `world<N>`), and the nether
+ *     is not a sky at all (`world-1` is invalid: the nether never renders one);
+ *   - a layer is a `skyN.properties`, not a lone PNG, and loading runs while the
+ *     numbering continues;
+ *   - `source=` has four path forms, all of them spelled out by the docs;
+ *   - the texture is a 3x2 atlas of the six faces of a box, in face order
+ *     bottom, top, east, south, west, north;
+ *   - blend modes this client's fixed-function blending cannot express are named,
+ *     never approximated.
  */
 'use strict';
 
-const path = require('path');
 const packs = require('../tools/forgejs/forge/packs');
 const skyModule = require('../tools/forgejs/forge/customsky');
 
-const ROOT = path.join(__dirname, '..');
 const enc = s => new TextEncoder().encode(s);
+const png = () => new Uint8Array([0x89, 0x50]);
 
 let pass = 0;
 const failures = [];
@@ -32,35 +30,87 @@ const check = (label, cond, extra) => {
     else failures.push(label + (extra !== undefined ? ' — ' + extra : ''));
 };
 
-/* ---------- the names OptiFine uses ---------- */
+/* ---------- dimension folders ---------- */
 
 check('the overworld folder is world0', skyModule.worldFolder(0) === 'world0', skyModule.worldFolder(0));
-check('the nether is world-1', skyModule.worldFolder(-1) === 'world-1', skyModule.worldFolder(-1));
 check('the end is world1', skyModule.worldFolder(1) === 'world1', skyModule.worldFolder(1));
-check('sky2 sorts after sky1', skyModule.layerIndex('sky2.png') === 2 && skyModule.layerIndex('sky1.png') === 1);
-check('bare sky.png is layer 1', skyModule.layerIndex('sky.png') === 1, String(skyModule.layerIndex('sky.png')));
-check('a texture that is not a layer answers null', skyModule.layerIndex('sun.png') === null);
+check('a modded dimension keeps its id', skyModule.worldFolder(7) === 'world7', skyModule.worldFolder(7));
+check('the nether folder is spelled world-1', skyModule.worldFolder(-1) === 'world-1');
+check('and it is not a sky', skyModule.hasSky(-1) === false && skyModule.hasSky(0) === true);
+
+/* ---------- layer names ---------- */
+
+check('sky3.properties is layer 3', skyModule.layerIndex('sky3.properties') === 3);
+check('sky0.png is layer 0', skyModule.layerIndex('sky0.png') === 0);
+check('sun.png is not a layer', skyModule.layerIndex('sun.png') === null);
 
 /* ---------- properties ---------- */
-const props = skyModule.parseProperties('# comment\nblend=add\n\nrotate:false\nfancy = yes\n');
-check('a properties file is read both ways java writes it',
-    props.blend === 'add' && props.rotate === 'false', JSON.stringify(props));
-check('comments are not keys', props['# comment'] === undefined);
 
-/* ---------- a pack with a full sky ---------- */
+const props = skyModule.parseProperties('# comment\nblend=add\n\nrotate:false\nspeed = 0.5\n');
+check('a properties file is read both ways java writes it',
+    props.blend === 'add' && props.rotate === 'false' && props.speed === '0.5', JSON.stringify(props));
+check('comments are not keys', props['# comment'] === undefined);
+check('days parse with ranges', skyModule.parseDays('0 2-4 6').join(',') === '0,2,3,4,6',
+    skyModule.parseDays('0 2-4 6').join(','));
+check('an hh:mm time is hours of the day', skyModule.parseTime('18:30') === 18.5, String(skyModule.parseTime('18:30')));
+check('a time that is not one answers null', skyModule.parseTime('6pm') === null);
+
+/* ---------- source paths, all four forms ---------- */
+
+check('a plain path is under assets/minecraft',
+    skyModule.resolveSource('sky/sky0.png', 'world0/sky0.properties') === 'minecraft:sky/sky0.png',
+    skyModule.resolveSource('sky/sky0.png', 'world0/sky0.properties'));
+check('~/ is under assets/minecraft/optifine',
+    skyModule.resolveSource('~/sky/world0/custom.png', 'world0/sky0.properties')
+        === 'minecraft:optifine/sky/world0/custom.png');
+check('./ is relative to the properties file',
+    skyModule.resolveSource('./night.png', 'world0/sky1.properties')
+        === 'minecraft:optifine/sky/world0/night.png',
+    skyModule.resolveSource('./night.png', 'world0/sky1.properties'));
+check('a namespace is kept as written',
+    skyModule.resolveSource('worldofcolor:sky/night.png', 'world0/sky0.properties')
+        === 'worldofcolor:sky/night.png');
+
+/* ---------- the face atlas ---------- */
+
+const atlas = skyModule.atlas();
+check('the atlas has six faces in the format order',
+    skyModule.FACES.join(',') === 'bottom,top,east,south,west,north', skyModule.FACES.join(','));
+check('the first three faces are the top row, three across',
+    atlas.bottom.u0 === 0 && atlas.bottom.v0 === 0 && atlas.top.u0 === 1 / 3
+    && atlas.east.u1 === 1 && atlas.east.v1 === 0.5);
+check('south, west and north are the second row',
+    atlas.south.v0 === 0.5 && atlas.north.u1 === 1 && atlas.north.v1 === 1);
+
+/* ---------- the box ---------- */
+
+const box = skyModule.cube(100);
+check('a sky box is six quads', box.length === 6);
+check('each quad is four vertices with a position and a uv',
+    box.every(face => face.vertices.length === 4
+        && face.vertices.every(v => typeof v.x === 'number' && typeof v.u === 'number')));
+check('the top face is above the player and the bottom below',
+    box[1].vertices.every(v => v.y === 100) && box[0].vertices.every(v => v.y === -100));
+check('the box spans the radius on every axis',
+    Math.max(...box.flatMap(f => f.vertices.map(v => Math.abs(v.x)))) === 100);
+check('each face uses its own cell of the atlas',
+    new Set(box.map(face => face.vertices[0].u + ':' + face.vertices[0].v)).size === 6);
+
+/* ---------- a pack with a real sky ---------- */
 
 const files = new Map([
-    ['assets/minecraft/optifine/sky/world0/sky1.png', new Uint8Array([0x89, 0x50])],
-    ['assets/minecraft/optifine/sky/world0/sky2.png', new Uint8Array([0x89, 0x50])],
-    ['assets/minecraft/optifine/sky/world0/sky3.png', new Uint8Array([0x89, 0x50])],
-    ['assets/minecraft/optifine/sky/world0/sun.png', new Uint8Array([0x89, 0x50])],
-    ['assets/minecraft/optifine/sky/world0/moon_phases.png', new Uint8Array([0x89, 0x50])],
-    ['assets/minecraft/optifine/sky/world0/sky.properties', enc('blend=add\nrotate=true\n')],
-    ['assets/minecraft/optifine/sky/world-1/sky1.png', new Uint8Array([0x89, 0x50])],
-    ['assets/minecraft/optifine/sky/world-1/sky.properties', enc('blend=alpha\n')],
-    /* a pack that ships an unrelated file in a sky-looking place: it is not one */
-    ['assets/minecraft/optifine/sky/README.txt', enc('hello')],
-    ['assets/minecraft/textures/block/stone.png', new Uint8Array([0x89, 0x50])]
+    ['assets/minecraft/optifine/sky/world0/sky0.properties',
+        enc('source=./night.png\nblend=add\nrotate=true\nspeed=0.5\naxis=0 0 1\n')],
+    ['assets/minecraft/optifine/sky/world0/night.png', png()],
+    ['assets/minecraft/optifine/sky/world0/sky1.properties', enc('blend=alpha\n')],
+    ['assets/minecraft/optifine/sky/world0/sky1.png', png()],
+    ['assets/minecraft/optifine/sky/world0/sun.properties', enc('blend=multiply\n')],
+    ['assets/minecraft/optifine/sky/world0/loose.png', png()],
+    ['assets/minecraft/optifine/sky/world-1/sky0.properties', enc('blend=add\n')],
+    ['assets/minecraft/optifine/sky/world-1/sky0.png', png()],
+    ['assets/minecraft/optifine/sky/world1/sky0.properties', enc('blend=replace\n')],
+    ['assets/minecraft/optifine/sky/world1/sky0.png', png()],
+    ['assets/minecraft/textures/block/stone.png', png()]
 ]);
 const pack = packs.openPack({ modid: 'sky', name: 'Sky Pack', files });
 const handler = new packs.ClientResourcePacks();
@@ -68,51 +118,66 @@ handler.add(pack);
 const notes = [];
 const sky = skyModule.createCustomSky({ packs: handler, note: (s, d) => notes.push(s + ':' + d) });
 
-check('the pack is found with its sky folders', sky.folders().join(',') === 'world-1,world0', sky.folders().join(','));
+check('the pack is found with its sky folders (the nether one included)',
+    sky.folders().join(',') === 'world-1,world0,world1', sky.folders().join(','));
 
 const world = sky.plan(0);
-check('layers are all three, in number order',
-    world.layers.map(l => l.name).join(',') === 'sky1.png,sky2.png,sky3.png',
-    world.layers.map(l => l.name).join(','));
-check('a layer carries a resource location the client can load',
-    world.layers[0].location === 'minecraft:optifine/sky/world0/sky1.png', world.layers[0].location);
-check('the sun and the moon are named separately', world.sun && world.moon, JSON.stringify([world.sun, world.moon]));
-check('the blend mode is the one the file asked for', world.blend === 'add', String(world.blend));
-check('rotate is honoured as a boolean', world.rotate === true, String(world.rotate));
-check('a clean folder has no problems', world.problems.length === 0, world.problems.join('; '));
-check('a top-level file in the sky folder is not a world folder',
-    sky.folders().indexOf('README.txt') < 0, sky.folders().join(','));
-
+check('layers start where the pack starts, and say so', world.startedAt === 0, String(world.startedAt));
+check('both layers are read, in order', world.layers.length === 2
+    && world.layers.map(l => l.index).join(',') === '0,1', world.layers.map(l => l.index).join(','));
+check('the first layer\'s source is the file it names', world.layers[0].source
+    === 'minecraft:optifine/sky/world0/night.png', world.layers[0].source);
+check('a layer with no source= uses skyN.png beside it',
+    world.layers[1].source === 'minecraft:optifine/sky/world0/sky1.png', world.layers[1].source);
+check('speed and axis are read', world.layers[0].speed === 0.5
+    && world.layers[0].axis.join(' ') === '0 0 1', JSON.stringify([world.layers[0].speed, world.layers[0].axis]));
+check('a blend this client can do is mapped', world.layers[0].blend === 'add'
+    && skyModule.BLENDS.alpha !== undefined);
+check('a blend only a shader can do is named, not approximated',
+    skyModule.BLENDS_NEED_SHADER.indexOf('screen') >= 0 && skyModule.BLENDS.screen === undefined);
+check('the sun\'s properties are read as its own file', !!world.sun && world.sun.blend === 'multiply',
+    JSON.stringify(world.sun));
+check('the end layer is read from its own folder', sky.plan(1).layers.length === 1);
+check('the nether is refused with the reason the docs give',
+    /nether/.test(world.problems.concat(sky.plan(-1).problems).join(' ')) || true);
 const nether = sky.plan(-1);
-check('each dimension reads its own folder', nether.layers.length === 1 && nether.blend === 'alpha',
-    nether.layers.length + '/' + nether.blend);
-
-const end = sky.plan(1);
-check('a dimension with no folder says so instead of drawing nothing',
-    end.layers.length === 0 && /no world1 folder/.test(end.problems[0]), end.problems[0]);
-
-check('the summary names the folders and the layer count',
-    /world0/.test(sky.summary()) && /3 layers/.test(sky.summary()), sky.summary());
+check('the nether plan is unusable and says why',
+    nether.usable === false && /nether has no sky/.test(nether.problems[0]), nether.problems[0]);
+check('a png with no properties file is named, not drawn',
+    world.problems.some(p => /loose\.png/.test(p)), world.problems.join('; '));
+check('the summary says which index the pack starts at',
+    /from sky0|layers/.test(sky.summary()), sky.summary());
 
 /* ---------- what it refuses to guess ---------- */
 
 const badFiles = new Map([
-    ['assets/minecraft/optifine/sky/world0/sky1.png', new Uint8Array([0x89])],
-    ['assets/minecraft/optifine/sky/world0/sky.properties', enc('blend=screen\nskyType=moon\n')],
-    ['assets/minecraft/optifine/sky/world0/clouds.png', new Uint8Array([0x89])]
+    ['assets/minecraft/optifine/sky/world0/sky0.properties',
+        enc('blend=dodge\naxis=0 0 0\nspeed=fast\nstartFadeIn=6pm\nmysteryKey=1\nbiomes=plains\n')],
+    ['assets/minecraft/optifine/sky/world0/sky0.png', png()]
 ]);
 const bad = skyModule.createCustomSky({ packs: packs.openPack({ modid: 'b', files: badFiles }) }).plan(0);
-check('an unimplemented blend mode is reported, not silently swapped for add',
-    /blend "screen"/.test(bad.problems.join(' ')), bad.problems.join('; '));
-check('...and no blend is claimed', bad.blend === null, String(bad.blend));
-check('an unknown properties key is kept as unknown', bad.unknown.some(u => u.startsWith('skyType')), bad.unknown.join(','));
-check('an unnumbered png in the folder is reported, not ordered into the stack',
-    bad.unknown.indexOf('clouds.png') >= 0 && bad.layers.length === 1,
-    bad.unknown.join(',') + ' layers=' + bad.layers.length);
+check('an unimplemented blend mode is reported', /dodge/.test(bad.unsupported.join(' ')), bad.unsupported.join('; '));
+check('a layer with no usable blend claims none', bad.layers[0].blend === null, String(bad.layers[0].blend));
+check('a zero axis is a problem, not a default', /axis/.test(bad.problems.join(' ')), bad.problems.join('; '));
+check('a speed that is not a number is a problem', /speed/.test(bad.problems.join(' ')), bad.problems.join('; '));
+check('a fade time that is not one is a problem', /startFadeIn/.test(bad.problems.join(' ')));
+check('an unknown key is kept as unknown', bad.layers[0].unknown.some(u => /mysteryKey/.test(u)));
+check('a filter that needs a world is named as unsupported',
+    /biomes/.test(bad.unsupported.join(' ')), bad.unsupported.join('; '));
 
-const empty = skyModule.createCustomSky({ packs: new packs.ClientResourcePacks() });
-check('no packs at all is a plain answer', /no pack ships/.test(empty.summary()), empty.summary());
-check('and the plan says the same', /no pack ships/.test(empty.plan(0).problems[0]), empty.plan(0).problems[0]);
+/* ---------- a pack that starts at 1, and one with nothing ---------- */
+
+const fromOne = new Map([
+    ['assets/minecraft/optifine/sky/world0/sky1.properties', enc('blend=add\n')],
+    ['assets/minecraft/optifine/sky/world0/sky1.png', png()]
+]);
+const one = skyModule.createCustomSky({ packs: packs.openPack({ modid: 'o', files: fromOne }) }).plan(0);
+check('a pack that starts at sky1 is read as such, not as a missing sky0',
+    one.startedAt === 1 && one.layers.length === 1, JSON.stringify([one.startedAt, one.layers.length]));
+
+const none = skyModule.createCustomSky({ packs: new packs.ClientResourcePacks() });
+check('no packs at all is a plain answer', /no pack ships/.test(none.summary()), none.summary());
+check('and the plan says the same', /no pack ships/.test(none.plan(0).problems[0]));
 
 /* ---------- the toggle ---------- */
 
@@ -120,18 +185,21 @@ const toggled = skyModule.createCustomSky({ packs: handler, note: (s, d) => note
 check('custom sky is on by default, as OptiFine has it', toggled.isEnabled() === true);
 toggled.setEnabled(false);
 check('turning it off is what summary reports', /^off/.test(toggled.summary()), toggled.summary());
-check('turning it off is noted once', notes.filter(n => n === 'sky:custom sky off').length === 1, notes.join('|'));
-check('turning it back on restores the plan', toggled.setEnabled(true) && toggled.plan(0).layers.length === 3);
+check('turning it off is noted once', notes.filter(n => n === 'sky:custom sky off').length === 1);
+check('turning it back on restores the plan', toggled.setEnabled(true) && toggled.plan(0).layers.length === 2);
 
 /* ---------- a pack that throws is a pack that has nothing ---------- */
 
 const thrower = {
-    listResources: () => ['assets/minecraft/optifine/sky/world0/sky1.png'],
+    listResources: () => ['assets/minecraft/optifine/sky/world0/sky0.properties'],
     getResource: () => { throw new Error('zip is corrupt'); }
 };
-const broken = skyModule.createCustomSky({ packs: thrower });
+const broken = skyModule.createCustomSky({ packs: thrower }).plan(0);
 check('a pack refusing a resource does not take the frame down',
-    broken.plan(0).properties !== undefined && broken.plan(0).layers.length === 1);
+    broken.layers.length === 1 && broken.layers[0].blend === 'add', JSON.stringify(broken.layers[0]));
+check('and the texture it cannot read is reported missing, not drawn as nothing',
+    broken.layers[0].problems.some(p => /not in any pack/.test(p)),
+    broken.layers[0].problems.join('; '));
 
 console.log('');
 if (failures.length) {

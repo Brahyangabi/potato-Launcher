@@ -341,6 +341,50 @@
      * draws nothing and looks exactly like a mod that never ran */
     if (run.textureCheck) add('Texture', run.textureCheck);
 
+    /* The draw stream: how much geometry the client submits, and through which GL.
+     * This is the seam any port-side renderer would have to take over, so the
+     * numbers are the answer to "is there anything to intercept". */
+    if (run.drawCapture && run.drawCapture.hooked) {
+      var capture = run.drawCapture;
+      var draws = capture.draws
+        ? capture.draws + ' draws, ' + capture.vertices + ' vertices, modes '
+          + Object.keys(capture.modes).join('/')
+        : 'waiting for the first frame';
+      add('Draws', (capture.gl ? capture.gl + ' · ' : '') + draws
+        + (capture.error ? ' · ' + capture.error : ''));
+    }
+
+    /* The sky is a feature with four states that look alike from the outside: no
+     * pack ships one, the pack ships one and nothing is drawn yet, it draws, or a
+     * client call suspended and it turned itself off. Say which, with the first
+     * reason, because "the sky is still blue" is not a bug report. */
+    if (run.sky) {
+      var state = run.skyState;
+      var line = run.sky.summary();
+      if (state && state.hooked) {
+        if (state.layersDrawn) {
+          line += ' — ' + state.layersDrawn + ' layer draw' + (state.layersDrawn === 1 ? '' : 's')
+            + ' over ' + state.asked + ' frame' + (state.asked === 1 ? '' : 's');
+        } else if (state.error) {
+          line += ' — stopped: ' + state.error;
+        } else if (state.missing) {
+          line += ' — texture missing: ' + state.missing;
+        } else if (state.pending) {
+          line += ' — texture still decoding';
+        } else if (state.waiting) {
+          line += ' — ' + state.waiting;
+        } else {
+          line += ' — waiting for the first sky frame';
+        }
+      } else {
+        line += ' — not drawn: no RenderGlobal.renderSky in this build';
+      }
+      add('Sky', line);
+      if (run.packSource && run.packSource.problems && run.packSource.problems.length) {
+        add('Packs', run.packSource.problems.slice(0, 2).join(' · '));
+      }
+    }
+
     /* the tooltip is a second seam with its own answer: a loader that draws the
      * HUD and not the tooltip should say which of the two it got */
     if (run.tooltips) {
