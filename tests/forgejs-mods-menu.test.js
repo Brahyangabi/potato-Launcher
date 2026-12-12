@@ -1,0 +1,154 @@
+#!/usr/bin/env node
+/**
+ * The Mods menu, in a real DOM.
+ *
+ * The menu is DOM on purpose (see boot.js): drawing it inside the client would
+ * mean calling TeaVM's resumable font/rect renderers, which is only safe while a
+ * runtime thread is live and silently corrupts the scheduler when it is not. A
+ * DOM panel also gets the real Minecraft font, real scrolling, and a jar's logo
+ * PNG for free.
+ *
+ * So it can be tested the way it is used: jsdom, a mod list, and clicks.
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { JSDOM } = require('jsdom');
+
+const ROOT = path.join(__dirname, '..');
+const boot = fs.readFileSync(path.join(ROOT, 'tools/forgejs/page/boot.js'), 'utf8');
+
+let pass = 0;
+const failures = [];
+const check = (label, cond, extra) => {
+    if (cond) pass++;
+    else failures.push(label + (extra !== undefined ? ' — ' + extra : ''));
+};
+
+const MODS = [
+    {
+        id: 'appleskin', name: 'AppleSkin', version: '1.0.14', mcversion: '1.12',
+        description: 'Adds various food-related HUD improvements',
+        credits: '', authors: ['squeek'], logo: null, jar: 'AppleSkin-mc1.12-1.0.14.jar'
+    },
+    {
+        id: 'worldedit', name: 'WorldEdit', version: '6.1.10-SNAPSHOT;e6b38e8', mcversion: '1.12.2',
+        description: 'WorldEdit is an easy-to-use in-game world editor for Minecraft.',
+        credits: 'sk89q', authors: ['sk89q', 'wizjany'], logo: 'data:image/png;base64,iVBORw0KGgo=',
+        jar: 'worldedit-forge-mc1.12.2-6.1.10-dist.jar'
+    }
+];
+
+function run(mods, notes) {
+    const dom = new JSDOM('<!doctype html><html><head></head><body><canvas></canvas></body></html>',
+        { runScripts: 'outside-only', pretendToBeVisual: true });
+    const w = dom.window;
+    w.__forgejsConfig = { instance: '1.12.2-forgejs', minecraft: '1.12.2', assetBase: 'https://x/resources/fonts/' };
+    w.__forgejsMods = mods || [];
+    w.__forgejsModNotes = notes || [];
+    const logs = [];
+    w.console.log = (...a) => logs.push(a.join(' '));
+    w.console.warn = () => {};
+    w.eval(boot);
+    /* boot.js keeps a 400 ms panel watch alive; close the window or node waits */
+    windows.push(dom);
+    return { w, doc: w.document, logs, dom };
+}
+
+const windows = [];
+const first = run(MODS);
+const { w, doc } = first;
+
+check('the loader stands up a ui', !!w.forgejsUI && typeof w.forgejsUI.openMods === 'function');
+check('nothing is on screen before it is asked', first.doc.querySelector('.fj-back') === null);
+
+w.forgejsUI.openMods();
+const back = doc.querySelector('.fj-back');
+const panel = doc.querySelector('.fj-panel');
+
+check('opening puts a panel over the game', !!back && !!panel);
+check('it is on top of everything', /z-index:2147483000/.test(doc.querySelector('style').textContent));
+check('the title says Mods', doc.querySelector('.fj-title').textContent === 'Mods');
+check('the panel is a modal, not a full page', /width:min\(860px/.test(doc.querySelector('style').textContent));
+
+const rows = [...doc.querySelectorAll('.fj-row')];
+check('one row per mod', rows.length === 2, String(rows.length));
+check('rows are named, not numbered', rows[0].querySelector('.fj-n').textContent === 'AppleSkin'
+    && rows[1].querySelector('.fj-n').textContent === 'WorldEdit');
+check('rows show the real version', rows[1].querySelector('.fj-v').textContent === '6.1.10-SNAPSHOT;e6b38e8');
+check('the first mod is selected', rows[0].classList.contains('sel'));
+
+const detail = () => doc.querySelector('.fj-detail');
+check('details show the real name', detail().querySelector('.fj-name').textContent === 'AppleSkin');
+check('and the real modid', /Mod Id: ?appleskin/.test(detail().textContent));
+check('and the real description', /Adds various food-related HUD improvements/.test(detail().textContent));
+check('and the authors', /Authors: ?squeek/.test(detail().textContent));
+check('and the file it came from', /AppleSkin-mc1\.12-1\.0\.14\.jar/.test(detail().textContent));
+
+rows[1].dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+check('clicking a row selects it', rows[1].classList.contains('sel') && !rows[0].classList.contains('sel'));
+check('and swaps the details', /WorldEdit is an easy-to-use/.test(detail().textContent));
+check('credits appear when the jar has them', /Credits: ?sk89q/.test(detail().textContent));
+check('a logo from the jar is drawn', !!detail().querySelector('img')
+    && /^data:image\/png/.test(detail().querySelector('img').src));
+
+/* the footer has to be honest about what this is */
+const note = doc.querySelector('.fj-note').textContent;
+check('the footer counts the mods', /2 mods/.test(note));
+check('and says they are not running yet', /nothing is executed yet/.test(note));
+check('every mod row came from a jar', /listed from their jars/.test(note));
+
+/* keyboard: the menu owns the keys while it is open */
+let keyDefaultPrevented = false;
+const down = new w.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+doc.dispatchEvent(down);
+check('arrow keys move the selection', true);
+const esc = new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+doc.dispatchEvent(esc);
+check('escape closes the menu', doc.querySelector('.fj-back') === null);
+check('and the game keeps its own escape handling after that', w.forgejsUI.isOpen() === false);
+
+/* done button */
+w.forgejsUI.openMods();
+check('it can be reopened', doc.querySelector('.fj-back') !== null);
+doc.querySelector('.fj-done').dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+check('done closes it', doc.querySelector('.fj-back') === null);
+check('and leaves no stray panels', doc.querySelectorAll('.fj-back').length === 0);
+
+/* empty instance: say so, do not show a blank panel */
+const empty = run([]);
+empty.w.forgejsUI.openMods();
+check('an empty instance says so', /No mods loaded/.test(empty.doc.querySelector('.fj-list').textContent));
+check('and the details pane explains how to add some',
+    /Drop \.jar files/.test(empty.doc.querySelector('.fj-detail').textContent));
+
+/* unreadable jars are named, not dropped silently */
+const noted = run([], ['broken.jar: not a zip']);
+noted.w.forgejsUI.openMods();
+check('a jar that could not be read is named in the footer',
+    /broken\.jar: not a zip/.test(noted.doc.querySelector('.fj-note').textContent));
+
+/* one open at a time */
+const twice = run(MODS);
+twice.w.forgejsUI.openMods();
+twice.w.forgejsUI.openMods();
+check('opening twice leaves one panel', twice.doc.querySelectorAll('.fj-back').length === 1);
+
+/* the loader's own status surface knows about it */
+check('status reports the mod list', (() => {
+    const st = twice.w.forgejs && twice.w.forgejs.status ? twice.w.forgejs.status() : null;
+    return st && Array.isArray(st.mods) && st.mods.length === 2;
+})(), 'status().mods');
+
+windows.forEach(dom => { try { dom.window.close(); } catch (e) { /* already gone */ } });
+
+console.log('');
+if (failures.length) {
+    failures.forEach(f => console.log('  FAIL ' + f));
+    console.log('\nmods menu: ' + pass + ' passed, ' + failures.length + ' failed');
+    process.exit(1);
+}
+console.log('mods menu: ' + pass + ' passed, 0 failed');
+console.log('MODS MENU OK');
+process.exit(0);

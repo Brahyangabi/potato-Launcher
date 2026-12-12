@@ -33,7 +33,8 @@
   B.v = 2;
   B.ok = false;
   B.error = null;
-  B.state = { tries: 0, added: false, where: null, how: null, geometry: null, handler: null, clicks: 0, screens: 0 };
+  B.state = { tries: 0, added: false, where: null, how: null, geometry: null, handler: null, clicks: 0, screens: 0, menuOpen: false, modsCount: 0 };
+  try { B.state.modsCount = (window.__forgejsMods || []).length; } catch (e) { /* no list carried */ }
 
   function fail(where, e) {
     B.error = where + ': ' + (e && e.message ? e.message : String(e));
@@ -306,12 +307,18 @@
     screen[key] = function (btn) {
       if (btn && btn.$id1 === ID) {
         B.state.clicks++;
+        /* the menu itself is DOM, built by the loader (window.forgejsUI): drawing a
+         * screen from here would mean calling the client's font and rect renderers,
+         * which are resumable and unsafe to call from a plain click handler. */
+        var opened = false;
         try {
-          btn.$displayString = cstr('Mods OK', donor.$displayString);
-        } catch (e) { fail('relabel', e); }
+          if (window.forgejsUI && window.forgejsUI.openMods) opened = window.forgejsUI.openMods();
+        } catch (e) { fail('open mods', e); }
+        B.state.menuOpen = !!opened;
         if (window.console) {
-          window.console.log('%c[forgejs] Mods button clicked — code inside the client is running',
-            'color:#29c;font-weight:bold');
+          window.console.log('%c[forgejs] Mods clicked — ' + (opened
+            ? 'menu opened (' + (B.state.modsCount || 0) + ' mods listed)'
+            : 'no menu to open: window.forgejsUI is missing'), 'color:#29c;font-weight:bold');
         }
         return;
       }

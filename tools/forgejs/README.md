@@ -134,6 +134,40 @@ then builds a real `ju_ArrayList`, real `GuiButtonWithStupidIcons` and a real
   patching `actionPerformed` does nothing), and clicking relabels the button to
   `Mods OK` and counts the click.
 
+### The Mods menu, and where the mod list comes from
+
+The pause menu's **Mods** button opens a real menu, laid out like Forge's own mod
+list: the mods on the left with their versions, the selected one's details on the
+right (name, version, modid, Minecraft version, credits, authors, description,
+file), a Done button at the bottom, and Up/Down walking the list.
+
+It is a **DOM overlay**, not a `GuiScreen`, and that is a safety decision, not a
+shortcut. Drawing inside the client means calling `nmcg_FontRenderer_drawString`
+and `nmcg_Gui_drawRect`, which TeaVM compiles as resumable functions: safe only
+while a runtime thread is live, and quietly fatal when a call suspends (see the
+next section). A DOM panel has none of that risk, uses the launcher's real
+Minecraft font (`resources/fonts/Minecraft.ttf`, passed to the page as
+`assetBase`), scrolls for free, and can draw a jar's **logo PNG** — which the GL
+path cannot do without a texture pipeline that does not exist yet.
+
+So: **images work in the mod list, textures in the world do not.** A logo from
+`mcmod.info` is turned into a data URL by the launcher and shown at 32×32; the
+mod's own in-game textures are still unread by anything.
+
+The list is built **before the game starts**, by reading the jars themselves:
+
+* `tools/forgejs/jar-meta.js` opens a jar in the page — central directory by
+  hand, `DecompressionStream('deflate-raw')` — and inflates only `mcmod.info`
+  and the logo, not the classes, which is 57 ms for both sample jars.
+* `mcmod.info` supplies what Forge would show: modid, name, version, authors,
+  credits, description, `mcversion`, `logoFile`. No metadata is invented: a jar
+  without `mcmod.info` is listed under its file name and says so in the footer.
+* Drop `.jar` files on the launcher and they are added to the list (deduplicated,
+  stored in localStorage). The sample jars in the repository are listed by
+  default so the menu is not empty on a fresh profile.
+* `window.__forgejsMods` carries the list into the client page; the menu renders
+  it. Nothing is executed, and the footer says exactly that.
+
 ### Never call a resumable client method from a timer
 
 The first version of the epilogue asked the client for its instance the obvious
@@ -238,6 +272,10 @@ gap" and "loads and behaves wrong".
   the button, not the launch.
 - `test/live-client.test.js` — the epilogue against the real client's own
   classes, decoded and evaluated in node (`npm run test:live-client`).
+- `jar-meta.js` — the jar reader for the page: zip central directory by hand,
+  `DecompressionStream` for the inflate, `mcmod.info` and logos out of it.
+- `page/boot.js` also owns `window.forgejsUI`: the Mods overlay (layout, list,
+  selection, Done/Esc), which reads `window.__forgejsMods`.
 - `forge/gui/ingamemenu.js` — Forge's pause menu from
   `GuiIngameMenu.java.patch`: rows, button ids, `showInGameModOptions`, and a
   collision check so a Forge slot that this client already uses (Invite, in the

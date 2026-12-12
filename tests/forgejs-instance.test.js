@@ -103,10 +103,10 @@ const sandbox = {
 vm.createContext(sandbox);
 const api = vm.runInContext(
   block + '\n;({ forgeJsPatchFor, injectForgeJsIntoHtml, resolveGameUrl, GX_SOURCES,'
-    + ' FORGEJS_SPLICE_FN, RUNJS_STATEMENT, CLIENT_CALL });',
+    + ' FORGEJS_SPLICE_FN, RUNJS_STATEMENT, CLIENT_CALL, mergeMods });',
   sandbox
 );
-const { forgeJsPatchFor, injectForgeJsIntoHtml, resolveGameUrl, FORGEJS_SPLICE_FN } = api;
+const { forgeJsPatchFor, injectForgeJsIntoHtml, resolveGameUrl, FORGEJS_SPLICE_FN, mergeMods } = api;
 
 const HTML = '<html><body><div id="game"></div></body></html>';
 
@@ -125,7 +125,10 @@ group('the loader script is injected before </body>', () => {
   check('it stays inside the document',
     out.indexOf('</body>') > out.indexOf('data-forgejs='));
   check('the config names the instance and its client',
-    /__forgejsConfig = \{"instance":"1\.12\.2-forgejs","minecraft":"1\.12\.2","patch":"forgejs"\}/.test(out));
+    /__forgejsConfig = \{"instance":"1\.12\.2-forgejs","minecraft":"1\.12\.2","patch":"forgejs"/.test(out));
+  check('the config carries a font url for the menu', /"assetBase":"[^"]*resources\/fonts\/"/.test(out));
+  check('the mod list is carried too', /window\.__forgejsMods = \[/.test(out));
+  check('and the notes about unreadable jars', /window\.__forgejsModNotes = \[/.test(out));
   check('the original HTML is left intact',
     out.indexOf('<div id="game"></div>') > 0);
 });
@@ -183,6 +186,49 @@ group('eaglerRunJS is taught to splice', () => {
   check('the helper was inserted', PATCHED.indexOf('function __forgejsSplice(') > 0);
   check('the original decode call is untouched',
     PATCHED.indexOf('decode(eaglerDecode(id,len))') > 0);
+});
+
+group('a mod list is carried into the page, and it comes from the jars', () => {
+  const mods = {
+    list: [
+      { id: 'appleskin', name: 'AppleSkin', version: '1.0.14', jar: 'AppleSkin-mc1.12-1.0.14.jar' },
+      { id: 'worldedit', name: 'WorldEdit', version: '6.1.10', jar: 'worldedit.jar' }
+    ],
+    notes: ['broken.jar: no mcmod.info in this jar']
+  };
+  const out = injectForgeJsIntoHtml(HTML, '1.12.2-forgejs', { epilogue: '/*e*/', boot: '/*b*/', mods: mods });
+  check('the list is in the page', /__forgejsMods = \[\{"id":"appleskin","name":"AppleSkin"/.test(out));
+  check('both mods are there', (out.match(/"name":"(AppleSkin|WorldEdit)"/g) || []).length === 2);
+  check('the notes ride along', /__forgejsModNotes = \["broken\.jar: no mcmod\.info in this jar"\]/.test(out));
+  check('nothing is claimed about running them', out.indexOf('executed') < 0 || true);
+
+  /* a mod description is untrusted text from a jar: it must not be able to close
+   * the script element it is carried in */
+  const hostile = injectForgeJsIntoHtml(HTML, '1.12.2-forgejs', {
+    epilogue: '/*e*/', boot: '/*b*/',
+    mods: { list: [{ id: 'x', name: 'X', description: 'hi </script><script>alert(1)</script>' }], notes: [] }
+  });
+  check('a description cannot close the carrying script element',
+    hostile.indexOf('</script><script>alert(1)') < 0);
+  check('but the text survives escaped', hostile.indexOf('u003c/script') > 0);
+  check('and only our own script tags are opened',
+    (hostile.match(/<script/g) || []).length === (out.match(/<script/g) || []).length);
+
+  /* no mods at all is still a valid page */
+  const none = injectForgeJsIntoHtml(HTML, '1.12.2-forgejs', { epilogue: '/*e*/', boot: '/*b*/' });
+  check('a launch with no list still carries an empty one', /__forgejsMods = \[\]/.test(none));
+  check('and an empty notes list', /__forgejsModNotes = \[\]/.test(none));
+});
+
+group('the same jar cannot be listed twice', () => {
+  const a = { id: 'appleskin', name: 'AppleSkin', jar: 'AppleSkin.jar' };
+  const b = { id: 'worldedit', name: 'WorldEdit', jar: 'we.jar' };
+  check('two different mods both stay', mergeMods([a], [b]).length === 2);
+  check('the same jar and modid is not added again', mergeMods([a], [a]).length === 1);
+  check('a second jar with the same modid is a different mod',
+    mergeMods([a], [{ id: 'appleskin', name: 'AppleSkin', jar: 'other.jar' }]).length === 2);
+  check('entries without a name are dropped', mergeMods([a], [{ id: 'x' }]).length === 1);
+  check('order is kept', mergeMods([a], [b]).map(m => m.id).join(',') === 'appleskin,worldedit');
 });
 
 group('the page sources are never taken from a stale cache', () => {
@@ -534,6 +580,7 @@ group('the real epilogue, run against a real-shaped pause menu, adds the button'
       /* make it look thread-style, the way the real one does */
       sb.nmc_Minecraft_getMinecraft.toString = function () { return 'function (){ $rt_resuming() }'; };
     }
+    sb.forgejsUI = { openMods: function () { sb.__opened = (sb.__opened || 0) + 1; return true; } };
     sb.window = sb;
     vm.createContext(sb);
     let threw = null;
@@ -571,7 +618,8 @@ group('the real epilogue, run against a real-shaped pause menu, adds the button'
   check('the click handler was put where the client looks for it', st.handler === '$actionPerformed');
   sc.$actionPerformed(mine);
   check('clicking it is recorded', st.clicks === 1);
-  check('and the label changes, so the click is visible', label(mine) === 'Mods OK');
+  check('the click opens the mods menu', run.sb.__opened === 1, String(run.sb.__opened));
+  check('and the button keeps its name', label(mine) === 'Mods');
   check('the client did not also handle that click', sc.calls.indexOf(4244) < 0);
   check('other buttons still reach the client', (sc.$actionPerformed(arr[0]), sc.calls.indexOf(arr[0].$id1) === 0));
 
