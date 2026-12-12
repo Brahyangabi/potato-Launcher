@@ -138,6 +138,30 @@ check('and the ones not in the file keep their default',
     && secondStatics.get('ALWAYS_SHOW_FOOD_VALUES_TOOLTIPZ') === 1,
     secondStatics.get('SHOW_FOOD_VALUES_IN_TOOLTIPZ') + '/' + secondStatics.get('ALWAYS_SHOW_FOOD_VALUES_TOOLTIPZ'));
 
+/* ---------- a static method, called with a receiver by mistake ---------- */
+
+/* `zume.aa.<init>` is a static method of the mod class (`zume.aa` is a
+ * utility class). Called with a receiver, its `aload_0` would have been that
+ * receiver instead of its first argument — every argument shifted by one, and the
+ * failure would look like a broken mod. The binder reads the class file's flags
+ * and ignores the receiver. */
+const ZUME = path.join(ROOT, 'zume-1.2.2.jar');
+if (fs.existsSync(ZUME)) {
+  const zumeFiles = zip.readAll(fs.readFileSync(ZUME));
+  const zumeRuntime = createRuntime({ loadedMods: ['zume'], keyDown: () => false });
+  const zumeJar = new JarModule({ files: zumeFiles, runtime: zumeRuntime });
+  zumeRuntime.useJar(zumeJar);
+  /* `zume.r.a(File)` is a static factory: it reads the file it is given */
+  zumeRuntime.files.writeText('/.minecraft/probe.json5', '{\n  zoomSpeed: 12\n}\n');
+  const stub = new zumeRuntime.files.File('/.minecraft/probe.json5');
+  const withoutReceiver = zumeJar.callStatic('zume.r', 'a', '(Ljava/io/File;)Lzume/r;', [stub]);
+  const withReceiver = zumeJar.invokeJar('zume.r', 'a', '(Ljava/io/File;)Lzume/r;', [stub], zumeJar.instanceOf('zume.r'));
+  check('a static method reads its first argument', withoutReceiver.$fields.get('zoomSpeed') === 12,
+    String(withoutReceiver.$fields.get('zoomSpeed')));
+  check('and a receiver passed to it does not become `this`',
+    withReceiver.$fields.get('zoomSpeed') === 12, String(withReceiver.$fields.get('zoomSpeed')));
+}
+
 /* ---------- FML's second phase, and the static initialiser it depends on ---------- */
 const INIT = '(Lnet/minecraftforge/fml/common/event/FMLInitializationEvent;)V';
 const initCallsBefore = jar.calls.length;

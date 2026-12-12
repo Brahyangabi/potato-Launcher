@@ -37,6 +37,15 @@ function compat(input) {
     readInt32BE: i => dv.getInt32(i, false),
     readFloatBE: i => dv.getFloat32(i, false),
     readDoubleBE: i => dv.getFloat64(i, false),
+    /* the constant pool keeps `long` as a 64-bit integer; DataView can hand one
+       back as a BigInt, and where it cannot, the two halves reconstruct a Number
+       (a long beyond 2^53 in a constant pool is not a value a mod computes with) */
+    readBigInt64BE: i => (typeof dv.getBigInt64 === 'function'
+      ? dv.getBigInt64(i, false)
+      : Number(dv.getInt32(i, false)) * 4294967296 + dv.getUint32(i + 4, false)),
+    readBigUInt64BE: i => (typeof dv.getBigUint64 === 'function'
+      ? dv.getBigUint64(i, false)
+      : Number(dv.getUint32(i, false)) * 4294967296 + dv.getUint32(i + 4, false)),
     toString: (enc, s, e) => decode(u8, s, e),
     /* a slice must stay adapted: the parser slices a range and then decodes it
        with toString('utf8'), and a raw Uint8Array would answer that with its

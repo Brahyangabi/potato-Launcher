@@ -15,6 +15,7 @@
  */
 
 const FIELD_ALIASES = require('../symbols/field-aliases.js');
+const METHOD_ALIASES = require('../symbols/method-aliases.js');
 
 function createClientBindings(opts = {}) {
   const srg = opts.srg || null;
@@ -27,9 +28,18 @@ function createClientBindings(opts = {}) {
 
   const key = (owner, member) => String(owner) + '#' + String(member);
 
-  /** SRG name -> MCP name, when it is an SRG name at all */
+  /**
+   * SRG name -> MCP name, when it is an SRG name at all.
+   *
+   * The generated table answers almost every name; the ones it lacks are listed by
+   * hand in `symbols/method-aliases.js`, because a jar calling one of them would
+   * otherwise be told the client has no such method — which it does, under the
+   * other spelling.
+   */
   const translate = member => {
     const text = String(member || '');
+    const alias = METHOD_ALIASES.get(text);
+    if (alias) return alias;
     if (!srg) return text;
     return srg.translate(text) || text;
   };

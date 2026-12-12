@@ -17,12 +17,21 @@ const { NetworkRegistry, SimpleNetworkWrapper } = require('./network');
 const JDK_COLLECTIONS = require('./jdk');
 const MINECRAFT = require('./minecraft');
 const { createReflection } = require('./reflect');
+const { createJarReflection } = require('./jar-reflection');
+const BIGMATH = require('./bigmath');
+const { createGson } = require('./gson');
+const { createKeyBindings, KEY_BINDING } = require('./keybinds');
+const { createJavaLang, JavaThrowable } = require('./java-lang');
+const { createFileSystem } = require('./files');
 const { createShims } = require('./shims');
 const { createClientBindings } = require('./client');
 const { EventBus, Event, EventPriority } = require('../eventbus');
 const { memoryFile } = require('./file');
 
-const SIDE = { CLIENT: { name: 'CLIENT' }, SERVER: { name: 'SERVER' } };
+const SIDE = {
+  CLIENT: { name: 'CLIENT', ordinal: 0, isClient: () => true, isServer: () => false, toString: () => 'CLIENT' },
+  SERVER: { name: 'SERVER', ordinal: 1, isClient: () => false, isServer: () => true, toString: () => 'SERVER' }
+};
 
 /* JS classes a mod may construct by name, as Forge spells them */
 const CLASSES = {
@@ -314,6 +323,24 @@ function createRuntime(opts = {}) {
   const eventClasses = new Map();
   const unbound = new Map();                 /* 'owner.name(desc)' -> count */
   let jarModule = null;
+  /* Gson is built on the jar reflection above, because what it serialises is a mod's
+   * own class: `fromJson(reader, Config.class)` fills the fields the class file
+   * declares, which is a question only that reflection can answer. */
+  let gson = null;
+  const jarReflection = createJarReflection({
+    jar: () => jarModule,
+    miss: (owner, name, desc, what) => miss(owner, name, desc, what),
+    readStatic: (owner, name) => {
+      if (!jarModule || typeof jarModule.readStaticField !== 'function') return undefined;
+      return jarModule.readStaticField(owner, name);
+    }
+  });
+  const gsonModule = () => {
+    if (!gson) {
+      gson = createGson({ reflection: jarReflection, isJarClass: jarReflection.isJarClass });
+    }
+    return gson;
+  };
   let classResolver = null;               /* java class name -> the client's constructor */
   /* the client symbols: mounted by the page, empty in Node */
   const client = opts.client || createClientBindings({ srg: opts.srg });
@@ -323,6 +350,60 @@ function createRuntime(opts = {}) {
    * input state; null means this build has none, and that stays a named miss
    * rather than a guess at "not held". */
   const keys = typeof opts.keyDown === 'function' ? opts.keyDown : null;
+
+  /* Keybinds are Forge surface with a client-shaped state: the class and the
+   * registry are the port's, the answer to "is this key held" is the page's. */
+  /* The game directory a mod writes its config into. In a browser it is memory; the
+   * page can persist what it writes, but the answers `Files.exists` gives the mod
+   * have to be true for the session, or the mod rewrites its defaults every launch. */
+  const files = createFileSystem({
+    home: opts.home || '/.minecraft',
+    note: typeof opts.note === 'function' ? opts.note : null,
+    onWrite: opts.onFileWrite || null
+  });
+
+  const keybinds = createKeyBindings({
+    keyDown: keys ? key => keys(key) : null,
+    note: typeof opts.note === 'function' ? opts.note : null
+  });
+
+  /* `java.lang.Class` / `java.lang.invoke`: the classes a jar can be told about are
+   * the ones that exist — its own, the client's, and the API this file implements.
+   * `opts.hasClass` adds the page's answer for the client's compiled classes. */
+  const readFieldOf = (obj, name, owner) => {
+    if (obj === undefined || obj === null) return undefined;
+    if (obj.$fields) return obj.$fields.get(name);
+    if (Object.prototype.hasOwnProperty.call(obj, name)) return obj[name];
+    if (/^net\.minecraft\./.test(String(owner || ''))) {
+      const attempt = client.field(owner, obj, name);
+      if (attempt.found) return attempt.value;
+    }
+    return obj[name];
+  };
+  const writeFieldOf = (obj, name, value) => { if (obj) obj[name] = value; };
+
+  const javaLang = createJavaLang({
+    hasClass: name => {
+      if (/^java\./.test(name)) return true;
+      if (CLASSES[name] || ENUMS[name] || JDK_COLLECTIONS.CLASSES[name]
+        || JDK_COLLECTIONS.STATICS[name] || MINECRAFT.CLASSES[name] || MINECRAFT.STATICS[name]) return true;
+      if (jarModule && typeof jarModule.classes.has === 'function' && jarModule.classes.has(name)) return true;
+      if (typeof opts.hasClass === 'function') {
+        try { return !!opts.hasClass(name); } catch (e) { return false; }
+      }
+      return false;
+    },
+    call: spec => invoke(spec),
+    construct: (owner, desc, args) => {
+      const holder = newObject(owner);
+      construct(holder, owner, desc, args);
+      return holder.$instance;
+    },
+    readField: (owner, receiver, name) => readFieldOf(receiver, name, owner),
+    writeField: (owner, receiver, name, value) => writeFieldOf(receiver, name, value),
+    isInstance: (value, name) => isInstanceOf(value, name),
+    note: typeof opts.note === 'function' ? opts.note : null
+  });
   /* told every time the mod reads a field off a client object: the page uses it
    * to report the numbers a blank overlay is made of */
   const onField = typeof opts.onField === 'function' ? opts.onField : null;
@@ -363,6 +444,138 @@ function createRuntime(opts = {}) {
     return event;
   }
 
+  /** `new String(...)`: every constructor form, from the descriptor */
+  function buildString(desc, args) {
+    const chars = (list, from, length) => {
+      const start = from === undefined ? 0 : (Number(from) | 0);
+      const end = length === undefined ? list.length : start + (Number(length) | 0);
+      let out = '';
+      for (let i = start; i < end; i++) {
+        const value = list[i];
+        out += typeof value === 'number' ? String.fromCharCode(value) : String(value === undefined ? '' : value);
+      }
+      return out;
+    };
+    const text = String(desc || '');
+    if (text.indexOf('[C') === 0 || text.indexOf('([C') === 0) {
+      return args.length > 1 ? chars(args[0], args[1], args[2]) : chars(args[0] || []);
+    }
+    if (text.indexOf('[B') === 0 || text.indexOf('([B') === 0) {
+      return args.length > 1 ? chars(args[0], args[1], args[2]) : chars(args[0] || []);
+    }
+    if (args.length === 0) return '';
+    if (typeof args[0] === 'string') return args[0];
+    if (Array.isArray(args[0])) return chars(args[0], args[1], args[2]);
+    if (args[0] && args[0].$sb !== undefined) return String(args[0].toString());
+    return String(args[0]);
+  }
+
+  /* ---------- System properties ----------
+   * A mod asks where the game directory, the user and the platform are, and builds
+   * paths out of the answers: `System.getProperty("user.home")` names the directory
+   * its config lives in. Answering a made-up string produced a relative path with no
+   * parent, and the mod's file watcher then had nothing to watch. These are the
+   * properties a 1.12.2 client has, pointed at the game directory this port made.
+   */
+  const systemProperties = Object.assign({
+    'os.name': 'Linux',
+    'os.arch': 'amd64',
+    'os.version': '5.15.0',
+    'java.version': '1.8.0_392',
+    'java.vendor': 'ForgeJS',
+    'java.vm.name': 'OpenJDK 64-Bit Server VM',
+    'java.vm.version': '25.392-b08',
+    'java.class.version': '52.0',
+    'java.io.tmpdir': '/tmp',
+    'java.class.path': '',
+    'file.separator': '/',
+    'path.separator': ':',
+    'line.separator': '\n',
+    'file.encoding': 'UTF-8',
+    'sun.jnu.encoding': 'UTF-8',
+    'user.name': 'Player',
+    'user.language': 'en',
+    'user.country': 'US',
+    'user.dir': files.home().getAbsolutePath(),
+    'user.home': files.home().getAbsolutePath()
+  }, opts.systemProperties || {});
+
+  /* ---------- java.lang.Thread ----------
+   * A mod starts a thread for work it does not want on the game loop: a watcher, a
+   * download, a disk scan. This port has one thread, so `start()` has to decide
+   * rather than pretend. A daemon thread is by definition optional (the JVM would
+   * exit without it), and in practice it is the one that loops forever on a blocking
+   * call, so it is left dormant and named in the report. Any other thread runs its
+   * body once, which is what a one-shot worker wanted anyway.
+   */
+  let threadCount = 0;
+  const threads = [];
+  function makeThread(runnable, name) {
+    const thread = {
+      $javaClass: 'java.lang.Thread',
+      runnable: runnable || null,
+      daemon: false,
+      started: false,
+      finished: false,
+      name: name === undefined || name === null ? 'Thread-' + (++threadCount) : String(name),
+      setDaemon(value) { thread.daemon = !!value; },
+      isDaemon() { return thread.daemon; },
+      getName() { return thread.name; },
+      setName(value) { thread.name = String(value); },
+      getPriority() { return 5; },
+      setPriority() {},
+      getId() { return threadCount; },
+      isAlive() { return thread.started && !thread.finished; },
+      isInterrupted() { return false; },
+      interrupt() {},
+      setUncaughtExceptionHandler() {},
+      start() {
+        thread.started = true;
+        threads.push(thread);
+        if (thread.daemon) {
+          if (typeof opts.note === 'function') {
+            opts.note('thread ' + thread.name + ': left dormant — this port runs one thread, '
+              + 'and the body waits on a blocking call');
+          }
+          return undefined;
+        }
+        return runThread(thread);
+      },
+      run() { return runThread(thread); },
+      join() {},
+      toString() { return 'Thread[' + thread.name + ']'; }
+    };
+    return thread;
+  }
+
+  function runThread(thread) {
+    const runnable = thread.runnable;
+    try {
+      if (!runnable) return undefined;
+      if (typeof runnable.run === 'function') return runnable.run();
+      if (runnable.$jar && jarModule) {
+        return jarModule.invokeJar(runnable.$jar, 'run', '()V', [], runnable);
+      }
+      return undefined;
+    } finally {
+      thread.finished = true;
+    }
+  }
+
+  /* the classes whose instances the interpreter may throw */
+  const isThrowableName = name => /(?:Exception|Error|Throwable)$/.test(String(name))
+    && !/^(?:net\.minecraft|net\.minecraftforge\.fml\.common\.registry)/.test(String(name));
+
+  /**
+   * A table lookup that is allowed to find nothing.
+   *
+   * `table[name]` finds `Object.prototype` when `name` is `valueOf` or `toString`,
+   * and a plain object's `valueOf` answers *itself*: `Integer.valueOf(12)` was
+   * returning the `Integer` statics table, which a config mapper then stored where
+   * the number belonged. Every dispatch table here is read through this.
+   */
+  const own = (table, key) => (table && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
+
   const miss = (owner, name, desc, what) => {
     const symbol = owner + '.' + name + (desc || '');
     unbound.set(symbol, (unbound.get(symbol) || 0) + 1);
@@ -372,16 +585,72 @@ function createRuntime(opts = {}) {
     return error;
   };
 
+  /* ---------- descriptors ---------- */
+
+  /**
+   * The parameter types of a method descriptor, one entry per argument.
+   *
+   * `char` is the one type this port cannot recover from a value: Java passes it
+   * as a number, and so does everything here. Only the descriptor says that
+   * `append(C)` meant the character `'z'` and not the number 122, and only the
+   * receiver can say whether it wanted one. Receivers that do mark themselves
+   * with `$chars`; for those the `C` arguments are tagged so the method can tell.
+   */
+  function paramTypes(desc) {
+    const text = String(desc || '');
+    const open = text.indexOf('(');
+    const close = text.indexOf(')', open + 1);
+    if (open < 0 || close < 0) return [];
+    const kinds = [];
+    let at = open + 1;
+    while (at < close) {
+      const kind = text[at];
+      let end;
+      if (kind === '[') {
+        end = at + 1;
+        while (text[end] === '[') end++;
+        if (text[end] === 'L') end = text.indexOf(';', end) + 1; else end += 1;
+      } else if (kind === 'L') {
+        end = text.indexOf(';', at) + 1;
+      } else {
+        end = at + 1;
+      }
+      if (end <= at) break;
+      kinds.push(kind);
+      at = end;
+    }
+    return kinds;
+  }
+
+  /** arguments a `$chars` receiver can tell apart: the `char`s arrive tagged */
+  function charArgs(receiver, desc, args) {
+    if (!receiver || receiver.$chars !== true || !Array.isArray(args)) return args;
+    const kinds = paramTypes(desc);
+    if (kinds.indexOf('C') < 0) return args;
+    return args.map((value, at) => (kinds[at] === 'C'
+      ? { $char: true, code: typeof value === 'number' ? value : String(value).charCodeAt(0) }
+      : value));
+  }
+
   /* ---------- allocation ---------- */
 
   function newObject(owner) {
     if (CLASSES[owner]) return { $new: owner };
     if (owner === FML_PRE_INIT || owner === FML_INIT || owner === FML_POST_INIT) return { $new: owner };
-    if (owner === 'java.io.File') return { $new: owner };
+    if (owner === 'java.io.File' || files.IO[owner]) return { $new: owner };
+    if (owner === 'java.lang.Thread') return { $new: owner };
+    if (BIGMATH.CLASSES[owner]) return { $new: owner };
+    if (gsonModule().CLASSES[owner]) return { $new: owner };
+    if (owner === KEY_BINDING) return { $new: owner };
     if (owner === 'java.lang.Object') return {};
+    /* a String built in bytecode: `new String(char[])` is how a jar assembles text */
+    if (owner === 'java.lang.String') return { $new: owner };
     if (JDK_COLLECTIONS.CLASSES[owner]) return { $new: owner };
     if (MINECRAFT.CLASSES[owner]) return { $new: owner };
     if (owner === 'net.minecraftforge.fml.common.eventhandler.EventBus') return { $new: owner };
+    /* An exception is a java class the mod throws, not something to fake: the
+     * interpreter's `athrow` and a `catch` clause both match on its type name. */
+    if (isThrowableName(owner)) return { $new: owner };
     /* a class the runtime cannot allocate yet: still throw by name, but keep the
      * box so the caller sees which class it was */
     const error = miss(owner, '<init>', '', 'class');
@@ -389,8 +658,24 @@ function createRuntime(opts = {}) {
   }
 
   function construct(holder, owner, desc, args) {
-    /* every class's chain ends here, and Object's constructor does nothing */
-    if (owner === 'java.lang.Object') return undefined;
+    /* An enum's `<init>` calls `Enum.<init>(String,int)` on the instance the jar
+     * allocated, and that is where `name()` and `ordinal()` get their answers. The
+     * jar's own field table has no room for them (the superclass is the runtime's),
+     * so they are recorded on the instance beside its fields. */
+    if (owner === 'java.lang.Enum') {
+      if (holder) {
+        holder.$enumName = args[0] === undefined || args[0] === null ? null : String(args[0]);
+        holder.$ordinal = Number(args[1] || 0);
+        if (holder.$fields && typeof holder.$fields.set === 'function') {
+          holder.$fields.set('name', holder.$enumName);
+          holder.$fields.set('ordinal', holder.$ordinal);
+        }
+      }
+      return undefined;
+    }
+    /* every class's chain ends at one of these, and none of them stores anything */
+    if (owner === 'java.lang.Object' || owner === 'java.lang.Record'
+      || owner === 'java.lang.Number') return undefined;
     if (!holder || holder.$new === undefined) {
       throw new Error('runtime: construct asked to fill something that is not a new-object holder (' + owner + ')');
     }
@@ -398,16 +683,33 @@ function createRuntime(opts = {}) {
     if (owner === FML_PRE_INIT) built = preInitEvent(args);
     else if (owner === FML_INIT) built = initEvent(args);
     else if (owner === FML_POST_INIT) built = initEvent(args);
-    else if (owner === 'java.io.File') built = memoryFile(args[0] || '');
+    else if (owner === 'java.io.File') built = args.length > 1 ? new files.File(args[0], args[1]) : new files.File(args[0] || '');
+    else if (files.IO[owner]) built = files.IO[owner](args);
+    else if (owner === 'java.lang.String') built = buildString(desc, args);
+    else if (owner === 'java.lang.Thread') built = makeThread(args[0], args[1]);
+    else if (BIGMATH.CLASSES[owner]) built = new BIGMATH.CLASSES[owner](...args);
+    else if (gsonModule().CLASSES[owner]) built = new (gsonModule().CLASSES[owner])(...args);
+    else if (isThrowableName(owner)) {
+      /* `new SomeException("why")`, `new RuntimeException(cause)` and the four-arg
+       * `(String, Throwable, boolean, boolean)` form all land here */
+      const message = args.find(a => typeof a === 'string');
+      built = new JavaThrowable(owner, message === undefined ? null : message);
+      const cause = args.find(a => a && (a instanceof JavaThrowable || a.$throwable));
+      if (cause) built.$cause = cause;
+    }
+    else if (owner === KEY_BINDING) built = new keybinds.KeyBinding(args[0], args[1], args[2]);
     else if (CLASSES[owner]) {
       const Ctor = CLASSES[owner];
       built = new Ctor(...args);
     }
     else if (JDK_COLLECTIONS.CLASSES[owner]) {
       built = new JDK_COLLECTIONS.CLASSES[owner](...args);
+      /* the java class it was built as, so `getClass()` and a report can name it */
+      if (!built.$javaClass) built.$javaClass = owner;
     }
     else if (MINECRAFT.CLASSES[owner]) {
       built = new MINECRAFT.CLASSES[owner](...args);
+      if (!built.$javaClass) built.$javaClass = owner;
     } else {
       throw miss(owner, '<init>', desc, 'constructor');
     }
@@ -491,8 +793,102 @@ function createRuntime(opts = {}) {
 
   /* ---------- calls ---------- */
 
+  /**
+   * `instanceof`, answered by whoever owns the class.
+   *
+   * A mod asks `stack.getItem() instanceof ItemFood`, and that answer decides
+   * whether the food overlay draws at all — so "yes for everything" is a wrong
+   * answer that looks like a mod that does nothing.
+   *
+   * Three kinds of object reach this, and each has its own truth:
+   *   * a Forge event this port modelled     -> a JS class of its own;
+   *   * an object the jar allocated          -> its class chain is in the jar;
+   *   * an object the *client* allocated     -> this build links JS prototypes
+   *     along the java hierarchy (`cls.prototype = Object.create(super.prototype)`),
+   *     so the client's own `instanceof` is the answer.
+   */
+  function isInstanceOf(value, className) {
+    const name = String(className).replace(/\//g, '.');
+    const cls = eventClasses.get(name);
+    if (cls) return value instanceof cls;
+    if (value === null || value === undefined) return false;
+
+    /* a mixin's `implements`: the target object is that interface, because the
+     * mixin added its methods to it */
+    if (jarModule && typeof jarModule.mixinInterfaceTarget === 'function') {
+      const target = jarModule.mixinInterfaceTarget(name);
+      if (target && classResolver) {
+        const ctor = classResolver(target);
+        if (typeof ctor === 'function') {
+          try { return value instanceof ctor; } catch (e) { /* not that class */ }
+        }
+      }
+    }
+
+    if (jarModule && value.$jar) {
+      let model = jarModule.classes.get(String(value.$jar).replace(/\//g, '.'));
+      let guard = 0;
+      while (model && guard++ < 32) {
+        if (model.name === name) return true;
+        model = model.superName ? jarModule.classes.get(String(model.superName).replace(/\//g, '.')) : null;
+      }
+      return false;
+    }
+
+    /* The JDK's own types, which this port models as JS values: a `LinkedHashMap`
+     * is a `JavaMap`, a boxed `Integer` is a number. Answering these by name is
+     * what makes a jar's `instanceof Map` false for a number — the answer `!!value`
+     * gave, and it sent a serialiser down the object branch for every int field. */
+    const collections = JDK_COLLECTIONS;
+    const JDK_TYPE = {
+      'java.lang.String': () => typeof value === 'string',
+      'java.lang.CharSequence': () => typeof value === 'string',
+      'java.lang.Comparable': () => typeof value === 'string' || typeof value === 'number'
+        || typeof value.compareTo === 'function',
+      'java.lang.Number': () => typeof value === 'number',
+      'java.lang.Integer': () => typeof value === 'number',
+      'java.lang.Long': () => typeof value === 'number',
+      'java.lang.Short': () => typeof value === 'number',
+      'java.lang.Byte': () => typeof value === 'number',
+      'java.lang.Double': () => typeof value === 'number',
+      'java.lang.Float': () => typeof value === 'number',
+      /* A boxed `Character` and a boxed `Integer` are both a number here, and a
+       * serialiser that asks "is this a Character" is looking for text: answering
+       * `true` made it escape the digits of every int as if they were characters.
+       * A `Boolean` is a JS boolean, which is what reflection hands back for a `Z`
+       * field, so `instanceof Boolean` is a real answer. */
+      'java.lang.Character': () => value.$char === true,
+      'java.lang.Boolean': () => typeof value === 'boolean',
+      'java.lang.Enum': () => value.$enumName !== undefined,
+      'java.lang.Throwable': () => !!(value.$throwable || value instanceof JavaThrowable),
+      'java.lang.Iterable': () => Array.isArray(value) || value instanceof collections.JavaList
+        || value instanceof collections.JavaSet || typeof value.iterator === 'function',
+      'java.util.Collection': () => value instanceof collections.JavaList || value instanceof collections.JavaSet,
+      'java.util.List': () => value instanceof collections.JavaList,
+      'java.util.Set': () => value instanceof collections.JavaSet,
+      'java.util.Map': () => value instanceof collections.JavaMap,
+      'java.util.Map.Entry': () => typeof value.getKey === 'function' && typeof value.getValue === 'function',
+      'java.util.Iterator': () => value instanceof collections.JavaIterator,
+      'java.io.File': () => value instanceof files.File,
+      'java.nio.file.Path': () => value.$javaClass === 'java.nio.file.Path',
+      'java.lang.Appendable': () => typeof value.append === 'function'
+    };
+    const jdkType = JDK_TYPE[name];
+    if (jdkType) return jdkType();
+
+    if (classResolver) {
+      const ctor = classResolver(name);
+      if (typeof ctor === 'function') {
+        try { return value instanceof ctor; } catch (e) { /* not that class */ }
+      }
+    }
+    return !!value;
+  }
+
   function invoke(spec) {
-    const owner = String(spec.owner);
+    /* a class file spells a class with slashes; every table here is dotted, and a
+     * jar's call reaching the runtime undotted used to miss tables it was in */
+    const owner = String(spec.owner).replace(/\//g, '.');
     let receiver = spec.receiver;
     const args = spec.args || [];
 
@@ -508,6 +904,106 @@ function createRuntime(opts = {}) {
     if (owner.indexOf('org.spongepowered.asm.mixin.injection.callback.') === 0) {
       if (receiver && typeof receiver[spec.name] === 'function') return receiver[spec.name](...args);
       throw miss(owner, spec.name, spec.desc, 'mixin callback');
+    }
+
+    /* `System.getProperty`, answered from the table above */
+    if (owner === 'java.lang.System') {
+      if (spec.name === 'getProperty') {
+        const key = String(args[0]);
+        if (Object.prototype.hasOwnProperty.call(systemProperties, key)) return systemProperties[key];
+        return args.length > 1 ? args[1] : null;
+      }
+      if (spec.name === 'setProperty') {
+        const previous = Object.prototype.hasOwnProperty.call(systemProperties, String(args[0]))
+          ? systemProperties[String(args[0])] : null;
+        systemProperties[String(args[0])] = String(args[1]);
+        return previous;
+      }
+      if (spec.name === 'clearProperty') { delete systemProperties[String(args[0])]; return null; }
+      if (spec.name === 'getenv') {
+        if (args.length === 0) return new JDK_COLLECTIONS.JavaMap();
+        return null;
+      }
+      if (spec.name === 'getProperties') {
+        const map = new JDK_COLLECTIONS.JavaMap();
+        Object.keys(systemProperties).forEach(key => map.put(key, systemProperties[key]));
+        return map;
+      }
+    }
+
+    /* `java.lang.String`: the methods a JS string does not answer, or answers with
+     * the wrong type (a `char` is a code unit here, not a one-character string) */
+    if (typeof receiver === 'string' && spec.kind !== 'invokestatic'
+      && own(JDK_COLLECTIONS.STRING_METHODS, spec.name)) {
+      return JDK_COLLECTIONS.STRING_METHODS[spec.name](receiver, ...args);
+    }
+
+    /* a boxed `Boolean`: a JS boolean, so `booleanValue()` has nothing to receive it */
+    if (spec.kind !== 'invokestatic' && typeof receiver === 'boolean'
+      && own(JDK_COLLECTIONS.BOOLEAN_METHODS, spec.name)) {
+      return JDK_COLLECTIONS.BOOLEAN_METHODS[spec.name](receiver, ...args);
+    }
+
+    /* a boxed primitive: `((Short) entry).shortValue()` is arithmetic on a JS
+     * number, and the declared owner (`Number`, `Integer`, `Character`) does not
+     * change which conversion it is */
+    if (spec.kind !== 'invokestatic' && typeof receiver === 'number'
+      && own(JDK_COLLECTIONS.NUMBER_METHODS, spec.name)) {
+      return JDK_COLLECTIONS.NUMBER_METHODS[spec.name](receiver, ...args);
+    }
+
+    /* a throwable the mod built or caught: its message and cause are data the mod
+     * reads, and log4j prints them */
+    if (receiver && (receiver instanceof JavaThrowable || receiver.$throwable)) {
+      if (spec.name === 'getMessage' || spec.name === 'getLocalizedMessage') return receiver.$javaMessage || null;
+      if (spec.name === 'getCause') return receiver.$cause || null;
+      if (spec.name === 'initCause') { receiver.$cause = args[0] || null; return receiver; }
+      if (spec.name === 'addSuppressed') return undefined;
+      if (spec.name === 'getSuppressed') return [];
+      if (spec.name === 'toString') return (receiver.$throwable || 'java.lang.Throwable') + (receiver.$javaMessage ? ': ' + receiver.$javaMessage : '');
+      if (spec.name === 'printStackTrace') return undefined;
+      if (spec.name === 'getStackTrace') return [];
+      if (spec.name === 'setStackTrace') return undefined;
+      if (spec.name === 'fillInStackTrace') return receiver;
+    }
+
+    /* The `java.io` streams: `FileWriter.write`, `Reader.readLine` and the rest are
+     * declared on the abstract class, and the object behind them is the stream this
+     * session opened. Dispatch by the receiver's own shape. */
+    if (receiver && (owner === 'java.io.Writer' || owner === 'java.io.Reader'
+      || owner === 'java.lang.Appendable' || owner === 'java.lang.Readable'
+      || owner === 'java.io.Closeable' || owner === 'java.io.Flushable'
+      || owner === 'java.io.OutputStream' || owner === 'java.io.InputStream')
+      && typeof receiver[spec.name] === 'function') {
+      return receiver[spec.name](...args);
+    }
+
+    /* `java.lang.Enum`'s own methods: a jar enum's `name()`/`ordinal()` are
+     * inherited from a class the jar does not ship. */
+    if (owner === 'java.lang.Enum' && receiver) {
+      const name = receiver.$enumName !== undefined ? receiver.$enumName
+        : (receiver.$fields && receiver.$fields.get('name'));
+      const ordinal = receiver.$ordinal !== undefined ? receiver.$ordinal
+        : (receiver.$fields && receiver.$fields.get('ordinal'));
+      if (spec.name === 'name') return name;
+      if (spec.name === 'toString') return name;
+      if (spec.name === 'ordinal') return Number(ordinal || 0);
+      if (spec.name === 'compareTo') return Number(ordinal || 0) - Number((args[0] && (args[0].$ordinal !== undefined ? args[0].$ordinal : (args[0].$fields && args[0].$fields.get('ordinal')))) || 0);
+      if (spec.name === 'equals') return receiver === args[0];
+      if (spec.name === 'hashCode') return (typeof name === 'string' ? name.length : 0) + Number(ordinal || 0);
+      if (spec.name === 'getDeclaringClass') return { $enumClass: receiver.$jar || null, getName: () => receiver.$jar || '' };
+    }
+
+    /* An array is a JS array here, and the only methods `[Lfoo;` has are Object's.
+     * `clone` is the one mods call in practice: a defensive copy of a static table
+     * before they sort or filter it. */
+    if (Array.isArray(receiver) && (owner.charAt(0) === '[' || owner === 'java.lang.Object')) {
+      if (spec.name === 'clone') return receiver.slice();
+      if (spec.name === 'length' || spec.name === 'getLength') return receiver.length;
+      if (spec.name === 'equals') return receiver === args[0];
+      if (spec.name === 'hashCode') return receiver.length;
+      if (spec.name === 'toString') return '[' + owner + '@' + receiver.length;
+      throw miss(owner, spec.name, spec.desc, 'array method');
     }
 
     /* The event bus is the one call that has to understand a jar's objects: a
@@ -527,6 +1023,64 @@ function createRuntime(opts = {}) {
       if (spec.name === 'unregister' && args[0] && args[0].$jar) {
         return receiver.unregister(args[0]);
       }
+    }
+
+    /* a call on an object the jar allocated, named by an interface: the method is in
+     * the object's class, not in the interface the call names. This is what makes a
+     * jar's own lambda usable as a `java.util.function.Predicate`. */
+    if (jarModule && receiver && receiver.$jar && typeof jarModule.findMethod === 'function') {
+      const found = jarModule.findMethod(receiver.$jar, spec.name, spec.desc);
+      if (found) return jarModule.invokeJar(receiver.$jar, spec.name, spec.desc, args, receiver);
+    }
+
+    /* Reflection over the jar's own classes, before the client's `java.lang.Class`
+     * answers: a config class walking its own `getDeclaredFields()` is asking about
+     * metadata only the class file has. */
+    if (jarModule) {
+      const reflected = jarReflection.invoke(spec);
+      if (reflected.handled) return reflected.value;
+    }
+
+    /* `java.lang.Class`, `java.lang.invoke`, `java.lang.reflect` and the one stream
+     * shape a probe uses: the classes a jar can be told exist */
+    if (javaLang.owns(owner)) {
+      const answer = javaLang.invoke(spec);
+      if (answer && answer.handled) return answer.value;
+    }
+
+    if (owner === 'java.util.Arrays' && spec.name === 'stream') {
+      return javaLang.streamOf(args[0]);
+    }
+
+    /* Forge's keybind registry, in every spelling a 1.12.2-era jar may have been
+     * compiled against. The object handed in is the mod's own `KeyBinding`, which
+     * this port built, so registering it is bookkeeping plus the tick that makes
+     * `isPressed()` an edge rather than a held key. */
+    if (keybinds.isRegistry(owner) && spec.name === 'registerKeyBinding') {
+      keybinds.register(args[0], owner);
+      return args[0];
+    }
+
+    /* `java.nio.file.Files`: the static half of the file API a mod configures itself
+     * through. The tree behind it is this session's, so `exists` is a true answer. */
+    if (owner === 'java.nio.file.Files') {
+      const entry = files.Files[spec.name];
+      if (typeof entry === 'function') return entry(...args);
+      throw miss(owner, spec.name, spec.desc, 'Files method');
+    }
+    /* which side are we on: a mod asks before it builds anything client-only */
+    /* `Paths.get(...)`: how a mod names a path when it has the string parts */
+    if (owner === 'java.nio.file.Paths' && (spec.name === 'get' || spec.name === 'of')) {
+      const parts = [args[0]].concat(Array.isArray(args[1]) ? args[1] : []);
+      return files.makePath(parts.map(p => (p === undefined || p === null ? '' : String(p))).join('/'));
+    }
+    if (owner === 'java.io.File' && spec.name === 'separator') return '/';
+    if (owner === 'java.nio.file.FileSystems' && spec.name === 'getDefault') return files.fileSystem;
+
+
+    if (owner === 'net.minecraftforge.fml.relauncher.FMLLaunchHandler'
+      && (spec.name === 'side' || spec.name === 'getSide')) {
+      return SIDE.CLIENT;
     }
 
     if (owner === 'net.minecraftforge.fml.common.Loader') {
@@ -574,7 +1128,7 @@ function createRuntime(opts = {}) {
      * lifecycle event we just handed the mod. Argument count is not checked
      * because Java overloads are erased here. */
     if (receiver && typeof receiver[spec.name] === 'function') {
-      return receiver[spec.name](...args);
+      return receiver[spec.name](...charArgs(receiver, spec.desc, args));
     }
 
     /* the same object, named the way Forge names it: a mod calls `func_78326_a`
@@ -597,31 +1151,39 @@ function createRuntime(opts = {}) {
     }
 
     /* a JS class asked to answer a static call */
-    if (CLASSES[owner] && CLASSES[owner][spec.name]) {
+    if (own(CLASSES, owner) && own(CLASSES[owner], spec.name)) {
       return CLASSES[owner][spec.name](...args);
     }
 
-    if (LOG4J[owner] && LOG4J[owner][spec.name]) {
+    if (own(LOG4J, owner) && own(LOG4J[owner], spec.name)) {
       return LOG4J[owner][spec.name](...args);
     }
 
-    if (MINECRAFT.STATICS[owner] && MINECRAFT.STATICS[owner][spec.name]) {
+    if (own(MINECRAFT.STATICS, owner) && own(MINECRAFT.STATICS[owner], spec.name)) {
       return MINECRAFT.STATICS[owner][spec.name](...args);
     }
 
-    if (JDK_COLLECTIONS.STATICS[owner] && JDK_COLLECTIONS.STATICS[owner][spec.name]) {
+    if (own(JDK_COLLECTIONS.STATICS, owner) && own(JDK_COLLECTIONS.STATICS[owner], spec.name)) {
       return JDK_COLLECTIONS.STATICS[owner][spec.name](...args);
     }
 
     /* a static call on a JDK class: String.format, System.currentTimeMillis */
-    if (spec.kind === 'invokestatic' && JDK_COLLECTIONS.STATIC_METHODS[owner]
-        && JDK_COLLECTIONS.STATIC_METHODS[owner][spec.name]) {
+    if (spec.kind === 'invokestatic' && own(JDK_COLLECTIONS.STATIC_METHODS, owner)
+        && own(JDK_COLLECTIONS.STATIC_METHODS[owner], spec.name)) {
       return JDK_COLLECTIONS.STATIC_METHODS[owner][spec.name](...args);
+    }
+
+    /* the libraries this port supplies: Gson's `JsonParser`, `java.math`'s factories */
+    if (own(gsonModule().STATIC_METHODS, owner) && own(gsonModule().STATIC_METHODS[owner], spec.name)) {
+      return gsonModule().STATIC_METHODS[owner][spec.name](...args);
+    }
+    if (own(BIGMATH.STATIC_METHODS, owner) && own(BIGMATH.STATIC_METHODS[owner], spec.name)) {
+      return BIGMATH.STATIC_METHODS[owner][spec.name](...args);
     }
 
     /* the JDK: the mod's own logic, not the client's. A static call has no
      * receiver; an instance call has the JS primitive (a string) as one. */
-    if (JDK[owner] && JDK[owner][spec.name]) {
+    if (own(JDK, owner) && own(JDK[owner], spec.name)) {
       return spec.kind === 'invokestatic'
         ? JDK[owner][spec.name](...args)
         : JDK[owner][spec.name](receiver, ...args);
@@ -647,6 +1209,15 @@ function createRuntime(opts = {}) {
       throw miss(owner, attempt.name, spec.desc, 'client method (' + spec.name + ')');
     }
 
+    /* A method call on `null` is a NullPointerException, and a jar around one has a
+     * `catch (RuntimeException)` that expects to handle it. Reporting a missing
+     * symbol instead would make the mod's own recovery look like a port defect. */
+    if (spec.kind !== 'invokestatic' && (receiver === null || receiver === undefined)
+      && (owner === 'java.lang.Object' || owner === 'java.lang.String' || owner === 'java.lang.Enum')) {
+      throw new JavaThrowable('java.lang.NullPointerException',
+        'cannot invoke ' + owner + '.' + spec.name + '() on null');
+    }
+
     throw miss(owner, spec.name, spec.desc, 'method');
   }
 
@@ -666,10 +1237,32 @@ function createRuntime(opts = {}) {
 
   /* ---------- statics ---------- */
 
+  /* `Integer.TYPE` and friends: the Class of a primitive, which is how a jar names
+   * `(int, int)` in a `MethodType` it builds by hand */
+  const PRIMITIVE_TYPES = {
+    'java.lang.Void': 'void', 'java.lang.Boolean': 'boolean', 'java.lang.Integer': 'int',
+    'java.lang.Long': 'long', 'java.lang.Float': 'float', 'java.lang.Double': 'double',
+    'java.lang.Byte': 'byte', 'java.lang.Short': 'short', 'java.lang.Character': 'char'
+  };
+
   function getStatic(owner, name, desc) {
+    if (name === 'TYPE' && PRIMITIVE_TYPES[owner]) return javaLang.token(PRIMITIVE_TYPES[owner]);
     if (owner === 'net.minecraftforge.common.MinecraftForge' && name === 'EVENT_BUS') return bus;
     if (owner === 'net.minecraftforge.common.MinecraftForge' && name === 'TERRAIN_GEN_BUS') return terrainBus;
     if (owner === 'net.minecraftforge.fml.relauncher.Side' && (name === 'CLIENT' || name === 'SERVER')) return SIDE[name];
+    /* the game directory: `Launch.minecraftHome` is a File in launchwrapper, and a
+     * mod takes its config path from it */
+    if (owner === 'net.minecraft.launchwrapper.Launch' && name === 'minecraftHome') return files.home();
+    /* `StandardWatchEventKinds.ENTRY_MODIFY` and friends: each is a `Kind` whose
+     * `name()` is its own name, and a mod registers a few of them */
+    if (owner === 'java.nio.file.StandardWatchEventKinds') {
+      return {
+        $javaClass: 'java.nio.file.StandardWatchEventKinds',
+        name: () => name,
+        type: () => name.replace('ENTRY_', ''),
+        toString: () => name
+      };
+    }
     if (owner === 'net.minecraftforge.fml.common.network.NetworkRegistry' && name === 'INSTANCE') return registry;
     if (ENUMS[owner] && ENUMS[owner][name]) return ENUMS[owner][name];
     /* Locale constants are only ever passed back into String.toLowerCase(locale) */
@@ -686,6 +1279,16 @@ function createRuntime(opts = {}) {
     if (LWJGL_STATICS[owner] && Object.prototype.hasOwnProperty.call(LWJGL_STATICS[owner], name)) {
       return LWJGL_STATICS[owner][name];
     }
+    if (gsonModule().STATICS[owner] && Object.prototype.hasOwnProperty.call(gsonModule().STATICS[owner], name)) {
+      return gsonModule().STATICS[owner][name];
+    }
+    /* `java.math`: exact numbers, so `1.0` stays a decimal */
+    if (BIGMATH.STATICS[owner] && Object.prototype.hasOwnProperty.call(BIGMATH.STATICS[owner], name)) {
+      return BIGMATH.STATICS[owner][name];
+    }
+    /* the JDK's constants: `Boolean.TRUE`, `Integer.MAX_VALUE`, `Character.CONTROL` */
+    const jdkStatics = JDK_COLLECTIONS.STATICS[owner];
+    if (jdkStatics && Object.prototype.hasOwnProperty.call(jdkStatics, name)) return jdkStatics[name];
     if (/^net\.minecraft\./.test(owner)) {
       const attempt = client.call(owner, name, [], undefined, '');
       if (attempt.called) return attempt.value;
@@ -720,6 +1323,11 @@ function createRuntime(opts = {}) {
     jdkClasses: JDK_COLLECTIONS.CLASSES,
     minecraftClasses: MINECRAFT.CLASSES,
     shims,
+    keybinds,
+    files,
+    systemProperties: () => Object.assign({}, systemProperties),
+    threads: () => threads.slice(),
+    gson: () => gsonModule(),
     ENUMS,
     client,
     registry,
@@ -755,56 +1363,8 @@ function createRuntime(opts = {}) {
     putField: (obj, name, desc, value) => { if (obj) obj[name] = value; },
     newArray: (kind, length) => new Array(length).fill(kind === 'ref' ? null : 0),
     getResourceStream: () => null,
-    /**
-     * `instanceof`, answered by whoever owns the class.
-     *
-     * A mod asks `stack.getItem() instanceof ItemFood`, and that answer decides
-     * whether the food overlay draws at all — so "yes for everything" (the old
-     * fallback) is a wrong answer that looks like a mod that does nothing.
-     *
-     * Three kinds of object reach this, and each has its own truth:
-     *   * a Forge event this port modelled     -> a JS class of its own;
-     *   * an object the jar allocated          -> its class chain is in the jar;
-     *   * an object the *client* allocated     -> this build links JS prototypes
-     *     along the java hierarchy (`cls.prototype = Object.create(super.prototype)`),
-     *     so the client's own `instanceof` is the answer.
-     */
-    isInstance: (value, className) => {
-      const name = String(className).replace(/\//g, '.');
-      const cls = eventClasses.get(name);
-      if (cls) return value instanceof cls;
-      if (value === null || value === undefined) return false;
-
-      /* a mixin's `implements`: the target object is that interface, because the
-       * mixin added its methods to it */
-      if (jarModule && typeof jarModule.mixinInterfaceTarget === 'function') {
-        const target = jarModule.mixinInterfaceTarget(name);
-        if (target && classResolver) {
-          const ctor = classResolver(target);
-          if (typeof ctor === 'function') {
-            try { return value instanceof ctor; } catch (e) { /* not that class */ }
-          }
-        }
-      }
-
-      if (jarModule && value.$jar) {
-        let model = jarModule.classes.get(String(value.$jar).replace(/\//g, '.'));
-        let guard = 0;
-        while (model && guard++ < 32) {
-          if (model.name === name) return true;
-          model = model.superName ? jarModule.classes.get(String(model.superName).replace(/\//g, '.')) : null;
-        }
-        return false;
-      }
-
-      if (classResolver) {
-        const ctor = classResolver(name);
-        if (typeof ctor === 'function') {
-          try { return value instanceof ctor; } catch (e) { /* not that class */ }
-        }
-      }
-      return !!value;
-    },
+    /** see `isInstanceOf`: the port's answer to `instanceof` */
+    isInstance: (value, className) => isInstanceOf(value, className),
     /** let the binder answer for jar objects (the bus needs it) */
     useJar(jar) { jarModule = jar; return jarModule; },
     /** let the client answer `instanceof` for its own objects */

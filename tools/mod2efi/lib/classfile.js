@@ -2,7 +2,35 @@
    tool asks: "which Minecraft things does this class touch, and where does it
    patch them in?" No bytecode is executed; it is walked for its references. */
 
-const utf8 = buf => buf.toString('utf8');
+/* Java writes string constants in *modified* UTF-8: no four-byte sequences, and a
+   character outside the BMP is written as its two surrogates in three bytes each.
+   A standard decoder turns that into two U+FFFD, which is how a mod's placeholder
+   text arrived as garbage and why an annotation lookup then found nothing. Decoding
+   the bytes into UTF-16 code units directly keeps the surrogates. */
+const utf8 = buf => {
+  let out = '';
+  const length = buf.length;
+  let at = 0;
+  while (at < length) {
+    const b = buf[at] & 0xff;
+    if (b < 0x80) { out += String.fromCharCode(b); at += 1; }
+    else if ((b & 0xe0) === 0xc0) {
+      out += String.fromCharCode(((b & 0x1f) << 6) | (buf[at + 1] & 0x3f));
+      at += 2;
+    } else if ((b & 0xf0) === 0xe0) {
+      out += String.fromCharCode(((b & 0x0f) << 12) | ((buf[at + 1] & 0x3f) << 6) | (buf[at + 2] & 0x3f));
+      at += 3;
+    } else if ((b & 0xf8) === 0xf0) {
+      /* some compilers emit plain UTF-8 anyway; fold it into a surrogate pair */
+      const point = ((b & 0x07) << 18) | ((buf[at + 1] & 0x3f) << 12)
+        | ((buf[at + 2] & 0x3f) << 6) | (buf[at + 3] & 0x3f);
+      const v = point - 0x10000;
+      out += String.fromCharCode(0xd800 + (v >> 10), 0xdc00 + (v & 0x3ff));
+      at += 4;
+    } else { at += 1; }
+  }
+  return out;
+};
 
 /* operand sizes for every opcode, so the walker lands on instruction starts */
 const LEN = (() => {
@@ -34,7 +62,7 @@ const LEN = (() => {
 /* Turns a method's code array into instructions with their operands resolved:
    { pc, op, size, value?, index?, ref?, target?, next? }. Anything the walker
    cannot size is skipped rather than guessed at. */
-function decode(buf, start, len, pool) {
+function decode(buf, start, len, pool, bootstraps) {
   const out = [];
   const end = start + len;
 
@@ -47,7 +75,9 @@ function decode(buf, start, len, pool) {
     const e = pool[i];
     if (!e) return undefined;
     if (e.tag === 8) return str(e.stringIndex);
-    if (e.tag === 7) return className(i);
+    /* `ldc` of a class constant pushes the `Class` object, not its name, and a mod
+       passes it straight to `getAnnotation(Class)` / `Field.getType()` */
+    if (e.tag === 7) return { $class: className(i).replace(/\//g, '.') };
     return e.value;
   };
   const memberRef = i => {
@@ -120,6 +150,19 @@ function decode(buf, start, len, pool) {
       insn.ref = memberRef(insn.index);
       insn.refIndex = insn.index;
       insn.refTag = pool[insn.index] ? pool[insn.index].tag : 0;
+    }
+    else if (op === 0xba) {
+      /* the call site of `invokedynamic`: its name and descriptor, and the bootstrap
+       * method that says how to build the object (a lambda is one of these) */
+      const e = pool[insn.index];
+      if (e && e.tag === 18) {
+        const nt = pool[e.nameTypeIndex] || {};
+        insn.indy = {
+          name: str(nt.nameIndex),
+          desc: str(nt.descriptorIndex),
+          bootstrap: (bootstraps || [])[e.bootstrapIndex] || null
+        };
+      }
     }
     else if (op === 0xbb || op === 0xbd || op === 0xc0 || op === 0xc1) insn.className = className(insn.index);
     else if (op === 0xbc) insn.atype = buf[at + 1];                // newarray element type
@@ -329,6 +372,7 @@ function parse(buf, opts) {
     const desc = str(u2());
     const attrs = u2();
     const annotations = [];
+    let annotationDefault;
     let code = null;
     for (let i = 0; i < attrs; i++) {
       const attrName = str(u2());
@@ -339,15 +383,37 @@ function parse(buf, opts) {
         const codeLen = u4();
         code = { offset: at, length: codeLen };
         skip(codeLen);
+        /* the exception table, which decides whether an `athrow` inside this
+         * method is caught here or leaves it: without it a jar's own
+         * `try { Class.forName(...) } catch (ClassNotFoundException e)` reads as
+         * an uncaught throw and the caller loses a method it wrote a guard for */
+        const handlerCount = u2();
+        for (let h = 0; h < handlerCount; h++) {
+          const startPc = u2();
+          const endPc = u2();
+          const handlerPc = u2();
+          const catchType = u2();
+          (code.handlers = code.handlers || []).push({
+            startPc, endPc, handlerPc,
+            catchType: catchType === 0 ? null : className(catchType)
+          });
+        }
         at = stop;
       } else if (attrName === 'RuntimeVisibleAnnotations' || (invisible && attrName === 'RuntimeInvisibleAnnotations')) {
         readAnnotations().forEach(a => annotations.push(a));
+        at = stop;
+      } else if (attrName === 'AnnotationDefault') {
+        /* an annotation's element can have a default, and java answers the default
+         * when the instance does not name the element: a mod testing
+         * `@Setting(exclude = true)` against an element declared `default true`
+         * gets `true`, and the field is left out of its config */
+        annotationDefault = elementValue();
         at = stop;
       } else {
         at = stop;
       }
     }
-    return { access, name, desc, annotations, code, isMethod };
+    return { access, name, desc, annotations, code, isMethod, annotationDefault };
   }
 
   const access = u2();
@@ -369,6 +435,7 @@ function parse(buf, opts) {
   }
 
   const classAnnotations = [];
+  const bootstrapMethods = [];
   const classAttrs = u2();
   for (let i = 0; i < classAttrs; i++) {
     const attrName = str(u2());
@@ -376,9 +443,47 @@ function parse(buf, opts) {
     const stop = at + len;
     if (attrName === 'RuntimeVisibleAnnotations' || (invisible && attrName === 'RuntimeInvisibleAnnotations')) {
       readAnnotations().forEach(a => classAnnotations.push(a));
+    } else if (attrName === 'BootstrapMethods') {
+      /* `invokedynamic` names a bootstrap by index into this table, and a lambda is
+       * what that builds: the method to call is the table's argument, not the call
+       * site's. Java 8 mods use lambdas for their streams, listeners and comparators,
+       * so this table is the difference between running them and refusing them. */
+      const total = u2();
+      for (let b = 0; b < total; b++) {
+        const methodIndex = u2();
+        const argCount = u2();
+        const args = [];
+        for (let a = 0; a < argCount; a++) args.push(u2());
+        bootstrapMethods.push({ methodIndex, args });
+      }
     }
     at = stop;
   }
+
+  /** a `MethodHandle` pool entry, as a plain description of the call it makes */
+  const handleOf = i => {
+    const e = pool[i];
+    if (!e || e.tag !== 15) return null;
+    const ref = refOf(e.refIndex);
+    return ref ? { kind: e.kind, owner: ref.owner, name: ref.name, desc: ref.desc } : null;
+  };
+
+  /** a bootstrap argument, resolved out of the pool into a plain value */
+  const bootstrapArg = i => {
+    const e = pool[i];
+    if (!e) return null;
+    if (e.tag === 15) return handleOf(i);
+    if (e.tag === 16) { const nt = pool[e.descriptorIndex]; return nt && nt.value; }
+    if (e.tag === 7) return className(e.classIndex);
+    if (e.tag === 8) return str(e.stringIndex);
+    if (e.tag === 3 || e.tag === 5) return e.value;
+    return null;
+  };
+
+  const bootstraps = bootstrapMethods.map(entry => ({
+    method: handleOf(entry.methodIndex),
+    args: entry.args.map(bootstrapArg)
+  }));
 
   /* every string literal in the pool — coremod transformers name their patch
      targets this way ("net.minecraft.client.Minecraft") */
@@ -402,7 +507,7 @@ function parse(buf, opts) {
 
   /* third pass: a decoded instruction list per method, for the translator */
   methods.forEach(m => {
-    m.insns = m.code ? decode(buf, m.code.offset, m.code.length, pool) : null;
+    m.insns = m.code ? decode(buf, m.code.offset, m.code.length, pool, bootstraps) : null;
   });
 
   return {
@@ -417,12 +522,17 @@ function parse(buf, opts) {
       name: m.name, desc: m.desc, access: m.access,
       annotations: m.annotations,
       hasCode: !!m.code,
+      handlers: (m.code && m.code.handlers) || [],
       /* kept so a decode problem can be reported with the actual bytes */
       codeOffset: m.code ? m.code.offset : 0,
       codeLength: m.code ? m.code.length : 0,
-      insns: m.insns
+      insns: m.insns,
+      /* an annotation element's `default`: java answers it when an instance of the
+       * annotation does not name the element */
+      annotationDefault: m.annotationDefault
     })),
     annotations: classAnnotations,
+    bootstraps,
     strings: [...stringPool],
     refs: {
       classes: [...refs.classes].sort(),

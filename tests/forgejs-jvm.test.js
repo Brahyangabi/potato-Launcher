@@ -318,10 +318,18 @@ check('arraylength answers the length', (() => {
 
 /* ---------- failing loudly ---------- */
 check('an unimplemented opcode stops by name', (() => {
+    /* `jsr`/`ret` are the subroutine pair no compiler has emitted since Java 6, and
+     * the interpreter says so by name rather than walking into them */
+    try {
+        interp.run({ insns: program([insn('jsr', { target: 0 })]), host: host() });
+        return false;
+    } catch (e) { return /jsr is not implemented/.test(e.message); }
+})());
+check('invokedynamic without a bootstrap is a named error', (() => {
     try {
         interp.run({ insns: program([insn('invokedynamic', { index: 1 })]), host: host() });
         return false;
-    } catch (e) { return /invokedynamic is not implemented/.test(e.message); }
+    } catch (e) { return /has no bootstrap/.test(e.message); }
 })());
 check('athrow surfaces the thrown value', (() => {
     try {
