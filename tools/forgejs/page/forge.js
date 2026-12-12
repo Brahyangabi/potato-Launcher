@@ -66,6 +66,34 @@
   }
 
   /**
+   * The client's own values, reached the only way that works in a browser.
+   *
+   * The client is evaluated as one big function body, so its classes and its
+   * `Minecraft` instance are *bindings in that function's scope* — `window.nmc_Minecraft`
+   * is undefined, always. Reading `window` looked right in a sandbox where the
+   * fake client was a global, and in the real page it left the overlay waiting for
+   * a game that was already running.
+   *
+   * The epilogue is spliced into that scope and publishes `forgejsClient.lookup`,
+   * so that is the way in. `window[name]` stays as a fallback for a build that
+   * does put its classes on the page global; it is never the first choice.
+   */
+  function clientValue(name) {
+    var bridge = window.forgejsClient;
+    if (bridge && typeof bridge.lookup === 'function') {
+      try {
+        var found = bridge.lookup(name);
+        if (found !== null && found !== undefined) return found;
+      } catch (e) { /* the bridge guards itself; do not trust it twice */ }
+    }
+    return typeof window[name] === 'undefined' ? null : window[name];
+  }
+
+  function clientInstance() {
+    return clientValue('nmc_Minecraft_theMinecraft') || null;
+  }
+
+  /**
    * The client's own symbols, as far as they can be reached from here.
    *
    * Only statics and getters: a TeaVM method is resumable, and calling one from a
@@ -118,14 +146,14 @@
       return true;
     }
 
-    /* Minecraft.getMinecraft(): the instance is a static field in this build, and
-     * the getter is a plain return, so both spellings are safe to mount. */
-    var theMinecraft = w.nmc_Minecraft_theMinecraft || null;
+    /* Minecraft.getMinecraft() is the most-used call in any mod, and in this build
+     * it is a static field plus a resumable getter. Reading the field cannot
+     * suspend, so that is what this answers — and it re-reads it, because the
+     * instance does not exist until the game creates it. */
+    var theMinecraft = clientInstance();
     mount('net.minecraft.client.Minecraft', 'getMinecraft', function () {
-      if (theMinecraft) return theMinecraft;
-      if (typeof w.nmc_Minecraft_getMinecraft === 'function') return w.nmc_Minecraft_getMinecraft();
-      return null;
-    }, theMinecraft ? 'static instance' : 'getter');
+      return clientInstance() || theMinecraft || null;
+    }, theMinecraft ? 'static instance' : 'not created yet');
 
     /* every other static is found in the client itself, when it has it */
     var bridge = w.forgejsClient || null;
@@ -314,7 +342,7 @@
     run.frameHookClass = jsClass;
     window.forgejsRenderFrame = function (gui, partialTicks) {
       if (run.frameFailures >= 3) return;
-      var mc = window.nmc_Minecraft_theMinecraft || null;
+      var mc = clientInstance();
       if (!mc || !mc.$scaledResolution || !mc.$player) return;
       var resolution = resolutionFrom(mc);
       if (!resolution) return;
@@ -345,7 +373,8 @@
 
   function probeHud(runtime, attempt) {
     var elementType = runtime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'];
-    var mc = window.nmc_Minecraft_theMinecraft || null;
+    var mc = clientInstance();
+    run.instance = !!mc;
     var resolution = resolutionFrom(mc);
     run.resolution = resolution
       ? [resolution.getScaledWidth(), resolution.getScaledHeight(), resolution.getScaleFactor()]
@@ -353,7 +382,9 @@
     run.player = !!(mc && mc.$player);
 
     if (!resolution) {
-      run.waitingFor = 'a running game: the client has no ScaledResolution yet';
+      run.waitingFor = mc
+        ? 'a drawn frame: the client has no ScaledResolution yet'
+        : 'the client\'s Minecraft instance (there is none yet)';
       note('hud', 'waiting: ' + run.waitingFor);
       if (attempt < 60) {
         window.setTimeout(function () { probeHud(runtime, attempt + 1); }, 250);
@@ -378,8 +409,7 @@
   /* start once the client has finished booting: the class table exists by then */
   function whenClientReady(callback, tries) {
     var left = tries === undefined ? 60 : tries;
-    if (window.nmc_Minecraft_theMinecraft || window.nmc_Minecraft_getMinecraft
-        || typeof window.nmc_Minecraft !== 'undefined') {
+    if (clientInstance() || clientValue('nmc_Minecraft') || clientValue('nmc_Minecraft_getMinecraft')) {
       callback();
       return;
     }

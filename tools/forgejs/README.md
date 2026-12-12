@@ -320,6 +320,16 @@ a mod:
   classes this build moved to another package are `symbols/aliases.js`. Nothing
   is generated and nothing is guessed: a name that does not resolve is reported.
 
+**The client's classes are not page globals.** The client is evaluated as one big
+function body, so `nmc_Minecraft`, `nmc_Minecraft_theMinecraft` and friends are
+bindings *in that function's scope*. The page read `window.nmc_Minecraft_theMinecraft`,
+which is undefined in a browser — and the sandbox agreed with the page only because
+the fake client was a global there. The result was a launcher that reported "waiting
+for a running game: the client has no ScaledResolution yet" while the game was
+running. Everything on the page now goes through the epilogue's
+`forgejsClient.lookup(name)`, `window[name]` is a fallback that is never first, and
+the sandbox reaches its fake client the same way so it can fail the same way.
+
 **The client is a different document.** The launcher page loads `jar-meta.js` as a
 script; the client runs in a blob (or a window written after a fetch), where that
 global does not exist. The first launch of this stage reported exactly that —

@@ -263,11 +263,25 @@ const waitFor = async (predicate, ms) => {
     check('the page left a frame callback for it to call',
         typeof sb.forgejsRenderFrame === 'function', typeof sb.forgejsRenderFrame);
 
+    /* the regression this test exists for: the real client's classes live in its own
+     * function scope, so `window.nmc_Minecraft_theMinecraft` is undefined — the page
+     * used to read it and sat at "waiting for a running game" while the game ran */
+    check('the client instance is not a page global', typeof sb.nmc_Minecraft_theMinecraft === 'undefined',
+        typeof sb.nmc_Minecraft_theMinecraft);
+    /* this harness never starts the game, so there is no instance to find — what
+     * matters is that the page asks the epilogue and says so, rather than reading a
+     * global that is never there */
+    check('and the page asks the epilogue for it', bridge.lookup('nmc_Minecraft_theMinecraft') === null
+        && /not created yet/.test(JSON.stringify(R.client)), JSON.stringify(R.client));
+    check('and names what is missing, in the client\'s own terms',
+        R.instance === false && /Minecraft instance/.test(String(R.waitingFor)),
+        JSON.stringify([R.instance, R.waitingFor]));
+
     /* At this point the client has loaded but no world has: there is no
      * `ScaledResolution` and no player, so Forge would not have fired an overlay
      * event either. The run has to say that, not hand the mod a null. */
     check('the overlay probe waits for a game instead of inventing one',
-        R.waitingFor ? /ScaledResolution/.test(R.waitingFor) : R.ok === true,
+        R.waitingFor ? /(ScaledResolution|Minecraft instance)/.test(R.waitingFor) : R.ok === true,
         JSON.stringify([R.waitingFor, R.error]));
     check('and it reports the missing game, not a stack trace',
         R.ok === true || !R.error || !/Cannot read properties/.test(R.error), String(R.error));

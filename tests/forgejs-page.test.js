@@ -98,14 +98,20 @@ function makeSandbox(opts = {}) {
     sb.globalThis = sb;
     vm.createContext(sb);
 
-    /* the client's globals, in the shape the real client has them: TeaVM keeps a
-     * field as `$name`, so the instance a mod reaches for is `$player`, and the
-     * frame's resolution is the client's own `$scaledResolution`. */
+    /* The client, in the shape the real one has it: TeaVM keeps a field as `$name`,
+     * so the instance a mod reaches for is `$player` and the frame's resolution is
+     * the client's own `$scaledResolution`.
+     *
+     * And it is *not* a global. The real client is one big function body, so its
+     * classes are bindings in that scope and `window.nmc_Minecraft` is undefined;
+     * the epilogue publishes `forgejsClient.lookup` to reach them. Standing that up
+     * here is what makes this sandbox able to fail the way the browser failed. */
+    const clientScope = {};
     if (opts.withClient !== false) {
         const foodStats = { $foodLevel: 20, $foodSaturationLevel: 5, $foodExhaustionLevel: 2.5 };
         const player = { $foodStats: foodStats };
         player.$getFoodStats = function () { return this.$foodStats; };
-        sb.nmc_Minecraft_theMinecraft = {
+        clientScope.nmc_Minecraft_theMinecraft = {
             $scaledResolution: { $scaledWidth: 854, $scaledHeight: 480, $scaleFactor: 1 },
             $player: player,
             $ingameGUI: { $drawTexturedModalRect: function () {} },
@@ -113,6 +119,17 @@ function makeSandbox(opts = {}) {
             $renderEngine: { $bindTexture: function () {} },
             $gameSettings: { $showDebugInfo: 0 },
             $fontRendererObj: {}
+        };
+        clientScope.nmc_Minecraft = function () {};
+        clientScope.nmc_Minecraft_getMinecraft = function () {
+            throw new Error('getMinecraft is resumable and must not be called from a page callback');
+        };
+    }
+    if (opts.withBridge !== false) {
+        sb.forgejsClient = {
+            lookup: name => (Object.prototype.hasOwnProperty.call(clientScope, name) ? clientScope[name] : null),
+            deobf: () => null,
+            wrap: () => 'not in this sandbox'
         };
     }
 
@@ -130,6 +147,8 @@ function makeSandbox(opts = {}) {
 
     return { sb, logs, store };
 }
+
+const read = relative => fs.readFileSync(path.join(ROOT, relative), 'utf8');
 
 function load(sb, relative) {
     const file = path.join(ROOT, relative);
@@ -180,6 +199,15 @@ function waitFor(sb, predicate, ms) {
     check('the client symbol it knows was mounted', (run.client || []).some(c => /Minecraft\.getMinecraft/.test(c)),
         JSON.stringify(run.client));
 
+    /* the client is reached through the bridge, because that is the only thing that
+     * exists in the browser: its classes live in a function scope, not on window */
+    check('the page found the client without a global', run.instance === true,
+        JSON.stringify([run.instance, typeof sb.nmc_Minecraft_theMinecraft]));
+    check('and nothing was put on the page global to make that work',
+        typeof sb.nmc_Minecraft_theMinecraft === 'undefined' && typeof sb.nmc_Minecraft === 'undefined');
+    check('the page never reads a client class off window',
+        read('tools/forgejs/page/forge.js').indexOf('window.nmc_Minecraft_theMinecraft') < 0);
+
     /* the resolution comes off the client, not out of a second calculation */
     check('the event carried the client\'s own resolution',
         Array.isArray(run.resolution) && run.resolution[0] === 854 && run.resolution[1] === 480
@@ -211,7 +239,7 @@ function waitFor(sb, predicate, ms) {
         (store.get(storedKeys[0]) || '').slice(0, 60));
 
     /* a page with no client should report that, not crash */
-    const bare = makeSandbox({ withClient: false });
+    const bare = makeSandbox({ withClient: false, withBridge: false });
     load(bare.sb, 'tools/forgejs/jar-meta.js');
     load(bare.sb, 'tools/forgejs/page/runtime.js');
     load(bare.sb, 'tools/forgejs/page/forge.js');
