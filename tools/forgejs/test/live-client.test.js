@@ -315,6 +315,27 @@ const probe = `
   nmcg_FontRenderer_getStringWidth = realMeasureWidth;
   nmcg_Gui_drawString = realDrawString;
   R.titleState = window.forgejsClient.titleLineState();
+  /* What the mod's own frame drew: the epilogue records the blits a handler makes
+   * through the client's own drawTexturedModalRect, because "drew nothing" and "drew
+   * off-screen" are the same picture and the report has to tell them apart. The
+   * client's real draw needs a GL context, so the name it wraps is a stand-in here;
+   * what is being checked is that the wrapper records and passes the call through. */
+  var realRect = nmcg_Gui_drawTexturedModalRect;
+  var passedThrough = [];
+  nmcg_Gui_drawTexturedModalRect = function ($this, x, y, u, v, w, h) {
+    passedThrough.push([x, y, u, v, w, h]);
+    return 'drawn';
+  };
+  R.drawTraceHook = window.forgejsClient.hookDrawTrace();
+  window.forgejsClient.startTrace();
+  R.traceAnswer = nmcg_Gui_drawTexturedModalRect({}, 458, 441, 21, 18, 60, 9);
+  R.traced = window.forgejsClient.stopTrace();
+  window.forgejsClient.startTrace();
+  window.forgejsClient.stopTrace();
+  R.tracedEmpty = window.forgejsClient.traceState().rects;
+  nmcg_Gui_drawTexturedModalRect = realRect;
+  R.tracePassedThrough = passedThrough.length === 1
+    && JSON.stringify(passedThrough[0]) === JSON.stringify([458, 441, 21, 18, 60, 9]);
   R.hookTooltip = window.forgejsClient.hookTooltip();
   R.hookTooltipAgain = window.forgejsClient.hookTooltip();
   R.tooltipState = window.forgejsClient.tooltipState();
@@ -369,6 +390,7 @@ try {
     loadError = e;
 }
 const R = sb.__R || {};
+if (process.env.FJ_STACK && R.err) console.log('  probe error: ' + R.err + '\n' + (R.stack || []).join('\n'));
 
 check('the spliced client loads and runs', loadError === null, loadError && loadError.message);
 check('the splice point sits in the scope that holds the classes',
@@ -420,6 +442,15 @@ check('hooking it twice does not wrap the wrapper', R.hookTooltipAgain === R.hoo
 check('a tooltip with no ItemStack behind it posts nothing',
     R.postedWithNoStack === 0 && R.tooltipState && R.tooltipState.posts === 0
     && !R.tooltipState.error, JSON.stringify([R.hoverCall, R.postedWithNoStack, R.tooltipState]));
+check('the frame report records what a handler draws, in the client\'s terms',
+    /wrapped/.test(String(R.drawTraceHook))
+    && R.traced && R.traced.length === 1
+    && JSON.stringify(R.traced[0]) === JSON.stringify([458, 441, 21, 18, 60, 9])
+    && R.tracedEmpty && R.tracedEmpty.length === 0,
+    JSON.stringify([R.drawTraceHook, R.traced, R.tracedEmpty]));
+check('and it hands the client its own draw back unchanged',
+    R.traceAnswer === 'drawn' && R.tracePassedThrough === true,
+    JSON.stringify([R.traceAnswer, R.tracePassedThrough]));
 check('the loader\'s line hooks the method the client dispatches, not its global name',
     R.titleDrawFn === 'function'
     && R.hookTitleLine === 'wrapped (nmcg_GuiMainMenu.prototype.$drawScreen)'
