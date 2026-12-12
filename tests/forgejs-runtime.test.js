@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+/**
+ * The runtime pieces a mod's code leans on, tested on their own.
+ *
+ * These are not the interesting part of the port, which is why they matter: a mod
+ * calls `Map.put`, `String.format`, `new ResourceLocation(...)` and an enum
+ * constant the way it calls its own methods, and if any of them is subtly wrong the
+ * failure surfaces somewhere else entirely (a config that reads back as defaults, a
+ * HUD handler that returns early). Each check here is a behaviour a mod could rely
+ * on, not an implementation detail.
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const srgModule = require('../tools/forgejs/symbols/srg');
+const { createRuntime } = require('../tools/forgejs/forge/runtime');
+const { createClientBindings } = require('../tools/forgejs/forge/client');
+
+const ROOT = path.join(__dirname, '..');
+
+let pass = 0;
+const failures = [];
+const check = (label, cond, extra) => {
+    if (cond) pass++;
+    else failures.push(label + (extra !== undefined ? ' — ' + extra : ''));
+};
+
+const runtime = createRuntime({ loadedMods: [] });
+const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
+    owner, name, desc, args: args || [], receiver, kind: kind || (receiver !== undefined ? 'invokevirtual' : 'invokestatic')
+});
+
+/* ---------- collections: Java's contracts, not JS's conveniences ---------- */
+const map = new (runtime.jdkClasses['java.util.HashMap'])();
+check('Map.put answers the previous value', map.put('a', 1) === null && map.put('a', 2) === 1);
+check('Map.get answers null for a missing key, not undefined', map.get('nope') === null);
+check('Map.containsKey/remove follow Java', map.containsKey('a') === true
+    && map.remove('a') === 2 && map.containsKey('a') === false);
+check('Map.getOrDefault falls back', map.getOrDefault('x', 7) === 7);
+check('Map.size is a call, not a property', map.put('b', 1) === null && map.size() === 1);
+
+const list = new (runtime.jdkClasses['java.util.ArrayList'])();
+check('List.add answers true', list.add('x') === true);
+check('List.get out of range answers null rather than throwing', list.get(9) === null);
+check('List.remove(object) answers whether it removed', list.remove('x') === true && list.remove('x') === false);
+
+const empty = new (runtime.jdkClasses['java.util.ArrayList'])();
+check('an empty iterator reports hasNext false', empty.iterator().hasNext() === false);
+list.add('y');
+const fresh = list.iterator();
+check('an iterator over a list with an element sees it', fresh.hasNext() === true && fresh.next() === 'y');
+check('and then runs out', fresh.hasNext() === false);
+check('next() past the end throws, as Java does', (() => {
+    try { fresh.next(); return false; } catch (e) { return /NoSuchElementException/.test(e.message); }
+})());
+
+/* ---------- String, Math and the rest of the JDK ---------- */
+check('String.equals is value equality', call('java.lang.String', 'equals', '(Ljava/lang/Object;)Z', ['a'], 'a') === true);
+check('and inequality is false', call('java.lang.String', 'equals', '(Ljava/lang/Object;)Z', ['b'], 'a') === false);
+check('String.hashCode matches Java for the empty string',
+    call('java.lang.String', 'hashCode', '()I', [], '') === 0);
+check('String.hashCode matches Java for "abc"',
+    call('java.lang.String', 'hashCode', '()I', [], 'abc') === 97 * 31 * 31 + 98 * 31 + 99);
+check('String.format handles %s and %d', call('java.lang.String', 'format', '(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;',
+    ['%s has %d', 'apple', 3]) === 'apple has 3');
+check('Math.max/min are bound', call('java.lang.Math', 'max', '(II)I', [3, 9]) === 9
+    && call('java.lang.Math', 'min', '(II)I', [3, 9]) === 3);
+check('System.currentTimeMillis is a clock', typeof call('java.lang.System', 'currentTimeMillis', '()J') === 'number');
+check('Objects.requireNonNull throws on null', (() => {
+    try { call('java.util.Objects', 'requireNonNull', '(Ljava/lang/Object;)Ljava/lang/Object;', [null]); return false; }
+    catch (e) { return /NullPointerException/.test(e.message); }
+})());
+check('DecimalFormat formats the way mods expect', (() => {
+    const df = new (require('../tools/forgejs/forge/jdk').JavaDecimalFormat)('#.##');
+    return df.format(1.5) === '1.5' && df.format(2) === '2';
+})());
+check('StringBuilder appends and stringifies', (() => {
+    const sb = new (require('../tools/forgejs/forge/jdk').JavaStringBuilder)();
+    sb.append('a').append(1);
+    return sb.toString() === 'a1';
+})());
+
+/* ---------- log4j, because every mod logs ---------- */
+check('LogManager.getLogger answers a logger with real methods', (() => {
+    const logger = call('org.apache.logging.log4j.LogManager', 'getLogger', '(Ljava/lang/String;)Lorg/apache/logging/log4j/Logger;', ['test']);
+    return logger && typeof logger.info === 'function' && logger.getName() === 'test';
+})());
+
+/* ---------- networking: accepted, recorded, and honestly undelivered ---------- */
+const channel = call('net.minecraftforge.fml.common.network.NetworkRegistry', 'newSimpleChannel',
+    '(Ljava/lang/String;)Lnet/minecraftforge/fml/common/network/simpleimpl/SimpleNetworkWrapper;', ['demo'], runtime.registry);
+check('a channel is created', !!channel && channel.channelName === 'demo');
+check('and the same name gives the same channel',
+    call('net.minecraftforge.fml.common.network.NetworkRegistry', 'newSimpleChannel', '(Ljava/lang/String;)V', ['demo'], runtime.registry) === channel);
+channel.registerMessage('H', 'M', 1, runtime.SIDE.CLIENT);
+check('a message is registered on its discriminator', channel.discriminators.get(1).message === 'M');
+check('a duplicate discriminator is refused, as Forge does', (() => {
+    try { channel.registerMessage('H', 'M', 1, runtime.SIDE.CLIENT); return false; }
+    catch (e) { return /already has discriminator/.test(e.message); }
+})());
+channel.sendToServer('payload');
+check('a send is accepted and marked undelivered', channel.sent.length === 1 && channel.sent[0].delivered === false);
+
+/* ---------- enums: a name and an ordinal, as Java gives them ---------- */
+const phase = runtime.getStatic('net.minecraftforge.fml.common.gameevent.TickEvent$Phase', 'END');
+check('an enum constant has a name', phase && phase.name === 'END', phase && phase.name);
+check('and an ordinal', phase.ordinal === 1);
+check('and stringifies to its name', String(phase) === 'END');
+const elementType = runtime.getStatic('net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType', 'FOOD');
+check('RenderGameOverlayEvent.ElementType.FOOD exists', elementType && elementType.name === 'FOOD');
+check('the jar ordering is preserved', elementType.ordinal === 7, String(elementType.ordinal));
+
+/* ---------- ResourceLocation is a value, and behaves like one ---------- */
+const RL = runtime.minecraftClasses['net.minecraft.util.ResourceLocation'];
+const tex = new RL('appleskin', 'textures/icons.png');
+check('a location is namespace plus path', tex.getNamespace() === 'appleskin'
+    && tex.getResourcePath() === 'textures/icons.png');
+check('and prints as a location string', tex.toString() === 'appleskin:textures/icons.png');
+check('two locations with the same parts are equal', tex.equals(new RL('appleskin', 'textures/icons.png')));
+check('one argument means the minecraft namespace', new RL('textures/x.png').getNamespace() === 'minecraft');
+check('one argument with a colon is split', new RL('a:b').getNamespace() === 'a' && new RL('a:b').getResourcePath() === 'b');
+
+/* ---------- the seam to the client ---------- */
+const srg = srgModule.fromJson(fs.readFileSync(path.join(ROOT, 'tools/forgejs/data/mcp-1.12.2.json'), 'utf8'));
+const client = createClientBindings({ srg });
+check('an srg name translates to the mcp name', client.translate('func_71410_x') === 'getMinecraft');
+check('a non-srg name is left alone', client.translate('getMinecraft') === 'getMinecraft');
+check('an unmounted symbol is reported, not invented',
+    client.call('net.minecraft.client.Minecraft', 'func_71410_x', [], undefined).called === false);
+client.mount('net.minecraft.client.Minecraft', 'getMinecraft', () => 'the client');
+check('mounting the mcp name answers the srg call',
+    client.call('net.minecraft.client.Minecraft', 'func_71410_x', [], undefined).value === 'the client');
+check('and the wanted list is in the names a person can search for',
+    client.wanted().some(w => /Minecraft#getMinecraft/.test(w.symbol)), JSON.stringify(client.wanted()));
+
+console.log('');
+if (failures.length) {
+    failures.forEach(f => console.log('  FAIL ' + f));
+    console.log('\nruntime: ' + pass + ' passed, ' + failures.length + ' failed');
+    process.exit(1);
+}
+console.log('runtime: ' + pass + ' passed, 0 failed');
+console.log('RUNTIME OK');

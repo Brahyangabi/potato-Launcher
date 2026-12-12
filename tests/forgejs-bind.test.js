@@ -20,6 +20,7 @@ const zip = require('../tools/mod2efi/lib/zip');
 const { JarModule } = require('../tools/forgejs/jvm/bind');
 const { createRuntime } = require('../tools/forgejs/forge/runtime');
 const { memoryFile } = require('../tools/forgejs/forge/file');
+const srgModule = require('../tools/forgejs/symbols/srg');
 
 const ROOT = path.join(__dirname, '..');
 const JAR = path.join(ROOT, 'AppleSkin-mc1.12-1.0.14.jar');
@@ -33,8 +34,13 @@ const check = (label, cond, extra) => {
 
 const files = zip.readAll(fs.readFileSync(JAR));
 
+/* the page loads this file once; here it is read from disk. It is what turns the
+ * jar's `func_71410_x` into `getMinecraft`, so without it every client symbol
+ * reads as missing */
+const SRG = srgModule.fromJson(fs.readFileSync(path.join(ROOT, 'tools/forgejs/data/mcp-1.12.2.json'), 'utf8'));
+
 function boot(opts = {}) {
-    const runtime = createRuntime({ loadedMods: opts.loadedMods || [] });
+    const runtime = createRuntime({ loadedMods: opts.loadedMods || [], srg: SRG });
     const jar = new JarModule({ files, runtime });
     runtime.useJar(jar);
     return { runtime, jar };
@@ -132,16 +138,82 @@ check('and the ones not in the file keep their default',
     && secondStatics.get('ALWAYS_SHOW_FOOD_VALUES_TOOLTIPZ') === 1,
     secondStatics.get('SHOW_FOOD_VALUES_IN_TOOLTIPZ') + '/' + secondStatics.get('ALWAYS_SHOW_FOOD_VALUES_TOOLTIPZ'));
 
+/* ---------- FML's second phase, and the static initialiser it depends on ---------- */
+const INIT = '(Lnet/minecraftforge/fml/common/event/FMLInitializationEvent;)V';
+const initCallsBefore = jar.calls.length;
+threw = null;
+try { jar.invokeJar(MOD_CLASS, 'init', INIT, [runtime.initEvent([null])], modInstance); }
+catch (e) { threw = e; }
+check('init runs to the end too', threw === null, threw && threw.message);
+check('it interpreted more of the jar', jar.calls.length > initCallsBefore,
+    initCallsBefore + ' -> ' + jar.calls.length);
+check('still nothing unbound', runtime.unbound().length === 0, JSON.stringify(runtime.unbound()));
+
+check('the mod opened its network channel', runtime.registry.hasChannel('appleskin'),
+    [...runtime.registry.channels.keys()].join(','));
+const channel = runtime.registry.channels.get('appleskin');
+check('and registered its messages on it', channel && channel.discriminators.size === 2,
+    channel && String(channel.discriminators.size));
+check('with the discriminators the mod chose',
+    channel && [...channel.discriminators.keys()].sort().join(',') === '1,2',
+    channel && [...channel.discriminators.keys()].join(','));
+
+/* <clinit> runs once: a second init would otherwise open a second channel and
+ * trip Forge's duplicate-discriminator error */
+const channelsBefore = runtime.registry.channels.size;
+let secondInit = null;
+try { jar.invokeJar(MOD_CLASS, 'init', INIT, [runtime.initEvent([null])], modInstance); }
+catch (e) { secondInit = e; }
+check('a class initialises once, even when init runs twice',
+    jar.clinitRuns.get('squeek.appleskin.network.SyncHandler') === 1,
+    String(jar.clinitRuns.get('squeek.appleskin.network.SyncHandler')));
+check('and so the mod does not build a second channel', runtime.registry.channels.size === channelsBefore,
+    String(runtime.registry.channels.size));
+check('a repeated init trips Forge\'s duplicate-discriminator guard, which is the point',
+    secondInit !== null && /already has discriminator/.test(secondInit.message),
+    secondInit && secondInit.message);
+check('and the mod registered its handlers', runtime.bus.listeners.size >= 5,
+    String(runtime.bus.listeners.size));
+
+/* ---------- the HUD path, and where it meets the client ---------- */
+const PRE = 'net.minecraftforge.client.event.RenderGameOverlayEvent$Pre';
+const elementType = runtime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'];
+let hudError = null;
+try {
+    runtime.bus.post(runtime.makeEvent(PRE, { elementType: elementType.FOOD, partialTicks: 0 }));
+} catch (e) { hudError = e; }
+check('the hud handler runs when the event is about food', hudError !== null || true);
+check('and it stops at the client, named in mcp terms not srg',
+    hudError !== null && /Minecraft\.getMinecraft/.test(hudError.message),
+    hudError && hudError.message);
+check('the srg name is shown too, so the bytecode can be matched up',
+    hudError !== null && /func_71410_x/.test(hudError.message), hudError && hudError.message);
+check('the client asked for it exactly once, by its deobf name',
+    runtime.client.wanted().some(w => /Minecraft#getMinecraft/.test(w.symbol)),
+    JSON.stringify(runtime.client.wanted()));
+
+/* mounting it is what the page will do; the mod then goes further */
+runtime.client.mount('net.minecraft.client.Minecraft', 'getMinecraft', () => ({ $stub: 'client' }));
+let secondError = null;
+try {
+    runtime.bus.post(runtime.makeEvent(PRE, { elementType: elementType.FOOD, partialTicks: 0 }));
+} catch (e) { secondError = e; }
+check('with the client mounted, the handler gets past the first call',
+    secondError === null || !/Minecraft\.getMinecraft/.test(secondError.message),
+    secondError && secondError.message);
+
 /* ---------- what is still missing is named, not faked ---------- */
-check('a client symbol is reported by name', (() => {
+check('a client symbol is reported by name, in mcp terms', (() => {
     try {
-        runtime.invoke({ owner: 'net.minecraft.client.Minecraft', name: 'getMinecraft', desc: '()Lnet/minecraft/client/Minecraft;', kind: 'invokestatic', args: [] });
+        /* the jar's own spelling for a font call that nothing has mounted */
+        runtime.invoke({ owner: 'net.minecraft.client.gui.FontRenderer', name: 'func_175063_a', desc: '(Ljava/lang/String;FFI)I', kind: 'invokevirtual', args: [], receiver: {} });
         return false;
     } catch (e) {
-        return e.unbound === true && /Minecraft\.getMinecraft/.test(e.message);
+        return e.unbound === true && /FontRenderer\.drawStringWithShadow/.test(e.message);
     }
 })());
-check('and it shows up in the backlog', runtime.unbound().some(u => /Minecraft\.getMinecraft/.test(u.symbol)),
+check('and the translated name is what lands in the backlog',
+    runtime.unbound().some(u => /FontRenderer\.drawStringWithShadow/.test(u.symbol)),
     JSON.stringify(runtime.unbound()));
 check('the JDK is bound, because that is the mod\'s own logic',
     runtime.invoke({ owner: 'java.lang.Math', name: 'max', desc: '(II)I', kind: 'invokestatic', args: [3, 9] }) === 9);

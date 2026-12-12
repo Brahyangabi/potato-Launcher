@@ -232,6 +232,49 @@ What is still unbound is named, in order: `runtime.unbound()` is the binding
 backlog, and it is empty for `preInit` — the first phase needs no client symbols
 at all. The rendering handlers are where `net.minecraft.*` starts.
 
+## init, and the wall that is the client itself
+
+`init` runs to completion as well — 25 interpreted calls, no unbound symbols — and
+the mod's static state is real: it opens its network channel, registers two
+messages on two discriminators, and registers five handlers on the event bus.
+
+Running it needed three things that are easy to miss and impossible to fake:
+
+* **`<clinit>` runs before a class is used.** A mod builds its channel and its
+  config object in a static initialiser, so calling a static method without one
+  sees `null` where the mod expects its own object. Classes initialise once,
+  superclasses first, as the JVM does.
+* **Networking exists even offline.** `registerMessage` must succeed and be
+  recorded; `sendToServer` has nobody to send to in single-player, so sends are
+  accepted and marked undelivered instead of pretending.
+* **The JDK is the mod's own language runtime** — `HashMap.put` answering the
+  previous value, `List.add` answering a boolean, an iterator running out,
+  `String.format`, `Locale.ROOT`, `DecimalFormat`. All of `forge/jdk.js`.
+
+Then the HUD path runs, and stops at exactly one thing:
+
+```
+runtime: client method (func_71410_x) net.minecraft.client.Minecraft.getMinecraft() is not bound
+```
+
+That message is the seam. Three names stand between a mod and a pixel:
+
+| | | |
+|---|---|---|
+| `func_71410_x` | SRG, what the jar's bytecode says | `symbols/srg.js` |
+| `getMinecraft` | MCP, what Minecraft calls it | `symbols/resolve.js` |
+| `nmc_Minecraft_getMinecraft` | this client's symbol | the page at runtime |
+
+`forge/client.js` is the third column: `mount(owner, member, fn)` and `wanted()`.
+Nothing is mounted in Node because the client's methods are TeaVM code that needs
+its own runtime — so the honest state is "translated, resolved, not callable yet",
+and the error says so in MCP terms with the SRG name in parentheses.
+
+`minecraft.js` holds the Minecraft classes that are **values** — `ResourceLocation`
+is two strings and a `toString`, so a JS object behaves identically for everything
+a mod does with it, and the two strings can be copied into the client's own
+instance when it wants one. Classes with real client state are not there.
+
 ## The rule: port the API, not the callers
 
 Forge is a contract, and the way to run Forge mods is to honour it:

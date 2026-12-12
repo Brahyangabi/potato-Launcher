@@ -46,6 +46,8 @@ class JarModule {
     this.depth = 0;
     this.maxDepth = spec.maxDepth || 64;
     this.statics = new Map();          /* dottedClass -> Map(nameDesc -> value) */
+    this.initialized = new Set();      /* classes whose <clinit> has run */
+    this.clinitRuns = new Map();       /* class -> how many times, for tests */
   }
 
   /* ---------- the jar's own objects ---------- */
@@ -65,6 +67,27 @@ class JarModule {
     let cur = fill(cls);
     while (cur) cur = fill(cur);
     return { $jar: cls.name, $fields: fields, $id: ++instanceIDs };
+  }
+
+  /**
+   * Run a class's static initialiser, once, before anything touches its statics.
+   *
+   * Java does this implicitly and mods depend on it: a channel or a config object
+   * is usually created in `<clinit>`, and calling a static method without it sees
+   * `null` where the mod expects its own object. Superclasses initialise first,
+   * as in the JVM.
+   */
+  ensureInitialized(className) {
+    const name = dotted(className);
+    if (this.initialized.has(name)) return;
+    this.initialized.add(name);              /* set first: <clinit> may recurse */
+    const cls = this.classes.get(name);
+    if (!cls) return;
+    if (cls.superName) this.ensureInitialized(cls.superName);
+    const clinit = cls.methods.get('<clinit>()V');
+    if (!clinit || !clinit.insns) return;
+    this.clinitRuns.set(name, (this.clinitRuns.get(name) || 0) + 1);
+    this.invokeJar(name, '<clinit>', '()V', [], undefined);
   }
 
   /** the class that declares `name(desc)`, walking up the jar's own chain */
@@ -95,6 +118,7 @@ class JarModule {
    * @param {object} [receiver] `this` for an instance method
    */
   invokeJar(className, name, desc, args, receiver) {
+    this.ensureInitialized(className);
     const found = this.findMethod(className, name, desc);
     if (!found || !found.method.insns) {
       /* not declared here: the runtime or a superclass outside the jar owns it */
@@ -140,6 +164,7 @@ class JarModule {
     return {
       getStatic(owner, name, desc) {
         owner = dotted(owner);
+        if (self.classes.has(owner)) self.ensureInitialized(owner);
         const statics = self.classes.has(owner) ? self.staticsOf(owner) : null;
         if (statics && statics.has(name + desc)) return coerce(unwrap(statics.get(name + desc)), desc);
         if (statics) return coerce(unwrap(defaultOf(desc)), desc);
