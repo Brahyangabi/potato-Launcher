@@ -1,0 +1,155 @@
+#!/usr/bin/env node
+/**
+ * `GL11.glGetTexImage` — reading a texture back the way a mod does.
+ *
+ * 3dSkinLayers reads a player's skin pixels out of the GPU and builds 3D layers
+ * from them. WebGL has no call for that, so the seam attaches the client's own
+ * texture to a framebuffer and reads it — the pixels the client uploaded, not a
+ * copy invented here.
+ *
+ * What this file proves, against a fake GL context that records its calls:
+ *
+ *   * the texture read is the one the client has *bound*, by its own state
+ *   * the framebuffer is created, attached, read and deleted
+ *   * the client's own framebuffer binding is put back afterwards (a mod reading
+ *     a texture mid-frame must not leave the game drawing into nothing)
+ *   * the bytes land in the jar's `java.nio` buffer, big-endian as java asks
+ *   * every refusal says what is wrong, instead of returning a black texture
+ */
+'use strict';
+
+const { createRuntime } = require('../tools/forgejs/forge/runtime');
+const { createGl } = require('../tools/forgejs/forge/gl');
+
+let pass = 0;
+const failures = [];
+const check = (label, cond, extra) => {
+    if (cond) pass++;
+    else failures.push(label + (extra !== undefined ? ' — ' + extra : ''));
+};
+
+/* ---------- a client-shaped GPU, and a GL context that records ---------- */
+const textures = {
+    7: { $texture: { name: 'client texture 7' }, $width5: 2, $height6: 2 }
+};
+const state = { bound: { data: [7, 0, 0, 0] }, active: 0 };
+const calls = [];
+const fakeContext = {
+    FRAMEBUFFER: 0x8d40, COLOR_ATTACHMENT0: 0x8ce0, TEXTURE_2D: 0x0de1,
+    RGBA: 0x1908, UNSIGNED_BYTE: 0x1401, FRAMEBUFFER_COMPLETE: 0x8cd5,
+    getParameter: name => { calls.push(['getParameter', name]); return { name: 'the client\'s framebuffer' }; },
+    createFramebuffer: () => { calls.push(['createFramebuffer']); return { name: 'ours' }; },
+    bindFramebuffer: (target, fb) => { calls.push(['bindFramebuffer', target, fb && fb.name]); },
+    framebufferTexture2D: (a, b, c, tex, level) => { calls.push(['framebufferTexture2D', a, b, c, tex.name, level]); },
+    checkFramebufferStatus: () => 0x8cd5,
+    readPixels: (x, y, w, h, format, type, out) => {
+        calls.push(['readPixels', x, y, w, h, format, type, out.length]);
+        /* a 2x2 skin: red, green, blue, white, each opaque */
+        out.set([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]);
+    },
+    deleteFramebuffer: fb => { calls.push(['deleteFramebuffer', fb && fb.name]); }
+};
+
+const bridge = {
+    lookup: name => {
+        if (name === 'nleo_GlStateManager_boundTexture') return state.bound;
+        if (name === 'nleo_GlStateManager_activeTexture') return state.active;
+        if (name === 'nleo_EaglercraftGPU_getNativeTexture') return id => textures[id] || null;
+        if (name === 'nlei_PlatformOpenGL_ctx') return fakeContext;
+        return null;
+    }
+};
+
+const gl = createGl({ bridge });
+const runtime = createRuntime({ loadedMods: [], gl });
+
+const BYTE_BUFFER = 'Ljava/nio/ByteBuffer;';
+const alloc = size => runtime.invoke({
+    kind: 'invokestatic', owner: 'java.nio.ByteBuffer', name: 'allocateDirect',
+    desc: '(I)' + BYTE_BUFFER, args: [size]
+});
+const readBack = (buffer, format) => runtime.invoke({
+    kind: 'invokestatic', owner: 'org.lwjgl.opengl.GL11', name: 'glGetTexImage',
+    desc: '(IIII' + BYTE_BUFFER + ')V',
+    args: [0x0de1, 0, format === undefined ? 0x1908 : format, 0x1401, buffer]
+});
+
+/* ---------- the read ---------- */
+/* a jar's own sequence: allocate, bind the texture the client has, read */
+const pixels = alloc(2 * 2 * 4);
+let readError = null;
+try { readBack(pixels); } catch (error) { readError = error; }
+check('glGetTexImage is bound, and answers', readError === null,
+    readError && String(readError.message));
+
+const attached = calls.find(c => c[0] === 'framebufferTexture2D');
+check('it attached the texture the client had bound, not another one',
+    !!attached && attached[4] === 'client texture 7', JSON.stringify(attached));
+check('and it read a 2x2 RGBA texture at its own size',
+    calls.some(c => c[0] === 'readPixels' && c[3] === 2 && c[4] === 2 && c[7] === 4 * 2 * 2),
+    JSON.stringify(calls.filter(c => c[0] === 'readPixels')));
+check('the framebuffer it made is deleted', calls.some(c => c[0] === 'deleteFramebuffer'));
+const binds = calls.filter(c => c[0] === 'bindFramebuffer');
+check('and the client\'s own framebuffer is put back afterwards',
+    binds.length === 2 && binds[1][2] === 'the client\'s framebuffer', JSON.stringify(binds));
+
+/* ---------- what landed in the jar's buffer ---------- */
+/* java's `int` is signed, so a pixel word comes back negative: the comparison is
+ * on the same 32 bits, not on a different number */
+const word = (buffer, at) => runtime.invoke({ kind: 'invokevirtual', owner: 'java.nio.ByteBuffer',
+    name: 'getInt', desc: '(I)I', args: [at], receiver: buffer }) >>> 0;
+check('the first pixel is the red one the GL context answered',
+    word(pixels, 0) === 0xff0000ff, word(pixels, 0).toString(16));
+check('and the fourth is white, so the whole read landed in order',
+    word(pixels, 12) === 0xffffffff, word(pixels, 12).toString(16));
+
+/* ---------- a different format is converted, not misread ---------- */
+const rgb = alloc(2 * 2 * 3);
+readBack(rgb, 0x1907);
+/* a java byte is signed: 255 reads as -1, which is what a jar's own `& 0xff` is for */
+const byte = (buffer, at) => runtime.invoke({ kind: 'invokevirtual', owner: 'java.nio.ByteBuffer',
+    name: 'get', desc: '(I)B', args: [at], receiver: buffer }) & 0xff;
+check('reading RGB drops the alpha rather than shifting every pixel',
+    byte(rgb, 0) === 255 && byte(rgb, 1) === 0 && byte(rgb, 2) === 0 && byte(rgb, 3) === 0
+    && byte(rgb, 4) === 255,
+    [byte(rgb, 0), byte(rgb, 1), byte(rgb, 2), byte(rgb, 3), byte(rgb, 4)].join(','));
+
+/* ---------- the refusals, which are the useful half ---------- */
+const refused = (fn) => {
+    try { fn(); return null; } catch (error) { return String(error && error.message || error); }
+};
+state.bound.data[0] = 99;
+const noTexture = refused(() => readBack(alloc(16)));
+check('a texture the client does not have is named, not read as black',
+    !!noTexture && /99/.test(noTexture), String(noTexture));
+state.bound.data[0] = 7;
+
+const smallBuffer = refused(() => readBack(alloc(4)));
+check('a buffer too small says how much it needed',
+    !!smallBuffer && /16 bytes/.test(smallBuffer), String(smallBuffer));
+
+const wrongLevel = refused(() => runtime.invoke({
+    kind: 'invokestatic', owner: 'org.lwjgl.opengl.GL11', name: 'glGetTexImage',
+    desc: '(IIII' + BYTE_BUFFER + ')V', args: [0x0de1, 3, 0x1908, 0x1401, alloc(16)]
+}));
+check('a mip level this build cannot read is refused by number',
+    !!wrongLevel && /level 3/.test(wrongLevel), String(wrongLevel));
+
+/* ---------- pack state: remembered, and honest about it ---------- */
+runtime.invoke({ kind: 'invokestatic', owner: 'org.lwjgl.opengl.GL11', name: 'glPixelStorei',
+    desc: '(II)V', args: [0x0d05, 1] });
+check('glPixelStorei keeps what the mod set', gl.pack.alignment === 1, String(gl.pack.alignment));
+check('and a read still produces tightly packed pixels, as java expects',
+    (() => {
+        const again = alloc(16);
+        readBack(again);
+        return word(again, 0) === 0xff0000ff;
+    })());
+
+if (failures.length) {
+    failures.forEach(f => console.log('  FAIL ' + f));
+    console.log('\ngl: ' + pass + ' passed, ' + failures.length + ' failed');
+    process.exit(1);
+}
+console.log('gl: ' + pass + ' passed, 0 failed');
+console.log('GL OK — a mod reads the client\'s own texture back, and the client is left as it was');

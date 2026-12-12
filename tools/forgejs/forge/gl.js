@@ -1,0 +1,222 @@
+/* The LWJGL calls a jar makes that are not the client's own code.
+ *
+ * `org.lwjgl.opengl.GL11` is a thin java wrapper over OpenGL, and this client is
+ * a thin java wrapper over WebGL: the same operations exist, under other names.
+ * The constants (`GL_SRC_ALPHA`, `GL_RGBA`, …) are data and live in the runtime;
+ * the *functions* need the client's own GPU state, so they live here, where the
+ * page's symbol lookup is.
+ *
+ * 3dSkinLayers is the reason this file exists. It draws a player's skin as 3D
+ * layers, which means it reads the skin texture's pixels back out of the GPU:
+ *
+ *     ByteBuffer buf = ByteBuffer.allocateDirect(w * h * 4);
+ *     GL11.glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+ *     ... walks the pixels with getInt(i) ...
+ *
+ * and then builds geometry from them. There is no `glGetTexImage` in WebGL, but
+ * there is a framebuffer: attach the client's own texture to one and `readPixels`
+ * does exactly what the call promised — the pixels of *that* texture, from the
+ * GPU, not a copy this port invented.
+ *
+ * The client's GPU objects are the source of truth for both halves: the bound
+ * texture (its `GlStateManager` keeps the bindings per active unit) and its size
+ * (TeaVM's texture wrapper caches `$width5`/`$height6` on upload).
+ */
+
+const GL_TEXTURE_2D = 0x0de1;
+const GL_RGBA = 0x1908;
+const GL_RGB = 0x1907;
+const GL_BGRA = 0x80e1;
+const GL_UNSIGNED_BYTE = 0x1401;
+const GL_PACK_ALIGNMENT = 0x0d05;
+const GL_UNPACK_ALIGNMENT = 0x0cf5;
+const GL_PACK_ROW_LENGTH = 0x0d02;
+const GL_UNPACK_ROW_LENGTH = 0x0cf2;
+
+function createGl(options) {
+  const opts = options || {};
+  const bridge = opts.bridge || null;
+  const look = name => (bridge && typeof bridge.lookup === 'function' ? bridge.lookup(name) : null);
+
+  /* what `glPixelStorei` set. Nothing here needs it — every read this file makes is
+   * tightly packed — but a mod reads back what it set, and a call that silently
+   * forgot the alignment would be a lie about state. */
+  const pack = { alignment: 4, rowLength: 0 };
+  const unpack = { alignment: 4, rowLength: 0 };
+
+  /** the texture bound to the active unit, as the client's own state says */
+  function boundTexture() {
+    const bound = look('nleo_GlStateManager_boundTexture');
+    const active = look('nleo_GlStateManager_activeTexture');
+    if (!bound || !bound.data) return 0;
+    const unit = typeof active === 'number' ? active : 0;
+    return bound.data[unit] | 0;
+  }
+
+  /** the client's wrapper for a texture id: `{ $texture, $width5, $height6 }` */
+  function textureOf(id) {
+    const get = look('nleo_EaglercraftGPU_getNativeTexture');
+    if (typeof get !== 'function') return null;
+    try {
+      return get(id | 0) || null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function context() {
+    if (opts.context) return opts.context;
+    const ctx = look('nlei_PlatformOpenGL_ctx');
+    return ctx || null;
+  }
+
+  /**
+   * The pixels of one texture level, RGBA, tightly packed, top row first.
+   *
+   * WebGL cannot read a texture; it can read a framebuffer. Attaching the texture
+   * to a framebuffer of our own and reading from it is the same bytes the texture
+   * holds, and the client's own framebuffer binding is put back afterwards so a
+   * caller mid-frame does not find its target changed.
+   */
+  function readTexture(glTexture, width, height) {
+    const gl = context();
+    if (!gl || !glTexture) throw new Error('runtime: this page has no WebGL context to read a texture through');
+    const previous = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const framebuffer = gl.createFramebuffer();
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, glTexture, 0);
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      if (status !== gl.FRAMEBUFFER_COMPLETE) {
+        throw new Error('runtime: the client\'s texture cannot be read back (framebuffer status 0x'
+          + Number(status).toString(16) + ')');
+      }
+      const out = new Uint8Array(width * height * 4);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, out);
+      return out;
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, previous || null);
+      gl.deleteFramebuffer(framebuffer);
+    }
+  }
+
+  /** the storage a mod's buffer keeps, so a GL read can write into it */
+  function storageOf(buffer) {
+    if (!buffer) return null;
+    if (buffer.bytes instanceof Uint8Array) return buffer.bytes;
+    if (buffer instanceof Uint8Array) return buffer;
+    return null;
+  }
+
+  function copyInto(bytes, target, format) {
+    const capacity = target.length;
+    if (format === GL_RGBA) {
+      if (capacity < bytes.length) {
+        throw new Error('runtime: glGetTexImage needs ' + bytes.length + ' bytes and the buffer holds ' + capacity);
+      }
+      target.set(bytes);
+      return;
+    }
+    const channels = format === GL_RGB ? 3 : format === GL_BGRA ? 4 : 0;
+    if (!channels) {
+      throw new Error('runtime: glGetTexImage cannot read format 0x' + Number(format).toString(16)
+        + ' — this build reads RGBA, RGB and BGRA');
+    }
+    if (capacity < (bytes.length / 4) * channels) {
+      throw new Error('runtime: glGetTexImage needs ' + ((bytes.length / 4) * channels)
+        + ' bytes and the buffer holds ' + capacity);
+    }
+    for (let i = 0, at = 0; i < bytes.length; i += 4, at += channels) {
+      if (channels === 3) {
+        target[at] = bytes[i];
+        target[at + 1] = bytes[i + 1];
+        target[at + 2] = bytes[i + 2];
+      } else {
+        target[at] = bytes[i + 2];
+        target[at + 1] = bytes[i + 1];
+        target[at + 2] = bytes[i];
+        target[at + 3] = bytes[i + 3];
+      }
+    }
+  }
+
+  const functions = {
+    /**
+     * `glGetTexImage(target, level, format, type, pixels)` — the texture's own
+     * pixels, into the mod's buffer.
+     *
+     * The pixels are the client's: the id is whatever its `GlStateManager` has
+     * bound on the active unit, and the size is what the client recorded when it
+     * uploaded that texture. Nothing is synthesised, so a skin the client never
+     * loaded comes back as the error it is rather than as a black square.
+     */
+    glGetTexImage(target, level, format, type, pixels) {
+      if ((target | 0) !== GL_TEXTURE_2D) {
+        throw new Error('runtime: glGetTexImage on target 0x' + Number(target).toString(16)
+          + ' — this build reads texture 2D');
+      }
+      if ((level | 0) !== 0) {
+        throw new Error('runtime: glGetTexImage at mip level ' + level + ' — this build reads level 0');
+      }
+      if ((type | 0) !== GL_UNSIGNED_BYTE) {
+        throw new Error('runtime: glGetTexImage of type 0x' + Number(type).toString(16)
+          + ' — this build reads bytes');
+      }
+      const storage = storageOf(pixels);
+      if (!storage) throw new Error('runtime: glGetTexImage needs a buffer it can write into');
+
+      const id = boundTexture();
+      const texture = id ? textureOf(id) : null;
+      if (!texture || !texture.$texture) {
+        throw new Error('runtime: glGetTexImage with no texture bound (the client has no texture ' + id + ')');
+      }
+      const width = texture.$width5 | 0;
+      const height = texture.$height6 | 0;
+      if (!width || !height) {
+        throw new Error('runtime: the client has no size for texture ' + id
+          + ', so its pixels cannot be read back');
+      }
+      const pixelsOut = readTexture(texture.$texture, width, height);
+      copyInto(pixelsOut, storage, format | 0);
+      return undefined;
+    },
+
+    /* pack/unpack state. The value is remembered and nothing else: every read and
+     * write this port makes is tightly packed, and saying so is better than
+     * pretending a row length changed something. */
+    glPixelStorei(name, value) {
+      const what = name | 0;
+      const number = value | 0;
+      if (what === GL_PACK_ALIGNMENT) pack.alignment = number;
+      else if (what === GL_UNPACK_ALIGNMENT) unpack.alignment = number;
+      else if (what === GL_PACK_ROW_LENGTH) pack.rowLength = number;
+      else if (what === GL_UNPACK_ROW_LENGTH) unpack.rowLength = number;
+      return undefined;
+    },
+
+    /* `GL11.glGetInteger(GL_MAX_TEXTURE_SIZE, IntBuffer)` — a mod asking the
+     * driver a question. The client's own context answers it. */
+    glGetInteger(name, out) {
+      const gl = context();
+      if (!gl) throw new Error('runtime: glGetInteger needs the client\'s GL context');
+      if (!out || typeof out.writeInt !== 'function') {
+        throw new Error('runtime: glGetInteger needs an IntBuffer to write into');
+      }
+      out.writeInt(0, gl.getParameter(name | 0) | 0);
+      return undefined;
+    }
+  };
+
+  return {
+    functions,
+    pack,
+    unpack,
+    readTexture,
+    textureOf,
+    boundTexture,
+    context,
+    constants: { GL_TEXTURE_2D, GL_RGBA, GL_RGB, GL_BGRA, GL_UNSIGNED_BYTE }
+  };
+}
+
+module.exports = { createGl, GL_TEXTURE_2D, GL_RGBA, GL_RGB, GL_BGRA, GL_UNSIGNED_BYTE };

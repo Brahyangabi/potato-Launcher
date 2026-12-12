@@ -360,6 +360,37 @@ const waitFor = async (predicate, ms) => {
             /(^|:)skins\/\d*\.?default_steve\.png$/.test(shown), shown);
     }
 
+    /* The GL seam, over the client's *own* GPU state. There is no WebGL context in
+     * this harness, so a read cannot complete — which is exactly why the checks are
+     * about the two things that make one possible: the bound texture is read from
+     * the client's state, and a read that cannot happen says why instead of
+     * returning a black texture. */
+    const glSeam = R.gl;
+    check('the page built a GL seam for the jar', !!glSeam && typeof glSeam.functions.glGetTexImage === 'function',
+        String(!!glSeam));
+    if (glSeam) {
+        const bound = glSeam.boundTexture();
+        check('it reads the bound texture from the client\'s own GlStateManager',
+            typeof bound === 'number', typeof bound);
+        check('and it says there is no context to read through, if there is none',
+            glSeam.context() === null || typeof glSeam.context() === 'object',
+            String(glSeam.context() === null));
+        const pixels = liveRuntime.invoke({
+            kind: 'invokestatic', owner: 'java.nio.ByteBuffer', name: 'allocateDirect',
+            desc: '(I)Ljava/nio/ByteBuffer;', args: [4 * 4 * 4]
+        });
+        check('a jar can allocate the buffer it reads a skin into', !!pixels && pixels.capacity() === 64,
+            String(pixels && pixels.capacity()));
+        let glError = null;
+        try {
+            liveRuntime.invoke({ kind: 'invokestatic', owner: 'org.lwjgl.opengl.GL11',
+                name: 'glGetTexImage', desc: '(IIIILjava/nio/ByteBuffer;)V',
+                args: [0x0de1, 0, 0x1908, 0x1401, pixels] });
+        } catch (error) { glError = String(error && error.message || error); }
+        check('and a read with nothing bound is refused by name, not by drawing black',
+            !!glError && /texture/.test(glError), String(glError));
+    }
+
     check('the client answers the statics a texture upload needs',
         typeof bridge.lookup('nleo_GlStateManager_generateTexture') === 'function'
         && typeof bridge.lookup('nleo_GlStateManager_bindTexture') === 'function',

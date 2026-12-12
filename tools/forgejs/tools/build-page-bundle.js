@@ -34,6 +34,7 @@ const ENTRIES = [
   'tools/forgejs/forge/mixins.js',
   'tools/forgejs/forge/file.js',
   'tools/forgejs/forge/textures.js',
+  'tools/forgejs/forge/gl.js',
   'tools/forgejs/eventbus.js',
   'tools/forgejs/symbols/srg.js',
   'tools/forgejs/symbols/metadata.js',

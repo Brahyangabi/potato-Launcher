@@ -19,6 +19,7 @@ const MINECRAFT = require('./minecraft');
 const { createReflection } = require('./reflect');
 const { createJarReflection } = require('./jar-reflection');
 const BIGMATH = require('./bigmath');
+const NIO = require('./nio');
 const { createGson } = require('./gson');
 const { createKeyBindings, KEY_BINDING } = require('./keybinds');
 const { createJavaLang, JavaThrowable } = require('./java-lang');
@@ -317,6 +318,9 @@ const FML_POST_INIT = 'net.minecraftforge.fml.common.event.FMLPostInitialization
 
 function createRuntime(opts = {}) {
   const log = opts.log || (typeof console !== 'undefined' ? console : { log() {}, warn() {}, error() {} });
+  /* LWJGL's GL functions need the client's GPU state, which only the page has: it
+   * passes the seam in, and this runtime never reaches for the client itself. */
+  const glc = opts.gl || null;
   const bus = opts.bus || new EventBus();
   const loadedMods = new Set((opts.loadedMods || []).map(m => String(m).toLowerCase()));
   const statics = new Map();                 /* owner.name -> value */
@@ -1181,6 +1185,22 @@ function createRuntime(opts = {}) {
       return BIGMATH.STATIC_METHODS[owner][spec.name](...args);
     }
 
+    /* `java.nio`: the buffers a mod builds geometry in. A direct buffer is not
+     * mapped into native memory here — there is none — so it is a byte array with
+     * java's position/limit contract on top, which is what a GL read can write
+     * into (`forge/gl.js`). */
+    if (own(NIO.STATIC_METHODS, owner) && own(NIO.STATIC_METHODS[owner], spec.name)) {
+      return NIO.STATIC_METHODS[owner][spec.name](...args);
+    }
+
+    /* LWJGL's *functions*: the GL calls that are not the client's own code. The
+     * page hands over the client's GPU state for them, so they answer with the
+     * textures the client actually uploaded. */
+    if (glc && glc.functions && /^org\.lwjgl\.(opengl\.)?/.test(String(owner))
+        && own(glc.functions, spec.name)) {
+      return glc.functions[spec.name](...args);
+    }
+
     /* the JDK: the mod's own logic, not the client's. A static call has no
      * receiver; an instance call has the JS primitive (a string) as one. */
     if (own(JDK, owner) && own(JDK[owner], spec.name)) {
@@ -1296,6 +1316,9 @@ function createRuntime(opts = {}) {
     if (BIGMATH.STATICS[owner] && Object.prototype.hasOwnProperty.call(BIGMATH.STATICS[owner], name)) {
       return BIGMATH.STATICS[owner][name];
     }
+    if (NIO.STATICS[owner] && Object.prototype.hasOwnProperty.call(NIO.STATICS[owner], name)) {
+      return NIO.STATICS[owner][name];
+    }
     /* the JDK's constants: `Boolean.TRUE`, `Integer.MAX_VALUE`, `Character.CONTROL` */
     const jdkStatics = JDK_COLLECTIONS.STATICS[owner];
     if (jdkStatics && Object.prototype.hasOwnProperty.call(jdkStatics, name)) return jdkStatics[name];
@@ -1338,6 +1361,7 @@ function createRuntime(opts = {}) {
     systemProperties: () => Object.assign({}, systemProperties),
     threads: () => threads.slice(),
     gson: () => gsonModule(),
+    gl: () => glc,
     ENUMS,
     client,
     registry,
