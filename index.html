@@ -51,7 +51,9 @@
   <script src="instance-builder-ui.js?v=1" defer></script>
   <script src="sprint-toggle.js?v=1" defer></script>
   <script src="tools/forgejs/jar-meta.js?v=1" defer></script>
+  <script src="tools/forgejs/jar-store.js?v=1" defer></script>
   <script src="script.js?v=12" defer></script>
+  <script src="tools/forgejs/jar-panel.js?v=1" defer></script>
   <script src="packs.js?v=6" defer></script>
   <script src="game-settings.js?v=6" defer></script>
   <script src="versions-data.js?v=5" defer></script>
@@ -224,6 +226,17 @@
               <div><dt>Last played</dt><dd id="detail-last">Never</dd></div>
             </dl>
             <p class="instance-desc" id="detail-desc"></p>
+            <section class="instance-mods" id="instance-mods" hidden>
+              <div class="instance-mods-head">
+                <span class="instance-mods-title">Jars <span class="instance-mods-count" id="instance-mods-count"></span></span>
+                <button class="instance-add-jar" id="instance-add-jar" type="button"
+                        onclick="ForgeJsJars.pick()">Add jar</button>
+              </div>
+              <ul class="instance-jar-list" id="instance-jar-list"></ul>
+              <p class="instance-jar-note" id="instance-jar-note" hidden></p>
+              <input class="instance-jar-input" id="instance-jar-input" type="file"
+                     accept=".jar" multiple hidden onchange="ForgeJsJars.picked(this)">
+            </section>
           </div>
           <div class="instance-actions">
             <button class="instance-launch" type="button" onclick="playGame()">Launch</button>

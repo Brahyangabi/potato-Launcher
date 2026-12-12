@@ -2014,6 +2014,9 @@
      * input state; null means this build has none, and that stays a named miss
      * rather than a guess at "not held". */
     const keys = typeof opts.keyDown === 'function' ? opts.keyDown : null;
+    /* told every time the mod reads a field off a client object: the page uses it
+     * to report the numbers a blank overlay is made of */
+    const onField = typeof opts.onField === 'function' ? opts.onField : null;
 
     /**
      * A Forge event class, made on demand (the listener list is per class).
@@ -2375,6 +2378,13 @@
         if (Object.prototype.hasOwnProperty.call(obj, name)) return obj[name];
         if (/^net\.minecraft\./.test(String(owner || ''))) {
           const attempt = client.field(owner, obj, name);
+          /* A field a mod asks for is often the whole reason its overlay is blank:
+           * an exhaustion of zero draws a strip zero pixels wide. Hand the reading
+           * out so the page can say the number instead of "nothing drew". */
+          if (onField) {
+            try { onField(owner, attempt.name, attempt.found ? attempt.value : undefined, attempt.found); }
+            catch (e) { /* a probe must never be the reason a read fails */ }
+          }
           if (attempt.found) return attempt.value;
           throw miss(owner, attempt.name, desc, 'client field (' + name + ')');
         }

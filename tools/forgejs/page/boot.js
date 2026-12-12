@@ -218,6 +218,23 @@
     });
     if (draws.length) parts.push(draws.join('; '));
 
+    /* The underlay's width comes from the mod's own arithmetic: exhaustion/4 * 81.
+     * A resting player's exhaustion is 0, so a zero-width strip is the correct
+     * answer the reference mod gives, and looks identical to never drawing. Say the
+     * number; do not let the coordinates imply a decode fault. */
+    if (run.underlay) {
+      var strip = run.underlay;
+      parts.push('exhaustion ' + strip.exhaustion + ' of ' + strip.max + ' -> underlay ' + strip.width
+        + 'px wide at (' + strip.x + ',' + strip.y + ')'
+        + (strip.width ? '' : ' (a resting player has none; sprint or jump to fill it)'));
+    } else if (run.exhaustionRead && run.exhaustionRead.found === false) {
+      parts.push('the mod could not read ' + run.exhaustionRead.field);
+    }
+
+    /* what the jar's own texture reads back as once uploaded: a texture of zeroes
+     * draws nothing and looks exactly like a mod that never ran */
+    if (run.textureCheck) parts.push(run.textureCheck);
+
     /* the tooltip is a second seam with its own answer: a loader that draws the
      * HUD and not the tooltip should say which of the two it got */
     if (run.tooltips) {

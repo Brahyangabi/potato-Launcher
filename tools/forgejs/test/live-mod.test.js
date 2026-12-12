@@ -31,6 +31,7 @@ const vm = require('vm');
 const ROOT = path.join(__dirname, '..', '..', '..');
 const PAGE = path.join(ROOT, 'game', '1.12.2', 'index.html');
 const JAR = path.join(ROOT, 'AppleSkin-mc1.12-1.0.14.jar');
+const JAR_BYTES = require('fs').statSync(JAR).size;
 const SRG = path.join(ROOT, 'tools/forgejs/data/mcp-1.12.2.json');
 const PAGE_DIR = path.join(ROOT, 'tools', 'forgejs', 'page');
 
@@ -388,6 +389,15 @@ const waitFor = async (predicate, ms) => {
         R.calls + ' calls, unbound ' + JSON.stringify(R.unbound));
     check('the mod wrote its config through the page store', /bytes of config/.test(String(R.config)),
         String(R.config));
+    /* a launch can carry more than one jar, so the report is per mod: which jar it
+     * came from, which class was instanced, and how many calls it made. One number
+     * for the whole launch cannot say which mod stopped. */
+    check('the report says which jar and which mod ran',
+        Array.isArray(R.jars) && R.jars.length === 1 && /AppleSkin/.test(String(R.jars[0].name))
+        && R.jars[0].bytes === JAR_BYTES, JSON.stringify(R.jars));
+    check('and what each mod did', Array.isArray(R.mods) && R.mods.length === 1
+        && R.mods[0].mainClass === 'squeek.appleskin.AppleSkin' && R.mods[0].error === null
+        && R.mods[0].calls > 20, JSON.stringify(R.mods));
     check('the class table came from the client itself, not a file', R.classes > 5000, String(R.classes));
     /* Forge fires Pre(FOOD) before the client draws the food row and Post(FOOD)
      * after it, which is why the exhaustion underlay belongs behind the hunger
@@ -509,6 +519,12 @@ const waitFor = async (predicate, ms) => {
     check('and the bar is where the hunger row is: 518-60, 480-39, from 81-60',
         JSON.stringify(rects) === JSON.stringify([[458, 441, 21, 18, 60, 9]]),
         JSON.stringify(rects));
+    /* the rectangle alone cannot say why a strip is zero wide on a live client:
+     * the width is exhaustion/max*81, and a resting player has none */
+    check('and the report carries the number the strip came from',
+        !!R.underlay && R.underlay.width === 60 && R.underlay.exhaustion === 3
+        && R.underlay.max === 4 && R.underlay.x === 458 && R.underlay.y === 441,
+        JSON.stringify(R && R.underlay));
     check('behind it, the blend AppleSkin asks for, on its own texture',
         binds[0] === 12 && glCalls.indexOf('blendFunc(770,771)') >= 0
         && glCalls.indexOf('enableBlend') >= 0 && glCalls.indexOf('disableBlend') >= 0,

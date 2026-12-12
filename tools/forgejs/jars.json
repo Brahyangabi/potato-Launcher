@@ -1,0 +1,39 @@
+{
+  "jars": [
+    {
+      "name": "appleskin-fabric-mc26.2-3.0.10.jar",
+      "path": "appleskin-fabric-mc26.2-3.0.10.jar",
+      "size": 181627,
+      "forge": false,
+      "note": "no mcmod.info — not a Forge 1.12.2 mod"
+    },
+    {
+      "name": "AppleSkin-mc1.12-1.0.14.jar",
+      "path": "AppleSkin-mc1.12-1.0.14.jar",
+      "size": 33683,
+      "forge": true,
+      "note": null
+    },
+    {
+      "name": "fabric-api-0.161.0+26.2.jar",
+      "path": "fabric-api-0.161.0+26.2.jar",
+      "size": 2566123,
+      "forge": false,
+      "note": "no mcmod.info — not a Forge 1.12.2 mod"
+    },
+    {
+      "name": "particlerain-4.0.4+26.2-fabric.jar",
+      "path": "particlerain-4.0.4+26.2-fabric.jar",
+      "size": 631022,
+      "forge": false,
+      "note": "no mcmod.info — not a Forge 1.12.2 mod"
+    },
+    {
+      "name": "worldedit-forge-mc1.12.2-6.1.10-dist.jar",
+      "path": "worldedit-forge-mc1.12.2-6.1.10-dist.jar",
+      "size": 1479535,
+      "forge": true,
+      "note": null
+    }
+  ]
+}
