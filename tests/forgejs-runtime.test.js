@@ -420,6 +420,88 @@ check('and the class is initialised once, not on every read',
         'Lnet/minecraft/entity/player/EnumPlayerModelParts;') || {}).$enum === 'LEFT_PANTS_LEG'
     && partInits === 1, String(partInits));
 
+/* ---------- `Collection.toArray(Object[])` ----------
+ * 3dSkinLayers' `SolidPixelWrapper.addPixel` turns the set of model parts into an
+ * array and writes through it; java returns the array it was given when it is long
+ * enough, and the caller keeps that reference.
+ */
+const collections = createRuntime({ srg, loadedMods: [] });
+const setParts = new (require('../tools/forgejs/forge/jdk').JavaSet)(['a', 'b']);
+const outParts = collections.invoke({ kind: 'invokevirtual', owner: 'java.util.Set',
+    name: 'toArray', desc: '([Ljava/lang/Object;)[Ljava/lang/Object;',
+    args: [[null, null, null]], receiver: setParts });
+check('Set.toArray(Object[]) fills the array it was handed',
+    Array.isArray(outParts) && outParts[0] === 'a' && outParts[1] === 'b' && outParts[2] === null,
+    JSON.stringify(outParts));
+check('and a too-small array comes back grown, not truncated',
+    JSON.stringify(collections.invoke({ kind: 'invokevirtual', owner: 'java.util.List',
+        name: 'toArray', desc: '([Ljava/lang/Object;)[Ljava/lang/Object;',
+        args: [[]], receiver: new (require('../tools/forgejs/forge/jdk').JavaList)([1, 2]) })) === '[1,2]');
+check('the no-argument form is still the collection\'s own array',
+    JSON.stringify(collections.invoke({ kind: 'invokevirtual', owner: 'java.util.Set',
+        name: 'toArray', desc: '()[Ljava/lang/Object;', args: [], receiver: setParts })) === '["a","b"]');
+
+/* ---------- what loader is this? ----------
+ * zume decides which of its mixin sets to use by asking whether a class file is on
+ * the classpath, and refuses to start when the answer is "none of them". 1.12.2
+ * Forge has `cpw.mods.fml.client.registry.ClientRegistry` and the port implements
+ * `registerKeyBinding` on it, so the port must answer that it is there — and must
+ * still say no for a 1.7.10-only class.
+ */
+const loaderRuntime = createRuntime({ srg, loadedMods: [] });
+const forName = name => {
+    try {
+        return loaderRuntime.invoke({ kind: 'invokestatic', owner: 'java.lang.Class',
+            name: 'forName', desc: '(Ljava/lang/String;)Ljava/lang/Class;', args: [name] });
+    } catch (e) { return e; }
+};
+const legacyRegistry = forName('cpw.mods.fml.client.registry.ClientRegistry');
+check('Class.forName finds the legacy keybind registry the port answers',
+    legacyRegistry && legacyRegistry.$class === 'cpw.mods.fml.client.registry.ClientRegistry',
+    JSON.stringify(legacyRegistry));
+check('and a class nobody has is still a ClassNotFoundException',
+    /ClassNotFoundException/.test(String(forName('cpw.mods.fml.client.registry.KeyBindingRegistry').$throwable)));
+check('ClassLoader.getResource agrees with Class.forName',
+    JSON.stringify(loaderRuntime.invoke({ kind: 'invokevirtual', owner: 'java.lang.ClassLoader',
+        name: 'getResource', desc: '(Ljava/lang/String;)Ljava/net/URL;',
+        args: ['cpw/mods/fml/client/registry/ClientRegistry.class'], receiver: { $classLoader: true } }))
+    === JSON.stringify({ $resource: 'cpw/mods/fml/client/registry/ClientRegistry.class' }));
+
+/* ---------- `Enum.valueOf(Class, String)` ----------
+ * Every jar enum's generated `valueOf(String)` ends in this call, and it is how a
+ * config value becomes a constant. The name has to match a constant the enum really
+ * has; anything else is java's IllegalArgumentException, not a null.
+ */
+const enumRuntime = createRuntime({ srg, loadedMods: [] });
+const sideEnum = enumRuntime.invoke({ kind: 'invokestatic', owner: 'java.lang.Enum', name: 'valueOf',
+    desc: '(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum;',
+    args: [{ $class: 'net.minecraftforge.fml.relauncher.Side' }, 'CLIENT'] });
+check('Enum.valueOf answers the constant the port declared for that class',
+    sideEnum && sideEnum.name === 'CLIENT', JSON.stringify(sideEnum && sideEnum.name));
+check('and a name the enum does not have is an IllegalArgumentException',
+    (() => {
+        try {
+            enumRuntime.invoke({ kind: 'invokestatic', owner: 'java.lang.Enum', name: 'valueOf',
+                desc: '(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum;',
+                args: [{ $class: 'net.minecraftforge.fml.relauncher.Side' }, 'SIDEWAYS'] });
+            return false;
+        } catch (e) { return /IllegalArgumentException/.test(String(e.$throwable)); }
+    })(), 'expected IllegalArgumentException');
+
+/* ---------- a stopped method says which java exception it was ----------
+ * `zume.b.<init>` throws `AssertionError("Mixins did not load! …")` when it cannot
+ * recognise the loader. The panel prints the error's message, so "java exception"
+ * alone would leave the player with a mod that silently refuses to start.
+ */
+const { JsException } = require('../tools/forgejs/jvm/interp');
+const refusal = new JsException({ $throwable: 'java.lang.AssertionError',
+    $javaMessage: 'Mixins did not load! Zume requires Mixins.' });
+check('a thrown java object is reported by type and text',
+    /java\.lang\.AssertionError: Mixins did not load! Zume requires Mixins\./.test(refusal.message),
+    refusal.message);
+check('and it is still a java exception, so a report can tell it apart',
+    /^java exception/.test(refusal.message), refusal.message);
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

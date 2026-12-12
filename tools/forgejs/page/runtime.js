@@ -3820,7 +3820,14 @@
       (other && other.items ? other.items : other || []).forEach(v => this.items.push(v));
       return true;
     }
-    toArray() { return this.items.slice(); }
+    /* `Collection.toArray()` and `toArray(Object[])`: java returns the array it was
+     * given when it is long enough (padding with nulls), a fresh one otherwise — and a
+     * caller keeps the reference it passed in, so filling it in place matters. */
+    toArray(array) {
+      if (!Array.isArray(array)) return this.items.slice();
+      for (let i = 0; i < array.length; i++) array[i] = i < this.items.length ? this.items[i] : null;
+      return array.length >= this.items.length ? array : this.items.slice();
+    }
     iterator() { return new JavaIterator(this.items); }
     subList(from, to) { return new JavaList(this.items.slice(from, to)); }
     sort(fn) {
@@ -3844,6 +3851,15 @@
     addAll(other) {
       (other ? [...(other.set || other)] : []).forEach(v => this.set.add(v));
       return true;
+    }
+    /* how a mod turns a set into an array it indexes — 3dSkinLayers' `setupModel`
+     * walks the model parts it toggles; insertion order, as java's HashSet here is
+     * index-ordered by the port's own set */
+    toArray(array) {
+      const items = [...this.set];
+      if (!Array.isArray(array)) return items;
+      for (let i = 0; i < array.length; i++) array[i] = i < items.length ? items[i] : null;
+      return array.length >= items.length ? array : items;
     }
   }
 
@@ -6718,6 +6734,15 @@
         if (/^java\./.test(name)) return true;
         if (CLASSES[name] || ENUMS[name] || JDK_COLLECTIONS.CLASSES[name]
           || JDK_COLLECTIONS.STATICS[name] || MINECRAFT.CLASSES[name] || MINECRAFT.STATICS[name]) return true;
+        /* Forge surface this port answers itself. `Class.forName("cpw.mods.fml.client
+         * .registry.ClientRegistry")` and `ClassLoader.getResource` are how a mod asks
+         * *what loader it is running on*, and 1.12.2 Forge really does have that class
+         * — the port implements `registerKeyBinding` on it, so saying it is missing
+         * would be a lie the mod then acts on (zume refuses to start without it). */
+        if (name === KEY_BINDING || (keybinds && typeof keybinds.isRegistry === 'function'
+            && keybinds.isRegistry(name))) return true;
+        if (name === 'net.minecraftforge.fml.common.eventhandler.EventBus') return true;
+        if (eventClasses.has(name)) return true;
         if (jarModule && typeof jarModule.classes.has === 'function' && jarModule.classes.has(name)) return true;
         if (typeof opts.hasClass === 'function') {
           try { return !!opts.hasClass(name); } catch (e) { return false; }
@@ -7502,6 +7527,29 @@
       if (spec.kind === 'invokestatic' && own(JDK_COLLECTIONS.STATIC_METHODS, owner)
           && own(JDK_COLLECTIONS.STATIC_METHODS[owner], spec.name)) {
         return JDK_COLLECTIONS.STATIC_METHODS[owner][spec.name](...args);
+      }
+
+      /* `Enum.valueOf(SomeEnum.class, "NAME")` — every jar enum's generated
+       * `valueOf(String)` is three lines ending in this call, and it is how a config
+       * string becomes a constant (`Direction` read out of 3dSkinLayers' config). The
+       * constants are the class's own static fields, so they are read, never invented:
+       * a name the enum does not have is java's `IllegalArgumentException`. */
+      if (owner === 'java.lang.Enum' && spec.name === 'valueOf') {
+        const asked = args[0] || {};
+        const className = String(asked.$class || asked.$name || asked.name || '');
+        const wanted = String(args[1]);
+        const known = ENUMS[className];
+        if (known && Object.prototype.hasOwnProperty.call(known, wanted)) return known[wanted];
+        let found = null;
+        if (jarModule && typeof jarModule.staticsOf === 'function' && className) {
+          jarModule.staticsOf(className).forEach(value => {
+            if (found) return;
+            if (value && value.$enumName === wanted) found = value;
+          });
+        }
+        if (found) return found;
+        throw new JavaThrowable('java.lang.IllegalArgumentException',
+          'no enum constant ' + className + '.' + wanted);
       }
 
       /* Guava's collection factories: `Sets.newHashSet(...)` is how a Forge mod
@@ -8802,10 +8850,25 @@
     'checkcast', 'instanceof', 'athrow',
     'invokedynamic']);
 
+  /* What a thrown java object *is*, for the message a report prints. The value is the
+   * mod's own object, so its type and text are right there — and `zume`'s refusal
+   * ("Mixins did not load! Zume requires Mixins…") is the whole explanation of why a
+   * constructor stopped, which `java exception` alone would have hidden. */
+  function describeThrown(value) {
+    if (!value || typeof value !== 'object') return '';
+    const type = String(value.$throwable || value.$javaClass || value.$class || '');
+    const text = value.$javaMessage || value.$message || null;
+    if (!type && !text) return '';
+    let message = type || 'java object';
+    if (text) message += ': ' + String(text).split('\n')[0].slice(0, 200);
+    return ': ' + message;
+  }
+
   class JsException extends Error {
     constructor(value) {
-      super('java exception');
+      super('java exception' + describeThrown(value));
       this.value = value;
+      this.$thrown = describeThrown(value);
     }
   }
 

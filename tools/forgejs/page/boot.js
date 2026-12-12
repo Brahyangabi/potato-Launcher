@@ -274,10 +274,19 @@
       return one.method === '<init>';
     });
     if (ctor.length) {
+      /* A constructor is answered two ways here: the client's own body is
+       * wrapped (so every instance it builds *from now on* runs the handler), and
+       * the objects that predate the launch are replayed. A replay count of zero is
+       * therefore not "the mod missed the boat" — it means the client had not built
+       * one yet, and the wrap is what catches it. The row says which happened. */
+      var ctorName = function (name) {
+        return String(name).replace(/^nmc[a-z0-9]*_/, '').replace(/__init[_0-9]*$/, '.<init>');
+      };
       add('Constructors', ctor.map(function (one) {
-        return String(one.where).split(',')[0].replace(/^nmc[a-z0-9]*_/, '')
-          + (one.replayed ? ' — ' + one.replayed + ' object(s) built before the mod was read were caught up'
-            : ' — no object of that class existed yet');
+        var where = String(one.where).split(', ').map(ctorName).join(', ');
+        return where + (one.replayed
+          ? ' — ' + one.replayed + ' object(s) built before the mod was read were caught up'
+          : ' — wrapped; none existed when the mod was read, so the client\'s own instance runs it');
       }).join(' · '));
     }
 

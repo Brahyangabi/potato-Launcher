@@ -124,10 +124,25 @@ impl(['nop', 'aconst_null', 'monitorenter', 'monitorexit',
   'checkcast', 'instanceof', 'athrow',
   'invokedynamic']);
 
+/* What a thrown java object *is*, for the message a report prints. The value is the
+ * mod's own object, so its type and text are right there — and `zume`'s refusal
+ * ("Mixins did not load! Zume requires Mixins…") is the whole explanation of why a
+ * constructor stopped, which `java exception` alone would have hidden. */
+function describeThrown(value) {
+  if (!value || typeof value !== 'object') return '';
+  const type = String(value.$throwable || value.$javaClass || value.$class || '');
+  const text = value.$javaMessage || value.$message || null;
+  if (!type && !text) return '';
+  let message = type || 'java object';
+  if (text) message += ': ' + String(text).split('\n')[0].slice(0, 200);
+  return ': ' + message;
+}
+
 class JsException extends Error {
   constructor(value) {
-    super('java exception');
+    super('java exception' + describeThrown(value));
     this.value = value;
+    this.$thrown = describeThrown(value);
   }
 }
 
