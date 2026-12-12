@@ -501,7 +501,9 @@ function injectForgeJsIntoHtml(html, versionId, page) {
     const config = '<script>window.__forgejsConfig = ' + asJson({
         instance: patch.instance, minecraft: patch.minecraft, patch: 'forgejs', assetBase: assetBase,
         jarUrl: jarUrl, srgUrl: abs('tools/forgejs/data/mcp-1.12.2.json'),
-        modClass: (first && first.mainClass) || null
+        modClass: (first && first.mainClass) || null,
+        /* the line the title screen shows: what is running, and on how many mods */
+        version: FORGEJS_VERSION
     }) + ';window.__forgejsMods = ' + asJson(mods.list)
         + ';window.__forgejsModClass = ' + asJson((first && first.mainClass) || null)
         + ';window.__forgejsModNotes = ' + asJson(mods.notes || []) + ';</script>';
@@ -657,6 +659,11 @@ async function resolveGameUrl(folder, needsText) {
     // browser error page and no idea what went wrong.
     return null;
 }
+
+// ===== FORGEJS =====
+// The version the title screen prints ("ForgeJS 1.0.0 (2 mods installed)"), the way
+// Forge prints its own build there. One place, so the page and the docs agree.
+const FORGEJS_VERSION = '1.0.0';
 
 // ===== MOD COMPATIBILITY WARNING =====
 // Mods (EF_MODS, installed from mods.html) only load in these two builds.

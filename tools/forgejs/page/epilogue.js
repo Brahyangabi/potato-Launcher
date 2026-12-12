@@ -261,6 +261,41 @@
       { x: right, y: row(96), w: 98, h: 20, tag: 'forge-modoptions' }
     ];
 
+    /* Forge's own title-screen patch: a 200-wide row that has no sibling gets split
+     * in two, and the mods button takes one half. That is *exactly* what Forge does
+     * to the "Minecraft Realms" row, and it is why a modded 1.12.2 title screen has
+     * "Mods" inside the menu instead of under it. The two top rows are the game
+     * itself and are never split; a row that already has a sibling is left alone. */
+    var split = null;
+    if (isTitleScreen(screen)) {
+      var topTwo = [];
+      var k;
+      for (k = 0; k < n; k++) {
+        if (arr[k] && arr[k].$visible0) topTwo.push(arr[k].$yPosition | 0);
+      }
+      topTwo.sort(function (a, b) { return a - b; });
+      var floor = topTwo.length > 1 ? topTwo[1] : -1;
+      for (k = 0; k < n; k++) {
+        var cand = arr[k];
+        if (!cand || !cand.$visible0) continue;
+        if ((cand.$width19 | 0) < 190) continue;
+        var cy = cand.$yPosition | 0;
+        if (cy <= floor) continue;
+        var alone = true;
+        for (var m = 0; m < n; m++) {
+          var other = arr[m];
+          if (!other || other === cand || !other.$visible0) continue;
+          if (overlaps(other, 0, cy, W, cand.$height21 | 0)) { alone = false; break; }
+        }
+        if (alone) split = cand;          /* the last one: Credits, below the logo */
+      }
+      if (split) {
+        split.$xPosition2 = right;        /* the client's button keeps the right half */
+        split.$width19 = 98;
+        candidates.unshift({ x: left, y: split.$yPosition | 0, w: 98, h: 20, tag: 'forge-split-row' });
+      }
+    }
+
     /* Where the last row ends, and where a half-width button sits, decide the rest.
      * A launcher may not cover what the client drew — on the title screen the logo
      * lives above the buttons, so "somewhere free near the top" is the logo. */
@@ -609,6 +644,64 @@
     return tooltip.hooked;
   };
 
+  /* ---------- the loader's own line on the title screen ----------
+   * Forge draws one line on the title screen saying which loader is running and
+   * how many mods it has. That line is the only thing on a modded title screen
+   * that answers "is any of this real", so the port draws its own, with the
+   * client's own font, in the same yellow, one line above the copyright — the
+   * bottom of the screen the client leaves empty.
+   */
+  var titleLine = { text: null, drawn: 0, error: null, hooked: null };
+
+  C.titleLineState = function () {
+    return { text: titleLine.text, drawn: titleLine.drawn, error: titleLine.error, hooked: titleLine.hooked };
+  };
+
+  C.setTitleLine = function (text) {
+    titleLine.text = typeof text === 'string' && text ? text : null;
+    return titleLine.text;
+  };
+
+  C.hookTitleLine = function () {
+    if (titleLine.hooked) return titleLine.hooked;
+    var drawnName = memberName('nmcg_GuiMainMenu', 'drawScreen', 3);
+    if (!drawnName) {
+      titleLine.error = 'this build has no GuiMainMenu.drawScreen';
+      return (titleLine.hooked = 'no drawScreen');
+    }
+    var verdict = C.wrap(drawnName, function (original) {
+      return function ($this, $mouseX, $mouseY, $partialTicks) {
+        var out = original($this, $mouseX, $mouseY, $partialTicks);
+        var busy = false;
+        try { busy = typeof $rt_suspending === 'function' && $rt_suspending(); } catch (e) { busy = true; }
+        if (busy || !titleLine.text) return out;
+        try {
+          var font = $this.$fontRendererObj0 || $this.$fontRenderer
+            || $this.$fontRendererObj;
+          if (!font) { titleLine.error = 'the title screen has no font renderer yet'; return out; }
+          var widthFn = C.lookup('nmcg_FontRenderer_getStringWidth');
+          var drawFn = C.lookup('nmcg_Gui_drawString');
+          if (typeof widthFn !== 'function' || typeof drawFn !== 'function') {
+            titleLine.error = 'no FontRenderer.getStringWidth / Gui.drawString in this build';
+            return out;
+          }
+          var text = titleLine.text;
+          var w = widthFn(font, text) | 0;
+          var x = ($this.$width7 | 0) - w - 2;
+          var y = ($this.$height10 | 0) - 20;
+          drawFn($this, font, text, x, y, 0xFFFF55);     /* Forge's yellow */
+          titleLine.drawn++;
+        } catch (e) {
+          titleLine.error = 'title line: ' + (e && e.message ? e.message : String(e));
+          if (window.console) window.console.warn('[forgejs] ' + titleLine.error);
+        }
+        return out;
+      };
+    });
+    titleLine.hooked = verdict + ' (' + drawnName + ')';
+    return titleLine.hooked;
+  };
+
   /**
    * Run the mod's own draw *between* the client's own HUD passes.
    *
@@ -625,13 +718,21 @@
     return C.wrap(name, function (original) {
       return function ($this, $resolution) {
         if (typeof pre === 'function') {
-          try { pre($this, $resolution); } catch (e) { C.statsPreError = 'pre: ' + (e && e.message ? e.message : String(e)); }
+          try { pre($this, $resolution); } catch (e) {
+            C.statsPreError = 'pre: ' + (e && e.message ? e.message : String(e));
+            /* the page keeps this in the run, so the menu can name the symbol
+             * instead of the half just going quiet */
+            if (typeof window.forgejsStatsError === 'function') window.forgejsStatsError('pre', e);
+          }
         }
         var out = original($this, $resolution);
         var busy = false;
         try { busy = typeof $rt_suspending === 'function' && $rt_suspending(); } catch (e) { busy = true; }
         if (!busy && typeof post === 'function') {
-          try { post($this, $resolution); } catch (e) { C.statsPostError = 'post: ' + (e && e.message ? e.message : String(e)); }
+          try { post($this, $resolution); } catch (e) {
+            C.statsPostError = 'post: ' + (e && e.message ? e.message : String(e));
+            if (typeof window.forgejsStatsError === 'function') window.forgejsStatsError('post', e);
+          }
         }
         return out;
       };

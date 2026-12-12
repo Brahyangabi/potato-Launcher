@@ -563,12 +563,20 @@ from the top" lands on the logo, which is what the first attempt did.
 The order is now the one a person would use, and every candidate is checked
 against the buttons the client actually put on screen:
 
-1. the two rows Forge itself frees (`forge-lan-row`, `forge-modoptions`);
-2. the left half of a half-width row whose right half is taken — Forge's "Mods"
-   beside "Minecraft Realms" — which is what the 1.12.2 title screen looks like
-   when it has a split row at all;
-3. a row of its own, directly under the lowest button the client drew;
-4. and only then a search, which also starts under the menu.
+1. on the title screen, **Forge's own patch**: the 200-wide row that has no
+   sibling is split in two and the client's button keeps the right half. That is
+   literally what Forge does to the "Minecraft Realms" row, and it is why a
+   modded title screen says `Mods | Minecraft Realms` and not "Mods, under the
+   menu" — a row of our own at the bottom covers the copyright line and looks
+   bolted on;
+2. the two rows Forge itself frees (`forge-lan-row`, `forge-modoptions`);
+3. the left half of a half-width row whose right half is taken;
+4. a row of its own, directly under the lowest button the client drew;
+5. and only then a search, which also starts under the menu.
+
+At 854×480 the title screen splits its `Credits` row: `Mods` at
+`(327, 216, 98×20)`, `Credits` moved to `(429, 216, 98×20)` — same size, same
+click handler, the row the client already had.
 
 The client's real title-screen rows were read out of `nmcg_GuiMainMenu_initGui`,
 not guessed: `j = H/4+48`, three 200×20 rows at `j`, `j+24`, `j+48`, then a split
@@ -600,6 +608,26 @@ client has drawn it. The width and height are Forge's definition — the widest
 line and the box height, measured with the client's own `FontRenderer` — because
 the client does not hand those two numbers out and a constant would put the mod's
 numbers somewhere the tooltip is not.
+
+**`Pre(FOOD)` needs LWJGL.** It is the one draw in a food overlay that blends:
+`GlStateManager.color(1,1,1,.75)` then
+`GlStateManager.blendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)`, and
+those two constants live on `org.lwjgl.opengl.GL11`, a class no browser ships. A
+`getstatic` of an unbound static is a *named miss* and therefore a throw — so the
+exhaustion underlay stopped before it drew a pixel, while everything drawn at
+full alpha (which returns from `enableAlpha` before the blend call) worked. The
+numbers are OpenGL's, `770` and `771`, and `forge/runtime.js` now binds them
+alongside `GL12`…`GL30`, which is API, not a mod.
+
+A half of the food event that throws is no longer silent: the epilogue catches it
+inside the client so the frame survives, forwards it to the page, and the menu
+prints `one half of the food event stopped: <symbol>`.
+
+**The loader's line on the title screen.** Forge prints `Forge 1.12.2-… (2 mods
+loaded)` there, and it is the only place the answer is visible without opening a
+menu. The epilogue wraps `GuiMainMenu.drawScreen` and draws
+`ForgeJS <version> (<n> mods installed)` with the client's own `FontRenderer` and
+`Gui.drawString`, one line above the copyright, in Forge's yellow (`0xFFFF55`).
 
 What is verified where: `tools/forgejs/test/live-client.test.js` asserts the two
 seams wrap the client's own functions and that nothing is posted for a tooltip

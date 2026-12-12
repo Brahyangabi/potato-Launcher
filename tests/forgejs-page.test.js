@@ -316,6 +316,10 @@ function makeSandbox(opts = {}) {
         clientScope.nleo_GlStateManager_bindTexture = function (id) {
             clientCalls.push('bindTexture(' + id + ')');
         };
+        /* the blend a mod drawing with alpha sets up: LWJGL's numbers arrive here */
+        clientScope.nleo_GlStateManager_blendFunc = function (src, dst) {
+            clientCalls.push('blendFunc(' + src + ',' + dst + ')');
+        };
 
         /* a static *field* on a client class: `Gui.ICONS`, the location every
          * 1.12.2 overlay binds */
@@ -600,6 +604,13 @@ function waitFor(sb, predicate, ms) {
         !!underlay && underlay.w === 60 && underlay.h === 9
         && underlay.x === 518 - 60 && underlay.y === 480 - 39 && underlay.u === 81 - 60 && underlay.v === 18,
         JSON.stringify(underlay));
+    /* the underlay is the one draw in this mod that blends: its alpha is set with
+     * GlStateManager.blendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA), so
+     * those two names have to be bound for it to draw at all */
+    check('the alpha path used LWJGL\'s own blend factors',
+        (rich.sb.__clientCalls || []).indexOf('blendFunc(770,771)') >= 0,
+        JSON.stringify((rich.sb.__clientCalls || []).slice(-6)));
+
     stats.$foodExhaustionLevel = 0;
     const beforeZero = (rich.sb.__draws || []).length;
     try {
