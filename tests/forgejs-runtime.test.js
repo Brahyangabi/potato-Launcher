@@ -209,6 +209,85 @@ check('a symbol the client does not have is still a miss, once',
     && scoped.wanted().some(w => /GlStateManager/.test(w.symbol)),
     JSON.stringify(scoped.wanted()));
 
+/* ---------- methods this client build pruned ---------- */
+const shimRuntime = createRuntime({ srg, loadedMods: [] });
+const callShim = (owner, name, desc, args, receiver) => shimRuntime.invoke({
+    owner, name, desc, args: args || [], receiver,
+    kind: receiver !== undefined && receiver !== null ? 'invokevirtual' : 'invokestatic'
+});
+/* a client-shaped object: what TeaVM makes, `$` names and `$meta` on the class */
+function clientTexture(id) {
+  const Ctor = function () {};
+  Ctor.$meta = { name: 'net.minecraft.client.renderer.texture.SimpleTexture' };
+  const tex = new Ctor();
+  tex.$getGlTextureId = function () { return id; };
+  return tex;
+}
+function clientTextureManager(textures) {
+  const Ctor = function () {};
+  Ctor.$meta = { name: 'net.minecraft.client.renderer.texture.TextureManager' };
+  const mgr = new Ctor();
+  mgr.$getTexture = function (rl) { return textures[String(rl)] || null; };
+  return mgr;
+}
+check('the pruned overload is a shim, not an invention',
+    shimRuntime.shims.names().indexOf('net.minecraft.client.renderer.texture.TextureManager#bindTexture') >= 0,
+    JSON.stringify(shimRuntime.shims.names()));
+
+const bound = [];
+shimRuntime.client.useStaticResolver((owner, member) => (owner === 'net.minecraft.client.renderer.GlStateManager'
+    && member === 'bindTexture' ? (id) => { bound.push(id); } : null));
+const manager = clientTextureManager({})
+manager.$mapTextureObjects = {};
+const RL2 = shimRuntime.minecraftClasses['net.minecraft.util.ResourceLocation'];
+/* the client has no texture for it: the shim says which location, and stops */
+let textureError = null;
+try {
+    callShim('net.minecraft.client.renderer.texture.TextureManager', 'func_110577_a',
+        '(Lnet/minecraft/util/ResourceLocation;)V',
+        [new RL2('appleskin', 'textures/icons.png')], manager);
+} catch (e) {
+    textureError = e;
+}
+check('a location the client has not loaded is reported by name',
+    !!textureError && /appleskin:textures\/icons\.png/.test(textureError.message),
+    textureError && textureError.message);
+check('and it is marked as a texture problem, not a missing symbol',
+    !!textureError && textureError.texture === 'appleskin:textures/icons.png'
+    && !/is not bound/.test(textureError.message), textureError && textureError.message);
+
+/* with the texture present, the shim does what 1.12.2 does: bind its GL id */
+const withTexture = clientTextureManager({
+    'appleskin:textures/icons.png': clientTexture(17)
+});
+withTexture.$mapTextureObjects = {};
+callShim('net.minecraft.client.renderer.texture.TextureManager', 'func_110577_a',
+    '(Lnet/minecraft/util/ResourceLocation;)V',
+    [new RL2('appleskin', 'textures/icons.png')], withTexture);
+check('and a loaded one is bound by its gl id', bound[0] === 17, JSON.stringify(bound));
+check('bindTexture(ITextureObject), the overload this build kept, still works',
+    (() => {
+        bound.length = 0;
+        callShim('net.minecraft.client.renderer.texture.TextureManager', 'func_110577_a',
+            '(Lnet/minecraft/client/renderer/texture/ITextureObject;)V',
+            [clientTexture(23)], withTexture);
+        return bound[0] === 23;
+    })(), JSON.stringify(bound));
+
+/* a client object the game has not made yet is not a missing symbol */
+let nullError = null;
+try {
+    /* the receiver was null on the stack: the object exists in the build, the
+     * game has not made one — an invokevirtual either way */
+    shimRuntime.invoke({
+        kind: 'invokevirtual', owner: 'net.minecraft.client.gui.GuiIngame',
+        name: 'func_73729_b', desc: '(IIIII)V', args: [0, 0, 0, 0, 0], receiver: null
+    });
+} catch (e) { nullError = e; }
+check('calling a client method on a null object says so',
+    !!nullError && /on null/.test(nullError.message) && /GuiIngame/.test(nullError.message),
+    nullError && nullError.message);
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

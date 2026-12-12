@@ -320,6 +320,38 @@ a mod:
   classes this build moved to another package are `symbols/aliases.js`. Nothing
   is generated and nothing is guessed: a name that does not resolve is reported.
 
+**The client is a different document.** The launcher page loads `jar-meta.js` as a
+script; the client runs in a blob (or a window written after a fetch), where that
+global does not exist. The first launch of this stage reported exactly that —
+`Load: stopped at no jar reader in the page (jar-meta.js)` — so the jar reader now
+travels in the patched document with the runtime and the starter, like everything
+else that has to be there.
+
+**The frame hook.** A probe from a timer can only ask "is there a game yet". The
+loader now wraps the client's own HUD render — `nmcg_GuiIngame_renderGameOverlay`,
+a plain function declaration inside the client's body, replaced by a direct `eval`
+assignment from the epilogue (strict mode forbids eval from *creating* bindings in
+that scope, but assignment resolves to the existing one). The wrapper runs the
+client's code first, unchanged, then hands the frame to the page if the frame did
+not suspend; three failures and it stops rather than costing a frame forever. The
+live client proves the assignment works in the real scope (24 checks), because that
+part cannot be tested anywhere else.
+
+**Methods this build pruned.** A TeaVM build keeps only what something inside it
+calls. `TextureManager.bindTexture` exists as `bindTexture(ITextureObject)` but not
+as `bindTexture(ResourceLocation)` — which is the one every 1.12.2 overlay calls and
+the one that *loads* a texture. `forge/shims.js` writes the pruned method back in
+vanilla's terms (`getTexture` + `GlStateManager.bindTexture`), distinguishes the two
+overloads by the argument, and where the client has no texture it names the missing
+location instead of binding whatever was left over. Loading it needs the jar's
+assets in the client's resource manager, which is the next piece of work.
+
+**Values, from both sides.** A mod's `ResourceLocation` is used by the client's own
+code (`map.get(location)` asks `location.$hashCode0()`, `SimpleTexture` reads
+`$resourcePath`), so the model carries both spellings of one object: MCP names for
+the jar, `$`-names and `$resourceDomain`/`$resourcePath` for the client —
+`minecraft.js`, `bridgeClientNames`.
+
 What the overlay probe does *not* do is invent a game. At launch the client has
 loaded but no world is open: there is no `ScaledResolution` and no player, and
 Forge would not have fired an overlay event either. So the probe waits, and says
@@ -516,6 +548,9 @@ gap" and "loads and behaves wrong".
   stable_39, listed explicitly and verified against the client's field list.
 - `symbols/metadata.js` — also `classesFromDeobf(raw)`: the same table built from
   the *running* client's own obfuscation map, which is what the page uses.
+- `forge/shims.js` — methods this client build pruned but the 1.12.2 API has
+  (`TextureManager.bindTexture(ResourceLocation)` first), written back in vanilla's
+  terms from methods the build kept.
 - `forge/reflect.js` — `ReflectionHelper.findField` / `findMethod`,
   `java.lang.reflect.Field` (`get`, `getInt`, `getFloat`, `set`, …) and `Method`,
   over the same `$name` field seam.

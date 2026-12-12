@@ -202,6 +202,18 @@ const probe = `
     catch (e) { R.otherErr = String(e && e.message); }
     R.otherReached = R.forwarded === 1;
   }
+  /* the render hook: replacing a client function by name, from inside the client's
+   * own body. This is the one part of it that cannot be tested anywhere else —
+   * the name lives in a function scope, and only a direct eval in that scope can
+   * assign to it. */
+  var hits = 0;
+  globalThis.forgejsRenderFrame = function (gui, pt) { hits++; };
+  R.wrapReason = window.forgejsClient.hookFrame('nmcg_ScaledResolution_getScaledWidth');
+  R.wrapped = !!(window.forgejsClient.wrapped && window.forgejsClient.wrapped.nmcg_ScaledResolution_getScaledWidth);
+  R.originalStillAnswers = nmcg_ScaledResolution_getScaledWidth({ $scaledWidth: 42 });
+  R.afterCall = hits;
+  R.badWrap = window.forgejsClient.wrap('no_such_function_here', function () { return function () {}; });
+
   globalThis.__R = R;
 } catch (e) { globalThis.__R = { err: e.message, stack: (e.stack || '').split(String.fromCharCode(10)).slice(0, 12) }; }
 `;
@@ -254,6 +266,15 @@ check('and the click is counted', R.stateAfter && R.stateAfter.clicks === 1,
     R.stateAfter && String(R.stateAfter.clicks));
 check('a click on another button is passed through to the client',
     R.otherReached === true, 'forwarded=' + R.forwarded + ' err=' + R.otherErr);
+
+/* the per-frame hook: same scope, same assignment, one function per frame */
+check('a client function can be replaced by name from inside its own scope',
+    R.wrapReason === 'wrapped' && R.wrapped === true, R.wrapReason);
+check('and it still answers what it used to',
+    R.originalStillAnswers === 42, String(R.originalStillAnswers));
+check('with the hook running after it', R.afterCall === 1, String(R.afterCall));
+check('a name that is not there is refused, not created', /no function named/.test(String(R.badWrap)),
+    String(R.badWrap));
 
 console.log('');
 if (failures.length) {

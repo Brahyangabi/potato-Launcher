@@ -17,6 +17,7 @@ const { NetworkRegistry, SimpleNetworkWrapper } = require('./network');
 const JDK_COLLECTIONS = require('./jdk');
 const MINECRAFT = require('./minecraft');
 const { createReflection } = require('./reflect');
+const { createShims } = require('./shims');
 const { createClientBindings } = require('./client');
 const { EventBus, Event, EventPriority } = require('../eventbus');
 const { memoryFile } = require('./file');
@@ -421,6 +422,14 @@ function createRuntime(opts = {}) {
       return fmlStub[spec.name](...args);
     }
 
+    /* A pruned client method, before anything asks the object for it: the build
+     * may still have the *other* overload under the same name, and picking that
+     * one is worse than not answering (it would bind the wrong object). */
+    if (spec.kind !== 'invokestatic' && receiver && receiver.constructor && receiver.constructor.$meta) {
+      const shim = shims.get(owner, client.translate(spec.name));
+      if (shim) return shim(spec);
+    }
+
     /* Forge's reflection helper, and a Field/Method receiver */
     if (owner === 'net.minecraftforge.fml.relauncher.ReflectionHelper') {
       const helped = reflection.helper(spec, args);
@@ -489,6 +498,17 @@ function createRuntime(opts = {}) {
      * reported by its *translated* name, so the message is about MCP and not about
      * an srg string nobody can search for */
     if (/^net\.minecraft\./.test(owner)) {
+      /* a null receiver is not a missing symbol: the client object exists in this
+       * build, and the game has not made one yet (no HUD before a world). Saying
+       * so is the difference between "port it" and "play a world first". */
+      if (spec.kind !== 'invokestatic' && (receiver === null || receiver === undefined)) {
+        const named = client.translate(spec.name);
+        const error = new Error('runtime: ' + owner + '.' + named + '() was called on null — '
+          + 'the client has not made that object yet');
+        error.unbound = true;
+        error.nullReceiver = true;
+        throw error;
+      }
       const attempt = client.call(owner, spec.name, args, receiver);
       if (attempt.called) return attempt.value;
       throw miss(owner, attempt.name, spec.desc, 'client method (' + spec.name + ')');
@@ -545,6 +565,9 @@ function createRuntime(opts = {}) {
 
   /* `java.lang.reflect` and Forge's helper: a reflected read is the same `$name`
    * lookup a direct one is, so it is the same seam. */
+  /* methods this client build pruned but the 1.12.2 API has */
+  const shims = createShims({ invoke: spec => invoke(spec), log });
+
   const reflection = createReflection({
     client,
     miss: (owner, name, desc, what) => miss(owner, name, desc, what),
@@ -559,6 +582,7 @@ function createRuntime(opts = {}) {
     CLASSES,
     jdkClasses: JDK_COLLECTIONS.CLASSES,
     minecraftClasses: MINECRAFT.CLASSES,
+    shims,
     ENUMS,
     client,
     registry,

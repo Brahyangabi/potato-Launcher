@@ -442,9 +442,10 @@ async function forgeJsPageSource() {
         get('tools/forgejs/page/epilogue.js'),
         get('tools/forgejs/page/boot.js'),
         get('tools/forgejs/page/forge.js'),
-        get('tools/forgejs/page/runtime.js?v=3')
+        get('tools/forgejs/page/runtime.js?v=3'),
+        get('tools/forgejs/jar-meta.js?v=1')
     ]);
-    return { epilogue: all[0], boot: all[1], forge: all[2], runtime: all[3] };
+    return { epilogue: all[0], boot: all[1], forge: all[2], runtime: all[3], jarMeta: all[4] };
 }
 
 /**
@@ -517,6 +518,14 @@ function injectForgeJsIntoHtml(html, versionId, page) {
     /* the bundled runtime is carried inline like the rest: a blob page that loses a
      * second request loses the mod list with it, and 130 KB is small next to the
      * client it is being spliced into */
+    /* the jar reader is a script on the launcher page, and the client runs in a
+     * *different document* (a blob, or a window written after a fetch): its globals
+     * are not here, so the reader has to travel in the page like everything else.
+     * Forgetting it cost a launch that reported "no jar reader in the page". */
+    const jarMetaTag = sources.jarMeta
+        ? '<script>' + sources.jarMeta.replace(/<\/script/gi, '<\\/script') + '</script>'
+        : '';
+    if (sources.jarMeta) notes.push('jar reader inline');
     const runtimeTag = sources.runtime
         ? '<script>' + sources.runtime.replace(/<\/script/gi, '<\\/script') + '</script>'
         : '';
@@ -526,7 +535,7 @@ function injectForgeJsIntoHtml(html, versionId, page) {
         : '';
     if (forgeTag) notes.push('forge starter inline');
     const injection = '<script>window.__forgejsPatchNotes=' + JSON.stringify(notes) + ';</script>'
-        + config + runtimeTag + loader + forgeTag;
+        + config + jarMetaTag + runtimeTag + loader + forgeTag;
 
     const at = out.lastIndexOf('</body>');
     return at >= 0 ? out.slice(0, at) + injection + out.slice(at) : out + injection;
