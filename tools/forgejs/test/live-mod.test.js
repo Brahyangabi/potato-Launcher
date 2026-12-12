@@ -251,6 +251,27 @@ const waitFor = async (predicate, ms) => {
     }
     /* the two statics the page's texture upload goes through: the client has to
      * generate the texture (its bindTexture(int) only knows handles it made) */
+    /* Inheritance, from the client's own metadata: the HUD object is a `GuiIngame`,
+     * and `drawTexturedModalRect` is declared on `Gui`, so the only way to answer a
+     * jar's call is to walk `$meta.superclass`. */
+    const guiIngame = bridge.lookup('nmcg_GuiIngame');
+    const gui = guiIngame && guiIngame.$meta && guiIngame.$meta.superclass;
+    check('the client carries its own superclass links', !!gui && !!gui.$meta,
+        String(!!gui));
+    /* `$meta.name` is the *java* name and this build leaves it null for classes no
+     * jar has reflected on, so the superclass is identified by its declaration */
+    check('and GuiIngame\'s superclass is the Gui class function',
+        !!gui && gui.name === 'nmcg_Gui', gui && gui.name);
+    check('the HUD draw method is declared on Gui, not on GuiIngame',
+        typeof bridge.lookup('nmcg_GuiIngame_drawTexturedModalRect') !== 'function'
+        && typeof bridge.lookup('nmcg_Gui_drawTexturedModalRect') === 'function',
+        typeof bridge.lookup('nmcg_Gui_drawTexturedModalRect'));
+    check('and its six-parameter overload is the unsuffixed one',
+        bridge.lookup('nmcg_Gui_drawTexturedModalRect').length === 7
+        && bridge.lookup('nmcg_Gui_drawTexturedModalRect1').length === 6,
+        bridge.lookup('nmcg_Gui_drawTexturedModalRect').length + '/'
+        + bridge.lookup('nmcg_Gui_drawTexturedModalRect1').length);
+
     check('the client answers the statics a texture upload needs',
         typeof bridge.lookup('nleo_GlStateManager_generateTexture') === 'function'
         && typeof bridge.lookup('nleo_GlStateManager_bindTexture') === 'function',

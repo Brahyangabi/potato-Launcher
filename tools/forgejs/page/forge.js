@@ -111,6 +111,12 @@
    * client's own obfuscation map, decoded here; `aliases.js` covers the classes
    * this build moved to another package (its GL is Eaglercraft's).
    */
+  function recordInherited(owner, member, jsName) {
+    if (!run.inherited) run.inherited = [];
+    var line = owner + '.' + member + ' -> ' + jsName;
+    if (run.inherited.indexOf(line) < 0 && run.inherited.length < 16) run.inherited.push(line);
+  }
+
   function staticLookup(bridge) {
     var meta = window.ForgeJS.require('tools/forgejs/symbols/metadata.js');
     var aliases = window.ForgeJS.require('tools/forgejs/symbols/aliases.js');
@@ -140,37 +146,119 @@
       declaredOnce[java] = js;
     });
 
-    return function (owner, member, spelled) {
+    /* The java superclass chain, from the client's own class metadata.
+     *
+     * Every class constructor in this build carries `$meta.superclass`, and the
+     * superclass's `$meta.name` is its java name — so the hierarchy a jar relied on
+     * is *data the client has*, not something to guess. It matters because a method
+     * is emitted on the class that declares it while a jar names the class it was
+     * called on: `GuiIngame.drawTexturedModalRect` is `nmcg_Gui_...` here.
+     *
+     * Resolved lazily and cached: each step is an eval inside the client's scope. */
+    var superOf = Object.create(null);
+    function superJs(js) {
+      if (js in superOf) return superOf[js];
+      superOf[js] = null;
+      var ctor = bridge.lookup(js);
+      var parent = ctor && ctor.$meta && ctor.$meta.superclass;
+      if (!parent) return null;
+      /* the *js* name: this build leaves `$meta.name` null for classes no jar has
+       * ever reflected on, so the superclass is named the way it is declared —
+       * `function nmcg_Gui(...)` — and the lookup confirms it is that function */
+      var name = parent.name || null;
+      if (name && bridge.lookup(name) !== parent) name = null;
+      superOf[js] = name;
+      return superOf[js];
+    }
+    function chainOf(owner) {
+      var chain = [];
+      var moved = aliases.get ? aliases.get(owner) : null;
+      if (moved && javaToJs[moved]) chain.push(javaToJs[moved]);
+      var js = javaToJs[owner];
+      for (var guard = 0; js && guard < 16; guard++) {
+        if (chain.indexOf(js) < 0) chain.push(js);
+        js = superJs(js);
+      }
+      return chain;
+    }
+
+    /* how many parameters a descriptor asks for, e.g. `(IIIIII)V` -> 6 */
+    function arity(desc) {
+      if (typeof desc !== 'string') return -1;
+      var open = desc.indexOf('(');
+      var close = desc.indexOf(')');
+      if (open < 0 || close < 0) return -1;
+      var count = 0;
+      for (var i = open + 1; i < close; i++) {
+        var c = desc.charAt(i);
+        if (c === 'L') {
+          while (i < close && desc.charAt(i) !== ';') i++;
+          count++;
+        } else if (c === '[') {
+          continue;                       /* the element type is counted once */
+        } else {
+          count++;
+        }
+      }
+      return count;
+    }
+
+    var missed = Object.create(null);     /* never pay for the same miss twice */
+
+    return function (owner, member, spelled, desc) {
+      var cacheKey = owner + '#' + member + '#' + (desc || '');
+      if (cacheKey in missed) return missed[cacheKey];
+
       /* the build names some of its own functions with the SRG name, because MCP
        * never named a method whose only callers were compiled away — so both
        * spellings are tried, and the one that answers is the one the client has */
       var members = [member];
       if (spelled && spelled !== member) members.push(spelled);
-      var owners = [owner];
-      var moved = aliases.get ? aliases.get(owner) : null;
-      if (moved) owners.push(moved);
+      var wanted = arity(desc);
+      var chain = chainOf(owner);
 
-      for (var o = 0; o < owners.length; o++) {
-        var js = javaToJs[owners[o]];
-        if (!js) continue;
+      for (var c = 0; c < chain.length; c++) {
+        var js = chain[c];
         for (var m = 0; m < members.length; m++) {
-          /* a static is not always a method: `Gui.ICONS` is a field holding the
-           * texture location a mod binds, and it is answered the same way */
-          var found = bridge.lookup(js + '_' + members[m]);
-          if (found !== null && found !== undefined) return found;
+          /* TeaVM numbers the overloads of one java name — `_name`, `_name0`,
+           * `_name1` — in declaration order. The descriptor's parameter count picks
+           * the right one whenever it can; when it cannot (two overloads of the
+           * same arity), the unsuffixed name wins, because that is the first one
+           * declared. Nothing is silently swapped for a call with a different
+           * shape than the jar asked for. */
+          var fallback = null;
+          for (var n = -1; n < 10; n++) {
+            var suffix = n < 0 ? '' : String(n);
+            var found = bridge.lookup(js + '_' + members[m] + suffix);
+            if (found === null || found === undefined) continue;
+            if (typeof found !== 'function') return found;      /* a static field */
+            if (wanted < 0) return found;
+            var count = found.length;
+            if (count === wanted || count - 1 === wanted) {
+              if (c > 0) recordInherited(owner, members[m], js + '_' + members[m] + suffix);
+              return found;
+            }
+            if (!fallback) fallback = { fn: found, name: js + '_' + members[m] + suffix };
+          }
+          if (fallback) {
+            if (c > 0) recordInherited(owner, members[m], fallback.name);
+            return fallback.fn;
+          }
         }
       }
-      /* an inherited method: declared once, on the class that owns it */
+
+      /* an inherited method this build declares exactly once, with no chain entry */
       for (var i = 0; i < members.length; i++) {
         var inherited = declaredOnce[members[i]];
         if (!inherited) continue;
         var byDeclaration = bridge.lookup(inherited);
         if (byDeclaration !== null && byDeclaration !== undefined) {
-          if (!run.inherited) run.inherited = [];
-          if (run.inherited.length < 8) run.inherited.push(owner + '.' + members[i] + ' -> ' + inherited);
+          recordInherited(owner, members[i], inherited);
           return byDeclaration;
         }
       }
+
+      missed[cacheKey] = null;
       return null;
     };
   }
