@@ -4991,6 +4991,33 @@
                 unsupported.push({ mixin: className, method: method.name + method.desc, kind: '@Inject', why: 'no target method (' + spec + ')' });
                 continue;
               }
+              /* `<init>` is a constructor. This build emits one *body* per signature —
+               * `X__init_($this, args...)` — and one factory that makes the instance
+               * and calls the body, so `@At("RETURN")` means "after the body ran" and
+               * is exactly what wrapping the body does. That is how 3dSkinLayers
+               * creates its layer renderers, so a port that refuses constructors
+               * outright leaves that mod with nothing to draw. */
+              if (/^<init>/.test(String(item.method))) {
+                /* `<init>*` is not a name but "every constructor", so the star is
+                 * the wildcard, and there is no descriptor to match against */
+                const wildcard = /\*/.test(String(item.method));
+                /* not `constructor`: every plain object inherits
+                 * `Object.prototype.constructor`, so a flag with that name would be
+                 * true on every injection */
+                item.isConstructor = true;
+                item.wildcard = wildcard;
+                if (item.at !== 'RETURN' && item.at !== 'TAIL') {
+                  const why = '@At("' + item.at + '") on a constructor: a constructor body is one '
+                    + 'call here, so only its return can be injected at';
+                  entry.unsupported.push({ method: method.name + method.desc, kind: '@Inject', why });
+                  unsupported.push({ mixin: className, method: method.name + method.desc,
+                    kind: '@Inject("<init>")', why });
+                  continue;
+                }
+                entry.injects.push(item);
+                injects.push(item);
+                continue;
+              }
               if (EDGES.indexOf(item.at) < 0) {
                 const why = '@At("' + item.at + '") is inside the target method, and this port injects at its edges';
                 entry.unsupported.push({ method: method.name + method.desc, kind: '@Inject', why });
@@ -5083,6 +5110,10 @@
   function apply(planned, seam) {
     const report = {
       applied: [], failed: [], fields: [], fieldShadows: [], shadows: [], rewrites: [],
+      /* `shadows` is every method the mixin supplies, of either kind, which is what
+       * the old readers count; the two lists below say which kind each one is, because
+       * "added to the client" and "taken from the client" are not the same sentence. */
+      merged: [], shadowMethods: [],
       missingTargets: [], unsupported: planned.unsupported.slice()
     };
     const note = typeof seam.note === 'function' ? seam.note : () => {};
@@ -5140,7 +5171,7 @@
         for (const merged of mixin.merged || []) {
           try {
             const verdict = seam.mergedMethod(mixin, merged);
-            if (verdict && verdict.ok) report.shadows.push(verdict);
+            if (verdict && verdict.ok) { report.merged.push(verdict); report.shadows.push(verdict); }
             else report.failed.push({ mixin: mixin.name, method: merged.name, why: (verdict && verdict.why) || 'not merged' });
           } catch (e) {
             report.failed.push({ mixin: mixin.name, method: merged.name, why: e && e.message ? e.message : String(e) });
@@ -5155,7 +5186,7 @@
         for (const shadow of mixin.shadowMethods || []) {
           try {
             const verdict = seam.shadowMethod(mixin, shadow);
-            if (verdict && verdict.ok) report.shadows.push(verdict);
+            if (verdict && verdict.ok) { report.shadowMethods.push(verdict); report.shadows.push(verdict); }
             else report.failed.push({ mixin: mixin.name, method: shadow.name, why: (verdict && verdict.why) || 'not bound' });
           } catch (e) {
             report.failed.push({ mixin: mixin.name, method: shadow.name, why: e && e.message ? e.message : String(e) });
@@ -5233,6 +5264,53 @@
       if (!placed.has(injection.mixin)) continue;
       const label = injection.mixin + '.' + injection.handler.name;
       try {
+        if (injection.isConstructor) {
+          /* the bodies, not a method: the client has one per signature, and a
+           * wildcard `<init>*` means all of them */
+          const bodies = typeof seam.constructors === 'function'
+            ? seam.constructors(injection)
+            : { ok: false, why: 'this port does not reach constructors' };
+          if (!bodies || !bodies.ok || !bodies.bodies.length) {
+            const why = (bodies && bodies.why) || 'this build has no constructor body to wrap';
+            report.failed.push({ mixin: injection.mixin, method: '<init>', why });
+            note('mixin ' + label + ': ' + why);
+            continue;
+          }
+          const wrapped = [];
+          /* A construction can pass through both a body and the factory that calls
+           * it, and the handler means "once, after it is built" — so the instance is
+           * remembered and the second pass is a no-op. A `WeakSet` keeps that out of
+           * the client's objects, where a marker property would be a field some
+           * other reflection could see. */
+          const built = new WeakSet();
+          for (const body of bodies.bodies) {
+            const verdict = seam.wrapConstructor(bodies.jsClass, body.name, original => function () {
+              const callArgs = Array.prototype.slice.call(arguments);
+              const out = original.apply(this, callArgs);
+              /* a factory answers the object it made; a body answers nothing and was
+               * handed the object as its first parameter */
+              const instance = (out && typeof out === 'object') ? out : callArgs[0];
+              if (!instance || typeof instance !== 'object' || built.has(instance)) return out;
+              built.add(instance);
+              const rest = callArgs.slice(1);
+              const info = makeCallbackInfo(injection);
+              try {
+                seam.invoke(injection, instance, rest, info);
+              } catch (error) {
+                recordHandlerError(report, seam, injection, error);
+              }
+              return out;
+            });
+            if (verdict && verdict.ok) wrapped.push(body.name);
+            else report.failed.push({ mixin: injection.mixin, method: '<init>',
+              why: (verdict && verdict.why) || 'the constructor body was not wrapped' });
+          }
+          if (wrapped.length) {
+            report.applied.push({ mixin: injection.mixin, target: injection.target, method: '<init>',
+              at: injection.at, where: wrapped.join(', ') });
+          }
+          continue;
+        }
         const address = seam.method(injection);
         if (!address || !address.ok) {
           report.failed.push({ mixin: injection.mixin, method: injection.method, why: (address && address.why) || 'the client has no such method' });
@@ -5339,23 +5417,74 @@
     return info;
   }
 
+  /**
+   * What happened, in words the mod screen can show.
+   *
+   * The jargon here is Mixin's, not the reader's: "merged field" is a field added to
+   * the client's class, a "shadow method" is one the mixin never ships and only calls
+   * on the client, and "unsupported" is a step this launcher cannot reproduce. The
+   * summary is read by someone deciding whether a mod is working, so it says the
+   * plain thing and gives the first reason instead of only counting.
+   */
   function summary(report) {
     const parts = [];
-    if (report.fields.length) parts.push(report.fields.length + ' merged field' + (report.fields.length === 1 ? '' : 's'));
-    if (report.shadows.length) parts.push(report.shadows.length + ' shadow method' + (report.shadows.length === 1 ? '' : 's'));
-    if (report.fieldShadows.length) parts.push(report.fieldShadows.length + ' shadow field' + (report.fieldShadows.length === 1 ? '' : 's'));
-    if (report.missingTargets.length) parts.push(report.missingTargets.length + ' mixin' + (report.missingTargets.length === 1 ? '' : 's') + ' for classes this build does not have');
-    if (report.applied.length) parts.push(report.applied.length + ' injection' + (report.applied.length === 1 ? '' : 's'));
-    if (report.rewrites.length) parts.push(report.rewrites.length + ' rewritten call' + (report.rewrites.length === 1 ? '' : 's'));
-    if (report.failed.length) parts.push(report.failed.length + ' not placed');
-    if (report.unsupported.length) parts.push(report.unsupported.length + ' unsupported');
+    const many = (n, one, more) => n + ' ' + (n === 1 ? one : more);
+    const clip = (text, max) => {
+      const line = String(text === undefined || text === null ? '' : text).replace(/\s+/g, ' ').trim();
+      return line.length > max ? line.slice(0, max - 1) + '…' : line;
+    };
+    const first = list => (list && list.length ? list[0] : null);
+    if (report.fields.length) {
+      parts.push(many(report.fields.length, 'field added to the client', 'fields added to the client'));
+    }
+    /* a method the mixin adds to the target, and one it only calls on the target:
+     * both used to be counted as "shadow method", which is only the second */
+    const mergedCount = (report.merged || []).length;
+    const shadowCount = (report.shadowMethods || []).length
+      || (mergedCount ? 0 : report.shadows.length);
+    if (mergedCount) {
+      parts.push(many(mergedCount, 'method added to the client', 'methods added to the client'));
+    }
+    if (shadowCount) {
+      parts.push(many(shadowCount, 'client method it only calls', 'client methods it only calls'));
+    }
+    if (report.fieldShadows.length) {
+      parts.push(many(report.fieldShadows.length, 'client field it reads', 'client fields it reads'));
+    }
+    if (report.missingTargets.length) {
+      const one = first(report.missingTargets);
+      parts.push(many(report.missingTargets.length, 'mixin', 'mixins') + ' for classes this build does not have'
+        + (one && one.target ? ' (e.g. ' + clip(one.target, 60) + ')' : ''));
+    }
+    if (report.applied.length) {
+      parts.push(many(report.applied.length, 'injection placed', 'injections placed'));
+    }
+    if (report.rewrites.length) {
+      parts.push(many(report.rewrites.length, 'call rewritten', 'calls rewritten'));
+    }
+    if (report.failed.length) {
+      const one = first(report.failed);
+      parts.push(many(report.failed.length, 'injection could not be placed', 'injections could not be placed')
+        + (one ? ' (' + clip(one.why, 140) + ')' : ''));
+    }
+    if (report.unsupported.length) {
+      const one = first(report.unsupported);
+      /* the reason already starts with the injector's own name, so it is not said
+       * twice ("@Redirect: @Redirect at ...") */
+      const label = one && one.kind ? String(one.kind) : 'unsupported';
+      const why = one ? clip(one.why, 140) : '';
+      const reason = why.toLowerCase().indexOf(label.toLowerCase()) === 0
+        ? why : (one && one.kind ? label + ': ' + why : why);
+      parts.push(many(report.unsupported.length, 'step this launcher cannot do', 'steps this launcher cannot do')
+        + (reason ? ' (' + reason + (report.unsupported.length > 1 ? '; and others like it' : '') + ')' : ''));
+    }
     /* A handler that threw while running is the one state that looks identical to a
      * working mod from the outside: the injection is placed, the client runs, and
      * only the handler's own work is missing. Name it here, with the symbol. */
     if (report.handlerErrors && report.handlerErrors.length) {
-      const first = report.handlerErrors[0];
-      parts.push(report.handlerErrors.length + ' handler' + (report.handlerErrors.length === 1 ? '' : 's')
-        + ' stopped (' + first.handler + ': ' + first.why + ')');
+      const one = report.handlerErrors[0];
+      parts.push(many(report.handlerErrors.length, 'handler', 'handlers')
+        + ' stopped (' + one.handler + ': ' + clip(one.why, 120) + ')');
     }
     return parts.join(', ') || 'nothing to apply';
   }

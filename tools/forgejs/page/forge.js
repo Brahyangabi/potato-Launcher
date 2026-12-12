@@ -277,6 +277,45 @@
     }
 
     /**
+     * The constructor *bodies* of a class in this build.
+     *
+     * TeaVM emits each constructor twice: `X__init_($this, args...)` is the body,
+     * and `X__init_<n>(args...)` makes the instance and calls the body. A Mixin
+     * `@Inject(method = "<init>", at = @At("RETURN"))` means "after the body ran",
+     * so either of those is a place the handler can run after construction — and
+     * the body is the one every path goes through, including a jar's own `new`.
+     *
+     * A descriptor picks the constructors of that arity: a body takes `$this`
+     * first, so it has arity + 1 parameters, and a factory has arity. `<init>*`
+     * takes every constructor of the class, which is what the wildcard means.
+     */
+    lookup.constructors = function (owner, opts) {
+      var js = javaToJs[owner];
+      if (!js) return { ok: false, why: 'this build has no class ' + owner };
+      var names = [];
+      var base = js + '__init_';
+      if (typeof bridge.lookup(base) === 'function') names.push(base);
+      for (var n = 0; n < 10; n++) {
+        var one = base + String(n);
+        if (typeof bridge.lookup(one) === 'function') names.push(one);
+      }
+      if (!names.length) return { ok: false, why: 'this build has no constructor for ' + owner };
+      var all = names.map(function (name) {
+        var fn = bridge.lookup(name);
+        return { name: name, params: fn.length };
+      });
+      var wanted = arity(opts && opts.desc);
+      var bodies = (opts && opts.wildcard) || wanted < 0 ? all : all.filter(function (body) {
+        return body.params === wanted || body.params === wanted + 1;
+      });
+      if (!bodies.length) {
+        return { ok: false, why: 'this build has no ' + owner + ' constructor of arity ' + wanted
+          + ' (it has ' + all.map(function (body) { return body.params; }).join(', ') + ')' };
+      }
+      return { ok: true, jsClass: js, bodies: bodies };
+    };
+
+    /**
      * Is this member in the client's own name table but absent from the build?
      *
      * TeaVM keeps only what the client still calls, and its deobfuscation table is
@@ -676,9 +715,19 @@
       /* merged in order, so the first jar wins a path two of them ship (the same
        * rule a classpath uses) */
       var files = new Map();
-      maps.forEach(function (one) {
-        one.forEach(function (value, key) { if (!files.has(key)) files.set(key, value); });
+      /* which jar each entry came from: the classpath is one file map, but the Mods
+       * panel speaks per mod, so the mixin report below is also totalled per jar
+       * instead of one mod's numbers being read as another's */
+      var owners = new Map();
+      maps.forEach(function (one, index) {
+        var from = (run.jars && run.jars[index] && run.jars[index].name) || ('jar ' + (index + 1));
+        one.forEach(function (value, key) {
+          if (files.has(key)) return;
+          files.set(key, value);
+          owners.set(key, from);
+        });
       });
+      run.fileOwners = owners;
       var perJar = maps.map(function (one) { return one.size; });
       note('unzip', files.size + ' entries' + (maps.length > 1 ? ' from ' + maps.length + ' jars (' + perJar.join('+') + ')' : ''));
       /* the jars this launch loaded, so a texture the client lacks can still be
@@ -811,6 +860,59 @@
    * `@ModifyArg`, `@Overwrite`), is recorded by name — a mixin that is half applied
    * is worse than one that says it could not be.
    */
+  /**
+   * The one mixin report, split by the jar each mixin came from.
+   *
+   * A config names its mixin classes, the config is a file, and the file came out of
+   * one jar — so attributing a mixin is a lookup, not a guess. A report item keeps
+   * the mixin class it belongs to, which is what makes the split exact.
+   */
+  function perJarMixins(planned, report, mixinModule) {
+    var owners = run.fileOwners || null;
+    if (!owners) return [];
+    var configJar = new Map();
+    (planned.configs || []).forEach(function (config) {
+      if (owners.has(config.name)) configJar.set(config.name, owners.get(config.name));
+    });
+    var mixinJar = new Map();
+    (planned.mixins || []).forEach(function (mixin) {
+      var jarName = configJar.get(mixin.config);
+      if (jarName) mixinJar.set(mixin.name, jarName);
+    });
+    var jars = [];
+    (run.jars || []).forEach(function (one) { if (jars.indexOf(one.name) < 0) jars.push(one.name); });
+    var out = [];
+    jars.forEach(function (jarName) {
+      var mine = function (item) { return item && mixinJar.get(item.mixin) === jarName; };
+      var subset = {
+        applied: (report.applied || []).filter(mine),
+        failed: (report.failed || []).filter(mine),
+        rewrites: (report.rewrites || []).filter(mine),
+        fields: (report.fields || []).filter(mine),
+        fieldShadows: (report.fieldShadows || []).filter(mine),
+        merged: (report.merged || []).filter(mine),
+        shadowMethods: (report.shadowMethods || []).filter(mine),
+        shadows: (report.shadows || []).filter(mine),
+        missingTargets: (report.missingTargets || []).filter(mine),
+        unsupported: (report.unsupported || []).filter(mine),
+        handlerErrors: (report.handlerErrors || []).filter(mine)
+      };
+      var plannedForJar = (planned.mixins || []).filter(function (mixin) {
+        return mixinJar.get(mixin.name) === jarName;
+      }).length;
+      if (!plannedForJar) return;
+      out.push({
+        jar: jarName,
+        mixins: plannedForJar,
+        applied: subset.applied.length,
+        failed: subset.failed.length,
+        unsupported: subset.unsupported.length,
+        summary: mixinModule.summary(subset)
+      });
+    });
+    return out;
+  }
+
   function applyMixins(runtime, jar, srg) {
     var mixinModule = window.ForgeJS.require('tools/forgejs/forge/mixins.js');
     var bridge = window.forgejsClient;
@@ -884,6 +986,20 @@
           return { ok: false, why: 'this build has no ' + injection.target + '.' + name };
         }
         return found;
+      },
+      /* the constructor bodies a `<init>` injection can wrap, and the wrapper */
+      constructors: function (injection) {
+        if (!clientLookup || typeof clientLookup.constructors !== 'function') {
+          return { ok: false, why: 'no client class table, so no constructor can be found' };
+        }
+        return clientLookup.constructors(injection.target, {
+          wildcard: !!injection.wildcard,
+          desc: injection.desc
+        });
+      },
+      wrapConstructor: function (jsClass, name, factory) {
+        var verdict = bridge.wrap(name, factory);
+        return { ok: verdict === 'wrapped', why: verdict };
       },
       wrapAsMethod: function (address, injection, factory) {
         var verdict = address.kind === 'virtual'
@@ -1030,6 +1146,8 @@
       rewritesList: (report.rewrites || []).slice(0, 6),
       fields: report.fields.length,
       shadows: report.shadows.length,
+      merged: (report.merged || []).length,
+      shadowMethods: (report.shadowMethods || []).length,
       fieldShadows: report.fieldShadows.length,
       failed: report.failed.slice(0, 8),
       /* the handlers that ran and threw: the injection is placed, so this is the
@@ -1041,6 +1159,11 @@
       summary: mixinModule.summary(report)
     };
     note('mixin', run.mixins.summary);
+    /* The report above is about the whole launch: every jar's configs are read into
+     * one plan and applied against one client. The panel is per mod, so the same
+     * report is split back by which jar the mixin's config was shipped in — a mod's
+     * own line, and only that mod's, unless it is the only one with mixins. */
+    run.mixins.perJar = perJarMixins(planned, report, mixinModule);
     return run.mixins;
   }
 
