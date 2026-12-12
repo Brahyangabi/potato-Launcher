@@ -438,11 +438,13 @@ async function forgeJsPageSource() {
         } catch (e) { /* leave it empty: the patch degrades to the panel */ }
         return '';
     };
-    const both = await Promise.all([
+    const all = await Promise.all([
         get('tools/forgejs/page/epilogue.js'),
-        get('tools/forgejs/page/boot.js')
+        get('tools/forgejs/page/boot.js'),
+        get('tools/forgejs/page/forge.js'),
+        get('tools/forgejs/page/runtime.js?v=3')
     ]);
-    return { epilogue: both[0], boot: both[1] };
+    return { epilogue: all[0], boot: all[1], forge: all[2], runtime: all[3] };
 }
 
 /**
@@ -486,9 +488,21 @@ function injectForgeJsIntoHtml(html, versionId, page) {
     /* the menu draws in the page, so it needs a font URL that survives the blob page */
     let assetBase = 'resources/fonts/';
     try { assetBase = new URL('resources/fonts/', location.href).href; } catch (e) { /* keep relative */ }
+    /* the page runs the mod, so it needs the jar itself and the mapping table: a
+     * blob page cannot resolve relative URLs, so both are absolute here */
+    const abs = path => {
+        try { return new URL(path, location.href).href; } catch (e) { return path; }
+    };
+    const first = (mods.list && mods.list[0]) || null;
+    const jarUrl = (first && first.jar)
+        ? abs(encodeURI(first.jar).replace(/%2F/g, '/'))
+        : null;
     const config = '<script>window.__forgejsConfig = ' + asJson({
-        instance: patch.instance, minecraft: patch.minecraft, patch: 'forgejs', assetBase: assetBase
+        instance: patch.instance, minecraft: patch.minecraft, patch: 'forgejs', assetBase: assetBase,
+        jarUrl: jarUrl, srgUrl: abs('tools/forgejs/data/mcp-1.12.2.json'),
+        modClass: (first && first.mainClass) || null
     }) + ';window.__forgejsMods = ' + asJson(mods.list)
+        + ';window.__forgejsModClass = ' + asJson((first && first.mainClass) || null)
         + ';window.__forgejsModNotes = ' + asJson(mods.notes || []) + ';</script>';
     let loader;
     if (sources.boot) {
@@ -500,7 +514,19 @@ function injectForgeJsIntoHtml(html, versionId, page) {
         loader = '<script src="' + src + '" data-forgejs="' + patch.instance + '"></script>';
         notes.push('boot by url');
     }
-    const injection = '<script>window.__forgejsPatchNotes=' + JSON.stringify(notes) + ';</script>' + config + loader;
+    /* the bundled runtime is carried inline like the rest: a blob page that loses a
+     * second request loses the mod list with it, and 130 KB is small next to the
+     * client it is being spliced into */
+    const runtimeTag = sources.runtime
+        ? '<script>' + sources.runtime.replace(/<\/script/gi, '<\\/script') + '</script>'
+        : '';
+    if (sources.runtime) notes.push('runtime inline');
+    const forgeTag = sources.forge
+        ? '<script>' + sources.forge.replace(/<\/script/gi, '<\\/script') + '</script>'
+        : '';
+    if (forgeTag) notes.push('forge starter inline');
+    const injection = '<script>window.__forgejsPatchNotes=' + JSON.stringify(notes) + ';</script>'
+        + config + runtimeTag + loader + forgeTag;
 
     const at = out.lastIndexOf('</body>');
     return at >= 0 ? out.slice(0, at) + injection + out.slice(at) : out + injection;

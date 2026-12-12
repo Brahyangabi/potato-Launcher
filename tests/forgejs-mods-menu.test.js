@@ -90,6 +90,16 @@ check('and the real modid', /Mod Id: ?appleskin/.test(detail().textContent));
 check('and the real description', /Adds various food-related HUD improvements/.test(detail().textContent));
 check('and the authors', /Authors: ?squeek/.test(detail().textContent));
 check('and the file it came from', /AppleSkin-mc1\.12-1\.0\.14\.jar/.test(detail().textContent));
+check('a run report is shown when the loader has one', (() => {
+    const withRun = run([{ id: 'appleskin', name: 'AppleSkin', version: '1.0.14', jar: 'a.jar' }]);
+    withRun.w.__forgejsRun = { stage: 'hud', calls: 25, config: '812 bytes of config',
+        error: 'runtime: client method net.minecraft.client.gui.ScaledResolution.getScaledWidth()I is not bound' };
+    withRun.w.forgejsUI.openMods();
+    const text = withRun.doc.querySelector('.fj-run').textContent;
+    return /25 interpreted calls/.test(text) && /Stopped|stopped at/.test(text);
+})());
+check('and no report when there is nothing to report', !run([{ id: 'b', name: 'B', version: '1', jar: 'b.jar' }])
+    .doc.querySelector('.fj-run'));
 check('and what it would contribute as a resource pack',
     /Resources: ?1 file, 1 texture/.test(detail().textContent), detail().textContent);
 check('saying plainly that nothing reads it yet', /not read yet/.test(detail().textContent));

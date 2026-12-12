@@ -1,0 +1,220 @@
+#!/usr/bin/env node
+/**
+ * The loader, in a page-shaped sandbox.
+ *
+ * Everything here is the code that ships to the browser, run with no Node APIs: the
+ * jar reader, the flattened runtime bundle, and the starter that FML's phases and a
+ * HUD event go through. The only things faked are the ones a real page has and a
+ * test does not — `fetch` over the launcher's URLs, `localStorage`, and the client's
+ * own globals.
+ *
+ * This is where "does it work in the page" gets an answer without a browser: if the
+ * sandbox runs the phases and produces a report, the page will too.
+ */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.join(__dirname, '..');
+const JAR = path.join(ROOT, 'AppleSkin-mc1.12-1.0.14.jar');
+const SRG = path.join(ROOT, 'tools/forgejs/data/mcp-1.12.2.json');
+
+let pass = 0;
+const failures = [];
+const check = (label, cond, extra) => {
+    if (cond) pass++;
+    else failures.push(label + (extra !== undefined ? ' — ' + extra : ''));
+};
+
+/* ---------- a page, minus the browser ---------- */
+
+function makeSandbox(opts = {}) {
+    const store = new Map();
+    const jarBytes = new Uint8Array(fs.readFileSync(JAR));
+    const srgText = fs.readFileSync(SRG, 'utf8');
+    const logs = [];
+
+    const sb = {
+        console: {
+            log: (...a) => logs.push(a.join(' ')),
+            warn: (...a) => logs.push(a.join(' ')),
+            error: (...a) => logs.push('ERROR ' + a.join(' '))
+        },
+        setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms || 0, 5)),
+        clearTimeout,
+        fetch: url => {
+            if (/\.jar$/.test(String(url))) {
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    arrayBuffer: () => Promise.resolve(jarBytes.buffer.slice(0))
+                });
+            }
+            if (/mcp-1\.12\.2\.json$/.test(String(url))) {
+                return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(srgText)) });
+            }
+            return Promise.resolve({ ok: false, status: 404 });
+        },
+        localStorage: {
+            getItem: k => (store.has(k) ? store.get(k) : null),
+            setItem: (k, v) => { store.set(k, String(v)); },
+            removeItem: k => { store.delete(k); }
+        },
+        TextDecoder,
+        DataView,
+        Uint8Array,
+        ArrayBuffer,
+        Blob,
+        Response,
+        DecompressionStream,
+        Object,
+        Array,
+        String,
+        Number,
+        Boolean,
+        Symbol,
+        Set,
+        Map,
+        WeakMap,
+        Proxy,
+        Error,
+        TypeError,
+        JSON,
+        Math,
+        Date,
+        parseInt,
+        parseFloat,
+        isNaN,
+        isFinite,
+        Infinity,
+        NaN,
+        performance: { now: () => Date.now() },
+        location: { href: 'https://example.test/potato-Launcher/index.html' }
+    };
+    sb.window = sb;
+    sb.self = sb;
+    sb.globalThis = sb;
+    vm.createContext(sb);
+
+    /* the client's globals: the instance a mod reaches for, and a player under it */
+    if (opts.withClient !== false) {
+        sb.nmc_Minecraft_theMinecraft = {
+            thePlayer: { foodStats: { foodLevel: 20 }, world: {} },
+            fontRenderer: {},
+            ingameGUI: {}
+        };
+    }
+
+    /* what the launch config hands over */
+    sb.__forgejsConfig = {
+        instance: '1.12.2-forgejs',
+        minecraft: '1.12.2',
+        assetBase: 'https://example.test/resources/fonts/',
+        jarUrl: 'https://example.test/potato-Launcher/AppleSkin-mc1.12-1.0.14.jar',
+        srgUrl: 'https://example.test/potato-Launcher/tools/forgejs/data/mcp-1.12.2.json'
+    };
+    sb.__forgejsMods = [{ id: 'appleskin', name: 'AppleSkin', jar: 'AppleSkin-mc1.12-1.0.14.jar',
+        mainClass: 'squeek.appleskin.AppleSkin' }];
+    sb.__forgejsModClass = 'squeek.appleskin.AppleSkin';
+
+    return { sb, logs, store };
+}
+
+function load(sb, relative) {
+    const file = path.join(ROOT, relative);
+    vm.runInContext(fs.readFileSync(file, 'utf8'), sb, { filename: relative });
+}
+
+function waitFor(sb, predicate, ms) {
+    const deadline = Date.now() + (ms || 4000);
+    return new Promise(resolve => {
+        const tick = () => {
+            if (predicate()) return resolve(true);
+            if (Date.now() > deadline) return resolve(false);
+            setTimeout(tick, 10);
+        };
+        tick();
+    });
+}
+
+(async () => {
+    const { sb, logs, store } = makeSandbox();
+
+    check('the bundle is built', fs.existsSync(path.join(ROOT, 'tools/forgejs/page/runtime.js')));
+    load(sb, 'tools/forgejs/jar-meta.js');
+    check('the page has a jar reader', !!sb.ForgeJarMeta && typeof sb.ForgeJarMeta.unzip === 'function');
+
+    load(sb, 'tools/forgejs/page/runtime.js');
+    check('the bundle defines ForgeJS', !!sb.ForgeJS && Array.isArray(sb.ForgeJS.modules));
+    check('and it carries the whole loader', sb.ForgeJS.modules.length >= 14, String(sb.ForgeJS.modules.length));
+    check('with no Node in it', !/require\(\s*'(fs|path|zlib|https)'/.test(
+        fs.readFileSync(path.join(ROOT, 'tools/forgejs/page/runtime.js'), 'utf8')));
+
+    let escaped = null;
+    try { load(sb, 'tools/forgejs/page/forge.js'); } catch (e) { escaped = e; }
+    check('the starter loads without throwing', escaped === null, escaped && escaped.message);
+    check('and installs itself', typeof sb.forgejsStart === 'function');
+    check('with a report before anything runs', !!sb.__forgejsRun, JSON.stringify(sb.__forgejsRun));
+
+    const finished = await waitFor(sb, () => {
+        const r = sb.__forgejsRun;
+        return r && (r.ok === true || r.error !== null);
+    }, 8000);
+
+    const run = sb.__forgejsRun || {};
+    check('the run reaches a verdict instead of hanging', finished, run.stage);
+    check('it got through both FML phases', run.calls > 0 && !/preInit|init failed/.test(String(run.error)),
+        run.stage + ' / ' + run.error);
+    check('it interpreted the jar in the page', run.calls >= 20, String(run.calls));
+    check('the client symbol it knows was mounted', (run.client || []).some(c => /Minecraft\.getMinecraft/.test(c)),
+        JSON.stringify(run.client));
+
+    /* the HUD probe: either it ran, or it named the symbol it needed */
+    const hudVerdict = run.ok === true
+        ? 'ran'
+        : run.stage + ': ' + run.error;
+    check('the hud probe produced a real answer', run.ok === true || (run.stage === 'hud' && !!run.error), hudVerdict);
+    if (run.ok !== true) {
+        check('the answer names a client symbol, not an internal one',
+            /net\.minecraft\.|not bound|undefined/.test(String(run.error)), String(run.error));
+        check('and the wanted list is what a person can act on',
+            Array.isArray(run.wanted) && run.wanted.length > 0, JSON.stringify(run.wanted));
+    }
+
+    /* the mod wrote its config through localStorage, which is what the page has */
+    const storedKeys = [...store.keys()].filter(k => k.indexOf('potato.forgejs.cfg.') === 0);
+    check('the mod\'s config went to storage', storedKeys.length === 1, JSON.stringify([...store.keys()]));
+    check('and it is the mod\'s own config text',
+        /show\.food\.values\.in\.tooltip/.test(store.get(storedKeys[0]) || ''),
+        (store.get(storedKeys[0]) || '').slice(0, 60));
+
+    /* a page with no client should report that, not crash */
+    const bare = makeSandbox({ withClient: false });
+    load(bare.sb, 'tools/forgejs/jar-meta.js');
+    load(bare.sb, 'tools/forgejs/page/runtime.js');
+    load(bare.sb, 'tools/forgejs/page/forge.js');
+    const bareFinished = await waitFor(bare.sb, () => {
+        const r = bare.sb.__forgejsRun;
+        return r && (r.ok === true || r.error !== null);
+    }, 8000);
+    check('without a client instance the run still reports', bareFinished,
+        (bare.sb.__forgejsRun || {}).stage);
+    check('and says the client was not found rather than claiming success',
+        bare.sb.__forgejsRun.ok !== true || (bare.sb.__forgejsRun.client || []).length > 0,
+        JSON.stringify(bare.sb.__forgejsRun.client));
+
+    console.log('');
+    if (run.log && process.env.FORGEJS_VERBOSE) run.log.forEach(l => console.log('  ' + l));
+    if (failures.length) {
+        failures.forEach(f => console.log('  FAIL ' + f));
+        console.log('\npage: ' + pass + ' passed, ' + failures.length + ' failed');
+        console.log('  stage: ' + run.stage + '  calls: ' + run.calls + '  error: ' + run.error);
+        process.exit(1);
+    }
+    console.log('page: ' + pass + ' passed, 0 failed  (stage ' + run.stage + ', '
+        + run.calls + ' interpreted calls, ' + (run.error || 'no error') + ')');
+    console.log('PAGE OK');
+    process.exit(0);
+})();
