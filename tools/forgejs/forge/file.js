@@ -36,7 +36,7 @@ function memoryFile(name, content = '') {
  * so the store can persist it.
  *
  *   const store = { get: k => idb.get(k), set: (k, v) => idb.put(v, k) };
- *   const file = storeFile('config/appleskin.cfg', await store.get(key),
+ *   const file = storeFile('config/<modid>.cfg', await store.get(key),
  *                          text => store.set(key, text));
  */
 function storeFile(name, content, onWrite) {

@@ -134,6 +134,29 @@ then builds a real `ju_ArrayList`, real `GuiButtonWithStupidIcons` and a real
   patching `actionPerformed` does nothing), and clicking relabels the button to
   `Mods OK` and counts the click.
 
+## The rule: port the API, not the callers
+
+Forge is a contract, and the way to run Forge mods is to honour it:
+
+* a jar declares `@Mod(modid = ..., version = ...)`, and FML constructs its
+  `@Mod.Instance` object, injects `@Mod.Metadata` / `@SidedProxy`, and calls
+  `preInit` / `init` / `postInit`;
+* it then asks to be told about events through `MinecraftForge.EVENT_BUS`,
+  `@Mod.EventBusSubscriber`, `@SubscribeEvent`, and the registry events;
+* everything else it does is ordinary Minecraft and Forge API calls, and those
+  are what has to exist and behave.
+
+So **no loader path may know a mod by name.** No `if (mod.id === ...)`, no
+special case for the two or three classes one jar happens to touch, no "this mod
+needs these five methods" table. If a mod fails, the fix is the missing piece of
+the API it called — because that piece is missing for **any 1.12.2 mod**, and the
+next jar will need it too. `tests/forgejs-generic-loader.test.js` enforces this:
+no file under `tools/forgejs/` (outside its own test fixtures) may name a mod,
+and the in-client shim may not branch on a mod id.
+
+What *is* mod-specific is data, and stays data: which jars to show in the list,
+which jar a test fixture uses. Those never decide behaviour.
+
 ### The Mods menu, and where the mod list comes from
 
 The pause menu's **Mods** button opens a real menu, laid out like Forge's own mod

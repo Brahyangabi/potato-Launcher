@@ -1,7 +1,7 @@
 /* Symbol resolution with inheritance.
  *
  * A jar names the *declaring-looking* owner, not the class that actually
- * defines the symbol: AppleSkin calls `EntityPlayerSP.getFoodStats()`, but
+ * defines the symbol: a mod calls `EntityPlayerSP.getFoodStats()`, but
  * `getFoodStats` is declared on `EntityPlayer`; it calls
  * `Gui.drawTexturedModalRect`, which lives on `Gui`. Resolving by exact
  * `owner#member` therefore reports perfect code as missing.

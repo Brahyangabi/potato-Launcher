@@ -129,6 +129,8 @@
       '.fj-detail{flex:1;overflow-y:auto;padding-right:4px;color:#e6e6e6}',
       '.fj-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}',
       '.fj-head img{width:32px;height:32px;image-rendering:pixelated;border:1px solid #000;background:#000}',
+      '.fj-logo-ph{width:32px;height:32px;line-height:32px;text-align:center;font-size:14px;'
+        + 'color:#a0a0a0;border:1px solid #000;background:#1c1c1c}',
       '.fj-name{color:#ffff55;font-size:20px;text-shadow:2px 2px 0 #3f3f3f}',
       '.fj-line{font-size:12px;line-height:1.7;color:#e6e6e6;white-space:pre-wrap}',
       '.fj-k{color:#a8a8a8}',
@@ -167,6 +169,15 @@
       img.src = mod.logo;
       img.alt = '';
       head.appendChild(img);
+    } else {
+      /* plenty of mods ship no logoFile at all — mcmod.info keeps the key and
+       * leaves it empty — and Forge shows a bare gap for them. A monogram says
+       * "this mod has no logo" instead of looking like a broken image. */
+      var name = String(mod.name || mod.id || mod.jar || '?').replace(/\.jar$/i, '');
+      var initials = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .split(/[^A-Za-z0-9]+/).filter(Boolean).slice(0, 2)
+        .map(function (w) { return w.charAt(0).toUpperCase(); }).join('') || '?';
+      head.appendChild(el('div', 'fj-logo-ph', initials));
     }
     head.appendChild(el('div', 'fj-name', mod.name || mod.id || mod.jar || 'unknown'));
     box.appendChild(head);

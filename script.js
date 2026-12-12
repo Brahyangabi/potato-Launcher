@@ -370,9 +370,11 @@ const CLIENT_CALL = /<script>eaglerRunJS\("eagler-js-0",\d+\)<\/script>/;
  * modid, authors, credits, description, logo). Nothing is executed — the menu
  * says so — but nothing is invented either, so a jar that cannot be read is
  * reported by name instead of vanishing from the list. */
+/* One mod at a time while the Forge port is being built: AppleSkin is the target,
+ * so it is the only jar listed by default. WorldEdit stays in the repo as a test
+ * fixture (it uses the other mcmod.info shape) but is not offered. */
 const FORGEJS_SAMPLE_JARS = [
-    'AppleSkin-mc1.12-1.0.14.jar',
-    'worldedit-forge-mc1.12.2-6.1.10-dist.jar'
+    'AppleSkin-mc1.12-1.0.14.jar'
 ];
 const FORGEJS_MOD_STORE = 'potato.forgejs.mods';
 
