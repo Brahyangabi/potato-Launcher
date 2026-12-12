@@ -261,18 +261,37 @@
       { x: right, y: row(96), w: 98, h: 20, tag: 'forge-modoptions' }
     ];
 
-    /* Neither Forge slot is guaranteed: this client numbers its rows its own
-     * way, and a row Forge frees may already hold a button. So the last resort
-     * is a search, not a magic coordinate — the first column-aligned cell with
-     * nothing in it, top of the menu first. Off the edge is not an option. */
+    /* Where the last row ends, and where a half-width button sits, decide the rest.
+     * A launcher may not cover what the client drew — on the title screen the logo
+     * lives above the buttons, so "somewhere free near the top" is the logo. */
+    var lowest = 0;
+    var halfRows = [];
+    var i;
+    for (i = 0; i < n; i++) {
+      var b0 = arr[i];
+      if (!b0 || !b0.$visible0) continue;
+      var by = b0.$yPosition | 0, bh = b0.$height21 | 0, bw = b0.$width19 | 0, bx = b0.$xPosition2 | 0;
+      if (by + bh > lowest) lowest = by + bh;
+      /* the right half of a row, like Forge's Realms slot: its left half is free */
+      if (bw === 98 && bx === right) halfRows.push({ x: left, y: by, w: 98, h: 20, tag: 'half-row-partner' });
+    }
+
+    /* 1. the left half of a half-width row (the vanilla Forge "Mods" position) */
+    for (i = 0; i < halfRows.length; i++) candidates.push(halfRows[i]);
+    /* 2. a row of our own, under everything the client drew */
+    if (lowest + 8 + 20 <= H - 2) {
+      candidates.push({ x: left, y: lowest + 8, w: 200, h: 20, tag: 'below-the-menu' });
+    }
+    /* 3. and only then a search: the first column-aligned cell *below* the menu
+     * with nothing in it. Off the edge is not an option. */
     (function () {
-      var w = 98, h = 20, y0 = (H / 4 | 0) - 16, y1 = H - h - 4;
+      var w = 98, h = 20, y1 = H - h - 4;
       var xs = [right, left];
-      for (var y = y0; y <= y1; y += 24) {
+      for (var y = lowest + 8; y <= y1; y += 24) {
         for (var xi = 0; xi < xs.length; xi++) {
           var x = xs[xi], clash = false;
-          for (var i = 0; i < n; i++) {
-            if (arr[i] && arr[i].$visible0 && overlaps(arr[i], x, y, w, h)) { clash = true; break; }
+          for (var j = 0; j < n; j++) {
+            if (arr[j] && arr[j].$visible0 && overlaps(arr[j], x, y, w, h)) { clash = true; break; }
           }
           if (!clash && x + w <= W) { candidates.push({ x: x, y: y, w: w, h: h, tag: 'free-cell' }); return; }
         }
@@ -282,6 +301,7 @@
     var pick = null;
     for (var ci = 0; ci < candidates.length && !pick; ci++) {
       var c = candidates[ci];
+      if (c.x < 0 || c.y < 0 || c.x + c.w > W || c.y + c.h > H) continue;   /* off the menu */
       var clash = null;
       for (var i = 0; i < n; i++) {
         if (arr[i] && arr[i].$visible0 && overlaps(arr[i], c.x, c.y, c.w, c.h)) { clash = arr[i]; break; }
@@ -497,7 +517,158 @@
     });
   };
 
-  C.v = 1;
+  /* ---------- tooltips ----------
+   * Forge fires RenderTooltipEvent.PostText from GuiScreen.drawHoveringText, at the
+   * point where the client has drawn its own box and a mod may add to it. This
+   * build has the same two functions under their MCP names — renderToolTip is
+   * handed the ItemStack, drawHoveringText is handed the lines and the box — so
+   * the same seam exists: remember the stack the client is drawing, then report
+   * the box it just drew.
+   *
+   * The width and height are Forge's own definition (GuiUtils.drawHoveringText):
+   * the widest line, and the height of the box, both measured with the client's own
+   * FontRenderer — the font the box was drawn with. The client does not hand those
+   * two numbers out, and a constant would put the mod's numbers somewhere the
+   * tooltip is not. If the font cannot answer, nothing is posted and the reason is
+   * kept: a tooltip in the wrong place is worse than a missing one. */
+  var tooltip = { stack: null, posts: 0, drawn: 0, error: null, hooked: null, since: null };
+
+  function memberName(cls, member, wanted) {
+    for (var n = -1; n < 10; n++) {
+      var name = cls + '_' + member + (n < 0 ? '' : String(n));
+      var fn = C.lookup(name);
+      if (typeof fn !== 'function') continue;
+      if (wanted === undefined || fn.length - 1 === wanted) return name;
+    }
+    return null;
+  }
+
+  C.tooltipState = function () {
+    return { posts: tooltip.posts, drawn: tooltip.drawn, error: tooltip.error, hooked: tooltip.hooked, since: tooltip.since };
+  };
+
+  /** the box Forge's event describes, from the client's own font metrics */
+  function tooltipBox(lines, font) {
+    var size = 0;
+    try { size = lines && lines.$size0 ? (lines.$size0 | 0) : 0; } catch (e) { size = 0; }
+    var height = size > 1 ? 8 + 2 + (size - 1) * 10 : 8;
+    var width = 0;
+    var measure = font ? C.lookup('nmcg_FontRenderer_getStringWidth') : null;
+    if (size > 0 && typeof measure === 'function') {
+      var arr = lines && lines.$array1 && lines.$array1.data ? lines.$array1.data : null;
+      for (var i = 0; i < size && arr; i++) {
+        var w = measure(font, arr[i]);
+        if (w > width) width = w;
+      }
+    }
+    return { width: width | 0, height: height | 0, lines: size };
+  }
+
+  C.hookTooltip = function () {
+    if (tooltip.hooked) return tooltip.hooked;
+    /* the stack arrives on renderToolTip; the box is drawn in drawHoveringText */
+    var renderName = memberName('nmcg_GuiScreen', 'renderToolTip', 3);
+    var drawnName = memberName('nmcg_GuiScreen', 'drawHoveringText', 4)
+      || memberName('nmcg_GuiScreen', 'drawHoveringText');
+    if (!renderName || !drawnName) {
+      tooltip.error = 'this build has no GuiScreen.renderToolTip/drawHoveringText pair';
+      return (tooltip.hooked = 'no tooltip functions');
+    }
+    var remember = C.wrap(renderName, function (original) {
+      return function ($this, $stack, $x, $y) {
+        var previous = tooltip.stack;
+        tooltip.stack = $stack || null;
+        try { return original($this, $stack, $x, $y); }
+        finally { tooltip.stack = previous; }
+      };
+    });
+    if (remember !== 'wrapped') {
+      tooltip.error = 'renderToolTip: ' + remember;
+      return (tooltip.hooked = 'not hooked');
+    }
+    var verdict = C.wrap(drawnName, function (original) {
+      return function ($this, $lines, $x, $y, $font) {
+        var out = original($this, $lines, $x, $y, $font);
+        var busy = false;
+        try { busy = typeof $rt_suspending === 'function' && $rt_suspending(); } catch (e) { busy = true; }
+        if (busy || !tooltip.stack) return out;
+        try {
+          var box = tooltipBox($lines, $font);
+          tooltip.drawn++;
+          if (typeof window.forgejsRenderTooltip === 'function') {
+            window.forgejsRenderTooltip(tooltip.stack, $lines, $x | 0, $y | 0, box.width, box.height, $font || null);
+          }
+        } catch (e) {
+          tooltip.error = 'tooltip: ' + (e && e.message ? e.message : String(e));
+          if (window.console) window.console.warn('[forgejs] ' + tooltip.error);
+        }
+        return out;
+      };
+    });
+    tooltip.hooked = verdict + ' (' + drawnName + ')';
+    return tooltip.hooked;
+  };
+
+  /**
+   * Run the mod's own draw *between* the client's own HUD passes.
+   *
+   * Forge fires RenderGameOverlayEvent.Pre(FOOD) just before the food row and
+   * Post(FOOD) just after it, which is why a food overlay's exhaustion underlay ends up
+   * *behind* the hunger icons and its saturation overlay in front of them. Firing
+   * both after the whole overlay — which one hook on renderGameOverlay can only do
+   * — puts the underlay on top of the icons, where it hides them.
+   *
+   * renderPlayerStats is the pass that draws health, armour, food and air in this
+   * build, so a wrapper around it is the same seam.
+   */
+  C.hookStats = function (name, pre, post) {
+    return C.wrap(name, function (original) {
+      return function ($this, $resolution) {
+        if (typeof pre === 'function') {
+          try { pre($this, $resolution); } catch (e) { C.statsPreError = 'pre: ' + (e && e.message ? e.message : String(e)); }
+        }
+        var out = original($this, $resolution);
+        var busy = false;
+        try { busy = typeof $rt_suspending === 'function' && $rt_suspending(); } catch (e) { busy = true; }
+        if (!busy && typeof post === 'function') {
+          try { post($this, $resolution); } catch (e) { C.statsPostError = 'post: ' + (e && e.message ? e.message : String(e)); }
+        }
+        return out;
+      };
+    });
+  };
+
+  /**
+   * The resolution a HUD pass was handed, as plain numbers.
+   *
+   * renderPlayerStats is given the frame's ScaledResolution; the page needs the
+   * same object to hand the event, and these three numbers are what it reports.
+   */
+  var scaleMembers = null;
+
+  C.resolutionOf = function (resolution) {
+    if (!resolution) return null;
+    if (!scaleMembers) {
+      scaleMembers = {
+        width: memberName('nmcg_ScaledResolution', 'getScaledWidth', 0),
+        height: memberName('nmcg_ScaledResolution', 'getScaledHeight', 0),
+        factor: memberName('nmcg_ScaledResolution', 'getScaleFactor', 0)
+      };
+    }
+    if (!scaleMembers.width || !scaleMembers.height) return null;
+    try {
+      return {
+        resolution: resolution,
+        scaledWidth: C.lookup(scaleMembers.width)(resolution) | 0,
+        scaledHeight: C.lookup(scaleMembers.height)(resolution) | 0,
+        scaleFactor: scaleMembers.factor ? (C.lookup(scaleMembers.factor)(resolution) | 0) : 1
+      };
+    } catch (e) {
+      return null;
+    }
+  };
+
+  C.v = 2;
 
   if (window.console) window.console.log('[forgejs] epilogue live inside the client');
   } catch (e) {

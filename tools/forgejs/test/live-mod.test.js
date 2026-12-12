@@ -298,6 +298,63 @@ const waitFor = async (predicate, ms) => {
 
     check('the client ships its own class table', Array.isArray(bridge.deobf && bridge.deobf()),
         bridge.deobf && typeof bridge.deobf());
+    /* The events the page posts have to have the mod's own handlers on them. The
+     * client has no Minecraft instance in this harness, so each handler runs until
+     * it asks for one and stops there — which is the proof that it ran at all, and
+     * it names both handlers rather than asserting they exist. */
+    const posted = {};
+    if (liveRuntime && typeof liveRuntime.makeEvent === 'function') {
+        const food = liveRuntime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'].FOOD;
+        const resolution = { getScaledWidth: () => 854, getScaledHeight: () => 480 };
+        const events = [
+            ['Pre(FOOD)', 'net.minecraftforge.client.event.RenderGameOverlayEvent$Pre',
+                { elementType: food, partialTicks: 1, resolution: resolution }],
+            ['Post(FOOD)', 'net.minecraftforge.client.event.RenderGameOverlayEvent$Post',
+                { elementType: food, partialTicks: 1, resolution: resolution }],
+            ['PostText', 'net.minecraftforge.client.event.RenderTooltipEvent$PostText',
+                { stack: { $item: null }, x: 1, y: 2, width: 3, height: 4 }],
+            ['ClientTick', 'net.minecraftforge.fml.common.gameevent.TickEvent$ClientTickEvent',
+                { phase: liveRuntime.ENUMS['net.minecraftforge.fml.common.gameevent.TickEvent$Phase'].END }]
+        ];
+        for (const [label, name, init] of events) {
+            try {
+                liveRuntime.bus.post(liveRuntime.makeEvent(name, init));
+                posted[label] = 'no handler ran';
+            } catch (error) {
+                posted[label] = String(error && error.message || error);
+            }
+        }
+    }
+    check('the mod\'s own food handlers are on the page\'s events',
+        /has not made that object yet/.test(posted['Pre(FOOD)'] || '')
+        && /has not made that object yet/.test(posted['Post(FOOD)'] || ''),
+        JSON.stringify(posted));
+    /* it reached the mod and stopped inside it (this harness has no Minecraft and
+     * no real ItemStack): "no handler ran" is the one answer that would mean the
+     * event the page posts is not the one the mod subscribed to */
+    check('and so is its tooltip handler',
+        !!posted.PostText && !/no handler ran/.test(posted.PostText), JSON.stringify(posted.PostText));
+
+    /* The HUD handler object, as the bus holds it: one target with the three
+     * methods the page's three events go to — the two food halves and the tick the
+     * flash animation steps in. */
+    const targets = liveRuntime && liveRuntime.bus && liveRuntime.bus.listeners
+        ? [...liveRuntime.bus.listeners.keys()] : [];
+    const hooks = t => ((t && t.$handlers) || []).map(h => h && h.name);
+    const hudTarget = targets.find(t => hooks(t).indexOf('onPreRender') >= 0);
+    check('the mod\'s HUD handler is registered for both food halves and the tick',
+        !!hudTarget && ['onPreRender', 'onRender', 'onClientTick'].every(n => hooks(hudTarget).indexOf(n) >= 0),
+        JSON.stringify(targets.map(hooks)));
+    check('and its tooltip handler for the tooltip event',
+        targets.some(t => hooks(t).indexOf('onRenderTooltip') >= 0), JSON.stringify(targets.map(hooks)));
+    let tickError = null;
+    try {
+        liveRuntime.bus.post(liveRuntime.makeEvent(
+            'net.minecraftforge.fml.common.gameevent.TickEvent$ClientTickEvent',
+            { phase: liveRuntime.ENUMS['net.minecraftforge.fml.common.gameevent.TickEvent$Phase'].END }));
+    } catch (error) { tickError = String(error && error.message || error); }
+    check('the client tick the page posts runs the handler without an error', tickError === null, String(tickError));
+
     check('the starter ran', !!R.stage, JSON.stringify(Object.keys(R)));
     check('it read the jar from the launcher', fetched.some(u => /\.jar$/.test(u)), fetched.join(' '));
     check('both phases finished', !/^(preInit|init)$/.test(String(R.stage)), R.error || R.stage);
@@ -324,14 +381,22 @@ const waitFor = async (predicate, ms) => {
     check('the mod wrote its config through the page store', /bytes of config/.test(String(R.config)),
         String(R.config));
     check('the class table came from the client itself, not a file', R.classes > 5000, String(R.classes));
-    check('the HUD render hook is installed in the client',
-        R.frameHook === 'wrapped' && /GuiIngame/.test(String(R.frameHookClass)),
-        JSON.stringify([R.frameHook, R.frameHookClass]));
+    /* Forge fires Pre(FOOD) before the client draws the food row and Post(FOOD)
+     * after it, which is why the exhaustion underlay belongs behind the hunger
+     * icons. The hook is therefore on the pass that draws that row, and it has to
+     * hand the page two callbacks rather than one. */
+    check('the HUD hook is on the pass that draws the food row',
+        /renderPlayerStats/.test(String(R.frameHook)), JSON.stringify(R.frameHook));
     check('and the client reports it as wrapped',
-        !!(bridge.wrapped && bridge.wrapped.nmcg_GuiIngame_renderGameOverlay),
+        !!(bridge.wrapped && bridge.wrapped.nmcg_GuiIngame_renderPlayerStats),
         JSON.stringify(bridge.wrapped));
-    check('the page left a frame callback for it to call',
-        typeof sb.forgejsRenderFrame === 'function', typeof sb.forgejsRenderFrame);
+    check('the page left the two halves for it to call',
+        typeof sb.forgejsRenderHalf === 'function' && typeof sb.forgejsRenderFrame === 'function',
+        typeof sb.forgejsRenderHalf + '/' + typeof sb.forgejsRenderFrame);
+    check('and the tooltip seam is wrapped on the client\'s own drawHoveringText',
+        !!(bridge.wrapped && (bridge.wrapped.nmcg_GuiScreen_drawHoveringText
+            || bridge.wrapped.nmcg_GuiScreen_drawHoveringText0)),
+        JSON.stringify(bridge.wrapped));
 
     /* the regression this test exists for: the real client's classes live in its own
      * function scope, so `window.nmc_Minecraft_theMinecraft` is undefined — the page

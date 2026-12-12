@@ -663,8 +663,14 @@ group('the real epilogue, run against a real-shaped pause menu, adds the button'
   check('it stays on screen', mine2.$xPosition2 >= 0 && mine2.$yPosition >= 0
     && mine2.$xPosition2 + mine2.$width19 <= W && mine2.$yPosition + mine2.$height21 <= H,
     mine2.$xPosition2 + ',' + mine2.$yPosition);
-  check('above the bottom of the column, not appended under it',
-    mine2.$yPosition < ((H / 4 | 0) + 112 - 16), String(mine2.$yPosition));
+  /* With Forge's row taken, the next choice used to be "some free cell", searched
+   * from the top of the menu down — which on the title screen is the logo. The rule
+   * is now the one a person would use: a row of its own, under every row the client
+   * drew, where nothing it drew can be covered. */
+  check('and with Forge\'s row taken it takes a row under the menu',
+    st2.where === 'below-the-menu'
+    && mine2.$yPosition >= ((H / 4 | 0) + 120 - 16) + 20,
+    JSON.stringify([st2.where, mine2.$yPosition]));
 
   /* a list whose own add() is the only way in: TeaVM keeps one, arity 1 */
   const withAdd = menu(W, H);

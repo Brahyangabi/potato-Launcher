@@ -180,16 +180,29 @@ const probe = `
   proto.$actionPerformed = function (b) { R.forwarded++; return realHandler.call(this, b); };
 
   R.install = window.forgejsBridge.install();
+  /* the bridge keeps one state object for the page; the title-screen pass below
+   * writes into it too, so the pause-menu answer is read here and kept */
+  R.pauseWhere = window.forgejsBridge.state.where;
   step('install ' + R.install);
 
   /* The title screen: same GuiScreen machinery and same button list, so the same
    * Mods button goes there — a launcher you can only reach from inside a world is
    * one you cannot reach before it. Built from the client's own class, not a stub. */
   try {
+    /* The real rows, read out of nmcg_GuiMainMenu_initGui, W=854 H=480:
+     *   j = H/4+48 = 168
+     *   (327,168,200,20) (327,192,200,20) (327,216,200,20)  three full rows
+     *   (327,252, 98,20) (429,252, 98,20)  the split row, (303,252,20,20) language
+     * Every cell of every row is taken: there is no free slot, and the logo sits
+     * above the first row. So the only honest place is a row of our own below. */
     var T = new ju_ArrayList();
     T.$array1 = $rt_createArray(jl_Object, 0);
-    ju_ArrayList_add(T, __mk(0, 327, 112, 200, 20));   /* Singleplayer */
-    ju_ArrayList_add(T, __mk(1, 327, 136, 200, 20));   /* Multiplayer  */
+    ju_ArrayList_add(T, __mk(0, 327, 168, 200, 20));
+    ju_ArrayList_add(T, __mk(1, 327, 192, 200, 20));
+    ju_ArrayList_add(T, __mk(14, 327, 216, 200, 20));
+    ju_ArrayList_add(T, __mk(0, 327, 252, 98, 20));
+    ju_ArrayList_add(T, __mk(4, 429, 252, 98, 20));
+    ju_ArrayList_add(T, __mk(5, 303, 252, 20, 20));
     var title = new nmcg_GuiMainMenu();
     title.$width7 = 854; title.$height10 = 480; title.$buttonList = T;
     R.titleClass = title.constructor.$meta && title.constructor.$meta.name;
@@ -201,6 +214,18 @@ const probe = `
     for (ti = 0; ti < T.$size0; ti++) if (tarr[ti] && tarr[ti].$id1 === 4244) tmine = tarr[ti];
     R.titleSize = T.$size0;
     R.titlePos = tmine ? [tmine.$xPosition2, tmine.$yPosition, tmine.$width19, tmine.$height21] : null;
+    R.titleHits = [];
+    if (tmine) {
+      for (ti = 0; ti < T.$size0; ti++) {
+        var o = tarr[ti];
+        if (!o || o === tmine || !o.$visible0) continue;
+        if (tmine.$xPosition2 < o.$xPosition2 + o.$width19 && tmine.$xPosition2 + tmine.$width19 > o.$xPosition2
+            && tmine.$yPosition < o.$yPosition + o.$height21 && tmine.$yPosition + tmine.$height21 > o.$yPosition) {
+          R.titleHits.push(o.$id1 + '@' + o.$xPosition2 + ',' + o.$yPosition);
+        }
+      }
+    }
+    R.titleWhere = window.forgejsBridge.state && window.forgejsBridge.state.where;
     R.titleLabel = tmine ? String.fromCharCode.apply(null, tmine.$displayString.$characters.data) : null;
     /* put the pause menu back, so the rest of the run checks what it always did */
     nmc_Minecraft_theMinecraft = { $currentScreen: sc };
@@ -240,6 +265,47 @@ const probe = `
   R.afterCall = hits;
   R.badWrap = window.forgejsClient.wrap('no_such_function_here', function () { return function () {}; });
 
+  /* the two seams the mod's other handlers live on: the food row (so Pre draws
+   * behind the hunger icons and Post in front of them) and the tooltip box. Both
+   * are the client's own functions, found by name inside its scope. */
+  R.statsFn = typeof nmcg_GuiIngame_renderPlayerStats;
+  R.hoverFn = typeof nmcg_GuiScreen_drawHoveringText;
+  R.tipFn = typeof nmcg_GuiScreen_renderToolTip;
+  R.hookStats = window.forgejsClient.hookStats('nmcg_GuiIngame_renderPlayerStats',
+    function (gui, res) { R.statsPre = (R.statsPre || 0) + 1; },
+    function (gui, res) { R.statsPost = (R.statsPost || 0) + 1; });
+  R.statsWrapped = !!(window.forgejsClient.wrapped && window.forgejsClient.wrapped.nmcg_GuiIngame_renderPlayerStats);
+  R.hookTooltip = window.forgejsClient.hookTooltip();
+  R.hookTooltipAgain = window.forgejsClient.hookTooltip();
+  R.tooltipState = window.forgejsClient.tooltipState();
+  /* the wrapped tooltip, called the way the client calls it: the box draws with a
+   * null font here (there is no FontRenderer in this harness), so the width comes
+   * back 0 and the point is that the *stack gate* holds — nothing is posted for a
+   * tooltip that has no ItemStack behind it. */
+  var hoverName = null;
+  for (var hn = -1; hn < 10; hn++) {
+    var cand = 'nmcg_GuiScreen_drawHoveringText' + (hn < 0 ? '' : String(hn));
+    var fn = window.forgejsClient.lookup(cand);
+    if (typeof fn === 'function' && fn.length - 1 === 4) { hoverName = cand; break; }
+  }
+  R.hoverName = hoverName;
+  R.postedBefore = window.forgejsClient.tooltipState().posts;
+  if (hoverName) {
+    var lines = new ju_ArrayList();
+    lines.$array1 = $rt_createArray(jl_Object, 0);
+    ju_ArrayList_add(lines, $rt_s(7210));
+    /* a screen instance, so the receiver is the client's own object */
+    var tg = new nmcg_GuiMainMenu();
+    tg.$width7 = 854; tg.$height10 = 480;
+    var postings = 0;
+    globalThis.forgejsRenderTooltip = function () { postings++; };
+    try {
+      window.forgejsClient.lookup(hoverName)(tg, lines, 10, 20, null);
+      R.hoverCall = 'ok';
+    } catch (e) { R.hoverCall = String(e && e.message || e); }
+    R.postedWithNoStack = postings;
+  }
+
   globalThis.__R = R;
 } catch (e) { globalThis.__R = { err: e.message, stack: (e.stack || '').split(String.fromCharCode(10)).slice(0, 12) }; }
 `;
@@ -278,14 +344,38 @@ check('the epilogue installed itself', R.install === 'added', String(R.install))
 /* ---------- the title screen ---------- */
 check('the title screen is recognised as one', R.titleSeen === true && R.pauseSeen === false,
     JSON.stringify([R.titleClass, R.titleSeen, R.pauseSeen, R.titleError]));
-check('and the Mods button goes there too', R.titleInstall === 'added' && R.titleSize === 3,
+check('and the Mods button goes there too', R.titleInstall === 'added' && R.titleSize === 7,
     JSON.stringify([R.titleInstall, R.titleSize, R.titleError]));
 check('labelled like the pause menu one, and inside the menu',
     R.titleLabel === 'Mods' && !!R.titlePos && R.titlePos[0] >= 0 && R.titlePos[1] >= 0
-    && R.titlePos[0] + R.titlePos[2] <= 854, JSON.stringify(R.titlePos));
+    && R.titlePos[0] + R.titlePos[2] <= 854 && R.titlePos[1] + R.titlePos[3] <= 480,
+    JSON.stringify(R.titlePos));
+/* The defect this replaces: the button landed at a free-cell offset near the top,
+ * on top of the logo. A real slot is one of two things, and both are checkable:
+ * the left half of a half-width row, or a row under every row the client drew. */
+check('the title-screen button is not on top of anything the client drew',
+    !!R.titleHits && R.titleHits.length === 0, JSON.stringify(R.titleHits));
+check('it sits under the last row, or beside a half-width one — never over the logo',
+    !!R.titlePos && (R.titlePos[1] >= 272 || (R.titlePos[1] === 252 && R.titlePos[0] === 327)),
+    JSON.stringify([R.titlePos, R.titleWhere]));
+/* ---------- the other two seams: the food row, and the tooltip ---------- */
+check('the client has the pass that draws the food row', R.statsFn === 'function', String(R.statsFn));
+check('and Forge\'s two halves wrap around it', R.hookStats === 'wrapped' && R.statsWrapped === true,
+    JSON.stringify([R.hookStats, R.statsWrapped]));
+check('the tooltip seam is the client\'s own renderToolTip and drawHoveringText pair',
+    R.tipFn === 'function' && R.hoverFn === 'function' && R.hookTooltip === 'wrapped (' + R.hoverName + ')',
+    JSON.stringify([R.tipFn, R.hoverFn, R.hookTooltip, R.hoverName]));
+check('hooking it twice does not wrap the wrapper', R.hookTooltipAgain === R.hookTooltip,
+    JSON.stringify([R.hookTooltip, R.hookTooltipAgain]));
+/* the box needs a FontRenderer, and this harness has none: the client throws where
+ * it always would (reading the font), which is the honest outcome here. What the
+ * port must not do is post an event for a tooltip no ItemStack is behind. */
+check('a tooltip with no ItemStack behind it posts nothing',
+    R.postedWithNoStack === 0 && R.tooltipState && R.tooltipState.posts === 0
+    && !R.tooltipState.error, JSON.stringify([R.hoverCall, R.postedWithNoStack, R.tooltipState]));
 check('through the client\'s own append function',
     R.state && R.state.how === 'ju_ArrayList_add', R.state && String(R.state.how));
-check('into Forge\'s LAN row', R.state && R.state.where === 'forge-lan-row', R.state && String(R.state.where));
+check('into Forge\'s LAN row', R.pauseWhere === 'forge-lan-row', String(R.pauseWhere));
 check('the list is one longer', R.sizeAfter === 5, String(R.sizeAfter));
 check('the label is a java String that says Mods', R.label === 'Mods', String(R.label));
 check('it is full width, above Options', R.pos && R.pos[2] === 200 && R.pos[3] === 20

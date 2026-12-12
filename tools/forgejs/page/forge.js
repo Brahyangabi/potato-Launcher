@@ -541,6 +541,8 @@
     /* from here on the loader rides the client's own HUD render; the probe stays
      * only to say what is missing while no frame has arrived yet */
     installFrameHook(runtime);
+    installTooltipHook(runtime);
+    installTick(runtime);
     probeHud(runtime, 0);
     return run;
   }
@@ -594,6 +596,41 @@
       return null;
     }
     run.frameHookClass = jsClass;
+
+    /**
+     * One half of Forge's food event: `Pre` before the client draws the row,
+     * `Post` after it.
+     *
+     * The split is the difference between the mod's two draws landing where it
+     * puts them and both landing in front of everything: the exhaustion
+     * underlay belongs *behind* the hunger icons, and the saturation/value overlay
+     * in front. Firing both at the end of the frame — which one hook on the whole
+     * overlay can only do — draws the underlay over the icons instead.
+     */
+    function postHalf(type, resolution, partialTicks) {
+      var elementType = runtime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'];
+      runtime.bus.post(runtime.makeEvent(type, {
+        elementType: elementType.FOOD, partialTicks: partialTicks || 0, resolution: resolution
+      }));
+    }
+
+    window.forgejsRenderHalf = function (phase, resolution, partialTicks) {
+      if (run.frameFailures >= 3) return;
+      try {
+        postHalf(phase === 'pre' ? 'net.minecraftforge.client.event.RenderGameOverlayEvent$Pre'
+          : 'net.minecraftforge.client.event.RenderGameOverlayEvent$Post', resolution, partialTicks);
+        run['half_' + phase] = (run['half_' + phase] || 0) + 1;
+      } catch (error) {
+        if (error && error.nullReceiver) return;
+        if (error && error.pending) { run.texturePending = error.texture; return; }
+        run.frameFailures = (run.frameFailures || 0) + 1;
+        run.halfError = phase + ': ' + ((error && error.message) ? error.message : String(error));
+        if (run.frameFailures === 1) note('render', 'the ' + phase + ' half stopped: ' + run.halfError);
+        run.wanted = runtime.client.wanted();
+        run.unbound = runtime.unbound();
+      }
+    };
+
     window.forgejsRenderFrame = function (gui, partialTicks) {
       if (run.frameFailures >= 3) return;
       var mc = clientInstance();
@@ -642,10 +679,125 @@
         if (run.frameFailures >= 3) note('render', 'giving up on the frame hook after ' + run.frameFailures + ' failures');
       }
     };
+    /* Forge's seam is the food row, not the whole overlay: renderPlayerStats is
+     * the pass that draws it, and a wrapper around that pass can fire Pre before
+     * the client's own draw and Post after it. The whole-overlay hook stays as the
+     * fallback for a build without that pass — one event instead of two, said so
+     * in the menu rather than silently drawing in the wrong order. */
+    if (typeof bridge.hookStats === 'function') {
+      var statsName = jsClass + '_renderPlayerStats';
+      /* the frame's own ScaledResolution, the object the client was handed: the
+       * mod calls getScaledWidth/Height on it, so it has to be the client's */
+      var frameResolution = function (resolution) {
+        var r = bridge.resolutionOf ? bridge.resolutionOf(resolution) : null;
+        if (r && r.resolution) return r.resolution;
+        return resolutionFrom(clientInstance()) || resolution;
+      };
+      var pair = bridge.hookStats(statsName,
+        function (gui, resolution) {
+          window.forgejsRenderHalf('pre', frameResolution(resolution), 1);
+        },
+        function (gui, resolution) {
+          window.forgejsRenderHalf('post', frameResolution(resolution), 1);
+          if (!run.frames) note('render', 'the mod ran between the client\'s own HUD passes');
+          run.frames = (run.frames || 0) + 1;
+          run.stage = 'render';
+          run.waitingFor = null;
+          run.texturePending = null;
+          run.error = null;
+          run.notYet = null;
+          run.ok = true;
+        });
+      if (pair === 'wrapped') {
+        run.frameHook = 'renderPlayerStats (Pre and Post split)';
+        note('frame', pair + ' (' + statsName + '): Pre before the food row, Post after it');
+        return pair;
+      }
+      note('frame', 'no stats pass (' + pair + '), falling back to the whole overlay');
+    }
     var verdict = bridge.hookFrame(jsClass + '_renderGameOverlay');
     run.frameHook = verdict;
     note('frame', verdict + ' (' + jsClass + '_renderGameOverlay)');
     return verdict;
+  }
+
+  /**
+   * Forge's tooltip event, at the point the client has finished its own box.
+   *
+   * The epilogue wraps `GuiScreen.renderToolTip` (which is handed the ItemStack)
+   * and `GuiScreen.drawHoveringText` (which draws the box) and calls this with
+   * both. Posting here is what makes `RenderTooltipEvent$PostText` real for a mod:
+   * A food mod's handler reads the stack, decides whether it is food, and draws its
+   * own hunger/saturation numbers under the box the client drew.
+   *
+   * Guarded like the frame hook: a mod that throws on one tooltip must not take
+   * the tooltip down, and the reason is kept for the menu rather than swallowed.
+   */
+  function installTooltipHook(runtime) {
+    var bridge = window.forgejsClient || null;
+    if (!bridge || typeof bridge.hookTooltip !== 'function') {
+      run.tooltipHook = 'no client bridge';
+      return null;
+    }
+    try {
+      run.tooltipHook = bridge.hookTooltip();
+    } catch (error) {
+      run.tooltipHook = 'hook failed';
+      run.tooltipError = String(error && error.message || error);
+      return null;
+    }
+    note('tooltip', String(run.tooltipHook));
+    window.forgejsRenderTooltip = function (stack, lines, x, y, width, height, font) {
+      if ((run.tooltipFailures || 0) >= 3) return;
+      try {
+        runtime.bus.post(runtime.makeEvent('net.minecraftforge.client.event.RenderTooltipEvent$PostText', {
+          stack: stack, lines: lines, x: x, y: y, width: width, height: height, font: font || null
+        }));
+        run.tooltips = (run.tooltips || 0) + 1;
+        if (!run.tooltipOk) note('tooltip', 'the mod drew on a tooltip (' + x + ',' + y + ' ' + width + 'x' + height + ')');
+        run.tooltipOk = true;
+        run.tooltipError = null;
+      } catch (error) {
+        if (error && error.nullReceiver) return;      /* the client has no such object yet */
+        run.tooltipFailures = (run.tooltipFailures || 0) + 1;
+        run.tooltipError = (error && error.message) ? error.message : String(error);
+        if (run.tooltipFailures === 1) note('tooltip', 'the tooltip handler stopped: ' + run.tooltipError);
+        if (run.tooltipFailures >= 3) note('tooltip', 'giving up on the tooltip hook after ' + run.tooltipFailures + ' failures');
+      }
+    };
+    return run.tooltipHook;
+  }
+
+  /**
+   * Forge's client tick, at Forge's rate.
+   *
+   * `TickEvent.ClientTickEvent` is not decoration: a food mod steps the "food you
+   * are about to eat" flash in it, so with no ticks the overlay would draw the
+   * same alpha forever — a still frame of an animation that never ran. Forge posts
+   * it twenty times a second; a 50 ms timer is that same rate.
+   */
+  function installTick(runtime) {
+    var name = 'net.minecraftforge.fml.common.gameevent.TickEvent$ClientTickEvent';
+    var phase = runtime.ENUMS['net.minecraftforge.fml.common.gameevent.TickEvent$Phase'];
+    run.ticks = 0;
+    if (typeof window.setInterval !== 'function') {
+      run.tickNote = 'this page has no timer to tick on';
+      return null;
+    }
+    window.setInterval(function () {
+      if (!run.ok && !run.frames) return;         /* nothing has drawn yet: no game */
+      try {
+        runtime.bus.post(runtime.makeEvent(name, { phase: phase && phase.END }));
+        run.ticks++;
+      } catch (error) {
+        if (error && error.nullReceiver) return;
+        run.tickError = (error && error.message) ? error.message : String(error);
+        if (!run.tickNote) {
+          note('tick', 'the client tick handler stopped: ' + run.tickError);
+          run.tickNote = true;
+        }
+      }
+    }, 50);
   }
 
   function probeHud(runtime, attempt) {
