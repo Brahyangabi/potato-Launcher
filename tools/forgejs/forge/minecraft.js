@@ -34,14 +34,21 @@ class ResourceLocation {
   }
 
   getNamespace() { return this.namespace; }
+  /* the client's name for the same thing (this build was deobfuscated before MCP
+   * renamed it), so a mod calling either spelling gets the same string */
+  getResourceDomain() { return this.namespace; }
   getResourcePath() { return this.path; }
   getPath() { return this.path; }
   toString() { return this.namespace + ':' + this.path; }
   equals(other) {
     if (!other) return false;
     if (other === this) return true;
-    const ns = typeof other.getNamespace === 'function' ? other.getNamespace() : other.namespace;
-    const path = typeof other.getResourcePath === 'function' ? other.getResourcePath() : other.path;
+    const ns = typeof other.getNamespace === 'function' ? other.getNamespace()
+      : typeof other.$getResourceDomain === 'function' ? other.$getResourceDomain()
+        : other.namespace !== undefined ? other.namespace : other.$resourceDomain;
+    const path = typeof other.getResourcePath === 'function' ? other.getResourcePath()
+      : typeof other.$getResourcePath === 'function' ? other.$getResourcePath()
+        : other.path !== undefined ? other.path : other.$resourcePath;
     return this.namespace === ns && this.path === path;
   }
   hashCode() {
@@ -61,8 +68,50 @@ class ResourceLocation {
   }
 }
 
+/* ---------- the other direction: a value the client can use ----------
+ *
+ * A TeaVM object is not a Java object with JS accessors; it is the JS shape the
+ * compiler emits: fields as `$resourcePath`, methods as `$getResourcePath`,
+ * `$equals`, and a hash asked for as `$hashCode0`. A mod builds a location with
+ * the MCP names (`getResourcePath`), then hands it to the client
+ * (`getTextureManager().bindTexture(location)`), where the client looks up a map
+ * with `location.$hashCode0()` and reads `location.$resourcePath`.
+ *
+ * So the model carries both spellings of the same object — one value, two names —
+ * instead of being converted at every call site. Anything that reads either
+ * spelling sees the same strings.
+ */
+const CLIENT_NAMES = {
+  getResourceDomain: 'getNamespace',
+  getResourcePath: 'getResourcePath',
+  equals: 'equals',
+  hashCode0: 'hashCode',
+  toString: 'toString',
+  compareTo: 'compareTo',
+  compareTo0: 'compareTo'
+};
+
+function bridgeClientNames(Ctor, names, fields) {
+  Object.keys(names).forEach(client => {
+    Object.defineProperty(Ctor.prototype, '$' + client, {
+      value: function () { return this[names[client]].apply(this, arguments); },
+      writable: true,
+      configurable: true
+    });
+  });
+  Object.keys(fields || {}).forEach(client => {
+    Object.defineProperty(Ctor.prototype, '$' + client, {
+      get() { return this[fields[client]]; },
+      set(value) { this[fields[client]] = value; },
+      configurable: true
+    });
+  });
+}
+
 /* A block/item registry name, a biome id, a sound — all the same pair of strings.
  * Forge's own `net.minecraft.util.ResourceLocation` is what a mod imports. */
+bridgeClientNames(ResourceLocation, CLIENT_NAMES, { resourceDomain: 'namespace', resourcePath: 'path' });
+
 const CLASSES = {
   'net.minecraft.util.ResourceLocation': ResourceLocation
 };

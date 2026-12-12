@@ -91,6 +91,7 @@
     var javaToJs = Object.create(null);
     table.classes.forEach(function (java, js) { javaToJs[java] = js; });
     run.classes = table.classes.size;
+    run.classTable = javaToJs;
     return function (owner, member) {
       var names = [owner];
       var moved = aliases.get ? aliases.get(owner) : null;
@@ -270,8 +271,9 @@
     note('phases', 'done: ' + jar.calls.length + ' interpreted calls, '
       + run.unbound.length + ' unbound');
 
-    /* one HUD event, to find the next wall. If a client symbol is missing it throws
-     * here, before any client code runs, and the list is the plan. */
+    /* from here on the loader rides the client's own HUD render; the probe stays
+     * only to say what is missing while no frame has arrived yet */
+    installFrameHook(runtime);
     probeHud(runtime, 0);
     return run;
   }
@@ -289,6 +291,58 @@
    * player), and says it is waiting. That is a different state from "stopped at a
    * missing symbol", and the report distinguishes them.
    */
+  /**
+   * The HUD render hook: Forge's own place for this event.
+   *
+   * A probe from a timer can only ever ask "is there a game yet". This runs where
+   * the client draws its overlay, so the resolution and the player exist by
+   * construction, once per frame, exactly as GuiIngameForge does it. Everything is
+   * guarded and it gives up after three failures rather than costing a frame
+   * forever.
+   */
+  function installFrameHook(runtime) {
+    var bridge = window.forgejsClient || null;
+    if (!bridge || typeof bridge.hookFrame !== 'function') {
+      note('frame', 'no client bridge, so no per-frame hook');
+      return null;
+    }
+    var jsClass = run.classTable && run.classTable['net.minecraft.client.gui.GuiIngame'];
+    if (!jsClass) {
+      note('frame', 'the client has no GuiIngame class to hook');
+      return null;
+    }
+    run.frameHookClass = jsClass;
+    window.forgejsRenderFrame = function (gui, partialTicks) {
+      if (run.frameFailures >= 3) return;
+      var mc = window.nmc_Minecraft_theMinecraft || null;
+      if (!mc || !mc.$scaledResolution || !mc.$player) return;
+      var resolution = resolutionFrom(mc);
+      if (!resolution) return;
+      try {
+        var elementType = runtime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'];
+        runtime.bus.post(runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Pre',
+          { elementType: elementType.FOOD, partialTicks: partialTicks || 0, resolution: resolution }));
+        run.frames = (run.frames || 0) + 1;
+        if (run.stage !== 'render' || !run.ok) {
+          note('render', 'the overlay handler ran on frame ' + run.frames);
+        }
+        run.stage = 'render';
+        run.waitingFor = null;
+        run.ok = true;
+      } catch (error) {
+        run.frameFailures = (run.frameFailures || 0) + 1;
+        fail('render', error);
+        run.wanted = runtime.client.wanted();
+        run.unbound = runtime.unbound();
+        if (run.frameFailures >= 3) note('render', 'giving up on the frame hook after ' + run.frameFailures + ' failures');
+      }
+    };
+    var verdict = bridge.hookFrame(jsClass + '_renderGameOverlay');
+    run.frameHook = verdict;
+    note('frame', verdict + ' (' + jsClass + '_renderGameOverlay)');
+    return verdict;
+  }
+
   function probeHud(runtime, attempt) {
     var elementType = runtime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'];
     var mc = window.nmc_Minecraft_theMinecraft || null;

@@ -412,6 +412,73 @@
     }
     return C.raw;
   };
+  /**
+   * Replace a client function with a wrapper around it.
+   *
+   * A TeaVM method in this build is a plain function declaration inside the
+   * client's body, and its callers name it directly (nmcg_GuiIngame_render-
+   * GameOverlay($this, pt)), so the only way to run something on every frame is
+   * to replace that binding. Strict mode forbids eval from *creating* bindings in
+   * this scope, but assignment resolves up the scope chain and lands on the
+   * existing declaration, which is exactly what is wanted here.
+   *
+   * Everything is guarded and the result is a string, never a throw: a wrapper
+   * that cannot be installed has to cost the overlay, not the launch.
+   */
+  C.wrap = function (name, factory) {
+    if (typeof name !== 'string' || !name || typeof factory !== 'function') return 'wrap: bad arguments';
+    var original = C.lookup(name);
+    if (typeof original !== 'function') return 'wrap: no function named ' + name;
+    var replacement;
+    try {
+      replacement = factory(original);
+    } catch (e) {
+      return 'wrap: factory failed: ' + (e && e.message ? e.message : String(e));
+    }
+    if (typeof replacement !== 'function') return 'wrap: the factory did not answer a function';
+    try {
+      eval(name + ' = replacement');
+    } catch (e) {
+      return 'wrap: assignment failed: ' + (e && e.message ? e.message : String(e));
+    }
+    C.wrapped = C.wrapped || {};
+    C.wrapped[name] = true;
+    return 'wrapped';
+  };
+
+  /**
+   * Run the loader once per HUD frame.
+   *
+   * This is the same place Forge fires RenderGameOverlayEvent: inside the
+   * client's own render, where the frame's ScaledResolution and the player both
+   * exist. The wrapper calls the client's code first and unchanged, then hands
+   * the frame to the page — after checking the frame did not suspend, because a
+   * suspended frame is resumed by the client's own scheduler and must not have
+   * work added under it.
+   */
+  C.hookFrame = function (name) {
+    return C.wrap(name, function (original) {
+      return function ($this, $partialTicks) {
+        var out = original($this, $partialTicks);
+        var busy = false;
+        try {
+          busy = typeof $rt_suspending === 'function' && $rt_suspending();
+        } catch (e) {
+          busy = true;
+        }
+        if (!busy) {
+          try {
+            if (typeof window.forgejsRenderFrame === 'function') window.forgejsRenderFrame($this, $partialTicks);
+          } catch (e) {
+            C.frameErrors = (C.frameErrors || 0) + 1;
+            C.frameError = 'frame: ' + (e && e.message ? e.message : String(e));
+          }
+        }
+        return out;
+      };
+    });
+  };
+
   C.v = 1;
 
   if (window.console) window.console.log('[forgejs] epilogue live inside the client');

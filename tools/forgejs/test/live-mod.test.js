@@ -254,6 +254,14 @@ const waitFor = async (predicate, ms) => {
     check('the mod wrote its config through the page store', /bytes of config/.test(String(R.config)),
         String(R.config));
     check('the class table came from the client itself, not a file', R.classes > 5000, String(R.classes));
+    check('the HUD render hook is installed in the client',
+        R.frameHook === 'wrapped' && /GuiIngame/.test(String(R.frameHookClass)),
+        JSON.stringify([R.frameHook, R.frameHookClass]));
+    check('and the client reports it as wrapped',
+        !!(bridge.wrapped && bridge.wrapped.nmcg_GuiIngame_renderGameOverlay),
+        JSON.stringify(bridge.wrapped));
+    check('the page left a frame callback for it to call',
+        typeof sb.forgejsRenderFrame === 'function', typeof sb.forgejsRenderFrame);
 
     /* At this point the client has loaded but no world has: there is no
      * `ScaledResolution` and no player, so Forge would not have fired an overlay

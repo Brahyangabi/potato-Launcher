@@ -179,6 +179,7 @@ const PATCHED_FULL = injectForgeJsIntoHtml(CLIENT_HTML, '1.12.2-forgejs', {
   boot: BOOT,
   forge: '/*forge starter*/',
   runtime: 'window.ForgeJS = {};',
+  jarMeta: 'window.ForgeJarMeta = { unzip: function () {} };',
   mods: { list: [{ id: 'appleskin', name: 'AppleSkin', jar: 'AppleSkin-mc1.12-1.0.14.jar',
     mainClass: 'squeek.appleskin.AppleSkin' }], notes: [] }
 });
@@ -261,7 +262,7 @@ group('the loader is carried inline, so no second request can fail', () => {
   check('the patch notes say what happened',
     /__forgejsPatchNotes=\["epilogue element","eaglerRunJS hook","boot inline"\]/.test(PATCHED));
   check('a launch carrying the loader inlines all of it, in order',
-    /__forgejsPatchNotes=\["epilogue element","eaglerRunJS hook","boot inline","runtime inline","forge starter inline"\]/.test(PATCHED_FULL),
+    /__forgejsPatchNotes=\["epilogue element","eaglerRunJS hook","boot inline","jar reader inline","runtime inline","forge starter inline"\]/.test(PATCHED_FULL),
     (PATCHED_FULL.match(/__forgejsPatchNotes=[^;]*/) || [''])[0]);
   check('the runtime bundle travels with the page, before the starter',
     PATCHED_FULL.indexOf('window.ForgeJS = {};') > 0
