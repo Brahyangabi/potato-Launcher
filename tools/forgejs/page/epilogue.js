@@ -42,13 +42,39 @@
 
   /* ---------- the client's own objects ---------- */
 
+  /* READ THE FIELD. DO NOT CALL getMinecraft().
+   *
+   * TeaVM compiles a Java method that can suspend into a resumable function:
+   * it checks $rt_resuming(), and when a class initializer it calls suspends it
+   * does $rt_nativeThread().push($ptr) and returns, expecting the scheduler to
+   * resume it. That push lands on whichever thread the runtime currently thinks
+   * is running — the game's. Called from a setInterval callback, it therefore
+   * corrupts the cooperative scheduler: the client's own pending class init is
+   * never resumed, and the next log line dies on a null static
+   * (java.util.Date.setTime on a null instance, inside Logger.log, at startup).
+   *
+   * In this build the instance is a plain static (nmc_Minecraft_theMinecraft),
+   * so reading it costs nothing and cannot suspend. A getter is only called if
+   * its source shows no scheduler machinery — a plain function in some other
+   * build might be fine, this one is not. */
+  function isResumable(fn) {
+    try { return typeof fn === 'function' && String(fn).indexOf('$rt_resuming') >= 0; } catch (e) { return true; }
+  }
+
   function mc() {
     try {
-      if (typeof nmc_Minecraft_getMinecraft === 'function') return nmc_Minecraft_getMinecraft();
-    } catch (e) { /* fall through */ }
+      if (typeof nmc_Minecraft_theMinecraft !== 'undefined' && nmc_Minecraft_theMinecraft) {
+        return nmc_Minecraft_theMinecraft;
+      }
+    } catch (e) { /* empty */ }
     try {
       if (typeof nmc_Minecraft !== 'undefined' && nmc_Minecraft.$theMinecraft) return nmc_Minecraft.$theMinecraft;
-    } catch (e) { /* fall through */ }
+    } catch (e) { /* empty */ }
+    try {
+      if (typeof nmc_Minecraft_getMinecraft === 'function' && !isResumable(nmc_Minecraft_getMinecraft)) {
+        return nmc_Minecraft_getMinecraft();
+      }
+    } catch (e) { /* empty */ }
     return null;
   }
 
@@ -115,6 +141,7 @@
   B.mc = mc;
   B.tn = tn;
   B.isPauseMenu = isPauseMenu;
+  B.isResumable = isResumable;
   B.str = cstr;
 
   /* ---------- the button ---------- */

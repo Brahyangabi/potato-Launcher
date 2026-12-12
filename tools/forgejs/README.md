@@ -134,6 +134,31 @@ then builds a real `ju_ArrayList`, real `GuiButtonWithStupidIcons` and a real
   patching `actionPerformed` does nothing), and clicking relabels the button to
   `Mods OK` and counts the click.
 
+### Never call a resumable client method from a timer
+
+The first version of the epilogue asked the client for its instance the obvious
+way — `nmc_Minecraft_getMinecraft()` — from a `setInterval` callback. TeaVM
+compiles any Java method that can suspend into a resumable function: it checks
+`$rt_resuming()`, and when a class initializer it touches suspends, it does
+`$rt_nativeThread().push($ptr)` and returns, expecting the scheduler to resume it
+later. Called from outside a TeaVM thread, that push lands on the game's own
+thread and corrupts the scheduler. The client then died at startup:
+
+```
+java.util.Date.setTime()  <- oall_Logger_dateInstance is null
+org.apache.logging.log4j.Logger.log()  <- EagRuntime.create()
+```
+
+because `oall_Logger`'s class initializer had been started (and its
+`$clinitCalled` flag set) but never resumed, leaving `dateInstance` null.
+
+So the epilogue only ever **reads fields**, and only calls client functions whose
+source shows no scheduler machinery (`isResumable()` in the epilogue). In this
+build the instance is the plain static `nmc_Minecraft_theMinecraft`;
+`getMinecraft()` is resumable and is not called. `ju_ArrayList_add` is a plain
+function, which is why appending through it is safe. The live test poisons
+`getMinecraft()` and fails if the epilogue ever enters it.
+
 Three things that run only in the live test, because they need the real classes:
 the class name is `net.minecraft.client.gui.GuiIngameMenu` (TeaVM reports the
 Java binary name, not its own `nmcg_GuiIngameMenu`), the button list is a

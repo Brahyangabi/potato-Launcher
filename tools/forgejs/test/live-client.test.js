@@ -160,10 +160,25 @@ const probe = `
   R.menuClass = sc.constructor.$meta && sc.constructor.$meta.name; step('menu');
 
   /* a real Minecraft instance drags in WebRTC/platform init that wants a
-   * browser; the epilogue only ever reads $currentScreen off it */
-  nmc_Minecraft.$theMinecraft = { $currentScreen: sc };
+   * browser; the epilogue only ever reads $currentScreen off it. It reads the
+   * plain static the client keeps it in — nmc_Minecraft_theMinecraft — because
+   * the getter is resumable and must never be called from a timer. */
+  nmc_Minecraft_theMinecraft = { $currentScreen: sc };
+  R.getterIsResumable = String(nmc_Minecraft_getMinecraft).indexOf('$rt_resuming') >= 0;
+  R.getterCalls = 0;
+  nmc_Minecraft_getMinecraft = function () {
+    R.getterCalls++;
+    throw new Error('getMinecraft() was called from outside a TeaVM thread');
+  };
 
   step('bridge ' + !!window.forgejsBridge);
+  /* watch the method the client's own handler lives on, so "the click was passed
+   * through" is observed rather than inferred from an exception */
+  var proto = Object.getPrototypeOf(sc);
+  var realHandler = proto.$actionPerformed;
+  R.forwarded = 0;
+  proto.$actionPerformed = function (b) { R.forwarded++; return realHandler.call(this, b); };
+
   R.install = window.forgejsBridge.install();
   step('install ' + R.install);
   R.state = JSON.parse(JSON.stringify(window.forgejsBridge.state));
@@ -183,7 +198,8 @@ const probe = `
      * has WebRTC, which this sandbox does not have to answer */
     R.otherReached = false;
     try { sc.$actionPerformed(arr[2]); R.otherErr = 'no throw'; }
-    catch (e) { R.otherErr = String(e && e.message); R.otherReached = /WebRTC|value4/.test(R.otherErr); }
+    catch (e) { R.otherErr = String(e && e.message); }
+    R.otherReached = R.forwarded === 1;
   }
   globalThis.__R = R;
 } catch (e) { globalThis.__R = { err: e.message, stack: (e.stack || '').split(String.fromCharCode(10)).slice(0, 12) }; }
@@ -209,6 +225,8 @@ check('the splice point sits in the scope that holds the classes',
 check('the real pause menu class is the one being used',
     R.menuClass === 'net.minecraft.client.gui.GuiIngameMenu', String(R.menuClass));
 check('the client list could be seeded', R.seeded === 4, String(R.seeded));
+check('this client\'s getMinecraft really is a resumable function',
+    R.getterIsResumable === true);
 check('the epilogue installed itself', R.install === 'added', String(R.install));
 check('through the client\'s own append function',
     R.state && R.state.how === 'ju_ArrayList_add', R.state && String(R.state.how));
@@ -221,10 +239,12 @@ check('no leftover icons on the clone', R.icons && !R.icons[0] && !R.icons[1], J
 check('the click handler is on $actionPerformed, where the client dispatches',
     R.state && R.state.handler === '$actionPerformed', R.state && String(R.state.handler));
 check('clicking relabels the button', R.afterLabel === 'Mods OK', String(R.afterLabel));
+check('the epilogue never called the scheduler-bound getter', R.getterCalls === 0,
+    String(R.getterCalls));
 check('and the click is counted', R.stateAfter && R.stateAfter.clicks === 1,
     R.stateAfter && String(R.stateAfter.clicks));
-check('a click on another button is passed through, not eaten',
-    R.otherReached === true, String(R.otherErr));
+check('a click on another button is passed through to the client',
+    R.otherReached === true, 'forwarded=' + R.forwarded + ' err=' + R.otherErr);
 
 console.log('');
 if (failures.length) {
