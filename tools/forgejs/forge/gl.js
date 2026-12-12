@@ -171,6 +171,13 @@ function createGl(options) {
     }
   }
 
+  /* What the last texture read actually read: which client texture, how big, and
+   * its top-left pixel. A mod that builds geometry out of a skin asks the GPU for
+   * the skin; if it gets a 256x256 atlas instead of a 64x64 skin, the shape it
+   * builds is the wrong picture, and that is invisible from outside the GL seam.
+   * The record is a fact for the panel, not a behaviour change. */
+  const reads = { count: 0, last: null };
+
   const functions = {
     /**
      * `glGetTexImage(target, level, format, type, pixels)` — the texture's own
@@ -212,6 +219,14 @@ function createGl(options) {
           + ', so its pixels cannot be read back');
       }
       const pixelsOut = readTexture(glTexture, width, height);
+      reads.count += 1;
+      reads.last = {
+        id: id,
+        width: width,
+        height: height,
+        /* the first opaque pixel, so the report can say what the picture is */
+        sample: [pixelsOut[0], pixelsOut[1], pixelsOut[2], pixelsOut[3]]
+      };
       copyInto(pixelsOut, storage, format | 0);
       return undefined;
     },
@@ -242,7 +257,41 @@ function createGl(options) {
     }
   };
 
+  /**
+   * What a texture id holds, said in one line's worth: its size and its first pixel.
+   *
+   * The picture on screen is decided by which texture is bound when the geometry is
+   * drawn, and every way of getting that wrong looks the same from outside — a skin
+   * drawn with the HUD's icon atlas is "the wrong picture" with no error anywhere.
+   * So a caller that cares can ask this and get a fact. Reading the pixels is best
+   * effort: a texture the GPU will not part with reports the size it claims and says
+   * why the pixels were not available, rather than failing the caller that only
+   * wanted to know what was bound.
+   */
+  function describeTexture(id) {
+    const numeric = id | 0;
+    const texture = numeric ? textureOf(numeric) : null;
+    if (!texture) return { id: numeric, found: false };
+    const width = texture.$width5 | 0;
+    const height = texture.$height6 | 0;
+    const out = { id: numeric, found: true, width: width, height: height, sample: null, why: null };
+    const glTexture = rawTextureOf(texture);
+    if (!glTexture) { out.why = 'no GPU handle'; return out; }
+    if (!width || !height) { out.why = 'no recorded size'; return out; }
+    try {
+      const pixels = readTexture(glTexture, width, height);
+      out.sample = [pixels[0], pixels[1], pixels[2], pixels[3]];
+    } catch (error) {
+      out.why = String((error && error.message) || error);
+    }
+    return out;
+  }
+
   return {
+    /* the last `glGetTexImage`, for the report */
+    textureReads: () => ({ count: reads.count, last: reads.last }),
+    /* what a texture id actually holds, for a report that has to name the picture */
+    describeTexture,
     functions,
     pack,
     unpack,

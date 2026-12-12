@@ -313,8 +313,14 @@ function makeSandbox(opts = {}) {
             clientCalls.push('generateTexture');
             return 7;
         };
+        /* the real client keeps its bound texture in `GlStateManager.boundTexture` and
+         * updates it in the same function; a fake that only records the call would let
+         * the page's own idea of "what is bound" drift away from it */
+        clientScope.nleo_GlStateManager_activeTexture = 0;
+        clientScope.nleo_GlStateManager_boundTexture = { data: [0, 0, 0, 0] };
         clientScope.nleo_GlStateManager_bindTexture = function (id) {
             clientCalls.push('bindTexture(' + id + ')');
+            clientScope.nleo_GlStateManager_boundTexture.data[clientScope.nleo_GlStateManager_activeTexture] = id|0;
         };
         /* the blend a mod drawing with alpha sets up: LWJGL's numbers arrive here */
         clientScope.nleo_GlStateManager_blendFunc = function (src, dst) {
@@ -677,6 +683,42 @@ function waitFor(sb, predicate, ms) {
     check('a texture no loaded jar ships is still a named miss',
         !!assetMiss && /no texture loaded for appleskin:textures\/missing\.png/.test(assetMiss.message),
         assetMiss && assetMiss.message);
+
+    /* The other half of that rule: when the client's bind *does not land* — it is a
+     * resumable TeaVM function and can return before it has done anything — its own
+     * state still names the previous texture. Uploading into "whatever is bound"
+     * there is how one picture lands inside another texture the client is drawing
+     * with, so that case has to be a refusal that names itself. */
+    const cache = rich.sb.__forgejsRun && rich.sb.__forgejsRun.textures
+        ? rich.sb.__forgejsRun.textures.entries() : new Map();
+    const savedBind = rich.sb.__clientScope.nleo_GlStateManager_bindTexture;
+    const savedBound = rich.sb.__clientScope.nleo_GlStateManager_boundTexture;
+    cache.delete('appleskin:textures/icons.png');
+    rich.sb.__clientScope.nleo_GlStateManager_boundTexture = { data: [4, 0, 0, 0] };
+    rich.sb.__clientScope.nleo_GlStateManager_bindTexture = function (id) {
+        rich.sb.__clientCalls.push('bindTexture(' + id + ') did not land');
+    };
+    let stolen = null;
+    try {
+        rich.sb.__forgejsRuntime.invoke({
+            kind: 'invokevirtual',
+            owner: 'net.minecraft.client.renderer.texture.TextureManager',
+            name: 'bindTexture',
+            desc: '(Lnet/minecraft/util/ResourceLocation;)V',
+            args: [{ toString: () => 'appleskin:textures/icons.png' }],
+            receiver: rich.sb.__textureManager
+        });
+    } catch (error) { stolen = error; }
+    /* the upload is a promise: the refusal lands in the cache entry, not in a throw */
+    await new Promise(done => setTimeout(done, 80));
+    const afterUpload = cache.get('appleskin:textures/icons.png') || {};
+    check('a bind that did not land is refused, not uploaded over another texture',
+        afterUpload.state === 'failed'
+        && /neither its map nor its bound texture/.test(String(afterUpload.message)),
+        JSON.stringify([afterUpload.state, afterUpload.message, stolen && stolen.message]));
+    rich.sb.__clientScope.nleo_GlStateManager_bindTexture = savedBind;
+    rich.sb.__clientScope.nleo_GlStateManager_boundTexture = savedBound;
+    cache.delete('appleskin:textures/icons.png');
 
     /* a client that has a resolution but no player: not a failure, just early */
     const early = makeSandbox({ noPlayer: true });

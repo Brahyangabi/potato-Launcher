@@ -131,6 +131,72 @@ function parseTime(text) {
   return (hours % 24) + minutes / 60;
 }
 
+/**
+ * The hour of the day OptiFine's fade times are written in.
+ *
+ * The docs give both clocks side by side — "Sunrise · 6:00 · /time set 0",
+ * "Noon · 12:00 · /time set 6000" — so their 6:00 is the world's tick 0, and one
+ * hour is 1000 ticks.
+ */
+function dayHour(totalTime) {
+  const ticks = Number(totalTime);
+  if (!isFinite(ticks)) return null;
+  return ((((ticks % 24000) + 24000) % 24000) / 1000 + 6) % 24;
+}
+
+/**
+ * How bright a layer is at a moment of the day, from its fade times.
+ *
+ * The format's own definition, from `OptiDocs/custom_sky`:
+ *
+ *   between startFadeIn  and endFadeIn    -> 0 up to 1
+ *   between endFadeIn    and startFadeOut -> always 1
+ *   between startFadeOut and endFadeOut   -> 1 down to 0
+ *   between endFadeOut   and startFadeIn  -> always 0
+ *
+ * `startFadeOut` may be left out: the docs say it is "uniquely determined by the
+ * other three", which it is once the fade-out is taken to mirror the fade-in —
+ * the same number of hours. That mirror is what makes it determined, and it is the
+ * reading used here rather than a made-up default.
+ *
+ * A layer with none of the times is always at full brightness, as documented.
+ * Everything wraps, because a fade that starts at 19:18 runs across midnight.
+ */
+function brightnessAt(fade, hour) {
+  const has = value => typeof value === 'number' && isFinite(value);
+  if (!fade || !has(hour)) return 1;
+  const { startFadeIn, endFadeIn, endFadeOut } = fade;
+  let { startFadeOut } = fade;
+  if (!has(startFadeIn) && !has(endFadeIn) && !has(endFadeOut)) return 1;
+
+  const at = ((Number(hour) % 24) + 24) % 24;
+  const span = (from, to) => (((to - from) % 24) + 24) % 24;
+
+  if (!has(startFadeOut)) {
+    if (has(endFadeOut) && has(startFadeIn) && has(endFadeIn)) {
+      startFadeOut = (endFadeOut - span(startFadeIn, endFadeIn) + 24) % 24;
+    } else if (has(endFadeOut)) {
+      return at >= endFadeOut ? 0 : 1;
+    } else {
+      return 1;
+    }
+  }
+
+  const from = has(startFadeIn) ? startFadeIn : startFadeOut;
+  /* the four segments, in the order the day runs them */
+  const fadeIn = has(startFadeIn) && has(endFadeIn) ? span(startFadeIn, endFadeIn) : 0;
+  const on = has(endFadeIn) ? span(endFadeIn, startFadeOut) : 0;
+  const fadeOut = has(endFadeOut) ? span(startFadeOut, endFadeOut) : 0;
+  const position = span(from, at);
+
+  if (fadeIn > 0 && position <= fadeIn) return position / fadeIn;
+  if (position <= fadeIn + on) return 1;
+  if (fadeOut > 0 && position <= fadeIn + on + fadeOut) {
+    return 1 - (position - fadeIn - on) / fadeOut;
+  }
+  return 0;
+}
+
 /** a `source=` path in any of the four forms the format allows */
 function resolveSource(raw, propertiesPath) {
   const text = String(raw || '').trim();
@@ -369,8 +435,16 @@ function createCustomSky(opts = {}) {
    * Everything to draw for one dimension: its layers in order, and every reason a
    * layer is not what the pack asked for.
    */
-  function plan(dimension) {
+  function plan(dimension, world) {
     const folder = worldFolder(dimension);
+    /* What the world is doing, when the caller knows: the clock (for the fade
+     * times and `rotate`), the day count (for `days`) and the weather. Read as
+     * plain numbers by the page from the client's own `WorldInfo`, never by calling
+     * into it. */
+    const now = world || null;
+    const hour = now && typeof now.time === 'number' ? dayHour(now.time) : null;
+    const dayNumber = now && typeof now.day === 'number' ? now.day : null;
+    const weather = now && typeof now.weather === 'string' ? now.weather : null;
     const out = {
       dimension: folder,
       usable: hasSky(dimension),
@@ -426,6 +500,37 @@ function createCustomSky(opts = {}) {
     }
 
     out.layers.forEach(layer => {
+      /* `weather` defaults to clear, and `days` filters by the day of the cycle;
+       * a layer the world's state switches off is kept in the plan with the reason,
+       * because "the sky was not drawn this frame" and "the pack has no sky" are
+       * different answers */
+      const wantedWeather = layer.weather && layer.weather.length ? layer.weather : ['clear'];
+      layer.active = true;
+      layer.inactive = null;
+      if (weather && wantedWeather.indexOf(weather) < 0) {
+        layer.active = false;
+        layer.inactive = 'weather is ' + weather + ', this layer is for ' + wantedWeather.join('/');
+      } else if (!weather) {
+        out.worldUnknown = true;
+      }
+      if (layer.days && layer.days.length) {
+        if (dayNumber !== null) {
+          const loop = layer.daysLoop || 8;
+          const inLoop = ((dayNumber % loop) + loop) % loop;
+          if (layer.days.indexOf(inLoop) < 0) {
+            layer.active = false;
+            /* a layer can fail more than one filter, and the report should say all
+             * of them rather than whichever was checked last */
+            layer.inactive = layer.inactive
+              ? layer.inactive + '; day ' + inLoop + ' is not one of its days'
+              : 'day ' + inLoop + ' is not one of its days';
+          }
+        } else {
+          out.worldUnknown = true;
+        }
+      }
+      layer.brightness = brightnessAt(layer.fade, hour);
+      if (hour === null && layer.fade) out.worldUnknown = true;
       layer.problems.forEach(why => out.problems.push('sky' + layer.index + ': ' + why));
       layer.unsupported.forEach(why => out.unsupported.push('sky' + layer.index + ': ' + why));
     });
@@ -478,5 +583,8 @@ function createCustomSky(opts = {}) {
 
 module.exports = {
   createCustomSky, worldFolder, hasSky, layerIndex, parseProperties, parseDays, parseTime,
-  resolveSource, atlas, cube, FACES, BLENDS, BLENDS_NEED_SHADER
+  resolveSource, atlas, cube, FACES, BLENDS, BLENDS_NEED_SHADER,
+  /* the clock and the curve, so the page can draw a layer at the brightness its
+   * fade times ask for without re-deriving the format's definition */
+  dayHour, brightnessAt
 };

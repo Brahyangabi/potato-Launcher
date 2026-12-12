@@ -1546,6 +1546,72 @@
     return (hours % 24) + minutes / 60;
   }
 
+  /**
+   * The hour of the day OptiFine's fade times are written in.
+   *
+   * The docs give both clocks side by side — "Sunrise · 6:00 · /time set 0",
+   * "Noon · 12:00 · /time set 6000" — so their 6:00 is the world's tick 0, and one
+   * hour is 1000 ticks.
+   */
+  function dayHour(totalTime) {
+    const ticks = Number(totalTime);
+    if (!isFinite(ticks)) return null;
+    return ((((ticks % 24000) + 24000) % 24000) / 1000 + 6) % 24;
+  }
+
+  /**
+   * How bright a layer is at a moment of the day, from its fade times.
+   *
+   * The format's own definition, from `OptiDocs/custom_sky`:
+   *
+   *   between startFadeIn  and endFadeIn    -> 0 up to 1
+   *   between endFadeIn    and startFadeOut -> always 1
+   *   between startFadeOut and endFadeOut   -> 1 down to 0
+   *   between endFadeOut   and startFadeIn  -> always 0
+   *
+   * `startFadeOut` may be left out: the docs say it is "uniquely determined by the
+   * other three", which it is once the fade-out is taken to mirror the fade-in —
+   * the same number of hours. That mirror is what makes it determined, and it is the
+   * reading used here rather than a made-up default.
+   *
+   * A layer with none of the times is always at full brightness, as documented.
+   * Everything wraps, because a fade that starts at 19:18 runs across midnight.
+   */
+  function brightnessAt(fade, hour) {
+    const has = value => typeof value === 'number' && isFinite(value);
+    if (!fade || !has(hour)) return 1;
+    const { startFadeIn, endFadeIn, endFadeOut } = fade;
+    let { startFadeOut } = fade;
+    if (!has(startFadeIn) && !has(endFadeIn) && !has(endFadeOut)) return 1;
+
+    const at = ((Number(hour) % 24) + 24) % 24;
+    const span = (from, to) => (((to - from) % 24) + 24) % 24;
+
+    if (!has(startFadeOut)) {
+      if (has(endFadeOut) && has(startFadeIn) && has(endFadeIn)) {
+        startFadeOut = (endFadeOut - span(startFadeIn, endFadeIn) + 24) % 24;
+      } else if (has(endFadeOut)) {
+        return at >= endFadeOut ? 0 : 1;
+      } else {
+        return 1;
+      }
+    }
+
+    const from = has(startFadeIn) ? startFadeIn : startFadeOut;
+    /* the four segments, in the order the day runs them */
+    const fadeIn = has(startFadeIn) && has(endFadeIn) ? span(startFadeIn, endFadeIn) : 0;
+    const on = has(endFadeIn) ? span(endFadeIn, startFadeOut) : 0;
+    const fadeOut = has(endFadeOut) ? span(startFadeOut, endFadeOut) : 0;
+    const position = span(from, at);
+
+    if (fadeIn > 0 && position <= fadeIn) return position / fadeIn;
+    if (position <= fadeIn + on) return 1;
+    if (fadeOut > 0 && position <= fadeIn + on + fadeOut) {
+      return 1 - (position - fadeIn - on) / fadeOut;
+    }
+    return 0;
+  }
+
   /** a `source=` path in any of the four forms the format allows */
   function resolveSource(raw, propertiesPath) {
     const text = String(raw || '').trim();
@@ -1784,8 +1850,16 @@
      * Everything to draw for one dimension: its layers in order, and every reason a
      * layer is not what the pack asked for.
      */
-    function plan(dimension) {
+    function plan(dimension, world) {
       const folder = worldFolder(dimension);
+      /* What the world is doing, when the caller knows: the clock (for the fade
+       * times and `rotate`), the day count (for `days`) and the weather. Read as
+       * plain numbers by the page from the client's own `WorldInfo`, never by calling
+       * into it. */
+      const now = world || null;
+      const hour = now && typeof now.time === 'number' ? dayHour(now.time) : null;
+      const dayNumber = now && typeof now.day === 'number' ? now.day : null;
+      const weather = now && typeof now.weather === 'string' ? now.weather : null;
       const out = {
         dimension: folder,
         usable: hasSky(dimension),
@@ -1841,6 +1915,37 @@
       }
 
       out.layers.forEach(layer => {
+        /* `weather` defaults to clear, and `days` filters by the day of the cycle;
+         * a layer the world's state switches off is kept in the plan with the reason,
+         * because "the sky was not drawn this frame" and "the pack has no sky" are
+         * different answers */
+        const wantedWeather = layer.weather && layer.weather.length ? layer.weather : ['clear'];
+        layer.active = true;
+        layer.inactive = null;
+        if (weather && wantedWeather.indexOf(weather) < 0) {
+          layer.active = false;
+          layer.inactive = 'weather is ' + weather + ', this layer is for ' + wantedWeather.join('/');
+        } else if (!weather) {
+          out.worldUnknown = true;
+        }
+        if (layer.days && layer.days.length) {
+          if (dayNumber !== null) {
+            const loop = layer.daysLoop || 8;
+            const inLoop = ((dayNumber % loop) + loop) % loop;
+            if (layer.days.indexOf(inLoop) < 0) {
+              layer.active = false;
+              /* a layer can fail more than one filter, and the report should say all
+               * of them rather than whichever was checked last */
+              layer.inactive = layer.inactive
+                ? layer.inactive + '; day ' + inLoop + ' is not one of its days'
+                : 'day ' + inLoop + ' is not one of its days';
+            }
+          } else {
+            out.worldUnknown = true;
+          }
+        }
+        layer.brightness = brightnessAt(layer.fade, hour);
+        if (hour === null && layer.fade) out.worldUnknown = true;
         layer.problems.forEach(why => out.problems.push('sky' + layer.index + ': ' + why));
         layer.unsupported.forEach(why => out.unsupported.push('sky' + layer.index + ': ' + why));
       });
@@ -1893,7 +1998,10 @@
 
   module.exports = {
     createCustomSky, worldFolder, hasSky, layerIndex, parseProperties, parseDays, parseTime,
-    resolveSource, atlas, cube, FACES, BLENDS, BLENDS_NEED_SHADER
+    resolveSource, atlas, cube, FACES, BLENDS, BLENDS_NEED_SHADER,
+    /* the clock and the curve, so the page can draw a layer at the brightness its
+     * fade times ask for without re-deriving the format's definition */
+    dayHour, brightnessAt
   };
 
   });
@@ -2642,6 +2750,13 @@
       }
     }
 
+    /* What the last texture read actually read: which client texture, how big, and
+     * its top-left pixel. A mod that builds geometry out of a skin asks the GPU for
+     * the skin; if it gets a 256x256 atlas instead of a 64x64 skin, the shape it
+     * builds is the wrong picture, and that is invisible from outside the GL seam.
+     * The record is a fact for the panel, not a behaviour change. */
+    const reads = { count: 0, last: null };
+
     const functions = {
       /**
        * `glGetTexImage(target, level, format, type, pixels)` — the texture's own
@@ -2683,6 +2798,14 @@
             + ', so its pixels cannot be read back');
         }
         const pixelsOut = readTexture(glTexture, width, height);
+        reads.count += 1;
+        reads.last = {
+          id: id,
+          width: width,
+          height: height,
+          /* the first opaque pixel, so the report can say what the picture is */
+          sample: [pixelsOut[0], pixelsOut[1], pixelsOut[2], pixelsOut[3]]
+        };
         copyInto(pixelsOut, storage, format | 0);
         return undefined;
       },
@@ -2713,7 +2836,41 @@
       }
     };
 
+    /**
+     * What a texture id holds, said in one line's worth: its size and its first pixel.
+     *
+     * The picture on screen is decided by which texture is bound when the geometry is
+     * drawn, and every way of getting that wrong looks the same from outside — a skin
+     * drawn with the HUD's icon atlas is "the wrong picture" with no error anywhere.
+     * So a caller that cares can ask this and get a fact. Reading the pixels is best
+     * effort: a texture the GPU will not part with reports the size it claims and says
+     * why the pixels were not available, rather than failing the caller that only
+     * wanted to know what was bound.
+     */
+    function describeTexture(id) {
+      const numeric = id | 0;
+      const texture = numeric ? textureOf(numeric) : null;
+      if (!texture) return { id: numeric, found: false };
+      const width = texture.$width5 | 0;
+      const height = texture.$height6 | 0;
+      const out = { id: numeric, found: true, width: width, height: height, sample: null, why: null };
+      const glTexture = rawTextureOf(texture);
+      if (!glTexture) { out.why = 'no GPU handle'; return out; }
+      if (!width || !height) { out.why = 'no recorded size'; return out; }
+      try {
+        const pixels = readTexture(glTexture, width, height);
+        out.sample = [pixels[0], pixels[1], pixels[2], pixels[3]];
+      } catch (error) {
+        out.why = String((error && error.message) || error);
+      }
+      return out;
+    }
+
     return {
+      /* the last `glGetTexImage`, for the report */
+      textureReads: () => ({ count: reads.count, last: reads.last }),
+      /* what a texture id actually holds, for a report that has to name the picture */
+      describeTexture,
       functions,
       pack,
       unpack,

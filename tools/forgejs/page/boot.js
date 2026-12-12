@@ -330,6 +330,22 @@
         var firstError = run.layers.errors[0];
         text += ' · stopped in ' + firstError.call + ': ' + firstError.why;
       }
+      if (run.layerTexture) {
+        text += ' · the frame it drew on had texture ' + run.layerTexture.id
+          + ' bound (' + (run.layerTexture.found
+            ? run.layerTexture.width + 'x' + run.layerTexture.height
+              + (run.layerTexture.sample ? ', first pixel #' + run.layerTexture.sample.map(function (v) {
+                return ('0' + Number(v || 0).toString(16)).slice(-2);
+              }).join('') : '')
+              + (run.layerTexture.why ? ', pixels unreadable: ' + run.layerTexture.why : '')
+            : (run.layerTexture.why || 'not found'))
+          + ')';
+      }
+      if (run.layers.setup) {
+        text += ' · its "does this player have a skin to build" answer was yes '
+          + run.layers.setup.yes + ' time' + (run.layers.setup.yes === 1 ? '' : 's')
+          + ', no ' + run.layers.setup.no + ' time' + (run.layers.setup.no === 1 ? '' : 's');
+      }
       if (run.layers.matrixRepairs) {
         text += ' · ' + run.layers.matrixRepairs + ' leftover transform'
           + (run.layers.matrixRepairs === 1 ? '' : 's') + ' popped back off the client\'s matrix stack';
@@ -340,6 +356,28 @@
     /* what the jar's own texture reads back as once uploaded: a texture of zeroes
      * draws nothing and looks exactly like a mod that never ran */
     if (run.textureCheck) add('Texture', run.textureCheck);
+    if (run.bindingCheck) {
+      add('Texture state', run.bindingCheck.misses + ' upload' + (run.bindingCheck.misses === 1 ? '' : 's')
+        + ' left the client believing a different texture was bound than the GPU held'
+        + (run.bindingCheck.last ? ' (last: uploaded ' + run.bindingCheck.last.asset
+          + ' to ' + run.bindingCheck.last.wanted + ', client said ' + run.bindingCheck.last.cached + ')' : ''));
+    }
+
+    /* What a mod's texture read actually read. A layer renderer asking the GPU for
+     * the skin and getting a bigger atlas instead builds 3D layers out of the wrong
+     * picture — visible on screen as the wrong image, and invisible everywhere else
+     * without this line. */
+    if (run.gl && typeof run.gl.textureReads === 'function') {
+      var reads = run.gl.textureReads();
+      if (reads && reads.last) {
+        var sample = reads.last.sample || [];
+        add('Texture read', reads.count + ' read' + (reads.count === 1 ? '' : 's')
+          + ' · last: texture ' + reads.last.id + ', ' + reads.last.width + 'x' + reads.last.height
+          + ', first pixel #' + sample.map(function (v) {
+            return ('0' + Number(v || 0).toString(16)).slice(-2);
+          }).join(''));
+      }
+    }
 
     /* The draw stream: how much geometry the client submits, and through which GL.
      * This is the seam any port-side renderer would have to take over, so the
