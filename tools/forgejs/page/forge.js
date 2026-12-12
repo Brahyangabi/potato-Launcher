@@ -868,6 +868,34 @@
         note: note
       });
       run.textures = textures;
+      /* ---------- the packs, as the client searches them ----------
+       *
+       * Custom sky is read out of a resource pack, so it has to be asked the same
+       * question the client's own resource manager asks: which packs exist, in what
+       * order, and which of them ships the sky textures (the folder layout is
+       * `forge/customsky.js`'s to read — this file only hands it the pack list).
+       * Right now that list is the mod jars this launch loaded — each one is a *default* pack, exactly as Forge registers
+       * it. The player's own packs live in the client's own filesystem and are
+       * added to the same list once they are read; until then the sky says what
+       * the jars hold, which is the truth and not a guess. */
+      var packList = null;
+      run.packs = null;
+      try {
+        var packsModule = window.ForgeJS.require('tools/forgejs/forge/packs.js');
+        var skyModule = window.ForgeJS.require('tools/forgejs/forge/customsky.js');
+        packList = new packsModule.ClientResourcePacks();
+        maps.forEach(function (one, index) {
+          var from = (run.jars && run.jars[index]) || {};
+          var modid = String(from.modid || from.name || ('jar' + (index + 1)));
+          packList.add(packsModule.openPack({ modid: modid, name: from.name || modid, files: one }));
+        });
+        run.packs = packList;
+        run.sky = skyModule.createCustomSky({ packs: packList, note: note });
+        note('sky', run.sky.summary());
+      } catch (skyError) {
+        run.sky = null;
+        note('sky', 'no sky reader: ' + String(skyError && skyError.message || skyError));
+      }
       /* LWJGL's GL functions, over the client's own GPU state: a mod that reads a
        * texture back (`glGetTexImage`) gets the pixels the client uploaded, because
        * the seam attaches that texture to a framebuffer and reads it. */

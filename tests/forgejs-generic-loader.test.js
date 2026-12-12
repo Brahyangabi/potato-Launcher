@@ -45,17 +45,49 @@ function walk(dir, out) {
 const sources = walk(ENGINE);
 check('the engine has files to check', sources.length > 5, String(sources.length));
 
+/* One file may name `optifine`, and only as an *asset format*: the sky folder a
+ * resource pack puts its textures in (`assets/minecraft/optifine/sky/world0/...`).
+ * That is a documented layout any pack author can write, the same kind of data as
+ * `pack.mcmeta` — reading it does not make the loader know a mod, because no jar is
+ * recognised by name and nothing branches on a modid. The checks below hold that
+ * file to it: the word may appear only as the path being read, never compared.
+ * If that is not true, the allowance is a hole and the main check says so. */
+const FORMAT_READERS = new Set([
+    'forge/customsky.js',
+    /* the same module, bundled: page/runtime.js is built from it, so it cannot say
+     * less than the file it was built from */
+    'page/runtime.js'
+]);
+
 const offenders = [];
 sources.forEach(file => {
+    const relative = path.relative(ENGINE, file).split(path.sep).join('/');
     const text = fs.readFileSync(file, 'utf8').toLowerCase();
     FORBIDDEN.forEach(name => {
-        if (text.indexOf(name) >= 0) offenders.push(path.relative(ROOT, file) + ' mentions ' + name);
+        if (text.indexOf(name) < 0) return;
+        if (name === 'optifine' && FORMAT_READERS.has(relative)) return;
+        offenders.push(path.relative(ROOT, file) + ' mentions ' + name);
     });
 });
 
 check('no engine file names a mod', offenders.length === 0, offenders.join('; '));
 
-/* the rule is about behaviour, so also check the shape it would take */
+/* the allowance is for a format, not for a mod: prove the reader cannot branch on one */
+const formatReader = fs.readFileSync(path.join(ENGINE, 'forge', 'customsky.js'), 'utf8');
+check('the sky reader compares no mod id or name',
+    !/modid\s*[=!]==?/.test(formatReader) && !/\.name\s*[=!]==?\s*['"]/i.test(formatReader));
+/* In prose the format may be called by its name; in *code* the name may only be the
+ * folder being read. Strip the comments and hold it to that: a comparison, a lookup
+ * table keyed by it, or a branch would survive the strip and fail here. */
+const readerCode = formatReader
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split(/\r?\n/)
+    .filter(line => !/^\s*\/\//.test(line))
+    .join('\n');
+check('in code the reader only ever spells it as the folder it reads',
+    (readerCode.match(/optifine(?!\/sky)/gi) || []).length === 0,
+    String((readerCode.match(/optifine/gi) || []).length) + ' code mentions');
+
 const shim = fs.readFileSync(path.join(ENGINE, 'page', 'epilogue.js'), 'utf8').toLowerCase();
 check('the in-client shim has no mod-specific branch',
     !/if\s*\(\s*mod\.?(id|name)\s*===/.test(shim) && !/switch\s*\(\s*mod/.test(shim));

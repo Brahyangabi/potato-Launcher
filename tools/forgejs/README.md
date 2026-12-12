@@ -52,10 +52,19 @@ injections on the real client |
 
 Out of scope by nature, not by laziness: coremods/ASM and injectors that rewrite a
 method's body (a wrapper can add an edge to a method, not change a call inside
-it), shaders and
-OptiFine-style renderers, anything that needs Forge's patched-binary Minecraft
+it), **shaders**, anything that needs Forge's patched-binary Minecraft
 where the client has a different compiled shape (reported per symbol, never
 guessed).
+
+Renderer *formats* are a different question from renderer *mods*. A shader pack
+needs a GLSL pipeline this build does not have, so `isShaders` stays false and says
+so. A custom sky does not: it is a stack of PNGs and a properties file in a
+resource pack (`assets/minecraft/optifine/sky/world0/…`), and reading that is data,
+not surgery — `forge/customsky.js` reads it the way the client's own resource
+manager would, and reports what a pack ships (layers in order, the blend mode it
+asks for, and every part of the format it cannot honour) instead of drawing
+something else. The drawing half is the seam in `page/forge.js`; it is a facility
+of this port, never a claim that OptiFine itself runs here.
 
 ## What milestone 1 already says about a real jar
 
