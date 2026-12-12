@@ -647,6 +647,14 @@ look exactly like a working gate. The upload also targets the client's own
 `WebGLTexture` (the `$ptr0` inside `EaglercraftGPU.mapTexturesGL`) instead of asking
 GL what happens to be bound.
 
+**The frame report says what was drawn.** "Drew nothing" and "drew where nobody can
+see" are the same picture, and a status line that only says "ran" cannot tell them
+apart. `C.hookDrawTrace` wraps the client's own `Gui.drawTexturedModalRect` (keeping
+each overload's declared arity, because this build separates them by it) and
+`forgejsRenderHalf` records the blits a half makes; the menu prints
+`pre drew 60x9 at (458,441) from sprite (21,18)` or `pre drew nothing`. It records,
+it never draws.
+
 **The title line is a *virtual* draw, and the string is a java String.** Rebinding a
 global function only reaches call sites that name it. `GuiMainMenu.drawScreen` is
 dispatched as `$currentScreen.$drawScreen(..)`, and its prototype entry came out of

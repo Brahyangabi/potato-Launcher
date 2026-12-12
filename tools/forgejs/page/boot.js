@@ -203,6 +203,21 @@
     if (run.halfError) {
       parts.push('one half of the food event stopped: ' + String(run.halfError).replace(/^runtime: /, ''));
     }
+    /* What the mod's own handlers drew, in the client's terms. A frame that draws
+     * nothing and a frame that draws somewhere nobody can see are both silent on
+     * screen, so the report carries the numbers instead of a claim. */
+    var draws = [];
+    ['pre', 'post'].forEach(function (phase) {
+      var list = run['draws_' + phase];
+      if (!list) return;
+      if (!list.length) { draws.push(phase + ' drew nothing'); return; }
+      var last = list[list.length - 1];
+      draws.push(phase + ' drew ' + last[4] + 'x' + last[5] + ' at (' + last[0] + ',' + last[1] + ')'
+        + ' from sprite (' + last[2] + ',' + last[3] + ')'
+        + (list.length > 1 ? ' +' + (list.length - 1) : ''));
+    });
+    if (draws.length) parts.push(draws.join('; '));
+
     /* the tooltip is a second seam with its own answer: a loader that draws the
      * HUD and not the tooltip should say which of the two it got */
     if (run.tooltips) {

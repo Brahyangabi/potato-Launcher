@@ -647,11 +647,20 @@
       }));
     }
 
+    /* record what the mod draws through the client, so a frame that drew nothing
+     * and a frame that drew off-screen can be told apart in the report */
+    if (bridge && typeof bridge.hookDrawTrace === 'function') {
+      run.drawTrace = bridge.hookDrawTrace();
+    }
+
     window.forgejsRenderHalf = function (phase, resolution, partialTicks) {
       if (run.frameFailures >= 3) return;
       try {
+        var tracing = bridge && typeof bridge.startTrace === 'function';
+        if (tracing) bridge.startTrace();
         postHalf(phase === 'pre' ? 'net.minecraftforge.client.event.RenderGameOverlayEvent$Pre'
           : 'net.minecraftforge.client.event.RenderGameOverlayEvent$Post', resolution, partialTicks);
+        if (tracing) run['draws_' + phase] = bridge.stopTrace();
         run['half_' + phase] = (run['half_' + phase] || 0) + 1;
       } catch (error) {
         if (error && error.nullReceiver) return;

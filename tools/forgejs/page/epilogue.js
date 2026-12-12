@@ -704,6 +704,65 @@
     return tooltip.hooked;
   };
 
+  /* ---------- what the mod's own frame drew ----------
+   * A frame that draws nothing and a frame that drew somewhere nobody can see are
+   * both silent, and the menu cannot tell them apart from the outside. This records
+   * the blits a mod makes through the client's own drawTexturedModalRect while a
+   * half of the food event is running, so the report can say which one happened and
+   * with what numbers. It records; it never draws.
+   */
+  var trace = { on: false, hooked: null, rects: [], calls: 0 };
+
+  C.traceState = function () {
+    return { hooked: trace.hooked, rects: trace.rects.slice(), calls: trace.calls };
+  };
+
+  C.startTrace = function () {
+    trace.rects = [];
+    trace.calls = 0;
+    trace.on = true;
+  };
+
+  C.stopTrace = function () {
+    trace.on = false;
+    return trace.rects.slice();
+  };
+
+  /* [x, y, u, v, w, h] out of a call, dropping the receiver when it has one */
+  function recordDraw(args, skip) {
+    var list = Array.prototype.slice.call(args, skip || 0);
+    trace.calls++;
+    trace.rects.push([list[0] | 0, list[1] | 0, list[2] | 0, list[3] | 0, list[4] | 0, list[5] | 0]);
+  }
+
+  C.hookDrawTrace = function () {
+    if (trace.hooked) return trace.hooked;
+    var reasons = [];
+    var names = ['nmcg_Gui_drawTexturedModalRect', 'nmcg_Gui_drawTexturedModalRect1'];
+    for (var i = 0; i < names.length; i++) {
+      var name = names[i];
+      if (typeof C.lookup(name) !== 'function') continue;
+      var verdict = C.wrap(name, function (original) {
+        /* the replacement keeps the original's arity: this build tells its two
+         * drawTexturedModalRect overloads apart by how many parameters they declare,
+         * and a wrapper with the wrong count would make them indistinguishable */
+        if (original.length === 6) {
+          return function (a, b, c, d, e, f) {
+            if (trace.on) recordDraw(arguments, 0);
+            return original.apply(null, arguments);
+          };
+        }
+        return function ($this, x, y, u, v, w, h) {
+          if (trace.on) recordDraw(arguments, 1);
+          return original($this, x, y, u, v, w, h);
+        };
+      });
+      reasons.push(name.replace('nmcg_Gui_', '') + ': ' + verdict);
+    }
+    trace.hooked = reasons.length ? reasons.join(', ') : 'no drawTexturedModalRect in this build';
+    return trace.hooked;
+  };
+
   /* ---------- the loader's own line on the title screen ----------
    * Forge draws one line on the title screen saying which loader is running and
    * how many mods it has. That line is the only thing on a modded title screen
