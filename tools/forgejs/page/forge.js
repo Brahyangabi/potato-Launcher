@@ -120,6 +120,26 @@
     table.classes.forEach(function (java, js) { javaToJs[java] = js; });
     run.classes = table.classes.size;
     run.classTable = javaToJs;
+
+    /* Which class *declares* a method, for the names this build declares once.
+     *
+     * A method is emitted on the class that owns it, while a jar names the class it
+     * was called on: `EntityPlayer.getHeldItemMainhand` is a call to
+     * `nme_EntityLivingBase_getHeldItemMainhand` here, because that is where 1.12.2
+     * declares it. One declaration is that method; a name this build declares in
+     * several classes is *not* guessed at, and is reported by name instead. */
+    var declaredOnce = Object.create(null);
+    var declaredTwice = Object.create(null);
+    table.functions.forEach(function (java, js) {
+      if (declaredTwice[java]) return;
+      if (declaredOnce[java]) {
+        declaredTwice[java] = true;
+        delete declaredOnce[java];
+        return;
+      }
+      declaredOnce[java] = js;
+    });
+
     return function (owner, member) {
       var names = [owner];
       var moved = aliases.get ? aliases.get(owner) : null;
@@ -127,8 +147,20 @@
       for (var i = 0; i < names.length; i++) {
         var js = javaToJs[names[i]];
         if (!js) continue;
-        var fn = bridge.lookup(js + '_' + member);
-        if (typeof fn === 'function') return fn;
+        /* a static is not always a method: `Gui.ICONS` is a field holding the
+         * texture location a mod binds, and it is answered the same way */
+        var found = bridge.lookup(js + '_' + member);
+        if (found !== null && found !== undefined) return found;
+      }
+      /* an inherited method: declared once, on the class that owns it */
+      var inherited = declaredOnce[member];
+      if (inherited) {
+        var byDeclaration = bridge.lookup(inherited);
+        if (byDeclaration !== null && byDeclaration !== undefined) {
+          if (!run.inherited) run.inherited = [];
+          if (run.inherited.length < 8) run.inherited.push(owner + '.' + member + ' -> ' + inherited);
+          return byDeclaration;
+        }
       }
       return null;
     };
@@ -328,6 +360,21 @@
    * guarded and it gives up after three failures rather than costing a frame
    * forever.
    */
+  /**
+   * Forge's two overlay events for the food row.
+   *
+   * `Pre(FOOD)` is fired before the client draws the hunger bar and `Post(FOOD)`
+   * after it, which is why a mod's handlers are split across both: one draws
+   * exhaustion behind the bar, the other saturation and food values over it.
+   * Firing only one of them is half the mod, and looks like "nothing happened".
+   */
+  function postOverlay(runtime, resolution, partialTicks) {
+    var elementType = runtime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'];
+    var init = { elementType: elementType.FOOD, partialTicks: partialTicks || 0, resolution: resolution };
+    runtime.bus.post(runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Pre', init));
+    runtime.bus.post(runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Post', init));
+  }
+
   function installFrameHook(runtime) {
     var bridge = window.forgejsClient || null;
     if (!bridge || typeof bridge.hookFrame !== 'function') {
@@ -347,9 +394,7 @@
       var resolution = resolutionFrom(mc);
       if (!resolution) return;
       try {
-        var elementType = runtime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'];
-        runtime.bus.post(runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Pre',
-          { elementType: elementType.FOOD, partialTicks: partialTicks || 0, resolution: resolution }));
+        postOverlay(runtime, resolution, partialTicks);
         run.frames = (run.frames || 0) + 1;
         if (run.stage !== 'render' || !run.ok) {
           note('render', 'the overlay handler ran on frame ' + run.frames);
@@ -372,7 +417,6 @@
   }
 
   function probeHud(runtime, attempt) {
-    var elementType = runtime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'];
     var mc = clientInstance();
     run.instance = !!mc;
     var resolution = resolutionFrom(mc);
@@ -394,9 +438,7 @@
     run.waitingFor = null;
 
     try {
-      var pre = runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Pre',
-        { elementType: elementType.FOOD, partialTicks: 0, resolution: resolution });
-      runtime.bus.post(pre);
+      postOverlay(runtime, resolution, 0);
       note('hud', 'the food overlay handler ran without an unbound symbol');
       run.ok = true;
     } catch (error) {

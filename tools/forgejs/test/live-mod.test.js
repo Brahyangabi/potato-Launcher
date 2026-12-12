@@ -226,6 +226,33 @@ const waitFor = async (predicate, ms) => {
     check('and it finds the client own functions by name',
         typeof bridge.lookup('nleo_GlStateManager_enableBlend') === 'function',
         String(typeof bridge.lookup('nleo_GlStateManager_enableBlend')));
+    /* The two things a jar's call depends on, against the client's *real* functions.
+     *
+     * A client method is a scope function whose receiver is its first parameter
+     * (`nmep_EntityPlayer_getFoodStats($this)`), so a call that drops it is a raw
+     * TypeError about the first field the method touches — which is exactly what a
+     * launch reported (`stopped at Cannot read properties of undefined (reading
+     * '$foodStats')`) before the seam handed the receiver over. */
+    const foodStats = { $foodLevel: 20, $foodSaturationLevel: 5, $foodExhaustionLevel: 2.5 };
+    const player = { $foodStats: foodStats };
+    const getFoodStats = bridge.lookup('nmep_EntityPlayer_getFoodStats');
+    check('the client answers the player\'s food stats from its own scope',
+        typeof getFoodStats === 'function', String(typeof getFoodStats));
+    if (typeof getFoodStats === 'function') {
+        let handed = null;
+        try { handed = getFoodStats(player); } catch (error) { handed = error; }
+        check('and reads the receiver the call hands it', handed === foodStats,
+            handed && handed.message);
+        let dropped = null;
+        try { getFoodStats(); } catch (error) { dropped = error; }
+        check('called without one, the client itself throws about the field it touches',
+            !!dropped && dropped.name === 'TypeError' && /\$foodStats/.test(dropped.message),
+            dropped && dropped.message);
+    }
+    check('a method called on a subclass is declared by one class in this build',
+        typeof bridge.lookup('nme_EntityLivingBase_getHeldItemMainhand') === 'function',
+        String(typeof bridge.lookup('nme_EntityLivingBase_getHeldItemMainhand')));
+
     check('the client ships its own class table', Array.isArray(bridge.deobf && bridge.deobf()),
         bridge.deobf && typeof bridge.deobf());
     check('the starter ran', !!R.stage, JSON.stringify(Object.keys(R)));

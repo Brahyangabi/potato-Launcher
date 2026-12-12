@@ -28,6 +28,82 @@ const check = (label, cond, extra) => {
     else failures.push(label + (extra !== undefined ? ' — ' + extra : ''));
 };
 
+/* ---------- the client's own class table, in the shape the client hands it over ---------- */
+
+/* Base64VarIntArray: five bits per character, continuation while there is more.
+ * The alphabet is the table's own (`metadata.js` exports the *decoder*, which is
+ * indexed by character code). */
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function encodeVarInts(values) {
+    return values.map(value => {
+        let rest = value;
+        let out = '';
+        do {
+            const payload = rest & 31;
+            rest = rest >>> 5;
+            out += B64_ALPHABET[payload | (rest > 0 ? 32 : 0)];
+        } while (rest > 0);
+        return out;
+    }).join('');
+}
+
+/**
+ * `[poolA, poolB, nameIndices, jsClassName, funcIndices, …]` — **flat**, one triple
+ * per class. A nested table reads as zero classes and says nothing about why.
+ */
+function deobfTable(classes, methods) {
+    const pool = [];
+    const at = new Map();
+    const triples = [];
+    for (const [java, js] of classes) {
+        const indices = java.split('.').map(part => {
+            if (!at.has(part)) { at.set(part, pool.length); pool.push(part); }
+            return at.get(part);
+        });
+        triples.push(encodeVarInts(indices), js, '');
+    }
+    /* the per-class function pairs live in the second pool; the map the runtime
+     * reads is global, so one class carrying them is enough */
+    const poolB = [];
+    const atB = new Map();
+    const indexOf = name => {
+        if (!atB.has(name)) { atB.set(name, poolB.length); poolB.push(name); }
+        return atB.get(name);
+    };
+    if (triples.length) {
+        triples[2] = encodeVarInts((methods || []).reduce(
+            (all, [js, java]) => all.concat([indexOf(js), indexOf(java)]), []));
+    }
+    return [pool, poolB, ...triples];
+}
+
+/* the classes this sandbox's fake client answers, named the way the build names
+ * them (the js name is the one the client's own table reports) */
+const deobfClasses = [
+    ['net.minecraft.client.Minecraft', 'nmc_Minecraft'],
+    ['net.minecraft.entity.EntityLivingBase', 'nme_EntityLivingBase'],
+    ['net.minecraft.client.gui.Gui', 'nmcg_Gui'],
+    ['net.minecraft.client.gui.GuiIngame', 'nmcg_GuiIngame'],
+    ['net.minecraft.client.renderer.GlStateManager', 'nleo_GlStateManager'],
+    ['net.minecraft.client.renderer.texture.TextureManager', 'nmcrt_TextureManager'],
+    ['net.minecraft.entity.player.EntityPlayer', 'nmep_EntityPlayer'],
+    ['net.minecraft.util.FoodStats', 'nmu_FoodStats']
+];
+
+/* the methods this build declares, named the way it names them: the js function,
+ * then the MCP name the jar's SRG reference translates to. `getHeldItemMainhand`
+ * is declared on `EntityLivingBase`, not on `EntityPlayer`, which is exactly the
+ * case a jar has to be able to call. */
+const deobfMethods = [
+    ['nmep_EntityPlayer_getFoodStats', 'getFoodStats'],
+    ['nme_EntityLivingBase_getHeldItemMainhand', 'getHeldItemMainhand'],
+    ['nme_EntityLivingBase_getHeldItemOffhand', 'getHeldItemOffhand'],
+    ['nmu_FoodStats_getFoodLevel', 'getFoodLevel'],
+    ['nmu_FoodStats_getSaturationLevel', 'getSaturationLevel'],
+    ['nmc_Minecraft_getTextureManager', 'getTextureManager'],
+    ['nmcrt_TextureManager_getTexture', 'getTexture']
+];
+
 /* ---------- a page, minus the browser ---------- */
 
 function makeSandbox(opts = {}) {
@@ -107,29 +183,87 @@ function makeSandbox(opts = {}) {
      * the epilogue publishes `forgejsClient.lookup` to reach them. Standing that up
      * here is what makes this sandbox able to fail the way the browser failed. */
     const clientScope = {};
+    const clientCalls = [];
     if (opts.withClient !== false) {
+        /* A client *object*: TeaVM keeps every field as `$name`. */
         const foodStats = { $foodLevel: 20, $foodSaturationLevel: 5, $foodExhaustionLevel: 2.5 };
-        const player = { $foodStats: foodStats };
-        player.$getFoodStats = function () { return this.$foodStats; };
+        const heldItem = { $isEmpty: 1, $item: null };
+        const player = { $foodStats: foodStats, $heldItemMainhand: heldItem, $heldItemOffhand: heldItem };
+
+        /* A client object that the port *shims*: the shim is only consulted for a
+         * receiver whose constructor carries the class metadata, because that is
+         * how the build marks its own objects. */
+        function TextureManager() {}
+        TextureManager.$meta = { name: 'net.minecraft.client.renderer.texture.TextureManager' };
+        const textureManager = Object.create(TextureManager.prototype);
+        /* no texture is loaded in this sandbox: the map is empty, like a client
+         * that has never bound this location */
+        textureManager.$textures = new Map();
+
         clientScope.nmc_Minecraft_theMinecraft = {
             $scaledResolution: { $scaledWidth: 854, $scaledHeight: 480, $scaleFactor: 1 },
             $player: player,
             $ingameGUI: { $drawTexturedModalRect: function () {} },
-            $getTextureManager: function () { return this.$renderEngine; },
-            $renderEngine: { $bindTexture: function () {} },
+            $renderEngine: textureManager,
             $gameSettings: { $showDebugInfo: 0 },
             $fontRendererObj: {}
         };
+
+        /* A client *method* is not a property of the object. It is a scope
+         * function whose receiver is an explicit first parameter:
+         *
+         *     function nmep_EntityPlayer_getFoodStats($this) { return $this.$foodStats; }
+         *
+         * so a call has to hand the receiver over. Writing these as
+         * `player.$getFoodStats = function () { return this.$foodStats; }` (the
+         * shape this sandbox used to have) hides exactly that mistake: the real
+         * client does not have such a property at all, it has the scope function,
+         * and calling it without `$this` is a TypeError about the first field the
+         * method touches. */
+        const scopeMethod = (name, impl) => { clientScope[name] = function ($this) {
+            clientCalls.push(name);
+            return impl.apply(this, arguments);
+        }; };
+        scopeMethod('nmc_Minecraft_getTextureManager', $this => $this.$renderEngine);
+        scopeMethod('nmep_EntityPlayer_getFoodStats', $this => $this.$foodStats);
+        /* declared on the superclass, called on the player: the shape the build has */
+        scopeMethod('nme_EntityLivingBase_getHeldItemMainhand', $this => $this.$heldItemMainhand);
+        scopeMethod('nme_EntityLivingBase_getHeldItemOffhand', $this => $this.$heldItemOffhand);
+        scopeMethod('nmu_FoodStats_getFoodLevel', $this => $this.$foodLevel);
+        scopeMethod('nmu_FoodStats_getSaturationLevel', $this => $this.$foodSaturationLevel);
+        scopeMethod('nmu_FoodStats_getFoodExhaustionLevel', $this => $this.$foodExhaustionLevel);
+        scopeMethod('nmcrt_TextureManager_getTexture', ($this, location) => {
+            const at = location && typeof location.toString === 'function' ? String(location.toString()) : null;
+            return ($this.$textures && $this.$textures.get(at)) || null;
+        });
+
+        /* a static *field* on a client class: `Gui.ICONS`, the location every
+         * 1.12.2 overlay binds */
+        clientScope.nmcg_Gui_ICONS = { toString: () => 'textures/gui/icons.png' };
+
         clientScope.nmc_Minecraft = function () {};
         clientScope.nmc_Minecraft_getMinecraft = function () {
             throw new Error('getMinecraft is resumable and must not be called from a page callback');
         };
+        sb.__clientScope = clientScope;
+        sb.__clientCalls = clientCalls;
     }
     if (opts.withBridge !== false) {
+        const raw = opts.withSymbols ? deobfTable(deobfClasses, deobfMethods) : null;
         sb.forgejsClient = {
-            lookup: name => (Object.prototype.hasOwnProperty.call(clientScope, name) ? clientScope[name] : null),
-            deobf: () => null,
-            wrap: () => 'not in this sandbox'
+            lookup: name => {
+                if (Object.prototype.hasOwnProperty.call(clientScope, name)) return clientScope[name];
+                /* the GL wrapper this build keeps is statics only: answered the way
+                 * the client answers them, and recorded so a test can see them */
+                if (opts.withSymbols && /^nleo_GlStateManager_/.test(name)) {
+                    clientCalls.push(name);
+                    return function () {};
+                }
+                return null;
+            },
+            deobf: () => raw,
+            wrap: () => 'not in this sandbox',
+            hookFrame: () => 'not in this sandbox'
         };
     }
 
@@ -224,10 +358,14 @@ function waitFor(sb, predicate, ms) {
         check('the answer names a client symbol, not an internal one',
             /not bound/.test(String(run.error)) && /net\.minecraft\./.test(String(run.error)),
             String(run.error));
-        check('it is the GL state the overlay needs first',
-            /GlStateManager\.enableBlend/.test(String(run.error)), String(run.error));
+        /* with no class table there is nothing to look a client method up in, and
+         * the overlay asks the player for its food stats before it touches GL —
+         * so that is the miss, named in MCP terms */
+        check('it names the first client symbol the overlay needs',
+            /client method/.test(String(run.error)) && /getFoodStats/.test(String(run.error)),
+            String(run.error));
         check('and the wanted list is what a person can act on',
-            Array.isArray(run.wanted) && run.wanted.some(w => /GlStateManager/.test(w.symbol)),
+            Array.isArray(run.wanted) && run.wanted.length > 0 && !!run.wanted[0].symbol,
             JSON.stringify(run.wanted));
     }
 
@@ -237,6 +375,59 @@ function waitFor(sb, predicate, ms) {
     check('and it is the mod\'s own config text',
         /show\.food\.values\.in\.tooltip/.test(store.get(storedKeys[0]) || ''),
         (store.get(storedKeys[0]) || '').slice(0, 60));
+
+    /* the same page, with the client answering its own class table: this is the
+     * path the game takes, where the overlay's own methods are called */
+    const rich = makeSandbox({ withSymbols: true });
+    load(rich.sb, 'tools/forgejs/jar-meta.js');
+    load(rich.sb, 'tools/forgejs/page/runtime.js');
+    load(rich.sb, 'tools/forgejs/page/forge.js');
+    const richFinished = await waitFor(rich.sb, () => {
+        const r = rich.sb.__forgejsRun;
+        return r && (r.ok === true || r.error !== null || r.waitingFor);
+    }, 8000);
+    const richRun = rich.sb.__forgejsRun || {};
+    const richCalls = rich.sb.__clientCalls || [];
+    if (process.env.FORGEJS_DEBUG) {
+        console.log('  rich: ' + JSON.stringify({ stage: richRun.stage, error: richRun.error,
+            ok: richRun.ok, classes: richRun.classes, calls: richCalls, inherited: richRun.inherited }));
+    }
+    check('the client\'s own class table is read as classes', (richRun.classes || 0) >= 7, String(richRun.classes));
+    check('the run got past the overlay\'s first call instead of dying inside the client',
+        richRun.stage === 'hud' && !!richRun.error && !/^Cannot read properties/.test(String(richRun.error)),
+        String(richRun.error));
+
+    /* The receiver: a client method is a scope function taking `$this` first, so a
+     * call that drops it reads a field of `undefined`. This is the check that
+     * fails if `client.call` forgets it again. */
+    check('an instance method of the client was called with its receiver',
+        richCalls.indexOf('nmep_EntityPlayer_getFoodStats') >= 0, JSON.stringify(richCalls));
+    check('and the whole chain from the mod reached the texture manager',
+        richCalls.indexOf('nmc_Minecraft_getTextureManager') >= 0
+        && richCalls.indexOf('nmcrt_TextureManager_getTexture') >= 0, JSON.stringify(richCalls));
+
+    /* The resolver itself, on the case a jar hits constantly: the jar names the
+     * class it called, this build declares the method on the class that owns it.
+     * (`getHeldItemMainhand` is declared on `EntityLivingBase` in 1.12.2, and the
+     * client's own table says so: it is the build's only declaration.) */
+    const clientRuntime = rich.sb.__forgejsRuntime;
+    const sentinel = { $heldItemMainhand: 'the main hand', $heldItemOffhand: 'the other hand' };
+    const answer = clientRuntime && clientRuntime.client.call(
+        'net.minecraft.entity.player.EntityPlayer', 'getHeldItemMainhand', [], sentinel);
+    check('the resolver finds a method the client declares on a superclass',
+        !!answer && answer.called === true && answer.value === 'the main hand', JSON.stringify(answer));
+    check('and records the substitution so the report can show it',
+        (richRun.inherited || []).some(line =>
+            /EntityPlayer\.getHeldItemMainhand -> nme_EntityLivingBase_getHeldItemMainhand/.test(line)),
+        JSON.stringify(richRun.inherited));
+
+    /* the honest wall: the client has no such texture, and the report says which */
+    check('and it stops at the texture the client has not loaded',
+        /no texture loaded for appleskin:textures\/icons\.png/.test(String(richRun.error)),
+        String(richRun.error));
+    check('with the location named the way the mod asked for it',
+        /no texture loaded/.test(String(richRun.error)) && !/\$foodStats/.test(String(richRun.error)),
+        String(richRun.error));
 
     /* a page with no client should report that, not crash */
     const bare = makeSandbox({ withClient: false, withBridge: false });
