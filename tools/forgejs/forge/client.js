@@ -14,10 +14,16 @@
  * instead of failing on the srg name and looking like the client is missing code.
  */
 
+const FIELD_ALIASES = require('../symbols/field-aliases.js');
+
 function createClientBindings(opts = {}) {
   const srg = opts.srg || null;
   const mounted = new Map();        /* 'owner#deobfMember' -> function */
+  const mountedFields = new Map();  /* 'owner#deobfField' -> reader */
   const requested = new Map();      /* what was asked for, and how often */
+  const requestedFields = new Map();
+  const resolved = new Map();       /* 'owner#mcpMember' -> function, found in the client */
+  let staticResolver = null;        /* (owner, mcpName) -> function|null */
 
   const key = (owner, member) => String(owner) + '#' + String(member);
 
@@ -55,6 +61,16 @@ function createClientBindings(opts = {}) {
     call(owner, member, args, receiver) {
       const fn = this.get(owner, member);
       if (!fn) {
+        /* not mounted: ask the client whether it has it under its own name */
+        const mcp = translate(member);
+        let found = resolved.get(key(owner, mcp));
+        if (found === undefined && staticResolver) {
+          found = staticResolver(owner, mcp) || null;
+          if (found) resolved.set(key(owner, mcp), found);
+        }
+        if (found) return { called: true, value: found(...(args || [])) };
+      }
+      if (!fn) {
         const name = translate(member);
         requested.set(key(owner, name), (requested.get(key(owner, name)) || 0) + 1);
         return { called: false, name };
@@ -63,16 +79,73 @@ function createClientBindings(opts = {}) {
     },
 
     /**
+     * A client *field*.
+     *
+     * TeaVM keeps a field as a plain property named for the java field
+     * (`$player`), so reading one is `obj['$' + mcpName]` — no call, nothing that
+     * can suspend, which is why fields are readable from anywhere while methods
+     * are not. The spelling differences that exist are data (`field-aliases.js`);
+     * a field that is neither is reported by name rather than read as undefined,
+     * because `undefined` would travel into the mod as a null and fail somewhere
+     * that says nothing about the actual cause.
+     *
+     * @returns {{found: boolean, name: string, value?: *}}
+     */
+    field(owner, obj, member) {
+      const mcp = translate(member);
+      const reader = mountedFields.get(key(owner, mcp));
+      if (reader) return { found: true, name: mcp, value: reader(obj) };
+      const alias = FIELD_ALIASES.get(String(owner) + '#' + mcp);
+      const candidates = alias && alias !== mcp ? [alias, mcp] : [mcp];
+      for (const name of candidates) {
+        if (obj && ('$' + name) in obj) return { found: true, name, value: obj['$' + name] };
+      }
+      requestedFields.set(key(owner, mcp), (requestedFields.get(key(owner, mcp)) || 0) + 1);
+      return { found: false, name: mcp };
+    },
+
+    /**
+     * Where to look for a client symbol nobody mounted.
+     *
+     * A static in this build is `<jsClass>_<method>` in the client's own scope,
+     * and instance methods are on the object, so most of what a mod calls does
+     * not need mounting at all — it needs *finding*. The page hands that over as
+     * one function; this layer only remembers the answers and reports the misses.
+     *
+     * @param {(owner: string, member: string) => (Function|null)} resolver
+     */
+    useStaticResolver(resolver) {
+      staticResolver = typeof resolver === 'function' ? resolver : null;
+      return staticResolver !== null;
+    },
+
+    /** symbols the client itself answered, so the report can tell them apart */
+    fromClient() {
+      return [...resolved.keys()].sort();
+    },
+
+    /** Bind a field reader, for a field the naming rule cannot reach on its own. */
+    mountField(owner, member, reader) {
+      mountedFields.set(key(owner, translate(member)), reader);
+      return reader;
+    },
+
+    hasField(owner, member) {
+      return mountedFields.has(key(owner, translate(member)));
+    },
+
+    /**
      * Everything a mod asked the client for that nothing is bound to: the order in
      * which to mount them, which is the order a mod needs them.
      */
     wanted() {
-      return [...requested.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .map(([symbol, count]) => ({ symbol, count }));
+      const rows = [];
+      requested.forEach((count, k) => rows.push({ symbol: k, count, kind: 'method' }));
+      requestedFields.forEach((count, k) => rows.push({ symbol: k, count, kind: 'field' }));
+      return rows.sort((a, b) => b.count - a.count);
     },
 
-    mountedCount() { return mounted.size; }
+    mountedCount() { return mounted.size + mountedFields.size; }
   };
 }
 

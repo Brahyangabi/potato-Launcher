@@ -328,8 +328,8 @@ function run(spec) {
     /* ---------- fields ---------- */
     else if (op === 0xb2) push(host.getStatic(insn.ref.owner, insn.ref.name, insn.ref.desc));
     else if (op === 0xb3) host.putStatic(insn.ref.owner, insn.ref.name, insn.ref.desc, pop());
-    else if (op === 0xb4) { const receiver = pop(); push(host.getField(receiver, insn.ref.name, insn.ref.desc)); }
-    else if (op === 0xb5) { const value = pop(); const receiver = pop(); host.putField(receiver, insn.ref.name, insn.ref.desc, value); }
+    else if (op === 0xb4) { const receiver = pop(); push(host.getField(receiver, insn.ref.name, insn.ref.desc, insn.ref.owner)); }
+    else if (op === 0xb5) { const value = pop(); const receiver = pop(); host.putField(receiver, insn.ref.name, insn.ref.desc, value, insn.ref.owner); }
 
     /* ---------- calls ---------- */
     else if (op >= 0xb6 && op <= 0xb9) {

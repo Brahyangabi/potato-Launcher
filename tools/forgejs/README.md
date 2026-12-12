@@ -275,6 +275,69 @@ is two strings and a `toString`, so a JS object behaves identically for everythi
 a mod does with it, and the two strings can be copied into the client's own
 instance when it wants one. Classes with real client state are not there.
 
+## Inside the running client: the client is the symbol table
+
+The starter (`page/forge.js`) now does in the page what the Node runs did: it
+fetches the jar and the mapping table, builds the runtime and a `JarModule`, and
+runs `preInit` and `init`. Against the client that actually ships — decoded,
+spliced, and evaluated by `tools/forgejs/test/live-mod.test.js` — that is:
+
+```
+[preInit] 11 calls so far
+[init]    25 calls so far
+[phases]  done: 25 interpreted calls, 0 unbound
+```
+
+with the config written through localStorage and **5,614 class names** taken from
+the client itself. Four pieces make that possible, and none of them is specific to
+a mod:
+
+* **A field is `$name` on the object.** TeaVM emits `this.$player`, so an SRG
+  field reference is three steps: `field_71439_g` → MCP `player` → `$player`. The
+  middle step is the mapping table, the last is a property read — nothing that
+  can suspend, which is why fields work everywhere methods cannot yet.
+  Where this build disagrees with MCP stable_39 (`fontRenderer` is
+  `$fontRendererObj`), that is data in `symbols/field-aliases.js`, verified
+  against the client's own field list, and a field that is neither is *named* in
+  the error instead of arriving as a null.
+* **`getResolution()` comes from the client.** Forge hands its overlay events a
+  `ScaledResolution`; the client keeps exactly that object at
+  `Minecraft.$scaledResolution`, updated every frame, so the event carries a view
+  of the client's own numbers rather than a second calculation that could
+  disagree with the screen.
+* **`java.lang.reflect`, because mods read private client state.** `forge/reflect.js`
+  answers `ReflectionHelper.findField(FoodStats.class, "foodExhaustionLevel",
+  "field_75125_b", "c")` with the list of names, and `Field.getFloat(player)` with
+  the first of them that exists on the object. A `Method` invokes back through the
+  same seam as a direct call.
+* **Statics come from the client's own scope.** A client static is
+  `jsClass_method` — a plain function declaration inside the client's function
+  body, so nothing outside that body can reach it by name. The epilogue is inside
+  it, which is the whole reason it exists: `forgejsClient.lookup(name)` evaluates
+  the name there and returns the client's own function. The java class → js class
+  direction is the client's own obfuscation map
+  (`nleit_TeaVMRuntimeDeobfuscator_getAllClasses`), decoded in the page; the
+  classes this build moved to another package are `symbols/aliases.js`. Nothing
+  is generated and nothing is guessed: a name that does not resolve is reported.
+
+What the overlay probe does *not* do is invent a game. At launch the client has
+loaded but no world is open: there is no `ScaledResolution` and no player, and
+Forge would not have fired an overlay event either. So the probe waits, and says
+so —
+
+```
+[hud] waiting: a running game: the client has no ScaledResolution yet
+```
+
+— which is a different state from "stopped at a missing symbol", and the Mods menu
+shows which one it is. The next step is to post the event from the client's own
+HUD render, where both exist by construction.
+
+```
+npm test              # 20 suites, page included
+npm run test:live-mod # the mod, running in the client that ships
+```
+
 ## The rule: port the API, not the callers
 
 Forge is a contract, and the way to run Forge mods is to honour it:
@@ -449,6 +512,24 @@ gap" and "loads and behaves wrong".
 - `symbols/resolve.js` — inheritance-aware `owner#member` resolution plus a
   per-class report; srg and deobf symbol names, declared class aliases.
 - `symbols/aliases.js` — classes this build moved, listed explicitly.
+- `symbols/field-aliases.js` — fields this build spells differently from MCP
+  stable_39, listed explicitly and verified against the client's field list.
+- `symbols/metadata.js` — also `classesFromDeobf(raw)`: the same table built from
+  the *running* client's own obfuscation map, which is what the page uses.
+- `forge/reflect.js` — `ReflectionHelper.findField` / `findMethod`,
+  `java.lang.reflect.Field` (`get`, `getInt`, `getFloat`, `set`, …) and `Method`,
+  over the same `$name` field seam.
+- `forge/client.js` — the seam: `mount`, `mountField`, `useStaticResolver`,
+  `field`, `wanted` (with `kind: 'method' | 'field'`), `fromClient`.
+- `page/forge.js` — the starter: jar + mapping table, the runtime and a
+  `JarModule`, the client mounts, `preInit`/`init`, then the overlay probe (which
+  waits for a world rather than inventing one). Its whole outcome is
+  `window.__forgejsRun`.
+- `page/runtime.js` — the loader flattened into one script by
+  `tools/build-page-bundle.js`; regenerate after any loader edit.
+- `test/live-mod.test.js` — the starter and the real runtime inside the real
+  client's own classes, with the jar served from disk
+  (`npm run test:live-mod`).
 - `resolve-jar.js` — `node tools/forgejs/resolve-jar.js <jar> <bundle> --mcp <dir>`.
 - `eventbus.js` — `EventBus`, `ListenerList`, `Event`, `EventPriority` ported
   from `fml/common/eventhandler`, including the priority markers in the cache

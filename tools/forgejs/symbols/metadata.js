@@ -202,6 +202,43 @@ function deobfTable(src) {
   return { classes, functions };
 }
 
+/**
+ * The same table, read from the *running* client instead of its text.
+ *
+ * `nleit_TeaVMRuntimeDeobfuscator_getAllClasses()` returns the arrays the source
+ * parse above walks — pools of name parts, then one triple per class — and the
+ * variadic indices decode with the same base64 five-bit reader. That is what
+ * makes a class table available inside the page, where there is no bundle text
+ * to parse: the client carries its own map and hands it over.
+ *
+ * @param {*} raw the array the client returns
+ * @returns {{classes: Map<string,string>, functions: Map<string,string>}}
+ */
+function classesFromDeobf(raw) {
+  const classes = new Map();
+  const functions = new Map();
+  if (!Array.isArray(raw) || raw.length < 3) return { classes, functions };
+  const poolA = Array.isArray(raw[0]) ? raw[0] : [];
+  const poolB = Array.isArray(raw[1]) ? raw[1] : [];
+  for (let i = 2; i + 2 < raw.length; i += 3) {
+    /* [ nameIndices, obfClassName, funcIndices ] */
+    const names = typeof raw[i] === 'string' ? raw[i] : '';
+    const obf = raw[i + 1];
+    if (typeof obf !== 'string' || !obf) continue;
+    const parts = decodeVarInts(names).map(k => poolA[k]).filter(Boolean);
+    if (parts.length) classes.set(obf, parts.join('.'));
+    if (typeof raw[i + 2] === 'string') {
+      const idx = decodeVarInts(raw[i + 2]);
+      for (let j = 0; j + 1 < idx.length; j += 2) {
+        const obfFn = poolB[idx[j]];
+        const realFn = poolB[idx[j + 1]];
+        if (obfFn && realFn) functions.set(obfFn, realFn);
+      }
+    }
+  }
+  return { classes, functions };
+}
+
 /* ---------- $rt_metadata ---------- */
 
 /* One record is ten tokens. A record that does not start with an identifier
@@ -316,4 +353,4 @@ function classTable(src) {
   };
 }
 
-module.exports = { classTable, packagesOf, deobfTable, decodeVarInts, B64, arrayAt, splitTop, tokensOf };
+module.exports = { classTable, packagesOf, deobfTable, classesFromDeobf, decodeVarInts, B64, arrayAt, splitTop, tokensOf };

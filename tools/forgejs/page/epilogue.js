@@ -374,6 +374,46 @@
     return addButton(screen);
   };
 
+  /* ---------- the symbol table, from the client's own scope ----------
+   *
+   * A mod names a client *static* by its java class and method, and this build
+   * spells that jsClass_method — a plain function declaration inside the
+   * client's function body. There is no global object holding them, so a page
+   * outside that body cannot reach one by name. The epilogue is *inside* it,
+   * which is the whole reason it exists, and a direct eval of a name here
+   * resolves against that same scope (strict mode still reads outer bindings;
+   * it only refuses to create new ones).
+   *
+   * So the page asks this for a function by name, and gets the client's own.
+   * Nothing is generated, nothing is guessed: a name that does not resolve is
+   * reported as missing, which is the difference between "the port is wrong"
+   * and "this client is not that".
+   *
+   * And the class table: the client ships its own obfuscation map
+   * (nleit_TeaVMRuntimeDeobfuscator_getAllClasses), so the java -> js class
+   * direction comes from the client too. Both are lazy: nothing is scanned or
+   * copied unless a mod actually asks for a symbol. */
+  var C = window.forgejsClient = window.forgejsClient || {};
+  C.lookup = function (name) {
+    if (typeof name !== 'string' || !name) return null;
+    try {
+      var value = eval(name);
+      return value === undefined ? null : value;
+    } catch (e) {
+      return null;
+    }
+  };
+  C.deobf = function () {
+    if (C.raw !== undefined) return C.raw;
+    try {
+      C.raw = nleit_TeaVMRuntimeDeobfuscator_getAllClasses();
+    } catch (e) {
+      C.raw = null;
+    }
+    return C.raw;
+  };
+  C.v = 1;
+
   if (window.console) window.console.log('[forgejs] epilogue live inside the client');
   } catch (e) {
     try {
