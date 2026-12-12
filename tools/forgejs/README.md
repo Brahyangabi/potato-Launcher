@@ -42,7 +42,17 @@ refused **by name**, before anything else happens.
 | 6 | content mods: `GameRegistry`/`ForgeRegistries` + the jar's own `assets/` models and textures into the client's model loader | |
 | 7 | site: choose jars in the launcher, see the contract, mount the loader | |
 
-Out of scope by nature, not by laziness: coremods/ASM/mixins, shaders and
+| 5b | **Mixin, without a bytecode rewriter**: a jar's `zume.mixins.json` /
+`3dskinlayers.mixins.json` read into targets, `@Inject` points and refmap names,
+then placed as wrappers on the client's own methods | **done for the edges** —
+`forge/mixins.js` plans and applies `HEAD`/`RETURN`/`TAIL`; `@Redirect`,
+`@ModifyArg`, `@ModifyVariable`, `@Overwrite`, `@Accessor` are named as
+unsupported, never half-applied. `npm run test:live-mixin` puts a real jar's
+injections on the real client |
+
+Out of scope by nature, not by laziness: coremods/ASM and injectors that rewrite a
+method's body (a wrapper can add an edge to a method, not change a call inside
+it), shaders and
 OptiFine-style renderers, anything that needs Forge's patched-binary Minecraft
 where the client has a different compiled shape (reported per symbol, never
 guessed).
@@ -802,12 +812,22 @@ gap" and "loads and behaves wrong".
   over the same `$name` field seam.
 - `forge/client.js` — the seam: `mount`, `mountField`, `useStaticResolver`,
   `field`, `wanted` (with `kind: 'method' | 'field'`), `fromClient`.
+- `forge/mixins.js` — Mixin as this port can honour it: `plan` reads a config's
+  `package`, its mixin entries (relative to the package even when dotted), each
+  mixin's `@Mixin` targets, its `@Shadow` fields and methods, its `@Inject`/`@At`
+  points and the refmap; `apply` asks a seam for each target method's address and
+  installs a wrapper that runs the jar's handler at the edge. The config's
+  `plugin` is honoured too (`shouldApplyMixin`), which is how one jar carries the
+  mixins of several game versions and declines the ones for this one.
 - `page/forge.js` — the starter: jar + mapping table, the runtime and a
   `JarModule`, the client mounts, `preInit`/`init`, then the overlay probe (which
   waits for a world rather than inventing one). Its whole outcome is
   `window.__forgejsRun`.
 - `page/runtime.js` — the loader flattened into one script by
   `tools/build-page-bundle.js`; regenerate after any loader edit.
+- `test/live-mixin.test.js` — a Mixin jar's config read and its injections placed
+  on the real client, with the wrapper shown to run the jar's handler
+  (`npm run test:live-mixin`).
 - `test/live-mod.test.js` — the starter and the real runtime inside the real
   client's own classes, with the jar served from disk
   (`npm run test:live-mod`).

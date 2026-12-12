@@ -205,7 +205,74 @@
 
     var missed = Object.create(null);     /* never pay for the same miss twice */
 
-    return function (owner, member, spelled, desc) {
+    /**
+     * Where a client method *lives*, not just what it is.
+     *
+     * A call only needs the function; a mixin needs the binding to replace it. In
+     * this build a virtual method is `Class.prototype.$name` (dispatch goes through
+     * the prototype) and a static or scope-level one is a plain function name, so
+     * the answer carries which of the two it is.
+     */
+    function address(owner, member, spelled, desc) {
+      var cacheKey = 'addr#' + owner + '#' + member + '#' + (desc || '');
+      if (cacheKey in missed) return missed[cacheKey];
+      var members = [member];
+      if (spelled && spelled !== member) members.push(spelled);
+      var wanted = arity(desc);
+
+      for (var js = javaToJs[owner], guard = 0; js && guard < 16; guard++) {
+        var ctor = bridge.lookup(js);
+        var proto = ctor && ctor.prototype;
+        for (var m = 0; m < members.length; m++) {
+          for (var n = -1; n < 10; n++) {
+            var suffix = n < 0 ? '' : String(n);
+            var key = '$' + members[m] + suffix;
+            var fn = proto ? proto[key] : null;
+            if (typeof fn !== 'function') continue;
+            if (wanted >= 0 && fn.length !== wanted) continue;
+            var answer = {
+              ok: true, kind: 'virtual', jsClass: js, key: key, java: javaToJs[owner],
+              where: js + '.prototype.' + key,
+              call: (function (target, key2) { return function (self, args) { return target[key2].apply(self, args || []); }; })(proto, key),
+              fn: fn
+            };
+            missed[cacheKey] = answer;
+            return answer;
+          }
+        }
+        js = superJs(js);
+      }
+
+      /* a scope-level function: statics, and the methods this build keeps outside a
+       * prototype (`nmcg_GuiIngame_renderPlayerStats`) */
+      for (var c = 0; c < members.length; c++) {
+        for (var k = -1; k < 10; k++) {
+          var name = javaToJs[owner] + '_' + members[c] + (k < 0 ? '' : String(k));
+          var found = bridge.lookup(name);
+          if (typeof found !== 'function') continue;
+          if (wanted >= 0 && found.length - 1 !== wanted && found.length !== wanted) continue;
+          var stat = {
+            ok: true, kind: 'static', name: name, jsClass: javaToJs[owner],
+            where: name, fn: found,
+            call: function (self, args) { return found.apply(null, [self].concat(args || [])); }
+          };
+          missed[cacheKey] = stat;
+          return stat;
+        }
+      }
+
+      missed[cacheKey] = null;
+      return null;
+    }
+
+    lookup.address = address;
+    lookup.javaToJs = javaToJs;
+    lookup.chainOf = chainOf;
+    lookup.superJs = superJs;
+
+    return lookup;
+
+    function lookup(owner, member, spelled, desc) {
       var cacheKey = owner + '#' + member + '#' + (desc || '');
       if (cacheKey in missed) return missed[cacheKey];
 
@@ -263,6 +330,9 @@
     };
   }
 
+  /* the resolver the client seams were built from, kept for the mixin weaver */
+  var clientLookup = null;
+
   function mountClient(runtime) {
     var mounts = [];
     var client = runtime.client;
@@ -287,7 +357,9 @@
     /* every other static is found in the client itself, when it has it */
     var bridge = w.forgejsClient || null;
     if (bridge && typeof bridge.lookup === 'function') {
-      runtime.client.useStaticResolver(staticLookup(bridge));
+      var resolve = staticLookup(bridge);
+      clientLookup = resolve;
+      runtime.client.useStaticResolver(resolve);
       /* `stack.getItem() instanceof ItemFood` decides whether a mod draws at all,
        * and only the client knows what its own objects are */
       runtime.useClassResolver(function (java) {
@@ -603,7 +675,9 @@
       watchOverlayNumbers(jar, run);
 
       mountClient(runtime);
-      return runPhases(runtime, jar, fileModule);
+      runPhases(runtime, jar, fileModule);
+      applyMixins(runtime, jar, srg);
+      return run;
     }).catch(function (error) {
       fail('runtime', error);
       return run;
@@ -654,6 +728,152 @@
       }
       return value;
     };
+  }
+
+  /**
+   * Mixin, placed where this build can place it.
+   *
+   * A mixin does not call the game, it rewrites it — and here the game is
+   * JavaScript, so the same request becomes a different act: `@Mixin(RenderPlayer)`
+   * is a client class, `@Inject(at=HEAD)` is a wrapper around that class's method,
+   * and a mixin field is a property on the client's object. `forge/mixins.js` reads
+   * the jar and says what it wants; this is the half that knows the client.
+   *
+   * Nothing is guessed at. An injection whose target this build does not have, or
+   * an injector that rewrites a method rather than adding an edge (`@Redirect`,
+   * `@ModifyArg`, `@Overwrite`), is recorded by name — a mixin that is half applied
+   * is worse than one that says it could not be.
+   */
+  function applyMixins(runtime, jar, srg) {
+    var mixinModule = window.ForgeJS.require('tools/forgejs/forge/mixins.js');
+    var bridge = window.forgejsClient;
+    var planned;
+    try {
+      planned = mixinModule.plan(run.files, jar.classes, {
+        note: function (text) { note('mixin', text); },
+        /* the config's `plugin`: a class in the jar that Mixin starts before it
+         * reads the mixin list, so that one jar can carry the mixins of several
+         * game versions and answer for the one it is running in. Starting it is the
+         * same act as starting any other class in the jar. */
+        plugin: function (className) {
+          var instance = jar.instanceOf(className);
+          return {
+            object: instance,
+            call: function (object, name, desc, args) {
+              return jar.invokeJar(className, name, desc, args, object);
+            }
+          };
+        }
+      });
+    } catch (error) {
+      note('mixin', 'the mixin config could not be read: ' + (error && error.message ? error.message : error));
+      run.mixins = { planned: 0, applied: 0, failed: [], unsupported: [], summary: 'unreadable' };
+      return run.mixins;
+    }
+    if (!planned.mixins.length) {
+      run.mixins = { planned: 0, applied: 0, failed: [], unsupported: [], summary: 'no mixins in this jar' };
+      return run.mixins;
+    }
+
+    var translate = function (name) {
+      if (!srg || typeof srg.translate !== 'function') return name;
+      return srg.translate(name) || name;
+    };
+
+    var seam = {
+      note: function (text) { note('mixin', text); },
+      method: function (injection) {
+        if (!clientLookup) return { ok: false, why: 'no client class table, so no mixin can be placed' };
+        if (injection.method === '<init>' || injection.method === '<clinit>') {
+          return { ok: false, why: 'the target is a constructor, and this port wraps methods' };
+        }
+        var name = String(injection.method).replace(/\*$/, '');
+        if (name === '<init>' || name === '<clinit>') {
+          return { ok: false, why: 'the target is a constructor, and this port wraps methods' };
+        }
+        var found = clientLookup.address(injection.target, translate(name), name, injection.desc);
+        if (!found) return { ok: false, why: 'this build has no ' + injection.target + '.' + name };
+        return found;
+      },
+      wrapAsMethod: function (address, injection, factory) {
+        var verdict = address.kind === 'virtual'
+          ? bridge.wrapMethod(address.jsClass, address.key, factory)
+          : bridge.wrap(address.name, factory);
+        return { ok: verdict === 'wrapped', why: verdict };
+      },
+      field: function (mixin, field) {
+        var target = mixin.targets[0];
+        var js = clientLookup ? clientLookup.javaToJs[target] : null;
+        var ctor = js ? bridge.lookup(js) : null;
+        if (!ctor || !ctor.prototype) return { ok: false, why: 'this build has no class ' + target };
+        var proto = ctor.prototype;
+        if (field.shadow) {
+          /* a @Shadow field is the target's own field, which this build spells
+           * `$<mcpName>`; the mixin's code says the SRG name */
+          var mcp = translate(field.name);
+          Object.defineProperty(proto, field.name, {
+            configurable: true, enumerable: false,
+            get: function () { return ('$' + mcp) in this ? this['$' + mcp] : undefined; },
+            set: function (value) { if (('$' + mcp) in this) this['$' + mcp] = value; }
+          });
+          return { ok: true, mixin: mixin.name, field: field.name, where: js + '.prototype.' + field.name, shadow: true };
+        }
+        /* a field the mixin *adds*: Mixin merges it into the target object, so it
+         * becomes a property there, with the descriptor's default until it is set */
+        if (!(field.name in proto)) {
+          var zero = /^(I|J|F|D|Z|B|C|S)$/.test(String(field.desc)) ? 0 : null;
+          Object.defineProperty(proto, field.name, { configurable: true, enumerable: false, writable: true, value: zero });
+        }
+        return { ok: true, mixin: mixin.name, field: field.name, where: js + '.prototype.' + field.name };
+      },
+      mergedMethod: function (mixin, merged) {
+        /* `interface X { ... }` plus `@Mixin(Target) implements X`: a call on X with
+         * a Target as the receiver has to land on the mixin's own method, and
+         * `instanceof X` on a Target has to be true. Both follow from that one
+         * declaration, so both are recorded here. */
+        var target = mixin.targets[0];
+        if (!target) return { ok: false, why: 'the mixin names no target class' };
+        (mixin.interfaces || []).forEach(function (iface) {
+          jar.aliasMethod(iface, merged.name, merged.desc, mixin.name);
+          jar.addMixinInterface(iface, target);
+        });
+        return { ok: true, mixin: mixin.name, method: merged.name, target: target, interfaces: mixin.interfaces || [] };
+      },
+      shadowMethod: function (mixin, shadow) {
+        /* the mixin only declares it: the body is the target class's */
+        jar.aliasMethod(mixin.name, shadow.name, shadow.desc, mixin.targets[0]);
+        return { ok: true, mixin: mixin.name, method: shadow.name, target: mixin.targets[0] };
+      },
+      invoke: function (injection, target, args, info) {
+        return jar.invokeJar(injection.mixin, injection.handler.name, injection.handler.desc,
+          (args || []).concat([info]), target);
+      }
+    };
+
+    var report;
+    try {
+      report = mixinModule.apply(planned, seam);
+    } catch (error) {
+      note('mixin', 'applying them failed: ' + (error && error.message ? error.message : error));
+      report = { applied: [], failed: [{ why: String(error && error.message || error) }], fields: [], unsupported: planned.unsupported };
+    }
+    if (planned.skipped && planned.skipped.length) {
+      note('mixin', planned.skipped.length + ' mixin(s) the jar\'s own plugin declined here');
+    }
+    run.mixins = {
+      planned: planned.injects.length,
+      skipped: (planned.skipped || []).slice(0, 6),
+      applied: report.applied.length,
+      fields: report.fields.length,
+      shadows: report.shadows.length,
+      fieldShadows: report.fieldShadows.length,
+      failed: report.failed.slice(0, 8),
+      unsupported: report.unsupported.slice(0, 8),
+      appliedList: report.applied.slice(0, 6),
+      summary: mixinModule.summary(report)
+    };
+    note('mixin', run.mixins.summary);
+    return run.mixins;
   }
 
   function runPhases(runtime, jar, fileModule) {

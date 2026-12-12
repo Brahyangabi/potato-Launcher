@@ -231,6 +231,18 @@
       parts.push('the mod could not read ' + run.exhaustionRead.field);
     }
 
+    /* Mixin is the other half of a Forge mod's reach: a mod that is listed, loaded
+     * and drawing nothing is often a mod whose mixin could not be placed, and the
+     * difference matters — "no injections" and "five injections this build could
+     * not honour" look identical on screen. */
+    if (run.mixins && run.mixins.summary && run.mixins.summary !== 'no mixins in this jar') {
+      var mixin = run.mixins.summary;
+      if (run.mixins.failed && run.mixins.failed.length) {
+        mixin += ' (' + String(run.mixins.failed[0].why || 'not placed') + ')';
+      }
+      parts.push('mixin: ' + mixin);
+    }
+
     /* what the jar's own texture reads back as once uploaded: a texture of zeroes
      * draws nothing and looks exactly like a mod that never ran */
     if (run.textureCheck) parts.push(run.textureCheck);

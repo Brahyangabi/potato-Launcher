@@ -69,6 +69,10 @@ function model(cls) {
     access: cls.access,
     annotations: cls.annotations || [],
     fields: cls.fields || [],
+    /* what the class implements: a Mixin's `implements` is how the methods it
+     * merges into the target become reachable through an interface the mod casts
+     * to, so the list is data the port needs, not decoration */
+    interfaces: (cls.interfaces || []).map(dotted),
     methods,
     handlers,
     statics: new Map(),
@@ -112,7 +116,11 @@ class JarClasses {
     const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     let parsed;
     try {
-      parsed = parse(compat(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)), { annotations: true });
+      /* Mixin's annotations are @Retention(CLASS), so they sit in
+       * RuntimeInvisibleAnnotations: a reader that only asks for the visible ones
+       * sees a mixin class with no target and an injector with no injection point. */
+      parsed = parse(compat(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)),
+        { annotations: true, invisibleAnnotations: true });
     } catch (e) {
       this.problems.push(entry + ': ' + e.message);
       return null;

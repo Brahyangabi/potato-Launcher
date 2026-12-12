@@ -428,7 +428,46 @@ function createRuntime(opts = {}) {
       getModMetadata() { return this.modMetadata; },
       getSide() { return this.side; },
       getModLogFile() { return null; },
+      /* `FMLPreInitializationEvent.getModLog()` is log4j's Logger, and a mod logs
+       * through it before it does anything else — often as its very first call.
+       * The port answers with the console the page already has: a logger that
+       * drops the message would silently lose the one thing a mod says about
+       * itself, so the level and the mod id are kept in the line. */
+      getModLog() { return modLogger((this.modMetadata && (this.modMetadata.id || this.modMetadata.name)) || 'mod'); },
       describeTo() {}
+    };
+  }
+
+  /**
+   * A log4j `Logger`, as much of it as a 1.12.2 mod actually calls.
+   *
+   * log4j is not shipped in any JS build and a mod configures none of it, so the
+   * methods are the ones in the interface with the same names: info/warn/error/
+   * debug/trace/fatal, `isXxxEnabled`, and the message-format overloads. The page's
+   * console is the sink, which is where a browser puts everything else anyway.
+   */
+  function modLogger(name) {
+    const write = (level) => (...parts) => {
+      const text = parts.filter(p => p !== undefined && p !== null).map(p => {
+        if (typeof p === 'string') return p;
+        if (p && p.$str !== undefined) return String(p.$str);
+        return String(p);
+      }).join(' ');
+      if (level === 'error' || level === 'fatal') log.error('[' + name + '] ' + text);
+      else if (level === 'warn') log.warn('[' + name + '] ' + text);
+      else log.log('[' + name + '] ' + text);
+    };
+    return {
+      $modLog: name,
+      getName: () => name,
+      debug: write('debug'), info: write('info'), warn: write('warn'),
+      error: write('error'), fatal: write('fatal'), trace: write('trace'),
+      isDebugEnabled: () => false,
+      isInfoEnabled: () => true,
+      isWarnEnabled: () => true,
+      isErrorEnabled: () => true,
+      isTraceEnabled: () => false,
+      isFatalEnabled: () => true
     };
   }
 
@@ -454,8 +493,22 @@ function createRuntime(opts = {}) {
 
   function invoke(spec) {
     const owner = String(spec.owner);
-    const receiver = spec.receiver;
+    let receiver = spec.receiver;
     const args = spec.args || [];
+
+    /* A mixin's handler runs with the *target object* as `this`, which is Mixin's
+     * own semantics: its fields were merged into the target. Anything it does with
+     * that object through the client has to reach the client's object, not this
+     * port's view of it. */
+    if (receiver && receiver.$clientTarget) receiver = receiver.$clientTarget;
+
+    /* Mixin's callback objects: the only thing an injected handler can say back to
+     * the method it was woven into. Handled by name so a jar's `ci.cancel()` is the
+     * call the bytecode wrote, not a class it has to ship. */
+    if (owner.indexOf('org.spongepowered.asm.mixin.injection.callback.') === 0) {
+      if (receiver && typeof receiver[spec.name] === 'function') return receiver[spec.name](...args);
+      throw miss(owner, spec.name, spec.desc, 'mixin callback');
+    }
 
     /* The event bus is the one call that has to understand a jar's objects: a
      * mod passes itself, and the bus wants JS functions with annotations. */
@@ -721,6 +774,18 @@ function createRuntime(opts = {}) {
       const cls = eventClasses.get(name);
       if (cls) return value instanceof cls;
       if (value === null || value === undefined) return false;
+
+      /* a mixin's `implements`: the target object is that interface, because the
+       * mixin added its methods to it */
+      if (jarModule && typeof jarModule.mixinInterfaceTarget === 'function') {
+        const target = jarModule.mixinInterfaceTarget(name);
+        if (target && classResolver) {
+          const ctor = classResolver(target);
+          if (typeof ctor === 'function') {
+            try { return value instanceof ctor; } catch (e) { /* not that class */ }
+          }
+        }
+      }
 
       if (jarModule && value.$jar) {
         let model = jarModule.classes.get(String(value.$jar).replace(/\//g, '.'));
