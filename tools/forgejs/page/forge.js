@@ -661,8 +661,20 @@
         note: note
       });
       run.textures = textures;
+      /* LWJGL's GL functions, over the client's own GPU state: a mod that reads a
+       * texture back (`glGetTexImage`) gets the pixels the client uploaded, because
+       * the seam attaches that texture to a framebuffer and reads it. */
+      var glSeam = null;
+      try {
+        var glModule = window.ForgeJS.require('tools/forgejs/forge/gl.js');
+        glSeam = glModule.createGl({ bridge: window.forgejsClient || null });
+      } catch (glError) {
+        glSeam = null;
+        note('gl', 'no GL seam: ' + String(glError && glError.message || glError));
+      }
+      run.gl = glSeam;
       var runtime = runtimeModule.createRuntime({
-        srg: srg, loadedMods: [], textures: textures,
+        srg: srg, loadedMods: [], textures: textures, gl: glSeam,
         /* What the mod reads, when what it reads decides whether anything is
          * drawn: the underlay is exhaustion/4 * 81 pixels wide, so an
          * exhaustion of 0 is a strip of nothing — correct, and invisible. */
