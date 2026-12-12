@@ -29,14 +29,33 @@ const SHADOW_ANNOTATION = 'org.spongepowered.asm.mixin.Shadow';
 const INJECT_ANNOTATION = 'org.spongepowered.asm.mixin.injection.Inject';
 const AT_ANNOTATION = 'org.spongepowered.asm.mixin.injection.At';
 
-/* injectors that rewrite a call or a value rather than adding code at an edge */
+/* Injectors that rewrite a call or a value rather than adding code at an edge.
+ *
+ * Two of these can be honoured exactly, because of how this build is shaped:
+ * a call in the client is *late bound* — the callee's name is looked up when the
+ * instruction runs, which is why `wrap()` can reach the call sites inside a
+ * method body — so replacing that binding for the duration of the target method
+ * is the same edit Mixin makes to the instruction, for the case where one call
+ * site exists. That is `@Redirect`, `@ModifyArg` and `@ModifyExpressionValue`.
+ *
+ * `@ModifyReturnValue` needs no call site at all: the method's own value is the
+ * thing being changed, so it wraps the method the same way `@Inject(at=RETURN)`
+ * does and hands the value to the handler.
+ *
+ * What is left over is named instead of faked: a *field* read is a property
+ * access with no binding to swap, a `STORE` is a local variable that does not
+ * exist here, and `@Overwrite`/`@Accessor`/`@Invoker` are a different kind of
+ * surgery. `at: null` means the injector has no @At of its own. */
 const REWRITES = {
-  'org.spongepowered.asm.mixin.injection.Redirect': '@Redirect',
-  'org.spongepowered.asm.mixin.injection.ModifyArg': '@ModifyArg',
-  'org.spongepowered.asm.mixin.injection.ModifyVariable': '@ModifyVariable',
-  'org.spongepowered.asm.mixin.Overwrite': '@Overwrite',
-  'org.spongepowered.asm.mixin.gen.Accessor': '@Accessor',
-  'org.spongepowered.asm.mixin.gen.Invoker': '@Invoker'
+  'org.spongepowered.asm.mixin.injection.Redirect': { label: '@Redirect', form: 'redirect', at: 'INVOKE' },
+  'org.spongepowered.asm.mixin.injection.ModifyArg': { label: '@ModifyArg', form: 'modifyArg', at: 'INVOKE' },
+  'com.llamalad7.mixinextras.injector.ModifyExpressionValue': { label: '@ModifyExpressionValue', form: 'expression', at: 'INVOKE' },
+  'com.llamalad7.mixinextras.injector.ModifyReturnValue': { label: '@ModifyReturnValue', form: 'returnValue', at: null },
+  'org.spongepowered.asm.mixin.injection.ModifyVariable': { label: '@ModifyVariable', form: null, at: 'STORE' },
+  'com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation': { label: '@WrapOperation', form: null, at: 'INVOKE' },
+  'org.spongepowered.asm.mixin.Overwrite': { label: '@Overwrite', form: null, at: null },
+  'org.spongepowered.asm.mixin.gen.Accessor': { label: '@Accessor', form: null, at: null },
+  'org.spongepowered.asm.mixin.gen.Invoker': { label: '@Invoker', form: null, at: null }
 };
 
 /* where an @At point is honoured. HEAD is before the client's own code, RETURN and
@@ -180,6 +199,7 @@ function plan(files, classes, opts = {}) {
 
   const mixins = [];
   const injects = [];
+  const rewrites = [];
   const unsupported = [];
 
   for (const config of configs) {
@@ -203,7 +223,7 @@ function plan(files, classes, opts = {}) {
 
       const entry = {
         name: className, config: config.name, targets, interfaces: model.interfaces || [],
-        fields: [], shadows: [], shadowMethods: [], merged: [], injects: [], unsupported: []
+        fields: [], shadows: [], shadowMethods: [], merged: [], injects: [], rewrites: [], unsupported: []
       };
       for (const field of model.fields || []) {
         const isShadow = !!annotationOf(field.annotations, SHADOW_ANNOTATION);
@@ -226,10 +246,80 @@ function plan(files, classes, opts = {}) {
           entry.merged.push({ name: method.name, desc: method.desc });
         }
         for (const kind of Object.keys(REWRITES)) {
-          if (!annotationOf(method.annotations, kind)) continue;
-          const why = REWRITES[kind] + ' rewrites the target method, and this port wraps it';
-          entry.unsupported.push({ method: method.name + method.desc, kind: REWRITES[kind], why });
-          unsupported.push({ mixin: className, method: method.name + method.desc, kind: REWRITES[kind], why });
+          const annotation = annotationOf(method.annotations, kind);
+          if (!annotation) continue;
+          const spec = REWRITES[kind];
+          const values3 = annotation.values || {};
+          const named = []
+            .concat(Array.isArray(values3.method) ? values3.method : [values3.method])
+            .filter(Boolean).map(String);
+          const ats3 = []
+            .concat(Array.isArray(values3.at) ? values3.at : (values3.at ? [values3.at] : []))
+            .map(item => atOf(item && item.annotation ? item.annotation : item));
+          const at3 = ats3[0] || { point: spec.at, ordinal: null, shift: null, target: null };
+          const refuse = why => {
+            entry.unsupported.push({ method: method.name + method.desc, kind: spec.label, why });
+            unsupported.push({ mixin: className, method: method.name + method.desc, kind: spec.label, why });
+          };
+
+          if (!spec.form) {
+            refuse(spec.label + ' is a different kind of surgery than adding to a method\'s edges, '
+              + 'and this port does not pretend to it');
+            continue;
+          }
+          /* `@ModifyReturnValue` names no @At: the method's own value is the thing
+           * being changed, so there is nothing to locate */
+          if (spec.form === 'returnValue') {
+            for (const one of (named.length ? named : [method.name])) {
+              const resolved = resolveSpec(one, className, refmap, targets);
+              const item = {
+                mixin: className, handler: { name: method.name, desc: method.desc },
+                target: resolved.target || targets[0] || null,
+                method: resolved.name, desc: resolved.desc,
+                form: 'returnValue', kind: spec.label, at: 'RETURN',
+                ordinal: null, index: null, call: null, refmap: resolved.fromRefmap
+              };
+              if (!item.target || !item.method) { refuse('no target method (' + one + ')'); continue; }
+              entry.rewrites.push(item);
+              rewrites.push(item);
+            }
+            continue;
+          }
+          /* the call-scoped ones: the @At has to name an *invocation*, and the
+           * member reference it names is the call whose binding gets swapped */
+          if (String(at3.point) !== spec.at) {
+            refuse(spec.label + ' at @At("' + at3.point + '") names something this build cannot '
+              + 'swap: a method call is a late-bound name here, a field read is a property access');
+            continue;
+          }
+          if (at3.ordinal !== null && Number(at3.ordinal) > 0) {
+            refuse(spec.label + ' names call site #' + at3.ordinal + ', and this build has no call-site '
+              + 'ordinals to count: one binding answers every call of that name in the method');
+            continue;
+          }
+          const call = parseQualified(at3.target);
+          if (!call) {
+            refuse(spec.label + ' has no @At target, so there is no call to rewrite');
+            continue;
+          }
+          for (const one of (named.length ? named : [method.name])) {
+            const resolved = resolveSpec(one, className, refmap, targets);
+            const item = {
+              mixin: className, handler: { name: method.name, desc: method.desc },
+              target: resolved.target || targets[0] || null,
+              method: resolved.name, desc: resolved.desc,
+              form: spec.form, kind: spec.label, at: spec.at,
+              ordinal: at3.ordinal === null ? null : Number(at3.ordinal),
+              index: values3.index === undefined ? 0 : Number(values3.index),
+              /* the *call*'s owner, not the mixin's target: same descriptor shape,
+               * different meaning, so it is named apart */
+              call: { owner: call.target, name: call.name, desc: call.desc },
+              refmap: resolved.fromRefmap
+            };
+            if (!item.target || !item.method) { refuse('no target method (' + one + ')'); continue; }
+            entry.rewrites.push(item);
+            rewrites.push(item);
+          }
         }
         const inject = annotationOf(method.annotations, INJECT_ANNOTATION);
         if (!inject) continue;
@@ -316,11 +406,12 @@ function plan(files, classes, opts = {}) {
       if (!declined.has(dropped.name)) continue;
       mixins.splice(i, 1);
       for (let j = injects.length - 1; j >= 0; j--) if (injects[j].mixin === dropped.name) injects.splice(j, 1);
+      for (let j = rewrites.length - 1; j >= 0; j--) if (rewrites[j].mixin === dropped.name) rewrites.splice(j, 1);
       for (let j = unsupported.length - 1; j >= 0; j--) if (unsupported[j].mixin === dropped.name) unsupported.splice(j, 1);
     }
   }
 
-  return { configs, mixins, injects, unsupported, skipped, notes };
+  return { configs, mixins, injects, rewrites, unsupported, skipped, notes };
 }
 
 /** a class annotation that names no target is a mixin with nothing to mix into */
@@ -361,7 +452,7 @@ function resolveSpec(spec, mixinClass, refmap, targets) {
  */
 function apply(planned, seam) {
   const report = {
-    applied: [], failed: [], fields: [], fieldShadows: [], shadows: [],
+    applied: [], failed: [], fields: [], fieldShadows: [], shadows: [], rewrites: [],
     missingTargets: [], unsupported: planned.unsupported.slice()
   };
   const note = typeof seam.note === 'function' ? seam.note : () => {};
@@ -443,6 +534,61 @@ function apply(planned, seam) {
     }
   }
 
+  /* ---------- the injectors that rewrite a call or a value ----------
+   * A rewritten call is a binding swapped for the duration of the target method:
+   * exact for one call site, and said out loud when the build cannot find the
+   * callee at all. `@ModifyReturnValue` needs no site: the method's own value is
+   * handed to the handler, exactly as an `@Inject(at=RETURN)` wrapper would. */
+  for (const rewrite of planned.rewrites || []) {
+    if (!placed.has(rewrite.mixin)) continue;
+    const label = rewrite.mixin + '.' + rewrite.handler.name;
+    let address;
+    try {
+      address = seam.method(rewrite);
+    } catch (e) {
+      address = { ok: false, why: e && e.message ? e.message : String(e) };
+    }
+    if (!address || !address.ok) {
+      report.failed.push({ mixin: rewrite.mixin, method: rewrite.method, why: (address && address.why) || 'the client has no such method' });
+      note('mixin ' + label + ': ' + ((address && address.why) || 'no such method'));
+      continue;
+    }
+    let site = null;
+    if (rewrite.form !== 'returnValue') {
+      site = typeof seam.callSite === 'function' ? seam.callSite(rewrite) : { ok: false, why: 'this port does not swap call bindings' };
+      if (!site || !site.ok) {
+        const why = (site && site.why) || 'the call it names is not a binding this build can swap';
+        report.unsupported.push({ mixin: rewrite.mixin, method: rewrite.method, kind: rewrite.kind, why });
+        note('mixin ' + label + ': ' + why);
+        continue;
+      }
+    }
+    try {
+      const verdict = seam.wrapAsMethod(address, rewrite, wrapped => {
+        const viaReceiver = address.kind === 'static';
+        return function () {
+          const callArgs = Array.prototype.slice.call(arguments);
+          const target = viaReceiver ? callArgs[0] : this;
+          const args = viaReceiver ? callArgs.slice(1) : callArgs;
+          const run = () => (typeof wrapped === 'function' ? wrapped.apply(this, callArgs) : address.call(target, args));
+          if (rewrite.form === 'returnValue') {
+            const value = run();
+            return seam.invokeValue(rewrite, target, args, value);
+          }
+          return seam.withCall(rewrite, site, target, args, run);
+        };
+      });
+      if (verdict && verdict.ok) {
+        report.rewrites.push({ mixin: rewrite.mixin, target: rewrite.target, method: rewrite.method,
+          form: rewrite.form, kind: rewrite.kind, where: address.where, call: rewrite.call });
+      } else {
+        report.failed.push({ mixin: rewrite.mixin, method: rewrite.method, why: (verdict && verdict.why) || 'the wrapper was not installed' });
+      }
+    } catch (e) {
+      report.failed.push({ mixin: rewrite.mixin, method: rewrite.method, why: e && e.message ? e.message : String(e) });
+    }
+  }
+
   for (const injection of planned.injects) {
     if (!placed.has(injection.mixin)) continue;
     const label = injection.mixin + '.' + injection.handler.name;
@@ -453,15 +599,37 @@ function apply(planned, seam) {
         note('mixin ' + label + ': ' + ((address && address.why) || 'no such method'));
         continue;
       }
-      const verdict = seam.wrapAsMethod(address, injection, () => {
-        const info = makeCallbackInfo(injection);
-        return function (target, args) {
+      const verdict = seam.wrapAsMethod(address, injection, wrapped => {
+        /* The wrapper replaces the client's own binding, so it is called the way
+         * the *client* calls it, and the client has two calling conventions:
+         *
+         *   ``obj.$renderRightArm(player)``        a virtual method: `this` is the
+         *                                          target, and the arguments start
+         *                                          at zero
+         *   ``nmcg_GuiIngame_renderGameOverlay($this, res, ticks)``
+         *                                          a scope-level one: the receiver
+         *                                          is the first parameter
+         *
+         * Getting this wrong is not subtle: the first version took `(target, args)`
+         * and a two-argument method arrived with `args` being its first argument,
+         * so a mod's HUD injection threw `args.concat is not a function` inside the
+         * frame and took the game down on the title screen.
+         */
+        const viaReceiver = address.kind === 'static';
+        return function () {
+          const callArgs = Array.prototype.slice.call(arguments);
+          const target = viaReceiver ? callArgs[0] : this;
+          const args = viaReceiver ? callArgs.slice(1) : callArgs;
+          /* fresh per call: a callback info that remembered the last frame's
+           * `cancel()` would return early for ever after one cancelled frame */
+          const info = makeCallbackInfo(injection);
           /* Mixin's `this` is the target object, so the handler is run against it:
            * a merged field is a property on that object, and a @Shadow field is
            * the client's own field. `info` carries the one thing the handler can
            * say back: cancel, or answer a return value. */
           seam.invoke(injection, target, args, info);
           if (info.cancelled) return info.value;
+          if (typeof wrapped === 'function') return wrapped.apply(this, callArgs);
           return address.call(target, args);
         };
       });
@@ -504,6 +672,7 @@ function summary(report) {
   if (report.fieldShadows.length) parts.push(report.fieldShadows.length + ' shadow field' + (report.fieldShadows.length === 1 ? '' : 's'));
   if (report.missingTargets.length) parts.push(report.missingTargets.length + ' mixin' + (report.missingTargets.length === 1 ? '' : 's') + ' for classes this build does not have');
   if (report.applied.length) parts.push(report.applied.length + ' injection' + (report.applied.length === 1 ? '' : 's'));
+  if (report.rewrites.length) parts.push(report.rewrites.length + ' rewritten call' + (report.rewrites.length === 1 ? '' : 's'));
   if (report.failed.length) parts.push(report.failed.length + ' not placed');
   if (report.unsupported.length) parts.push(report.unsupported.length + ' unsupported');
   return parts.join(', ') || 'nothing to apply';

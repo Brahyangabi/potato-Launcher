@@ -580,6 +580,55 @@
   };
 
   /**
+   * Swap a client binding for the duration of one call, and give it back.
+   *
+   * A Mixin @Redirect edits *one instruction* inside the target method. This build
+   * has no instructions, but it does have late-bound names: a call inside a method
+   * body looks its callee up when it runs, which is the same reason wrap can reach
+   * it at all. So the honest equivalent is to put a different function under that
+   * name while the target method runs and restore the real one after: exact for a
+   * method with one call site, which is the case a mod's @Redirect is written for.
+   *
+   * Two shapes, because the client has two: a prototype entry (obj.$m) and a
+   * scope-level function (nmc_Owner_name($this, ...)). restore() is idempotent and
+   * swallows its own failure: a redirect that cannot be undone must not also take
+   * down the frame that ran it.
+   */
+  C.swap = function (address, replacement) {
+    var restore = function () {};
+    if (!address || typeof replacement !== 'function') return restore;
+    if (address.kind === 'virtual') {
+      var cls = null;
+      try { cls = eval(address.jsClass); } catch (e) { cls = null; }
+      var proto = cls && cls.prototype;
+      if (!proto) return restore;
+      var previous = proto[address.key];
+      proto[address.key] = replacement;
+      var done = false;
+      restore = function () {
+        if (done) return;
+        done = true;
+        try { proto[address.key] = previous; } catch (e) { /* the frame is over */ }
+      };
+      return restore;
+    }
+    if (address.kind !== 'static' || typeof address.name !== 'string') return restore;
+    var before = C.lookup(address.name);
+    try {
+      eval(address.name + ' = replacement');
+    } catch (e) {
+      return restore;
+    }
+    var undone = false;
+    restore = function () {
+      if (undone) return;
+      undone = true;
+      try { eval(address.name + ' = before'); } catch (e) { /* the frame is over */ }
+    };
+    return restore;
+  };
+
+  /**
    * Run the loader once per HUD frame.
    *
    * This is the same place Forge fires RenderGameOverlayEvent: inside the
