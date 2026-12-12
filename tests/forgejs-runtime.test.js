@@ -109,6 +109,17 @@ check('and an ordinal', phase.ordinal === 1);
 check('and stringifies to its name', String(phase) === 'END');
 const elementType = runtime.getStatic('net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType', 'FOOD');
 check('RenderGameOverlayEvent.ElementType.FOOD exists', elementType && elementType.name === 'FOOD');
+
+/* LWJGL's blend constants: a mod that draws with alpha names GL11, and the client's
+ * GlStateManager.blendFunc(int,int) is what receives the numbers. */
+check('LWJGL\'s GL11 blend factors are bound',
+    runtime.getStatic('org.lwjgl.opengl.GL11', 'GL_SRC_ALPHA', 'I') === 0x302
+    && runtime.getStatic('org.lwjgl.opengl.GL11', 'GL_ONE_MINUS_SRC_ALPHA', 'I') === 0x303,
+    String(runtime.getStatic('org.lwjgl.opengl.GL11', 'GL_SRC_ALPHA', 'I')));
+check('a GL constant nobody declared is still a named miss', (() => {
+    try { runtime.getStatic('org.lwjgl.opengl.GL11', 'GL_NOT_A_THING', 'I'); return false; }
+    catch (error) { return /GL_NOT_A_THING.* is not bound/.test(error.message); }
+})(), 'expected a named miss');
 check('the jar ordering is preserved', elementType.ordinal === 7, String(elementType.ordinal));
 
 /* ---------- ResourceLocation is a value, and behaves like one ---------- */

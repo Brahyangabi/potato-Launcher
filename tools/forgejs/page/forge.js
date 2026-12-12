@@ -542,6 +542,7 @@
      * only to say what is missing while no frame has arrived yet */
     installFrameHook(runtime);
     installTooltipHook(runtime);
+    installTitleLine(runtime);
     installTick(runtime);
     probeHud(runtime, 0);
     return run;
@@ -799,6 +800,47 @@
       }
     }, 50);
   }
+
+  /**
+   * The loader's line on the title screen.
+   *
+   * A modded 1.12.2 title screen says which loader is running and how many mods it
+   * read, and that line is the only place the answer is visible without opening a
+   * menu. This is the port's own line — not a mod's — so the number is the mods the
+   * launcher handed over and the name is this port's.
+   */
+  function installTitleLine(runtime) {
+    var bridge = window.forgejsClient || null;
+    if (!bridge || typeof bridge.hookTitleLine !== 'function') {
+      run.titleLine = null;
+      return null;
+    }
+    var mods = 0;
+    try { mods = (window.__forgejsMods || []).length; } catch (error) { mods = 0; }
+    var version = (cfg && cfg.version) || window.__forgejsVersion || '1.0.0';
+    var text = 'ForgeJS ' + version + ' (' + mods + (mods === 1 ? ' mod installed)' : ' mods installed)');
+    run.titleLine = text;
+    try {
+      bridge.setTitleLine(text);
+      run.titleLineHook = bridge.hookTitleLine();
+      note('title', String(run.titleLineHook) + ': ' + text);
+    } catch (error) {
+      run.titleLineHook = 'failed';
+      run.titleLineError = String(error && error.message || error);
+    }
+    return run.titleLineHook;
+  }
+
+  /* a half of Forge's food event that threw: the epilogue catches it inside the
+   * client so the frame survives, and this is where it becomes visible */
+  window.forgejsStatsError = function (phase, error) {
+    if (error && error.nullReceiver) return;
+    run.halfError = phase + ': ' + ((error && error.message) ? error.message : String(error));
+    if (!run.halfNote) {
+      note('render', 'the ' + run.halfError);
+      run.halfNote = true;
+    }
+  };
 
   function probeHud(runtime, attempt) {
     var mc = clientInstance();

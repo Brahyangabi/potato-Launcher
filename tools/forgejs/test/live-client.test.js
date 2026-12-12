@@ -226,6 +226,12 @@ const probe = `
       }
     }
     R.titleWhere = window.forgejsBridge.state && window.forgejsBridge.state.where;
+    /* the row's own button, after the split */
+    R.creditsPos = null;
+    for (ti = 0; ti < T.$size0; ti++) {
+      var rb = tarr[ti];
+      if (rb && rb.$id1 === 14) R.creditsPos = [rb.$xPosition2, rb.$yPosition, rb.$width19, rb.$height21];
+    }
     R.titleLabel = tmine ? String.fromCharCode.apply(null, tmine.$displayString.$characters.data) : null;
     /* put the pause menu back, so the rest of the run checks what it always did */
     nmc_Minecraft_theMinecraft = { $currentScreen: sc };
@@ -275,6 +281,13 @@ const probe = `
     function (gui, res) { R.statsPre = (R.statsPre || 0) + 1; },
     function (gui, res) { R.statsPost = (R.statsPost || 0) + 1; });
   R.statsWrapped = !!(window.forgejsClient.wrapped && window.forgejsClient.wrapped.nmcg_GuiIngame_renderPlayerStats);
+  /* the loader's line on the title screen: drawn by the client's own drawScreen,
+   * with the client's own font and colour */
+  R.titleDrawFn = typeof nmcg_GuiMainMenu_drawScreen;
+  R.setTitleLine = window.forgejsClient.setTitleLine('ForgeJS 1.0.0 (2 mods installed)');
+  R.hookTitleLine = window.forgejsClient.hookTitleLine();
+  R.titleWrapped = !!(window.forgejsClient.wrapped && window.forgejsClient.wrapped.nmcg_GuiMainMenu_drawScreen);
+  R.titleState = window.forgejsClient.titleLineState();
   R.hookTooltip = window.forgejsClient.hookTooltip();
   R.hookTooltipAgain = window.forgejsClient.hookTooltip();
   R.tooltipState = window.forgejsClient.tooltipState();
@@ -355,9 +368,16 @@ check('labelled like the pause menu one, and inside the menu',
  * the left half of a half-width row, or a row under every row the client drew. */
 check('the title-screen button is not on top of anything the client drew',
     !!R.titleHits && R.titleHits.length === 0, JSON.stringify(R.titleHits));
-check('it sits under the last row, or beside a half-width one — never over the logo',
-    !!R.titlePos && (R.titlePos[1] >= 272 || (R.titlePos[1] === 252 && R.titlePos[0] === 327)),
+/* Forge's own title-screen patch: the full-width row that has no sibling is split
+ * in two and the client's button keeps the right half — that is how a modded 1.12.2
+ * title screen has "Mods" beside "Minecraft Realms" instead of under the menu. */
+check('it takes the left half of the split row, where Forge puts Mods',
+    !!R.titlePos && R.titleWhere === 'forge-split-row'
+    && R.titlePos[0] === 327 && R.titlePos[1] === 216 && R.titlePos[2] === 98 && R.titlePos[3] === 20,
     JSON.stringify([R.titlePos, R.titleWhere]));
+check('and the client\'s own button keeps the right half, full size',
+    R.creditsPos && R.creditsPos[0] === 429 && R.creditsPos[1] === 216
+    && R.creditsPos[2] === 98 && R.creditsPos[3] === 20, JSON.stringify(R.creditsPos));
 /* ---------- the other two seams: the food row, and the tooltip ---------- */
 check('the client has the pass that draws the food row', R.statsFn === 'function', String(R.statsFn));
 check('and Forge\'s two halves wrap around it', R.hookStats === 'wrapped' && R.statsWrapped === true,
@@ -373,6 +393,12 @@ check('hooking it twice does not wrap the wrapper', R.hookTooltipAgain === R.hoo
 check('a tooltip with no ItemStack behind it posts nothing',
     R.postedWithNoStack === 0 && R.tooltipState && R.tooltipState.posts === 0
     && !R.tooltipState.error, JSON.stringify([R.hoverCall, R.postedWithNoStack, R.tooltipState]));
+check('the loader\'s line is drawn by the client\'s own title-screen draw',
+    R.titleDrawFn === 'function' && R.hookTitleLine === 'wrapped (nmcg_GuiMainMenu_drawScreen)'
+    && R.titleWrapped === true, JSON.stringify([R.titleDrawFn, R.hookTitleLine, R.titleWrapped]));
+check('and it carries the version and the mod count',
+    R.titleState && R.titleState.text === 'ForgeJS 1.0.0 (2 mods installed)',
+    JSON.stringify(R.titleState));
 check('through the client\'s own append function',
     R.state && R.state.how === 'ju_ArrayList_add', R.state && String(R.state.how));
 check('into Forge\'s LAN row', R.pauseWhere === 'forge-lan-row', String(R.pauseWhere));

@@ -1779,6 +1779,55 @@
    * these are written by the HUD renderer each frame — so these defaults are the
    * vanilla 1.12.2 values, and the page overwrites them as the client draws. They
    * are Forge state, not client objects, which is why they can live here at all. */
+  /* LWJGL 2's `GL11`, as constants.
+   *
+   * A 1.12.2 overlay blends by hand — `GlStateManager.enableBlend();
+   * GlStateManager.blendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)` — and
+   * those two names are *static ints on a class nobody ships in a browser*. They are
+   * plain OpenGL enumerants, so they are data, not behaviour: the numbers below are
+   * the ones LWJGL declares, and the client's own `GlStateManager.blendFunc(int,int)`
+   * is what receives them.
+   *
+   * This is not a mod-specific path. A mod that draws anything with alpha on 1.12.2
+   * names GL11, and before these existed every such draw stopped with
+   * "static field org.lwjgl.opengl.GL11.GL_SRC_ALPHA is not bound" — which is what
+   * kept a certain exhaustion bar invisible while everything drawn at full alpha
+   * worked.
+   */
+  const GL11 = {
+    GL_FALSE: 0, GL_TRUE: 1,
+    GL_ZERO: 0, GL_ONE: 1,
+    GL_SRC_COLOR: 0x300, GL_ONE_MINUS_SRC_COLOR: 0x301,
+    GL_SRC_ALPHA: 0x302, GL_ONE_MINUS_SRC_ALPHA: 0x303,
+    GL_DST_ALPHA: 0x304, GL_ONE_MINUS_DST_ALPHA: 0x305,
+    GL_DST_COLOR: 0x306, GL_ONE_MINUS_DST_COLOR: 0x307,
+    GL_SRC_ALPHA_SATURATE: 0x308,
+    GL_BLEND: 0xbe2, GL_BLEND_SRC: 0xbe1, GL_BLEND_DST: 0xbe0,
+    GL_DEPTH_TEST: 0xb71, GL_ALPHA_TEST: 0xbc0, GL_LIGHTING: 0xb50,
+    GL_CULL_FACE: 0xb44, GL_TEXTURE_2D: 0xde1, GL_NORMALIZE: 0xba1,
+    GL_RESCALE_NORMAL: 0x803a, GL_COLOR_MATERIAL: 0xb57, GL_FOG: 0xb60,
+    GL_SCISSOR_TEST: 0xc11, GL_STENCIL_TEST: 0xb90, GL_LINE_SMOOTH: 0xb20,
+    GL_QUADS: 0x7, GL_TRIANGLES: 0x4, GL_LINES: 0x1, GL_POINTS: 0x0,
+    GL_TEXTURE: 0x1702, GL_TEXTURE0: 0x84c0, GL_TEXTURE1: 0x84c1,
+    GL_SMOOTH: 0x1d01, GL_FLAT: 0x1d00,
+    GL_LEQUAL: 0x203, GL_LESS: 0x201, GL_EQUAL: 0x202, GL_ALWAYS: 0x207,
+    GL_KEEP: 0x1e00, GL_REPLACE: 0x1e01,
+    GL_RGBA: 0x1908, GL_RGB: 0x1907, GL_BGRA: 0x80e1,
+    GL_MODULATE: 0x2100, GL_NEAREST: 0x2600, GL_LINEAR: 0x2601
+  };
+
+  /* the packages a jar names for these, side by side: LWJGL keeps one class per
+   * version number and a mod picks whichever constant it wants */
+  const LWJGL_STATICS = {
+    'org.lwjgl.opengl.GL11': GL11,
+    'org.lwjgl.opengl.GL12': GL11,
+    'org.lwjgl.opengl.GL13': GL11,
+    'org.lwjgl.opengl.GL14': GL11,
+    'org.lwjgl.opengl.GL20': GL11,
+    'org.lwjgl.opengl.GL30': GL11,
+    'org.lwjgl.opengl.GL': GL11
+  };
+
   const FORGE_STATICS = {
     'net.minecraftforge.client.GuiIngameForge': {
       left_height: 39,
@@ -2254,6 +2303,10 @@
       if (statics.has(key)) return statics.get(key);
       if (FORGE_STATICS[owner] && Object.prototype.hasOwnProperty.call(FORGE_STATICS[owner], name)) {
         return FORGE_STATICS[owner][name];
+      }
+      /* LWJGL's constants: the numbers `GlStateManager.blendFunc` takes */
+      if (LWJGL_STATICS[owner] && Object.prototype.hasOwnProperty.call(LWJGL_STATICS[owner], name)) {
+        return LWJGL_STATICS[owner][name];
       }
       if (/^net\.minecraft\./.test(owner)) {
         const attempt = client.call(owner, name, [], undefined, '');
