@@ -984,6 +984,56 @@
    * interpreted call into the mod's renderer classes is counted here, and the first
    * failure is kept with the symbol that caused it, so the panel can say which.
    */
+  /* ---------- the client's matrix stack ----------
+   *
+   * A mod's render code pushes a matrix, draws, and pops it. If it stops in the
+   * middle — a missing symbol, a null field — the pop never happens, and the
+   * client goes on drawing with the mod's leftover transform still on the stack.
+   * The visible result is not "the mod's layer is missing": it is the *world*
+   * sheared, the player shrunk, everything after that point in the frame
+   * transformed by a matrix nobody asked for. One failing layer renderer, called
+   * a thousand times a frame, compounds that.
+   *
+   * So a jar call is bracketed by the stack's depth, and a jar call that throws
+   * is followed by popping back to where it started. The stack is the client's
+   * own (`GlStateManager`'s pointer into its modelview stack) and the pops are
+   * the client's own `popMatrix`, so this restores the state the client had
+   * rather than imitating it.
+   */
+  function matrixDepth() {
+    var b = window.forgejsClient;
+    if (!b || typeof b.lookup !== 'function') return null;
+    try {
+      var value = b.lookup('nleo_GlStateManager_modelMatrixStackPointer');
+      return typeof value === 'number' && isFinite(value) ? value : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** pop back to `depth`; answers how many were undone (0 when it was already there) */
+  function unwindMatrix(depth) {
+    if (depth === null || depth === undefined) return 0;
+    var b = window.forgejsClient;
+    var now = matrixDepth();
+    if (now === null || now <= depth) return 0;
+    var pop = null;
+    try { pop = b.lookup('nleo_GlStateManager_popMatrix'); } catch (e) { pop = null; }
+    if (typeof pop !== 'function') return 0;
+    var suspending = null;
+    try { suspending = b.lookup('$rt_suspending'); } catch (e) { suspending = null; }
+    var undone = 0;
+    while (now > depth) {
+      try { pop(); } catch (e) { break; }
+      /* a pop that suspended is a frame the scheduler owns now: leaving the rest
+       * of the stack alone is the only safe thing left to do */
+      if (typeof suspending === 'function' && suspending()) break;
+      undone += 1;
+      now -= 1;
+    }
+    return undone;
+  }
+
   function watchLayerRenders(jar, run) {
     /* the record exists from the start for a jar that ships renderers, so "no call
      * yet" is a fact the panel can print rather than an absence it has to explain */
@@ -1002,11 +1052,20 @@
       if (!run.layers) run.layers = { calls: {}, errors: [] };
       var key = cls.slice(cls.lastIndexOf('.') + 1) + '.' + name;
       run.layers.calls[key] = (run.layers.calls[key] || 0) + 1;
+      var matrix = matrixDepth();
       try {
         return invoke.call(this, className, name, desc, args, receiver);
       } catch (error) {
+        /* the mod stopped inside a frame: whatever it pushed is still pushed */
+        var undone = unwindMatrix(matrix);
+        if (undone) run.layers.matrixRepairs = (run.layers.matrixRepairs || 0) + undone;
         if (run.layers.errors.length < 4) {
-          run.layers.errors.push({ call: key, why: String((error && error.message) || error) });
+          run.layers.errors.push({
+            call: key,
+            why: String((error && error.message) || error)
+              + (undone ? ' (stopped mid-matrix: ' + undone + ' pushed transform'
+                + (undone === 1 ? '' : 's') + ' popped back)' : '')
+          });
         }
         throw error;
       }
@@ -1154,6 +1213,10 @@
 
     var seam = {
       note: function (text) { note('mixin', text); },
+      /* a handler that throws part-way through a transform must not leave the
+       * client's matrix stack deeper than it found it — see matrixDepth above */
+      matrixDepth: matrixDepth,
+      unwindMatrix: unwindMatrix,
       /* does this build have the class the mixin patches? A variant list for other
        * game versions is not a list of failures, and saying which classes are absent
        * is one line instead of one per injection inside them. */

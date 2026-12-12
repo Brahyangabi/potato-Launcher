@@ -5747,9 +5747,18 @@
              * render — which is a dead game in a browser — so here it is recorded, said
              * once, and the client's method runs as the client wrote it. A mod whose
              * overlay breaks disappears from the screen; the world does not. */
+            /* The stack the handler starts with, so a handler that throws halfway
+             * through a transform can be put back where it began. Without this the
+             * leftover matrix is not the mod's problem alone: the client draws the
+             * rest of the frame — the world, the player — through it. */
+            const matrix = typeof seam.matrixDepth === 'function' ? seam.matrixDepth() : null;
             try {
               seam.invoke(injection, target, args, info);
             } catch (error) {
+              if (matrix !== null && typeof seam.unwindMatrix === 'function') {
+                const undone = seam.unwindMatrix(matrix) || 0;
+                if (undone) report.matrixRepairs = (report.matrixRepairs || 0) + undone;
+              }
               recordHandlerError(report, seam, injection, error);
             }
             if (info.cancelled) return info.value;
@@ -5882,6 +5891,14 @@
       const one = report.handlerErrors[0];
       parts.push(many(report.handlerErrors.length, 'handler', 'handlers')
         + ' stopped (' + one.handler + ': ' + clip(one.why, 120) + ')');
+    }
+    /* A handler that threw inside a transform leaves the client's matrix stack
+     * deeper than it found it; those pushes are popped so the rest of the frame is
+     * not drawn through the mod's leftover transform. Saying the count matters:
+     * without it the screen looks broken for a reason the report does not mention. */
+    if (report.matrixRepairs) {
+      parts.push(report.matrixRepairs + ' leftover transform'
+        + (report.matrixRepairs === 1 ? '' : 's') + ' popped off the matrix stack');
     }
     return parts.join(', ') || 'nothing to apply';
   }
@@ -10003,11 +10020,19 @@
    */
   module.exports = new Map([
     ['net.minecraft.client.renderer.GlStateManager', 'net.lax1dude.eaglercraft.opengl.GlStateManager'],
-    /* the GL constants/interfaces the client also carries under its own package */
-    ['net.minecraft.client.renderer.Tessellator', 'net.lax1dude.eaglercraft.opengl.Tessellator'],
-    ['net.minecraft.client.renderer.BufferBuilder', 'net.lax1dude.eaglercraft.opengl.BufferBuilder'],
-    ['net.minecraft.client.renderer.vertex.VertexFormat', 'net.lax1dude.eaglercraft.opengl.VertexFormat'],
-    ['net.minecraft.client.renderer.vertex.DefaultVertexFormats', 'net.lax1dude.eaglercraft.opengl.DefaultVertexFormats']
+    /* `Tessellator` and `DefaultVertexFormats` are *not* aliased: this build has
+     * them under their Minecraft names (`nmcr_Tessellator`,
+     * `nmcr_VertexFormat`/`nmcrv_DefaultVertexFormats`). An alias is only for a class
+     * the build moved, and one that points at a name with no class behind it is worse
+     * than no alias — `test:live-mixin` checks every entry against the real client's
+     * class table for exactly that. */
+    /* 1.12.2's `BufferBuilder` is Eaglercraft's `WorldRenderer`: same methods, same
+     * order of them (`begin(int, VertexFormat)`, `pos`, `tex`, `color`, `endVertex`,
+     * `finishDrawing`), and the class this build actually compiled. A jar that builds
+     * its own geometry — a layer renderer drawing a helmet — names the 1.12.2 class,
+     * and there is no `opengl.BufferBuilder` in this build to give it. */
+    ['net.minecraft.client.renderer.BufferBuilder', 'net.lax1dude.eaglercraft.opengl.WorldRenderer'],
+    ['net.minecraft.client.renderer.vertex.VertexFormat', 'net.lax1dude.eaglercraft.opengl.VertexFormat']
   ]);
 
   });

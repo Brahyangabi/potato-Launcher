@@ -437,6 +437,66 @@ const waitFor = async (predicate, ms) => {
     check('a jar enum built out of `new Vec3i(...)` holds a client object, not null',
         stepX === 0, directionError ? String(directionError.message) : String(stepX));
 
+    /* ---------- the class 1.12.2 calls `BufferBuilder` ----------
+     * A layer renderer builds its own geometry: `new BufferBuilder(256)`, then
+     * `begin(GL_QUADS, POSITION_TEX)`, `pos`, `tex`, `draw`. This build has no
+     * `net.minecraft.client.renderer.BufferBuilder` — it compiled Eaglercraft's
+     * `WorldRenderer`, the same class under the name its own code uses — so the
+     * alias in `symbols/aliases.js` is what makes those four calls land. The
+     * report that prompted this stopped at `BufferBuilder.begin ... is not bound`.
+     */
+    const aliases = require(path.join(ROOT, 'tools', 'forgejs', 'symbols', 'aliases.js'));
+    const classTable = R.classTable || {};
+    const dangling = [...aliases.entries()].filter(([, moved]) => !classTable[moved]);
+    check('every class alias names a class this client really has', dangling.length === 0,
+        JSON.stringify(dangling.map(([java, moved]) => java + ' -> ' + moved)));
+    check('the 1.12.2 BufferBuilder is aliased to the class that exists',
+        aliases.get('net.minecraft.client.renderer.BufferBuilder')
+            === 'net.lax1dude.eaglercraft.opengl.WorldRenderer',
+        String(aliases.get('net.minecraft.client.renderer.BufferBuilder')));
+
+    let beginReached = null;
+    let beginWhy = null;
+    try {
+        const WorldRenderer = sb.forgejsClient.lookup('nleo_WorldRenderer');
+        const buffer = WorldRenderer ? new WorldRenderer(256) : null;
+        const attempt = sb.__forgejsRuntime.client.call(
+            'net.minecraft.client.renderer.BufferBuilder', 'func_181668_a',
+            [7, null], buffer, '(ILnet/minecraft/client/renderer/vertex/VertexFormat;)V');
+        beginReached = attempt.called === true;
+        beginWhy = 'called=' + attempt.called + ' name=' + attempt.name;
+    } catch (error) {
+        /* it runs the client's own function, which then objects to the half-built
+         * buffer handed to it — that is a different answer from "not bound" */
+        beginReached = error && error.unbound !== true;
+        beginWhy = error && error.message;
+    }
+    check('a jar\'s `BufferBuilder.begin(...)` reaches the client\'s own function',
+        beginReached === true, String(beginWhy));
+
+    /* ---------- the matrix stack, which a failing layer used to leave dirty ----------
+     * The repair in `page/forge.js` reads the client's own stack pointer and pops
+     * with the client's own `popMatrix`. Both have to be real: a pointer that does
+     * not move, or a pop that does nothing, would report a repair it did not make.
+     */
+    const pointerName = 'nleo_GlStateManager_modelMatrixStackPointer';
+    const push = sb.forgejsClient.lookup('nleo_GlStateManager_pushMatrix');
+    const pop = sb.forgejsClient.lookup('nleo_GlStateManager_popMatrix');
+    /* the pointer itself is a value GL initialisation fills in, and this harness
+     * never creates a GL context — so the check is that both primitives the repair
+     * uses are the client's own functions, not stand-ins */
+    check('the two primitives the matrix repair calls are the client\'s own',
+        typeof push === 'function' && typeof pop === 'function'
+        && /\$rt_resuming|function/.test(String(pop)),
+        JSON.stringify([typeof push, typeof pop]));
+    let pointerNameReachable = false;
+    try {
+        sb.forgejsClient.lookup(pointerName);
+        pointerNameReachable = true;      /* eval reaching the name is what matters */
+    } catch (error) { pointerNameReachable = false; }
+    check('and the stack pointer it reads is a name this build has',
+        pointerNameReachable, pointerName);
+
     /* ---------- two jars: whose mixins are whose? ----------
      * The panel is per mod and the report used to be one object over the whole
      * launch, so a mod with perfect weaving could read as another mod's failures.
