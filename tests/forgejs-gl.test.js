@@ -173,6 +173,38 @@ check('and a read still produces tightly packed pixels, as java expects',
         return word(again, 0) === 0xff0000ff;
     })());
 
+/* ---------- "what is bound right now" as a fact the report can print ---------- */
+/* A layer renderer binds nothing: it draws with whatever the client left bound. So
+ * the port has to be able to say *which* texture that was, and what picture it is —
+ * a skin drawn with the HUD's icon atlas has no error anywhere, only the wrong
+ * picture. */
+state.bound.data[0] = 7;
+const described = gl.describeTexture(gl.boundTexture());
+check('describeTexture names the bound texture, its size and its first pixel',
+    described.found && described.width === 2 && described.height === 2
+    && JSON.stringify(described.sample) === JSON.stringify([255, 0, 0, 255]),
+    JSON.stringify(described));
+
+const missing = gl.describeTexture(41);
+check('a texture the client has no entry for is "not found", never a guess',
+    !missing.found && missing.id === 41, JSON.stringify(missing));
+
+const handleless = gl.describeTexture(34);
+check('a texture with no GPU handle says so instead of reading another one',
+    handleless.found && handleless.sample === null && /GPU handle/.test(String(handleless.why)),
+    JSON.stringify(handleless));
+
+const unreadable = gl.describeTexture((() => {
+    textures[35] = { $ptr0: { name: 'unreadable' }, $width5: 2, $height6: 2 };
+    textureMap.$values4.data[34] = textures[35];
+    fakeContext.checkFramebufferStatus = () => 0;
+    return 35;
+})());
+check('a texture the GPU will not part with reports why, and still names its size',
+    unreadable.found && unreadable.width === 2 && unreadable.sample === null
+    && /framebuffer status/.test(String(unreadable.why)), JSON.stringify(unreadable));
+fakeContext.checkFramebufferStatus = () => 0x8cd5;
+
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));
     console.log('\ngl: ' + pass + ' passed, ' + failures.length + ' failed');

@@ -188,6 +188,58 @@ check('turning it off is what summary reports', /^off/.test(toggled.summary()), 
 check('turning it off is noted once', notes.filter(n => n === 'sky:custom sky off').length === 1);
 check('turning it back on restores the plan', toggled.setEnabled(true) && toggled.plan(0).layers.length === 2);
 
+/* ---------- the clock, the fades, days and weather ---------- */
+
+check('the fade clock is the one the docs print: sunrise is 6:00 at tick 0',
+    skyModule.dayHour(0) === 6 && skyModule.dayHour(6000) === 12
+    && skyModule.dayHour(18000) === 0, String(skyModule.dayHour(6000)));
+
+const night = { startFadeIn: 19.3, endFadeIn: 20.3, endFadeOut: 4.7 };
+check('a fade-in rises from 0 to 1', skyModule.brightnessAt(night, 19.8).toFixed(2) === '0.50',
+    skyModule.brightnessAt(night, 19.8).toFixed(2));
+check('a layer is at full brightness through the night', skyModule.brightnessAt(night, 23) === 1);
+check('a fade-out falls from 1 to 0', skyModule.brightnessAt(night, 4.2).toFixed(2) === '0.50',
+    skyModule.brightnessAt(night, 4.2).toFixed(2));
+check('and it is off in the day', skyModule.brightnessAt(night, 12) === 0);
+check('a layer with no fade times is always at full brightness',
+    skyModule.brightnessAt(null, 12) === 1);
+
+/* the world's state filters layers, and says which filter switched one off */
+const filtered = new Map([
+    ['assets/minecraft/optifine/sky/world0/sky0.properties',
+        enc('blend=alpha\nweather=rain thunder\ndays=1-2\ndaysLoop=8\nstartFadeIn=19:18\nendFadeIn=20:18\nendFadeOut=4:42\n')],
+    ['assets/minecraft/optifine/sky/world0/sky0.png', png()],
+    ['assets/minecraft/optifine/sky/world0/sky1.properties', enc('blend=add\n')],
+    ['assets/minecraft/optifine/sky/world0/sky1.png', png()]
+]);
+const conditioned = skyModule.createCustomSky({ packs: packs.openPack({ modid: 'c', files: filtered }) });
+
+const clearDay = conditioned.plan(0, { time: 6000, day: 0, weather: 'clear' });
+check('a rain-only layer is off in clear weather, with the reason',
+    clearDay.layers[0].active === false && /weather is clear/.test(clearDay.layers[0].inactive),
+    String(clearDay.layers[0].inactive));
+check('and a layer that fails two filters names both',
+    /weather is clear/.test(clearDay.layers[0].inactive)
+    && /day 0/.test(clearDay.layers[0].inactive), String(clearDay.layers[0].inactive));
+check('a layer with no weather= is a clear-weather layer (the documented default)',
+    clearDay.layers[1].active === true, String(clearDay.layers[1].inactive));
+
+const rainyNight = conditioned.plan(0, { time: 14000, day: 2, weather: 'rain' });
+check('the same layer is on in the rain on one of its days',
+    rainyNight.layers[0].active === true, String(rainyNight.layers[0].inactive));
+check('and its fade says how bright it is at that hour',
+    rainyNight.layers[0].brightness > 0 && rainyNight.layers[0].brightness <= 1,
+    String(rainyNight.layers[0].brightness));
+
+const wrongDay = conditioned.plan(0, { time: 14000, day: 5, weather: 'rain' });
+check('a layer is off on a day that is not one of its days',
+    wrongDay.layers[0].active === false && /day 5/.test(wrongDay.layers[0].inactive),
+    String(wrongDay.layers[0].inactive));
+
+const unknownWorld = conditioned.plan(0);
+check('with no world in hand the layers are drawn and the plan says the state is unknown',
+    unknownWorld.layers[0].active === true && unknownWorld.worldUnknown === true);
+
 /* ---------- a pack that throws is a pack that has nothing ---------- */
 
 const thrower = {

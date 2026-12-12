@@ -905,15 +905,39 @@
       var handle = generate();
       if (!handle) throw new Error('the client refused to generate a texture');
       bind(handle);
-      /* The client's own texture object, out of its own object map: that is the
-       * WebGLTexture the client will draw with, and uploads should go to exactly
-       * that one. Asking GL what is bound is the fallback, because the client's
-       * bindTexture defers through its GL emulation and the query can answer
-       * nothing (or another texture) depending on what it has flushed. */
+      /* The client's own texture object, out of its own object map — and only that
+       * one. Asking the GL context what is bound and uploading there was worse than
+       * useless: when the answer is anything but this handle (a bind that has not
+       * flushed, an older texture, none at all) the asset's pixels land inside
+       * *another* texture the client is drawing with, and the picture it was meant
+       * for appears somewhere else entirely. A handle the client's own map does not
+       * contain is a miss to report, not a texture to guess at. */
       var texture = clientTexture(handle);
-      if (!texture) texture = gl.getParameter(gl.TEXTURE_BINDING_2D);
-      if (!texture) throw new Error('the client did not bind the texture it generated');
+      if (!texture && run.gl && typeof run.gl.boundTexture === 'function'
+          && run.gl.boundTexture() === handle) {
+        /* the client's map could not answer, but the client's own texture state says
+         * *this* handle is what it just bound — so the object at the binding is this
+         * texture, and only then is asking GL for it safe. When the cache says
+         * something else, the answer is a miss, not another texture's pixels. */
+        texture = gl.getParameter(gl.TEXTURE_BINDING_2D);
+      }
+      if (!texture) {
+        throw new Error('the client generated texture ' + handle
+          + ' but neither its map nor its bound texture has one (bound: '
+          + (run.gl && typeof run.gl.boundTexture === 'function' ? run.gl.boundTexture() : '?') + ')');
+      }
       gl.bindTexture(gl.TEXTURE_2D, texture);
+      /* the client's cache is what every later `bindTexture` compares against, so a
+       * cache that says something else while the GPU holds this one is how the next
+       * bind gets skipped and the wrong picture stays on screen */
+      if (run.gl && typeof run.gl.boundTexture === 'function') {
+        var cached = run.gl.boundTexture();
+        if (cached !== handle) {
+          run.bindingCheck = run.bindingCheck || { misses: 0, last: null };
+          run.bindingCheck.misses += 1;
+          run.bindingCheck.last = { wanted: handle, cached: cached, asset: shown };
+        }
+      }
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -1138,6 +1162,21 @@
     return undone;
   }
 
+  /** the texture bound right now, described — the picture a layer draw would use */
+  function layerTextureNow() {
+    try {
+      var seam = run.gl;
+      if (!seam || typeof seam.describeTexture !== 'function') {
+        return { id: 0, found: false, why: 'no GL seam' };
+      }
+      var id = seam.boundTexture();
+      if (!id) return { id: 0, found: false, why: 'nothing bound' };
+      return seam.describeTexture(id);
+    } catch (e) {
+      return { id: 0, found: false, why: String((e && e.message) || e) };
+    }
+  }
+
   function watchLayerRenders(jar, run) {
     /* the record exists from the start for a jar that ships renderers, so "no call
      * yet" is a fact the panel can print rather than an absence it has to explain */
@@ -1156,9 +1195,28 @@
       if (!run.layers) run.layers = { calls: {}, errors: [] };
       var key = cls.slice(cls.lastIndexOf('.') + 1) + '.' + name;
       run.layers.calls[key] = (run.layers.calls[key] || 0) + 1;
+      /* The layer renderer draws its geometry with whatever texture the client has
+       * bound — it binds nothing itself, exactly like vanilla's layer pipeline,
+       * which leaves the entity's skin bound. So "which texture was bound at this
+       * exact moment" is the whole answer to "why does the skin show that picture".
+       * Asked once, on the first layer draw, because that is the frame that matters
+       * and reading a texture costs a framebuffer round trip. */
+      if (!run.layerTexture && (name === 'doRenderLayer' || name === 'renderLayers')) {
+        run.layerTexture = layerTextureNow();
+      }
       var matrix = matrixDepth();
       try {
-        return invoke.call(this, className, name, desc, args, receiver);
+        var answer = invoke.call(this, className, name, desc, args, receiver);
+        /* `setupModel` is the mod's own question — "does this player have a skin I
+         * can turn into 3D layers" — and its boolean is the difference between a
+         * renderer that draws and one that politely declines every frame. The JVM
+         * would throw the answer away; here it is the report. */
+        if (name === 'setupModel' && typeof answer === 'boolean') {
+          run.layers.setup = run.layers.setup || { yes: 0, no: 0 };
+          if (answer) run.layers.setup.yes += 1;
+          else run.layers.setup.no += 1;
+        }
+        return answer;
       } catch (error) {
         /* the mod stopped inside a frame: whatever it pushed is still pushed */
         var undone = unwindMatrix(matrix);
@@ -1796,6 +1854,31 @@
    * the same number is computed from that. A world with no clock answers null and
    * the layer is drawn unrotated rather than not drawn at all.
    */
+  /**
+   * What the world is doing, as fields: the clock, the day and the weather.
+   *
+   * `WorldInfo` keeps all three (`totalTime`, `raining`, `thundering`), and reading
+   * them is a property read — the methods over them (`isRaining`, `getWorldTime`)
+   * are resumable calls this page must not make from a frame.
+   */
+  function skyWorld() {
+    try {
+      var mc = window.forgejsClient.lookup('nmc_Minecraft_theMinecraft');
+      var world = mc && mc.$world;
+      var info = world && world.$worldInfo;
+      if (!info || typeof info.$totalTime !== 'number') return null;
+      var weather = 'clear';
+      if (info.$raining) weather = info.$thundering ? 'thunder' : 'rain';
+      return {
+        time: info.$totalTime,
+        day: Math.floor(info.$totalTime / 24000),
+        weather: weather
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
   function skyAngle(partialTicks) {
     try {
       var mc = window.forgejsClient.lookup('nmc_Minecraft_theMinecraft');
@@ -1853,7 +1936,11 @@
     gl.enableTexture();
     gl.enableBlend();
     gl.blendFunc(blend[0], blend[1]);
-    gl.color(1, 1, 1, 1);
+    /* the fade times are a brightness, and brightness in this pipeline is the
+     * vertex colour: a layer at 0.5 draws half as strongly, which is exactly what
+     * "fades in at 19:18" means */
+    var bright = typeof layer.brightness === 'number' ? Math.max(0, Math.min(1, layer.brightness)) : 1;
+    gl.color(bright, bright, bright, 1);
     gl.bind(texture.handle);
 
     var tessellator = gl.tessellator;
@@ -1900,7 +1987,7 @@
     if (!run.textures) return;
     var plan;
     try {
-      plan = run.sky.plan(skyDimension());
+      plan = run.sky.plan(skyDimension(), skyWorld());
     } catch (error) {
       state.error = String(error && error.message || error);
       return;
@@ -1912,7 +1999,12 @@
     var angle = skyAngle(partialTicks);
     if (angle === null) state.noClock = state.noClock !== false;
     state.asked += 1;
+    state.worldUnknown = !!plan.worldUnknown;
     for (var i = 0; i < plan.layers.length; i++) {
+      if (plan.layers[i].active === false) {
+        state.filtered = plan.layers[i].inactive;
+        continue;
+      }
       var verdict = drawSkyLayer(plan.layers[i], state, angle);
       if (verdict === 'pending') { state.pending = true; return; }
       if (verdict === 'stopped') {
