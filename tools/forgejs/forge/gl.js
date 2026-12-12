@@ -53,15 +53,46 @@ function createGl(options) {
     return bound.data[unit] | 0;
   }
 
-  /** the client's wrapper for a texture id: `{ $texture, $width5, $height6 }` */
+  /**
+   * The client's wrapper for a texture id.
+   *
+   * The build keeps its textures in a `GLObjectMap` whose ids are 1-based, and its
+   * own getter is a resumable TeaVM function — so the map is read the way the
+   * client's getter reads it (`values[id - 1]`), with no call into the VM from
+   * here. The wrapper carries the raw WebGL texture in `$ptr0` (the field the
+   * client hands to `bindTexture`) and the size it recorded at upload.
+   */
   function textureOf(id) {
+    const numeric = id | 0;
+    const map = look('nleo_EaglercraftGPU_mapTexturesGL');
+    const values = map && map.$values4 && map.$values4.data;
+    const size = map && map.$size6;
+    if (values && typeof size === 'number') {
+      const at = numeric - 1;
+      return (at >= 0 && at < size) ? (values[at] || null) : null;
+    }
+    /* an older build without that map: ask the client's own getter */
     const get = look('nleo_EaglercraftGPU_getNativeTexture');
     if (typeof get !== 'function') return null;
     try {
-      return get(id | 0) || null;
+      return get(numeric) || null;
     } catch (error) {
       return null;
     }
+  }
+
+  /**
+   * The raw WebGL texture inside the client's wrapper.
+   *
+   * This build names it `$ptr0` — it is what `bindTexture` hands the context — and
+   * looking for anything else means every read fails while the texture is right
+   * there, so both spellings are accepted rather than one assumed.
+   */
+  function rawTextureOf(wrapper) {
+    if (!wrapper) return null;
+    if (wrapper.$ptr0) return wrapper.$ptr0;
+    if (wrapper.$texture) return wrapper.$texture;
+    return null;
   }
 
   function context() {
@@ -167,8 +198,12 @@ function createGl(options) {
 
       const id = boundTexture();
       const texture = id ? textureOf(id) : null;
-      if (!texture || !texture.$texture) {
+      if (!texture) {
         throw new Error('runtime: glGetTexImage with no texture bound (the client has no texture ' + id + ')');
+      }
+      const glTexture = rawTextureOf(texture);
+      if (!glTexture) {
+        throw new Error('runtime: the client\'s texture ' + id + ' has no GPU handle to read');
       }
       const width = texture.$width5 | 0;
       const height = texture.$height6 | 0;
@@ -176,7 +211,7 @@ function createGl(options) {
         throw new Error('runtime: the client has no size for texture ' + id
           + ', so its pixels cannot be read back');
       }
-      const pixelsOut = readTexture(texture.$texture, width, height);
+      const pixelsOut = readTexture(glTexture, width, height);
       copyInto(pixelsOut, storage, format | 0);
       return undefined;
     },
@@ -213,6 +248,7 @@ function createGl(options) {
     unpack,
     readTexture,
     textureOf,
+    rawTextureOf,
     boundTexture,
     context,
     constants: { GL_TEXTURE_2D, GL_RGBA, GL_RGB, GL_BGRA, GL_UNSIGNED_BYTE }

@@ -573,9 +573,19 @@ function apply(planned, seam) {
           const run = () => (typeof wrapped === 'function' ? wrapped.apply(this, callArgs) : address.call(target, args));
           if (rewrite.form === 'returnValue') {
             const value = run();
-            return seam.invokeValue(rewrite, target, args, value);
+            try {
+              return seam.invokeValue(rewrite, target, args, value);
+            } catch (error) {
+              recordHandlerError(report, seam, rewrite, error);
+              return value;
+            }
           }
-          return seam.withCall(rewrite, site, target, args, run);
+          try {
+            return seam.withCall(rewrite, site, target, args, run);
+          } catch (error) {
+            recordHandlerError(report, seam, rewrite, error);
+            return run();
+          }
         };
       });
       if (verdict && verdict.ok) {
@@ -627,7 +637,16 @@ function apply(planned, seam) {
            * a merged field is a property on that object, and a @Shadow field is
            * the client's own field. `info` carries the one thing the handler can
            * say back: cancel, or answer a return value. */
-          seam.invoke(injection, target, args, info);
+          /* A handler that throws is a handler whose frame does not finish. On the
+           * JVM the exception would leave the injection and land in the client's own
+           * render — which is a dead game in a browser — so here it is recorded, said
+           * once, and the client's method runs as the client wrote it. A mod whose
+           * overlay breaks disappears from the screen; the world does not. */
+          try {
+            seam.invoke(injection, target, args, info);
+          } catch (error) {
+            recordHandlerError(report, seam, injection, error);
+          }
           if (info.cancelled) return info.value;
           if (typeof wrapped === 'function') return wrapped.apply(this, callArgs);
           return address.call(target, args);
@@ -643,6 +662,31 @@ function apply(planned, seam) {
     }
   }
   return report;
+}
+
+/**
+ * A handler that threw, said once per handler and counted.
+ *
+ * The first failure is the one worth naming — it carries the symbol and the reason
+ * — and the count is what tells the menu whether a mod is broken or merely noisy.
+ * Nothing here swallows a *suspension*: TeaVM's resumable throw is how a call hands
+ * control back to the page, and it is re-thrown untouched.
+ */
+function recordHandlerError(report, seam, injection, error) {
+  if (error && (error.pending === true || error.suspended === true)) throw error;
+  const handler = injection.mixin + '.' + injection.handler.name;
+  const why = error && error.message ? error.message : String(error);
+  report.handlerErrors = report.handlerErrors || [];
+  const known = report.handlerErrors.find(item => item.handler === handler && item.why === why);
+  if (known) {
+    known.calls += 1;
+    return;
+  }
+  report.handlerErrors.push({ handler, mixin: injection.mixin, target: injection.target,
+    method: injection.method, why, calls: 1 });
+  if (seam && typeof seam.note === 'function') {
+    seam.note('mixin ' + handler + ' stopped: ' + why);
+  }
 }
 
 /** `CallbackInfo` / `CallbackInfoReturnable`, as the handler sees it */
@@ -675,6 +719,14 @@ function summary(report) {
   if (report.rewrites.length) parts.push(report.rewrites.length + ' rewritten call' + (report.rewrites.length === 1 ? '' : 's'));
   if (report.failed.length) parts.push(report.failed.length + ' not placed');
   if (report.unsupported.length) parts.push(report.unsupported.length + ' unsupported');
+  /* A handler that threw while running is the one state that looks identical to a
+   * working mod from the outside: the injection is placed, the client runs, and
+   * only the handler's own work is missing. Name it here, with the symbol. */
+  if (report.handlerErrors && report.handlerErrors.length) {
+    const first = report.handlerErrors[0];
+    parts.push(report.handlerErrors.length + ' handler' + (report.handlerErrors.length === 1 ? '' : 's')
+      + ' stopped (' + first.handler + ': ' + first.why + ')');
+  }
   return parts.join(', ') || 'nothing to apply';
 }
 

@@ -297,6 +297,76 @@ async function planOf(jarName) {
   check('and the original call is passed through untouched',
     seen[2][0] === 'original' && seen[2][1] === 'resolution' && seen[2][2] === 0.5, JSON.stringify(seen[2]));
 
+  /* ---------- a handler that throws ----------
+   * The injection is placed and the client runs; it is the handler's own work that
+   * fails. On the JVM that exception lands in the client's render and the game is
+   * gone, which is what a browser player saw when a mod read a texture the client
+   * had not uploaded. It must be recorded and stepped over instead.
+   */
+  let throwingWrapper = null;
+  const throwing = mixins.apply({
+    configs: [], notes: [], skipped: [], unsupported: [],
+    mixins: [{ name: 'SkinMixin', targets: ['net.minecraft.client.renderer.entity.RenderPlayer'],
+      fields: [], shadows: [], shadowMethods: [], merged: [], injects: [] }],
+    injects: [{ mixin: 'SkinMixin', handler: { name: 'render', desc: '(F)V' },
+      target: 'net.minecraft.client.renderer.entity.RenderPlayer', method: 'renderRightArm',
+      desc: '(F)V', at: 'HEAD', atTarget: null, ordinal: null, shift: null, by: null,
+      cancellable: false, returnable: false, require: null, refmap: false }]
+  }, {
+    target: () => ({ ok: true, jsClass: 'nmcre_RenderPlayer' }),
+    method: () => ({ ok: true, kind: 'virtual', where: 'nmcre_RenderPlayer.prototype.$renderRightArm',
+      call: () => 'client', fn: function () { return 'client'; } }),
+    wrapAsMethod: (address, injection, factory) => {
+      throwingWrapper = factory(function () { return 'the client\'s own answer'; });
+      return { ok: true };
+    },
+    invoke: () => { throw new Error('runtime: glGetTexImage with no texture bound'); },
+    note: () => {}
+  });
+  check('a handler that throws is still an applied injection',
+    throwing.applied.length === 1, JSON.stringify(throwing.failed));
+  check('and the client\'s own method runs when it does',
+    typeof throwingWrapper === 'function' && throwingWrapper() === 'the client\'s own answer',
+    String(throwingWrapper && throwingWrapper()));
+  check('the failure is reported with the handler and the reason',
+    throwing.handlerErrors && throwing.handlerErrors.length === 1
+    && throwing.handlerErrors[0].handler === 'SkinMixin.render'
+    && /no texture bound/.test(throwing.handlerErrors[0].why),
+    JSON.stringify(throwing.handlerErrors));
+  check('the same failure counts instead of repeating the entry', (() => {
+    throwingWrapper();
+    return throwing.handlerErrors.length === 1 && throwing.handlerErrors[0].calls >= 2;
+  })(), JSON.stringify(throwing.handlerErrors && throwing.handlerErrors[0]));
+  check('and the summary says a handler stopped, so the menu is not silent',
+    /handler stopped/.test(mixins.summary(throwing)), mixins.summary(throwing));
+
+  /* a suspension is how a resumable client call hands control back to the page: it
+   * is not a handler failure, and swallowing it would strand the frame */
+  let suspended = null;
+  let suspendWrapper = null;
+  try {
+    mixins.apply({
+      configs: [], notes: [], skipped: [], unsupported: [],
+      mixins: [{ name: 'S', targets: ['x.Y'], fields: [], shadows: [], shadowMethods: [],
+        merged: [], injects: [] }],
+      injects: [{ mixin: 'S', handler: { name: 'h', desc: '()V' }, target: 'x.Y', method: 'm',
+        desc: '()V', at: 'HEAD', atTarget: null, ordinal: null, shift: null, by: null,
+        cancellable: false, returnable: false, require: null, refmap: false }]
+    }, {
+      target: () => ({ ok: true, jsClass: 'x_Y' }),
+      method: () => ({ ok: true, kind: 'static', where: 'x_m', call: () => null, fn: function () {} }),
+      wrapAsMethod: (address, injection, factory) => {
+        suspendWrapper = factory(function () {});
+        return { ok: true };
+      },
+      invoke: () => { const e = new Error('pending'); e.pending = true; throw e; },
+      note: () => {}
+    });
+    suspendWrapper('receiver');
+  } catch (error) { suspended = error; }
+  check('a suspension from inside a handler is re-thrown, not recorded as a failure',
+    !!suspended && suspended.pending === true, String(suspended && suspended.message));
+
   /* a virtual method has no receiver parameter: `this` is the target */
   const virtualSeen = [];
   mixins.apply({

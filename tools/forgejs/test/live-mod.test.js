@@ -360,6 +360,28 @@ const waitFor = async (predicate, ms) => {
             /(^|:)skins\/\d*\.?default_steve\.png$/.test(shown), shown);
     }
 
+    /* A name the client lists but the build pruned: the report has to be able to say
+     * that, because "this build never had it" and "this build removed it" are
+     * different answers about a mixin that cannot be placed. Both of these are real
+     * — one stopped a launch, the other is the mixin Zume names. */
+    const lookup = sb.__forgejsLookup;
+    check('the client lookup can say a method was pruned from this build',
+        !!lookup && typeof lookup.pruned === 'function', typeof (lookup && lookup.pruned));
+    if (lookup && typeof lookup.pruned === 'function') {
+        check('and it says so for a method this port had to shim',
+            lookup.pruned('net.minecraft.client.resources.DefaultPlayerSkin', 'getDefaultSkin') === true,
+            String(lookup.pruned('net.minecraft.client.resources.DefaultPlayerSkin', 'getDefaultSkin')));
+        check('and for the ActiveRenderInfo name a mixin targets',
+            lookup.pruned('net.minecraft.client.renderer.ActiveRenderInfo', 'projectViewFromEntity') === true,
+            String(lookup.pruned('net.minecraft.client.renderer.ActiveRenderInfo', 'projectViewFromEntity')));
+        check('but not for a method that is simply not in the class',
+            lookup.pruned('net.minecraft.client.resources.DefaultPlayerSkin', 'noSuchMethodHere') === false,
+            String(lookup.pruned('net.minecraft.client.resources.DefaultPlayerSkin', 'noSuchMethodHere')));
+        check('and not for a class this build does not have at all',
+            lookup.pruned('net.minecraft.client.NoSuchClass', 'anything') === false,
+            String(lookup.pruned('net.minecraft.client.NoSuchClass', 'anything')));
+    }
+
     /* The GL seam, over the client's *own* GPU state. There is no WebGL context in
      * this harness, so a read cannot complete — which is exactly why the checks are
      * about the two things that make one possible: the bound texture is read from

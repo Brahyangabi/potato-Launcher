@@ -29,8 +29,13 @@ const check = (label, cond, extra) => {
 };
 
 /* ---------- a client-shaped GPU, and a GL context that records ---------- */
+/* the client's own wrapper, as this build declares it: `$ptr0` is the raw WebGL
+ * texture (it is what the client hands `bindTexture`), and the size is recorded at
+ * upload. 33 is the id the shipped launcher died on. */
 const textures = {
-    7: { $texture: { name: 'client texture 7' }, $width5: 2, $height6: 2 }
+    7: { $ptr0: { name: 'client texture 7' }, $width5: 2, $height6: 2 },
+    33: { $ptr0: { name: 'client texture 33' }, $width5: 2, $height6: 2 },
+    34: { $ptr0: null, $width5: 2, $height6: 2 }
 };
 const state = { bound: { data: [7, 0, 0, 0] }, active: 0 };
 const calls = [];
@@ -50,11 +55,20 @@ const fakeContext = {
     deleteFramebuffer: fb => { calls.push(['deleteFramebuffer', fb && fb.name]); }
 };
 
+/* the client's texture map as the build keeps it: a `GLObjectMap`, 1-based */
+const textureMap = {
+    $size6: 40,
+    $values4: { data: (() => {
+        const values = new Array(40).fill(null);
+        Object.keys(textures).forEach(id => { values[Number(id) - 1] = textures[id]; });
+        return values;
+    })() }
+};
 const bridge = {
     lookup: name => {
         if (name === 'nleo_GlStateManager_boundTexture') return state.bound;
         if (name === 'nleo_GlStateManager_activeTexture') return state.active;
-        if (name === 'nleo_EaglercraftGPU_getNativeTexture') return id => textures[id] || null;
+        if (name === 'nleo_EaglercraftGPU_mapTexturesGL') return textureMap;
         if (name === 'nlei_PlatformOpenGL_ctx') return fakeContext;
         return null;
     }
@@ -127,6 +141,19 @@ state.bound.data[0] = 7;
 const smallBuffer = refused(() => readBack(alloc(4)));
 check('a buffer too small says how much it needed',
     !!smallBuffer && /16 bytes/.test(smallBuffer), String(smallBuffer));
+
+state.bound.data[0] = 34;
+const noHandle = refused(() => readBack(alloc(16)));
+check('a texture the client has, but with no GPU handle, says which of the two is missing',
+    !!noHandle && /has no GPU handle/.test(noHandle), String(noHandle));
+state.bound.data[0] = 33;
+check('the texture id the shipped launcher died on (33) is read through the client\'s own map',
+    (() => { const again = alloc(16); readBack(again); return word(again, 0) === 0xff0000ff; })(),
+    gl.textureOf(33) ? 'found' : 'not found');
+check('textureOf reads the map the way the client\'s own getter does (1-based)',
+    gl.textureOf(7) === textures[7] && gl.textureOf(0) === null && gl.textureOf(41) === null,
+    JSON.stringify([!!gl.textureOf(7), gl.textureOf(0), gl.textureOf(41)]));
+state.bound.data[0] = 7;
 
 const wrongLevel = refused(() => runtime.invoke({
     kind: 'invokestatic', owner: 'org.lwjgl.opengl.GL11', name: 'glGetTexImage',
