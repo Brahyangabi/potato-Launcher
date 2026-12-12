@@ -165,7 +165,7 @@ function selectVersion(path, label, isWasm, sourceEl) {
     // Inline onclick handlers can rely on window.event; programmatic calls pass sourceEl.
     const originEl = sourceEl || (window.event && window.event.currentTarget) || null;
     if (originEl && originEl.classList) originEl.classList.add('active-ver');
-    const method = getEffectiveLaunchMethod();
+    let method = getEffectiveLaunchMethod();
     const modeLabels = { regular:'REGULAR', 'about-blank':'ABOUT:BLANK', 'data-uri':'DATA URI', blob:'BLOB URL', popup:'POPUP' };
     const badge = document.getElementById('mode-badge-text');
     if (badge) badge.textContent = modeLabels[method] || method.toUpperCase();
@@ -332,6 +332,37 @@ const GX_SOURCES = [
     // { base: 'https://raw.githack.com/SOME-OTHER-ACCOUNT/GX-Launcher/main', cors: false, nav: true },
 ];
 
+/* ===== FORGEJS INSTANCE PATCH =====
+ * A ForgeJS instance is not a separate client. Its catalog entry carries `base`
+ * (the build whose files it uses) and `patch: 'forgejs'`, so `game/` never needs
+ * a `1.12.2-forgejs` folder and nothing has to be copied or kept in sync: the
+ * launcher fetches the base build through the same mirror path as every other
+ * version, then adds the loader script to the HTML it already rewrote.
+ *
+ * This is also why the instance needs a rewritten page rather than a plain
+ * `window.open`: the loader has to exist inside the document the client runs in.
+ */
+function forgeJsPatchFor(versionId) {
+    const item = (typeof catalogById === 'function') ? catalogById(versionId) : null;
+    if (!item || item.patch !== 'forgejs') return null;
+    return { instance: item.id, minecraft: item.base || item.id };
+}
+
+function injectForgeJsIntoHtml(html, versionId) {
+    const patch = forgeJsPatchFor(versionId);
+    if (!patch || typeof html !== 'string') return html;
+    if (html.indexOf('data-forgejs=') >= 0) return html;      /* already patched */
+    /* absolute, because this HTML may end up in a blob: or about:blank document
+       whose base URL is not the launcher's */
+    let src = 'tools/forgejs/page/boot.js';
+    try { src = new URL(src, location.href).href; } catch (e) { /* keep the relative path */ }
+    const config = { instance: patch.instance, minecraft: patch.minecraft, patch: 'forgejs' };
+    const injection = '<script>window.__forgejsConfig = ' + JSON.stringify(config) + ';</script>'
+        + '<script src="' + src + '" data-forgejs="' + patch.instance + '"></script>';
+    const at = html.lastIndexOf('</body>');
+    return at >= 0 ? html.slice(0, at) + injection + html.slice(at) : html + injection;
+}
+
 function gxBuildUrl(base, folder) {
     return base + '/game/' + folder.split('/').map(encodeURIComponent).join('/') + '/index.html';
 }
@@ -415,6 +446,11 @@ function ensureMirror() {
 // are preferred — a readable host first — but not what happens when none of them is readable: the
 // launch falls back to opening the URL, which a mirror without CORS headers supports fine.
 async function resolveGameUrl(folder, needsText) {
+    /* a patched instance has no folder of its own: ask for its base build */
+    if (typeof catalogById === 'function') {
+        const entry = catalogById(folder);
+        if (entry && entry.base && entry.base !== folder) return resolveGameUrl(entry.base, needsText);
+    }
     const encoded = folder.split('/').map(encodeURIComponent).join('/');
     const localUrl = new URL('game/' + encoded + '/index.html', location.href).href;
     try {
@@ -505,14 +541,22 @@ async function playGame() {
     // HARD OVERRIDE: on Cloudflare Workers (*.workers.dev), always use blob.
     // No cookie, no settings page involvement — this check happens first,
     // every time, regardless of anything else.
-    const method = getEffectiveLaunchMethod();
+    let method = getEffectiveLaunchMethod();
 
     setStatus('CHECKING SOURCE...');
     const launchVersion = _selectedVersion;
+
+    /* A patched instance cannot be opened as a plain URL: the patch lives in the
+     * rewritten HTML, so Regular mode would silently open an unpatched client. */
+    if (method === 'regular' && forgeJsPatchFor(launchVersion)) {
+        showToast('ForgeJS loads through the patched page — launching as a blob instead of opening the URL directly.', false, 6000);
+        method = 'blob';
+    }
     // Blob, about:blank and WISP all fetch the client's text and rewrite it; regular and popup just
     // open it. The difference decides which mirror is worth asking first — and, if none of them can
     // be read, whether the launch fails or falls back to opening the URL directly.
-    const needsText = (method !== 'regular' && method !== 'popup') || isWispEnabled();
+    const needsText = (method !== 'regular' && method !== 'popup') || isWispEnabled()
+        || !!forgeJsPatchFor(launchVersion);
     const absUrl = await resolveGameUrl(launchVersion, needsText);
     if (!absUrl) {
         const item = (typeof catalogById === 'function') ? catalogById(launchVersion) : null;
@@ -590,7 +634,7 @@ async function playGame() {
 
     if (wispOn && method === 'popup') {
         setStatus('WISP: INJECTING...');
-        _fetchWithProgress(absUrl).then(html => injectWispIntoHtml(html)).then(html => injectServersIntoHtml(html)).then(html => injectProfileIntoHtml(html, launchVersion)).then(html => {
+        _fetchWithProgress(absUrl).then(html => injectWispIntoHtml(html)).then(html => injectServersIntoHtml(html)).then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion)).then(html => {
             const blob = new Blob([html], { type: 'text/html' });
             const blobUrl = URL.createObjectURL(blob);
             const w = window.open(blobUrl, '_blank', popupFeatures);
@@ -617,7 +661,7 @@ async function playGame() {
         _fetchWithProgress(absUrl).then(html => {
             return wispOn ? injectWispIntoHtml(html) : html;
         }).then(html => {
-            return injectProfileIntoHtml(injectServersIntoHtml(html), launchVersion);
+            return injectForgeJsIntoHtml(injectProfileIntoHtml(injectServersIntoHtml(html), launchVersion), launchVersion);
         }).then(html => {
             const win = window.open('', '_blank');
             if (!win) { showToast('Popup blocked.', true); return; }
@@ -631,7 +675,7 @@ async function playGame() {
             if (wispOn) {
                 showToast('WISP failed (' + err.message + ') — launching without WISP.', true);
                 setStatus('WISP ERROR — LAUNCHING WITHOUT WISP');
-                _fetchWithProgress(absUrl).then(html => injectServersIntoHtml(html)).then(html => injectProfileIntoHtml(html, launchVersion)).then(html => {
+                _fetchWithProgress(absUrl).then(html => injectServersIntoHtml(html)).then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion)).then(html => {
                     const win = window.open('', '_blank');
                     if (!win) { showToast('Popup blocked.', true); return; }
                     win.document.open();
@@ -654,7 +698,7 @@ async function playGame() {
         _fetchWithProgress(absUrl).then(html => {
             return wispOn ? injectWispIntoHtml(html) : html;
         }).then(html => {
-            return injectProfileIntoHtml(injectServersIntoHtml(html), launchVersion);
+            return injectForgeJsIntoHtml(injectProfileIntoHtml(injectServersIntoHtml(html), launchVersion), launchVersion);
         }).then(html => {
             const blob    = new Blob([html], { type: 'text/html' });
             const blobUrl = URL.createObjectURL(blob);
@@ -666,7 +710,7 @@ async function playGame() {
             if (wispOn) {
                 showToast('WISP failed (' + err.message + ') — launching without WISP.', true);
                 setStatus('WISP ERROR — LAUNCHING WITHOUT WISP');
-                _fetchWithProgress(absUrl).then(html => injectServersIntoHtml(html)).then(html => injectProfileIntoHtml(html, launchVersion)).then(html => {
+                _fetchWithProgress(absUrl).then(html => injectServersIntoHtml(html)).then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion)).then(html => {
                     const blob = new Blob([html], { type: 'text/html' });
                     const blobUrl = URL.createObjectURL(blob);
                     window.open(blobUrl, '_blank');
@@ -1210,7 +1254,7 @@ async function playCustom() {
     if (window._customBuildId && !window._customHtml) {
         return playImportedBuild();
     }
-    const method = getEffectiveLaunchMethod();
+    let method = getEffectiveLaunchMethod();
     const wispOn = isWispEnabled();
     const name = window._customName || 'custom.html';
     let html = window._customHtml;
