@@ -281,6 +281,35 @@ const waitFor = async (predicate, ms) => {
         bridge.lookup('nmcg_Gui_drawTexturedModalRect').length + '/'
         + bridge.lookup('nmcg_Gui_drawTexturedModalRect1').length);
 
+    /* A `@Redirect` in a jar edits one call inside a method. This build has no
+     * instructions, but it has late-bound names: the client's method bodies call
+     * `nmcg_GuiScreen_renderToolTip($this, ...)` by name, so the honest equivalent is
+     * to put another function under that name while the target method runs. What
+     * that has to mean, against the client's real function: the swap is visible to
+     * the client's own lookup, and the original is back afterwards. */
+    const drawnName = 'nmcg_Gui_drawTexturedModalRect';
+    const originalDraw = bridge.lookup(drawnName);
+    check('the client has a binding a rewrite could swap',
+        typeof bridge.swap === 'function' && typeof originalDraw === 'function',
+        typeof bridge.swap + '/' + typeof originalDraw);
+    if (typeof bridge.swap === 'function' && typeof originalDraw === 'function') {
+        const seen = [];
+        const replacement = function () { seen.push(Array.prototype.slice.call(arguments).length); return 'swapped'; };
+        const restore = bridge.swap({ kind: 'static', name: drawnName, where: drawnName, fn: originalDraw }, replacement);
+        check('the swapped binding is the one the client looks up', bridge.lookup(drawnName) === replacement,
+            String(bridge.lookup(drawnName) === replacement));
+        const answer = bridge.lookup(drawnName)({}, 1, 2, 3, 4, 5, 6);
+        check('and the rewrite decides what the call returns', answer === 'swapped', String(answer));
+        check('with the arguments the client would have passed', seen.length === 1 && seen[0] === 7,
+            JSON.stringify(seen));
+        restore();
+        check('the client\'s own function is back when the method returns',
+            bridge.lookup(drawnName) === originalDraw, String(bridge.lookup(drawnName) === originalDraw));
+        restore();
+        check('and restoring twice is not a second edit for the client to undo',
+            bridge.lookup(drawnName) === originalDraw);
+    }
+
     /* `instanceof`, which is what decides whether a food overlay draws at all: for a
      * client object the answer is the client's own prototype chain. */
     const liveRuntime = sb.__forgejsRuntime;

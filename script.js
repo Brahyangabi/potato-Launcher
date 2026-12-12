@@ -554,7 +554,7 @@ async function forgeJsPageSource() {
         get('tools/forgejs/page/epilogue.js'),
         get('tools/forgejs/page/boot.js'),
         get('tools/forgejs/page/forge.js'),
-        get('tools/forgejs/page/runtime.js?v=6'),
+        get('tools/forgejs/page/runtime.js?v=7'),
         get('tools/forgejs/jar-meta.js?v=2')
     ]);
     return { epilogue: all[0], boot: all[1], forge: all[2], runtime: all[3], jarMeta: all[4] };

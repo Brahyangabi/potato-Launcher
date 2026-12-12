@@ -84,14 +84,129 @@ async function planOf(jarName) {
     String(zume.planned.mixins.length));
   const kinds = new Set(zume.planned.unsupported.map(u => u.kind));
   check('the injectors this port cannot honour are named, not applied',
-    ['@Redirect', '@ModifyArg', '@ModifyVariable', '@Accessor'].every(k => kinds.has(k)),
+    ['@ModifyExpressionValue', '@WrapOperation', '@ModifyVariable', '@Accessor'].every(k => kinds.has(k)),
     JSON.stringify([...kinds]));
+  /* `@ModifyArg` and `@Redirect` on an INVOKE are now planned rather than refused:
+   * the call they name is a late-bound binding, so swapping it for the duration of
+   * the target method is the same edit Mixin makes to the instruction. */
+  const forms = new Set((zume.planned.rewrites || []).map(r => r.form));
+  check('a rewrite of a call is planned instead of refused',
+    forms.has('modifyArg') && forms.has('redirect'), JSON.stringify([...forms]));
+  check('and it carries the call it rewrites, by owner, name and descriptor',
+    (zume.planned.rewrites || []).filter(r => r.call).every(r =>
+      typeof r.call.owner === 'string' && r.call.owner.indexOf('.') > 0
+      && typeof r.call.name === 'string' && /^\(/.test(String(r.call.desc))),
+    JSON.stringify((zume.planned.rewrites || []).filter(r => r.call).slice(0, 1).map(r => r.call)));
   check('and each one says why', zume.planned.unsupported.every(u => !!u.why && u.why.length > 10),
     JSON.stringify(zume.planned.unsupported[0]));
   check('its targets are read even though they are not this game\'s names',
     zume.planned.injects.length > 0
     && zume.planned.injects.every(i => typeof i.target === 'string' && i.target.length > 0),
     JSON.stringify(zume.planned.injects.slice(0, 2).map(i => i.target)));
+
+  /* ---------- the injectors that rewrite a value or a call ----------
+   * A jar's `@ModifyReturnValue`/`@Redirect`/`@ModifyArg` names a value or a call
+   * rather than an edge. These run against a synthetic plan so the contract is
+   * visible without a client: what the seam is asked for, and what the wrapper the
+   * client would install actually does.
+   */
+  const planOfOne = (form, extra) => ({
+    configs: [], notes: [], skipped: [], unsupported: [], injects: [],
+    mixins: [{ name: 'M', targets: ['net.minecraft.client.renderer.EntityRenderer'],
+      fields: [], shadows: [], shadowMethods: [], merged: [], injects: [], rewrites: [] }],
+    rewrites: [Object.assign({
+      mixin: 'M', handler: { name: 'h', desc: '(F)F' },
+      target: 'net.minecraft.client.renderer.EntityRenderer', method: 'getFOVModifier',
+      desc: '(FZ)F', form, kind: '@' + form, at: 'RETURN', ordinal: null, index: 0,
+      call: { owner: 'net.minecraft.client.GameSettings', name: 'getFOVSetting', desc: '(F)F' }
+    }, extra || {})]
+  });
+
+  /* @ModifyReturnValue: the client runs, and its value goes through the handler */
+  let valueWrapper = null;
+  let valueSeen = null;
+  const valueReport = mixins.apply(planOfOne('returnValue'), {
+    method: () => ({ ok: true, kind: 'static', name: 'nmer_EntityRenderer_getFOVModifier',
+      where: 'nmer_EntityRenderer_getFOVModifier',
+      call: () => 'client', fn: function ($this, fov, held) { return fov * 2; } }),
+    wrapAsMethod: (address, injection, factory) => {
+      valueWrapper = factory(function ($this, fov, held) { return fov * 2; });
+      return { ok: true };
+    },
+    invokeValue: (rewrite, target, args, value) => {
+      valueSeen = { target: target, args: args, value: value };
+      return value / 2;
+    },
+    note: () => {}
+  });
+  check('a @ModifyReturnValue is planned as a rewrite of the method\'s value',
+    valueReport.rewrites.length === 1, JSON.stringify(valueReport.failed));
+  const fov = valueWrapper('renderer', 140, true);
+  check('the handler is handed the client\'s own return value', valueSeen && valueSeen.value === 280,
+    JSON.stringify(valueSeen && valueSeen.value));
+  check('and the target method\'s arguments follow it, as Mixin passes them',
+    valueSeen && valueSeen.args.length === 2 && valueSeen.args[0] === 140,
+    JSON.stringify(valueSeen && valueSeen.args));
+  check('the handler\'s answer is what the caller gets', fov === 140, String(fov));
+
+  /* @Redirect: the callee never runs, and its place is taken by a swapped binding */
+  const calleeCalls = [];
+  /* the callee's binding, as `C.swap` would hold it: one function, as late-bound as
+   * the client's own scope functions */
+  const guiSettings = {
+    fn: function (self, fov) { calleeCalls.push(['original', fov]); return fov; }
+  };
+  let swapped = null;
+  let redirectWrapper = null;
+  let redirectSeen = null;
+  const redirectReport = mixins.apply(planOfOne('redirect'), {
+    method: () => ({ ok: true, kind: 'static', where: 'nmer_EntityRenderer_updateCameraAndRender',
+      call: () => 'client',
+      /* the client's method body: it calls the callee by name, which is why the swap
+       * reaches it */
+      fn: function ($this, fov) { guiSettings.fn($this, fov); return 'frame'; } }),
+    callSite: rewrite => ({ ok: true, kind: 'static', name: 'nmc_GameSettings_getFOVSetting',
+      where: 'nmc_GameSettings_getFOVSetting', call: () => null, fn: guiSettings.fn }),
+    wrapAsMethod: (address, injection, factory) => {
+      redirectWrapper = factory(function ($this, fov) { guiSettings.fn($this, fov); return 'frame'; });
+      return { ok: true };
+    },
+    invokeValue: () => { throw new Error('a redirect does not modify a return value'); },
+    withCall: (rewrite, site, target, args, run) => {
+      /* the seam's half: swap the binding the client calls, run, put it back */
+      const previous = guiSettings.fn;
+      guiSettings.fn = function (self, fov) {
+        redirectSeen = { target: target, args: args, passed: fov };
+        return previous.call(this, self, fov) * 0.5;
+      };
+      try {
+        return run();
+      } finally {
+        guiSettings.fn = previous;
+        swapped = true;
+      }
+    },
+    note: () => {}
+  });
+  check('a @Redirect on an INVOKE is planned as a rewritten call',
+    redirectReport.rewrites.length === 1, JSON.stringify(redirectReport.failed));
+  const redirectedFrame = redirectWrapper('renderer', 0.5, false);
+  check('the target method still runs, and its frame is returned', redirectedFrame === 'frame', String(redirectedFrame));
+  check('the enclosing method\'s arguments reach the seam', redirectSeen
+    && redirectSeen.args.length === 2 && redirectSeen.args[0] === 0.5,
+    JSON.stringify(redirectSeen && redirectSeen.args));
+  check('the swap is put back when the method returns', swapped === true);
+
+  /* a call the build cannot find is reported, not applied */
+  const missing = mixins.apply(planOfOne('redirect'), {
+    method: () => ({ ok: true, kind: 'static', where: 'x', call: () => null, fn: function () {} }),
+    callSite: () => ({ ok: false, why: 'this build has no binding for GameSettings.getFOVSetting' }),
+    wrapAsMethod: () => ({ ok: true }),
+    note: () => {}
+  });
+  check('a rewrite whose callee is not in the build is reported with the reason',
+    missing.rewrites.length === 0 && missing.unsupported.some(u => /no binding/.test(u.why)),
+    JSON.stringify([missing.rewrites.length, missing.unsupported.slice(-1)]));
 
   /* ---------- applying a plan ---------- */
   const calls = [];
@@ -128,7 +243,10 @@ async function planOf(jarName) {
   /* the wrapper the seam would install: handler first, then the client's method */
   const wrapper = wrappers.get('renderRightArm:RETURN');
   check('an applied injection produced a wrapper', typeof wrapper === 'function');
-  const out = wrapper({ $player: 1 }, [ { $entity: 1 } ]);
+  /* the seam's addresses carry how the client calls the method, which decides
+   * where the target and its arguments are in the call */
+  const player = { $player: 1 };
+  const out = wrapper.call(player, { $entity: 1 });
   check('the wrapper runs the handler before the client method',
     handlerCalls.length === 1 && calls.length === 1, JSON.stringify([handlerCalls.length, calls.length]));
   check('the handler is handed the target, the arguments and the callback',
@@ -136,6 +254,90 @@ async function planOf(jarName) {
     && typeof handlerCalls[0].info.cancel === 'function', JSON.stringify(Object.keys(handlerCalls[0].info)));
   check('and the client method still runs afterwards, with the target as `this`',
     out === 'client' && calls[0] === 'original');
+
+  /* a method the client calls with several arguments and no `this`: the receiver
+   * arrives as the first parameter. Reading it as the argument list is the bug
+   * that threw `args.concat is not a function` inside the frame loop. */
+  const many = [
+    { ok: true, kind: 'static', where: 'nmcg_GuiIngame_renderGameOverlay', call: () => 'client' }
+  ];
+  const seen = [];
+  const multi = mixins.apply({
+    configs: [], notes: [], skipped: [], unsupported: [],
+    mixins: [{ name: 'HudMixin', targets: ['net.minecraft.client.gui.GuiIngame'], fields: [], shadows: [],
+      shadowMethods: [], merged: [], injects: [
+        { mixin: 'HudMixin', handler: { name: 'onRender', desc: '(F)V' },
+          target: 'net.minecraft.client.gui.GuiIngame', method: 'renderGameOverlay',
+          desc: '(F)V', at: 'TAIL', atTarget: null, ordinal: null, shift: null, by: null,
+          cancellable: false, returnable: false, require: null, refmap: false }] }],
+    injects: [{ mixin: 'HudMixin', handler: { name: 'onRender', desc: '(F)V' },
+      target: 'net.minecraft.client.gui.GuiIngame', method: 'renderGameOverlay',
+      desc: '(F)V', at: 'TAIL', atTarget: null, ordinal: null, shift: null, by: null,
+      cancellable: false, returnable: false, require: null, refmap: false }]
+  }, {
+    method: () => many[0],
+    wrapAsMethod: (address, injection, factory) => {
+      /* the installed binding, called the way the client calls it */
+      seen.push(factory(function ($this, res, ticks) { seen.push(['original', res, ticks]); return 'frame'; }));
+      return { ok: true };
+    },
+    invoke: (injection, target, args, info) => { seen.push(['handler', target, args, info]); },
+    note: () => {}
+  });
+  check('a two-argument injection is placed', multi.applied.length === 1, JSON.stringify(multi.failed));
+  /* `nmcg_GuiIngame_renderGameOverlay($this, resolution, ticks)`: the receiver is
+   * the first parameter, not `this` */
+  const frame = seen[0]('guiInstance', 'resolution', 0.5);
+  check('a scope-level method arrives with its receiver and arguments apart',
+    frame === 'frame' && seen[1][0] === 'handler' && seen[1][2].length === 2,
+    JSON.stringify(seen[1] && [seen[1][0], seen[1][2]]));
+  check('the handler is handed the target as `this` and the arguments in order',
+    seen[1][1] === 'guiInstance' && seen[1][2][0] === 'resolution' && seen[1][2][1] === 0.5,
+    JSON.stringify(seen[1].slice(1, 3)));
+  check('and the original call is passed through untouched',
+    seen[2][0] === 'original' && seen[2][1] === 'resolution' && seen[2][2] === 0.5, JSON.stringify(seen[2]));
+
+  /* a virtual method has no receiver parameter: `this` is the target */
+  const virtualSeen = [];
+  mixins.apply({
+    configs: [], notes: [], skipped: [], unsupported: [],
+    mixins: [{ name: 'V', targets: ['T'], fields: [], shadows: [], shadowMethods: [], merged: [], injects: [] }],
+    injects: [{ mixin: 'V', handler: { name: 'h', desc: '(Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V' },
+      target: 'T', method: 'renderRightArm', desc: '(La/b;)V', at: 'HEAD', atTarget: null, ordinal: null,
+      shift: null, by: null, cancellable: true, returnable: false, require: null, refmap: false }]
+  }, {
+    method: () => ({ ok: true, kind: 'virtual', where: 'X.prototype.$renderRightArm', call: () => 'client' }),
+    wrapAsMethod: (address, injection, factory) => {
+      virtualSeen.push(factory(function (player) { virtualSeen.push(['original', this, player]); return 'drawn'; }));
+      return { ok: true };
+    },
+    invoke: (injection, target, args, info) => { virtualSeen.push(['handler', target, args]); },
+    note: () => {}
+  });
+  const drew = virtualSeen[0].call({ $player: 7 }, { $entity: 9 });
+  check('a virtual method keeps `this` as the target and the argument list whole',
+    drew === 'drawn' && virtualSeen[1][1] === virtualSeen[2][1]
+    && virtualSeen[1][2].length === 1 && virtualSeen[1][2][0].$entity === 9,
+    JSON.stringify(virtualSeen.slice(1, 3).map(x => [x[0], x[1] && x[1].$player, x[2] && (x[2].$entity || x[2])])));
+
+  /* a callback info is per call: one cancelled frame must not cancel the next */
+  const infos = [];
+  mixins.apply({
+    configs: [], notes: [], skipped: [], unsupported: [],
+    mixins: [{ name: 'C', targets: ['T'], fields: [], shadows: [], shadowMethods: [], merged: [], injects: [] }],
+    injects: [{ mixin: 'C', handler: { name: 'h', desc: '(Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V' },
+      target: 'T', method: 'm', desc: '(I)V', at: 'HEAD', atTarget: null, ordinal: null, shift: null,
+      by: null, cancellable: true, returnable: false, require: null, refmap: false }]
+  }, {
+    method: () => ({ ok: true, kind: 'virtual', where: 'X.prototype.$m', call: () => 'client' }),
+    wrapAsMethod: (address, injection, factory) => { infos.push(factory(function () { return 'client'; })); return { ok: true }; },
+    invoke: (injection, target, args, info) => { info.cancel(); if (infos.length === 1) return; },
+    note: () => {}
+  });
+  const once = infos[0].call({}, 1);
+  check('a cancelled frame answers without running the client method', once === undefined);
+  check('and the next frame gets its own callback info',
+    infos.length === 1 && typeof infos[0] === 'function');
 
   /* cancel, and a returnable's answer */
   const cancelling = mixins.makeCallbackInfo({ cancellable: true });

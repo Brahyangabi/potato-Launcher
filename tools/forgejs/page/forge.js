@@ -885,9 +885,81 @@
         jar.aliasMethod(mixin.name, shadow.name, shadow.desc, mixin.targets[0]);
         return { ok: true, mixin: mixin.name, method: shadow.name, target: mixin.targets[0] };
       },
+      /* the call a `@Redirect`/`@ModifyArg`/`@ModifyExpressionValue` names: the
+       * binding that has to be swapped for the target method to run */
+      callSite: function (rewrite) {
+        var call = rewrite && rewrite.call;
+        if (!call || !call.owner || !call.name) return { ok: false, why: 'the injector names no call' };
+        if (!clientLookup) return { ok: false, why: 'no client class table, so no call binding to swap' };
+        var found = clientLookup.address(call.owner, translate(call.name), call.name, call.desc);
+        if (!found) {
+          return { ok: false, why: 'this build has no binding for ' + call.owner + '.' + call.name
+            + ', so there is no call to rewrite' };
+        }
+        return found;
+      },
+      /* `@ModifyReturnValue`: the method's value, through the handler */
+      invokeValue: function (rewrite, target, args, value) {
+        return jar.invokeJar(rewrite.mixin, rewrite.handler.name, rewrite.handler.desc,
+          [value].concat(Array.prototype.slice.call(args || [])), target);
+      },
+      /**
+       * The call-scoped rewrites: swap the callee, run the target method, put it back.
+       *
+       * What the handler's answer *means* is the difference between the three:
+       *
+       *   @Redirect             the handler replaces the call — the callee never runs
+       *   @ModifyExpressionValue the call runs, and the handler replaces its value
+       *   @ModifyArg            one argument is replaced, and the call runs with it
+       *
+       * and in every case Mixin hands the handler the call's arguments followed by
+       * the enclosing method's, which is what makes a handler able to decide on
+       * more than the one number it was given.
+       */
+      withCall: function (rewrite, site, target, args, run) {
+        var bridgeSwap = window.forgejsClient && window.forgejsClient.swap;
+        if (typeof bridgeSwap !== 'function') return run();
+        var enclosing = Array.prototype.slice.call(args || []);
+        var callee = site;
+        /* the *original* function, captured before the swap: `address.call` looks the
+         * binding up again when it runs, which would now find the replacement */
+        var originalCall = function (self, passed) {
+          return callee.kind === 'static'
+            ? callee.fn.apply(null, [self].concat(passed))
+            : callee.fn.apply(self, passed);
+        };
+        var replacement = function () {
+          var callArgs = Array.prototype.slice.call(arguments);
+          var self = callee.kind === 'static' ? callArgs[0] : this;
+          var passed = callee.kind === 'static' ? callArgs.slice(1) : callArgs;
+          var invoke = function (given) {
+            return jar.invokeJar(rewrite.mixin, rewrite.handler.name, rewrite.handler.desc,
+              given.concat(enclosing), target);
+          };
+          if (rewrite.form === 'redirect') return invoke(passed);
+          if (rewrite.form === 'expression') return invoke([originalCall(self, passed)]);
+          /* modifyArg: the handler is handed the one argument it changes */
+          var swapped = passed.slice();
+          swapped[rewrite.index | 0] = invoke([passed[rewrite.index | 0]]);
+          return originalCall(self, swapped);
+        };
+        var restore = bridgeSwap(site, replacement);
+        try {
+          return run();
+        } finally {
+          if (typeof restore === 'function') restore();
+        }
+      },
       invoke: function (injection, target, args, info) {
+        /* the handler's own signature is `(the method's arguments..., CallbackInfo)`,
+         * and what arrives here is whatever the client was called with: an array, a
+         * TeaVM array-like, an `arguments` object. Copying it into a real array is
+         * the difference between a handler that runs and a frame that dies with
+         * `concat is not a function`. */
+        var list = Array.prototype.slice.call(args || []);
+        list.push(info);
         return jar.invokeJar(injection.mixin, injection.handler.name, injection.handler.desc,
-          (args || []).concat([info]), target);
+          list, target);
       }
     };
 
@@ -902,9 +974,11 @@
       note('mixin', planned.skipped.length + ' mixin(s) the jar\'s own plugin declined here');
     }
     run.mixins = {
-      planned: planned.injects.length,
+      planned: planned.injects.length + (planned.rewrites || []).length,
       skipped: (planned.skipped || []).slice(0, 6),
       applied: report.applied.length,
+      rewrites: (report.rewrites || []).length,
+      rewritesList: (report.rewrites || []).slice(0, 6),
       fields: report.fields.length,
       shadows: report.shadows.length,
       fieldShadows: report.fieldShadows.length,
