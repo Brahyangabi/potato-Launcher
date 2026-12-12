@@ -155,6 +155,20 @@
     return node;
   }
 
+  /* What the jar would add to a resource pack, and what 1.12.2 does with it: the
+   * files become an FMLFileResourcePack, always enabled, and the Resource Packs
+   * screen never shows it. Saying so here is more useful than a number. */
+  function describeResources(mod) {
+    var r = mod.resources;
+    if (!r || (!r.assets && !r.data)) return null;
+    var parts = [];
+    if (r.assets) parts.push(r.assets + (r.assets === 1 ? ' file' : ' files'));
+    if (r.textures) parts.push(r.textures + ' texture' + (r.textures === 1 ? '' : 's'));
+    if (r.lang) parts.push(r.lang + ' lang');
+    if (r.data) parts.push(r.data + ' data');
+    return parts.join(', ') + ' \u2014 shipped as a resource pack, not read yet';
+  }
+
   function detailFor(mod) {
     var box = el('div', 'fj-detail');
     if (!mod) {
@@ -188,7 +202,8 @@
       ['Minecraft: ', mod.mcversion],
       ['Credits: ', mod.credits],
       ['Authors: ', (mod.authors && mod.authors.length) ? mod.authors.join(', ') : null],
-      ['File: ', mod.jar]
+      ['File: ', mod.jar],
+      ['Resources: ', describeResources(mod)]
     ];
     for (var i = 0; i < lines.length; i++) {
       if (!lines[i][1]) continue;
