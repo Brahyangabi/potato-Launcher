@@ -146,6 +146,8 @@ function makeSandbox(opts = {}) {
             error: (...a) => logs.push('ERROR ' + a.join(' '))
         },
         setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms || 0, 5)),
+        /* the client tick the loader posts on: 20 a second, the rate Forge uses */
+        setInterval: (fn, ms) => setInterval(fn, Math.min(ms || 0, 25)),
         clearTimeout,
         fetch: url => {
             if (/\.jar$/.test(String(url))) {
@@ -215,6 +217,9 @@ function makeSandbox(opts = {}) {
      * here is what makes this sandbox able to fail the way the browser failed. */
     const clientScope = {};
     const clientCalls = [];
+    /* every textured draw, with its arguments: "it drew" is not the question a
+     * placement bug asks */
+    const draws = [];
     if (opts.withClient !== false) {
         /* A client *object*: TeaVM keeps every field as `$name`. */
         const foodStats = { $foodLevel: 20, $foodSaturationLevel: 5, $foodExhaustionLevel: 2.5 };
@@ -249,6 +254,9 @@ function makeSandbox(opts = {}) {
          * with the arities the real build has */
         clientScope.nmcg_Gui_drawTexturedModalRect = function ($this, x, y, u, v, w, h) {
             clientCalls.push('drawTexturedModalRect(ints)');
+            /* where, not just that: the exhaustion underlay is a *width* and a
+             * place, so the test has to be able to see both */
+            draws.push({ x: x, y: y, u: u, v: v, w: w, h: h });
         };
         clientScope.nmcg_Gui_drawTexturedModalRect0 = function ($this, x, y, u, v, w, h) {
             clientCalls.push('drawTexturedModalRect(floats)');
@@ -332,6 +340,7 @@ function makeSandbox(opts = {}) {
         };
         sb.__clientScope = clientScope;
         sb.__clientCalls = clientCalls;
+        sb.__draws = draws;
         sb.__textureManager = textureManager;
         sb.__glCalls = glCalls;
     }
@@ -564,6 +573,50 @@ function waitFor(sb, predicate, ms) {
     check('with nothing pending and no error left over',
         !rich.sb.__forgejsRun.texturePending && !rich.sb.__forgejsRun.error,
         JSON.stringify([rich.sb.__forgejsRun.texturePending, rich.sb.__forgejsRun.error]));
+
+    /* The exhaustion underlay: the dark bar behind the hunger icons that grows as
+     * the player gets closer to losing a hunger point. It is drawn by the mod's own
+     * method from `Pre(FOOD)`, from the player's exhaustion read through the
+     * client's own FoodStats field, so this is the check that the *darkening* is
+     * real: a bar of a width that comes from the number, in the food row. */
+    const stats = rich.sb.__clientScope.nmc_Minecraft_theMinecraft.$player.$foodStats;
+    stats.$foodExhaustionLevel = 3.0;
+    const beforeDraws = (rich.sb.__draws || []).length;
+    let preError = null;
+    try {
+        rich.sb.__forgejsRuntime.bus.post(rich.sb.__forgejsRuntime.makeEvent(
+            'net.minecraftforge.client.event.RenderGameOverlayEvent$Pre', {
+                elementType: rich.sb.__forgejsRuntime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'].FOOD,
+                partialTicks: 1,
+                resolution: { getScaledWidth: () => 854, getScaledHeight: () => 480 }
+            }));
+    } catch (error) { preError = error; }
+    const underlay = (rich.sb.__draws || []).slice(beforeDraws).pop();
+    check('the exhaustion underlay draws when the player has exhaustion', !preError && !!underlay,
+        preError ? preError.message : JSON.stringify((rich.sb.__draws || []).slice(beforeDraws)));
+    /* 3.0 of the 4.0 the mod treats as full: 81 * 0.75 = 60.75 -> 60 pixels wide,
+     * ending at the right edge of the food row (scaledWidth/2 + 91 = 518) */
+    check('and its width is the exhaustion, not a constant',
+        !!underlay && underlay.w === 60 && underlay.h === 9
+        && underlay.x === 518 - 60 && underlay.y === 480 - 39 && underlay.u === 81 - 60 && underlay.v === 18,
+        JSON.stringify(underlay));
+    stats.$foodExhaustionLevel = 0;
+    const beforeZero = (rich.sb.__draws || []).length;
+    try {
+        rich.sb.__forgejsRuntime.bus.post(rich.sb.__forgejsRuntime.makeEvent(
+            'net.minecraftforge.client.event.RenderGameOverlayEvent$Pre', {
+                elementType: rich.sb.__forgejsRuntime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'].FOOD,
+                partialTicks: 1,
+                resolution: { getScaledWidth: () => 854, getScaledHeight: () => 480 }
+            }));
+    } catch (error) { /* the mod stops when there is nothing to draw */ }
+    /* at zero the mod still makes the call — with a zero-width bar, which draws
+     * nothing. That is the feature working, not a missing bar: the dark strip is
+     * the *remaining* distance to the next hunger point. */
+    const empty = (rich.sb.__draws || []).slice(beforeZero).pop();
+    check('with no exhaustion the bar is empty, not somewhere else',
+        !!empty && empty.w === 0 && empty.x === 518 && empty.y === 441,
+        JSON.stringify((rich.sb.__draws || []).slice(beforeZero)));
 
     /* a location no loaded jar ships is still a miss that names itself */
     let assetMiss = null;

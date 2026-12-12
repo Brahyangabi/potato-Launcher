@@ -553,6 +553,62 @@ The list is built **before the game starts**, by reading the jars themselves:
 * `window.__forgejsMods` carries the list into the client page; the menu renders
   it. Nothing is executed, and the footer says exactly that.
 
+### Where the Mods button goes, and why it is not a search
+
+The pause menu has a hole Forge itself leaves for "Open to LAN" (`H/4+72-16`, full
+width), so the button goes there. The **title screen has no hole**: every row is
+full, and the logo sits *above* the first row — so "find a free cell, searching
+from the top" lands on the logo, which is what the first attempt did.
+
+The order is now the one a person would use, and every candidate is checked
+against the buttons the client actually put on screen:
+
+1. the two rows Forge itself frees (`forge-lan-row`, `forge-modoptions`);
+2. the left half of a half-width row whose right half is taken — Forge's "Mods"
+   beside "Minecraft Realms" — which is what the 1.12.2 title screen looks like
+   when it has a split row at all;
+3. a row of its own, directly under the lowest button the client drew;
+4. and only then a search, which also starts under the menu.
+
+The client's real title-screen rows were read out of `nmcg_GuiMainMenu_initGui`,
+not guessed: `j = H/4+48`, three 200×20 rows at `j`, `j+24`, `j+48`, then a split
+row at `j+84` (98+98) and the language button at `W/2-124`. Every cell is taken,
+so at 854×480 the button lands at `(327, 280, 200×20)` — a row under the menu,
+covering nothing. `tools/forgejs/test/live-client.test.js` seeds exactly those
+rows and asserts the button overlaps none of them.
+
+### The two seams a food overlay needs, and the tick it animates in
+
+Forge's food support is three separate events, and a port that fires fewer of them
+draws half a feature:
+
+* `RenderGameOverlayEvent.Pre(FOOD)`, before the client draws the hunger row —
+  this is where the exhaustion underlay (the dark strip that grows as you get
+  closer to losing a hunger point) is drawn *behind* the icons;
+* `Post(FOOD)`, after that row — the saturation overlay and the food values;
+* `TickEvent.ClientTickEvent` — the "food you are about to eat" flash steps its
+  alpha here, so with no ticks it is a still frame at alpha 0.
+
+The epilogue therefore wraps `GuiIngame.renderPlayerStats` (the pass that draws
+food in this build) and hands the page `pre` and `post` callbacks, and the page
+posts Forge's client tick on a 50 ms timer — twenty a second, Forge's own rate.
+
+`RenderTooltipEvent.PostText` is the same idea one screen up: the epilogue wraps
+`GuiScreen.renderToolTip` (which is handed the `ItemStack`) and
+`GuiScreen.drawHoveringText` (which draws the box), and posts the event after the
+client has drawn it. The width and height are Forge's definition — the widest
+line and the box height, measured with the client's own `FontRenderer` — because
+the client does not hand those two numbers out and a constant would put the mod's
+numbers somewhere the tooltip is not.
+
+What is verified where: `tools/forgejs/test/live-client.test.js` asserts the two
+seams wrap the client's own functions and that nothing is posted for a tooltip
+with no `ItemStack` behind it; `tools/forgejs/test/live-mod.test.js` asserts the
+mod's own `onPreRender`/`onRender`/`onClientTick`/`onRenderTooltip` are the
+handlers the bus holds; and `tests/forgejs-page.test.js` posts `Pre(FOOD)` with a
+player at exhaustion 3.0 and checks the bar the mod draws — 60 px wide,
+`(458, 441)`, sprite `(21, 18)` — which is the number, not a picture of one.
+
 ### Never call a resumable client method from a timer
 
 The first version of the epilogue asked the client for its instance the obvious

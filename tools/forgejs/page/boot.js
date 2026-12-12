@@ -197,6 +197,21 @@
     } else {
       parts.push(run.stage);
     }
+    /* Forge's food event has two halves on two different sides of the client's own
+     * draw; a half that stopped is worth saying, because it is the difference
+     * between the underlay behind the icons and nothing at all */
+    if (run.halfError) {
+      parts.push('one half of the food event stopped: ' + String(run.halfError).replace(/^runtime: /, ''));
+    }
+    /* the tooltip is a second seam with its own answer: a loader that draws the
+     * HUD and not the tooltip should say which of the two it got */
+    if (run.tooltips) {
+      parts.push(run.tooltips + ' tooltip' + (run.tooltips === 1 ? '' : 's') + ' drawn by the mod');
+    } else if (run.tooltipError) {
+      parts.push('tooltip stopped: ' + String(run.tooltipError).replace(/^runtime: /, ''));
+    } else if (run.tooltipHook && !/wrapped/.test(String(run.tooltipHook))) {
+      parts.push('tooltip: ' + run.tooltipHook);
+    }
     return parts.join(' · ');
   }
 

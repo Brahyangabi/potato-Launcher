@@ -1873,9 +1873,22 @@
         getPartialTicks() { return this.partialTicks || 0; }
       }
     },
+    /* Fired at the end of GuiScreen.drawHoveringText — after the client has drawn
+     * its own box, which is the moment a mod is allowed to add to it. The geometry
+     * is the box's, not the mouse's: `getX`/`getY` are where the box was asked to
+     * start and `getWidth`/`getHeight` are the widest line and the box height, which
+     * is what Forge's own event carries. */
     'net.minecraftforge.client.event.RenderTooltipEvent$PostText': {
       cancelable: true,
-      methods: { getLines() { return this.lines || []; }, getStack() { return this.stack || null; } }
+      methods: {
+        getLines() { return this.lines || []; },
+        getStack() { return this.stack || null; },
+        getX() { return this.x | 0; },
+        getY() { return this.y | 0; },
+        getWidth() { return this.width | 0; },
+        getHeight() { return this.height | 0; },
+        getFontRenderer() { return this.font || null; }
+      }
     }
   };
 
