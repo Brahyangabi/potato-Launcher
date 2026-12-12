@@ -46,6 +46,32 @@ check('versions.js catalogById searches the version catalog',
   /VERSION_CATALOG\.find/.test(read('versions.js')));
 const catalogById = id => all.find(v => v.id === id) || null;
 
+/* ---------- how the versions tab describes it ---------- */
+const el = { innerHTML: '', textContent: '', style: {}, classList: { add() {}, remove() {}, contains: () => false },
+  appendChild() {}, addEventListener() {}, setAttribute() {}, getAttribute: () => null,
+  querySelector: () => null, querySelectorAll: () => [], focus() {} };
+const uiSandbox = {
+  console, JSON, Date, Math, Promise, URL, setTimeout, clearTimeout,
+  document: { getElementById: () => el, querySelector: () => el, querySelectorAll: () => [],
+    createElement: () => el, addEventListener() {}, body: el },
+  window: { location: { href: 'https://x/' }, addEventListener() {},
+    localStorage: { getItem: () => null, setItem() {} }, matchMedia: () => ({ matches: false, addEventListener() {} }) },
+  localStorage: { getItem: () => null, setItem() {} },
+  location: { href: 'https://x/', search: '' },
+  navigator: { userAgent: 'node' }
+};
+uiSandbox.globalThis = uiSandbox;
+uiSandbox.self = uiSandbox;
+vm.createContext(uiSandbox);
+try { vm.runInContext(read('versions.js'), uiSandbox); } catch (e) { /* page wiring, not needed here */ }
+check('versions.js loads with the new entry', typeof uiSandbox.itemMeta === 'function');
+check('the card says ForgeJS, not "Minecraft 1.12.2 ForgeJS"',
+  uiSandbox.itemMeta(entry) === 'ForgeJS · Minecraft 1.12.2', uiSandbox.itemMeta(entry));
+check('the description explains where the files come from',
+  /same client files as the plain 1\.12\.2 entry/.test(uiSandbox.describeItem(entry)));
+check('the plain entry is still described as a release',
+  uiSandbox.itemMeta(all.find(v => v.id === '1.12.2')) === 'Release · JavaScript');
+
 /* ---------- the HTML patch, lifted out of script.js ---------- */
 /* the whole source block: the patch sits inside it, and `resolveGameUrl` needs
  * the mirror list that block defines */
