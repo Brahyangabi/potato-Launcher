@@ -93,6 +93,12 @@ check('credits appear when the jar has them', /Credits: ?sk89q/.test(detail().te
 check('a logo from the jar is drawn', !!detail().querySelector('img')
     && /^data:image\/png/.test(detail().querySelector('img').src));
 
+const monogram = run([{ id: 'appleskin', name: 'AppleSkin', version: '1.0.14', jar: 'a.jar', logo: null }]);
+monogram.w.forgejsUI.openMods();
+check('a mod with no logo gets a monogram tile, not a gap',
+    monogram.doc.querySelector('.fj-logo-ph').textContent === 'A' + 'S');
+check('and no img element is invented', monogram.doc.querySelector('.fj-head img') === null);
+
 /* the footer has to be honest about what this is */
 const note = doc.querySelector('.fj-note').textContent;
 check('the footer counts the mods', /2 mods/.test(note));
