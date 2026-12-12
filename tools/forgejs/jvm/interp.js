@@ -344,9 +344,12 @@ function run(spec) {
         receiver
       });
       const ret = insn.ref.desc.slice(insn.ref.desc.indexOf(')') + 1);
+      /* A JS boolean is not a Java `int`: `Loader.isModLoaded` answers true/false,
+       * and `ifne` on that value would branch for `false` too. So the return is
+       * converted by its descriptor before it reaches the stack. */
       if (ret === 'V') { /* nothing */ }
-      else if (ret === 'D' || ret === 'J') push2(value);
-      else push(value);
+      else if (ret === 'D' || ret === 'J') push2(coerce(value, ret));
+      else push(coerce(value, ret));
     }
 
     /* ---------- objects ---------- */
@@ -383,6 +386,18 @@ function run(spec) {
     pc = next;
   }
   return undefined;
+}
+
+/** Convert a JS value into the type a Java descriptor promises. */
+function coerce(value, type) {
+  const t = String(type || '');
+  if (value === undefined || value === null) return value;
+  if (t === 'Z') return value ? 1 : 0;
+  if (t === 'I' || t === 'S' || t === 'B' || t === 'C') {
+    return typeof value === 'boolean' ? (value ? 1 : 0) : (value | 0);
+  }
+  if (t === 'F' || t === 'D' || t === 'J') return typeof value === 'number' ? value : Number(value);
+  return value;
 }
 
 /** `(IDLjava/lang/String;)V` -> ['I', 'D', 'Ljava/lang/String;'] */
@@ -431,4 +446,4 @@ function coverage(insns) {
   };
 }
 
-module.exports = { run, coverage, descriptorArgs, IMPLEMENTED, NAMES, nameOf, JsException, HOLE };
+module.exports = { run, coverage, descriptorArgs, coerce, IMPLEMENTED, NAMES, nameOf, JsException, HOLE };

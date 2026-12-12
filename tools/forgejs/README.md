@@ -183,6 +183,55 @@ what the jar contains. What is still missing is not instructions but bindings:
 every `getstatic` and `invoke*` in AppleSkin points at a client symbol that exists
 (it resolves) and has no JS entry point attached yet.
 
+## First light: a mod's own bytecode writes its own config
+
+`preInit` is where FML hands a mod its lifecycle event, and it is the smallest
+honest test of the whole stack — jar, interpreter, binder, Forge classes, event
+bus — because its result is a file.
+
+What runs today, with nothing written for any particular jar:
+
+1. the jar is opened and its classes modelled (`jvm/classes.js`);
+2. FML's order is followed: the mod class is instantiated, then `preInit` is
+   invoked on that instance with a `FMLPreInitializationEvent`;
+3. every call the bytecode makes is dispatched by *whether the jar ships the
+   class*: its own methods are interpreted, Forge's come from `forge/runtime.js`,
+   and the JDK (`String.equals`, `Math.max`) is bound because that is the mod's own
+   logic, not the client's;
+4. `MinecraftForge.EVENT_BUS.register(this)` is answered with a real registration:
+   the jar's `@SubscribeEvent` methods become listeners whose event type comes from
+   the descriptor and whose priority comes from the annotation;
+5. posting the event runs the mod's handler, which re-syncs its settings.
+
+The observable result, from `tests/forgejs-bind.test.js`:
+
+```
+# Configuration file
+
+# These config settings are client-side only
+client {
+    # If true, shows the hunger and saturation values of food ...
+    I:show.food.values.in.tooltip=1
+    ...
+}
+```
+
+That file is written by the mod's bytecode through the ported `Configuration`,
+and reading it back works too — a value already in the file overrides the default,
+which is the difference between "we can write a file" and "the config system works".
+
+Two conversion bugs this found, both the kind that look like the port failing:
+
+* a JS `false` returned from `Loader.isModLoaded` is not the Java `int` 0, so
+  `ifne` branched on it and the mod believed an absent mod was installed. Returns
+  are now converted by their descriptor.
+* `Property.getBoolean` insisted the property be typed `B`, so a value written as
+  `I:name=0` read back as its default. It now parses the value, as Forge does.
+
+What is still unbound is named, in order: `runtime.unbound()` is the binding
+backlog, and it is empty for `preInit` — the first phase needs no client symbols
+at all. The rendering handlers are where `net.minecraft.*` starts.
+
 ## The rule: port the API, not the callers
 
 Forge is a contract, and the way to run Forge mods is to honour it:
