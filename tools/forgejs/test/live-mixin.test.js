@@ -497,6 +497,53 @@ const waitFor = async (predicate, ms) => {
     check('and the stack pointer it reads is a name this build has',
         pointerNameReachable, pointerName);
 
+    /* ---------- the sky hook ----------
+     * The sky is drawn from inside the client's own `RenderGlobal.renderSky`, which
+     * this build keeps as `nmcr_RenderGlobal_renderSky0`. The hook has to be on that
+     * binding, not on a lookalike: a wrapper on a name nobody calls draws nothing and
+     * looks exactly like a pack with no sky.
+     */
+    const wrapped = sb.forgejsClient.wrapped || {};
+    check('the sky hook wrapped the client\'s own renderSky',
+        wrapped.nmcr_RenderGlobal_renderSky0 === true, JSON.stringify(Object.keys(wrapped)));
+    const skyState = R.skyState || null;
+    check('and the sky says which frame it is waiting for',
+        !!skyState && skyState.hooked === 'nmcr_RenderGlobal_renderSky0'
+        && skyState.asked === 0 && skyState.error === null,
+        JSON.stringify(skyState));
+    /* no pack in this harness, so the plan is empty and says so rather than throwing */
+    check('with no pack the sky answers a reason, not a crash',
+        /no pack ships/.test(String((R.sky && R.sky.summary && R.sky.summary()) || '')),
+        String(R.sky && R.sky.summary && R.sky.summary()));
+
+    /* ---------- the draw stream ----------
+     * A port-side renderer would take over `Tessellator.draw`, so the capture has to
+     * be on the binding the client actually calls, and it has to read the geometry
+     * the client is about to submit. Calling it here proves both: the wrapper is
+     * installed, and a draw leaves counts behind.
+     */
+    const captured = (sb.forgejsClient.wrapped || {}).nmcr_Tessellator_draw === true;
+    check('the draw capture wrapped the client\'s own Tessellator.draw', captured);
+
+    let geometry = null;
+    let geometryError = null;
+    try {
+        const WR = sb.forgejsClient.lookup('nleo_WorldRenderer');
+        const buffer = new WR(256);
+        const Tessellator = sb.forgejsClient.lookup('nmcr_Tessellator');
+        const tess = new Tessellator();
+        /* the shape the client's own draw reads: a finished buffer with a count */
+        tess.$worldRenderer = buffer;
+        buffer.$vertexCount0 = 4;
+        buffer.$drawMode = 7;
+        const before = (R.drawCapture || {}).vertices || 0;
+        try { sb.forgejsClient.lookup('nmcr_Tessellator_draw')(tess); } catch (e) { /* the buffer is not real */ }
+        geometry = { before, after: ((R.drawCapture || {}).vertices || 0), modes: (R.drawCapture || {}).modes };
+    } catch (e) { geometryError = e; }
+    check('and a draw leaves the geometry it submitted in the report',
+        !!geometry && geometry.after > geometry.before && !!(geometry.modes && geometry.modes[7]),
+        geometryError ? String(geometryError.message) : JSON.stringify(geometry));
+
     /* ---------- two jars: whose mixins are whose? ----------
      * The panel is per mod and the report used to be one object over the whole
      * launch, so a mod with perfect weaving could read as another mod's failures.

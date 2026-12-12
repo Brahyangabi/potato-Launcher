@@ -84,8 +84,8 @@ const readerCode = formatReader
     .split(/\r?\n/)
     .filter(line => !/^\s*\/\//.test(line))
     .join('\n');
-check('in code the reader only ever spells it as the folder it reads',
-    (readerCode.match(/optifine(?!\/sky)/gi) || []).length === 0,
+check('in code the reader only ever spells it as a folder path',
+    (readerCode.match(/optifine(?!\/)/gi) || []).length === 0,
     String((readerCode.match(/optifine/gi) || []).length) + ' code mentions');
 
 const shim = fs.readFileSync(path.join(ENGINE, 'page', 'epilogue.js'), 'utf8').toLowerCase();

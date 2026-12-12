@@ -40,6 +40,22 @@
     }
   }
 
+  /**
+   * A line for the log that is not a *stage*.
+   *
+   * `note()` records where the launch got to, and the report reads that back ("the
+   * last thing that happened was X"). Work that lands after the launch — reading
+   * the player's packs, for instance — must not rewrite that answer: a launch that
+   * got to the HUD did get to the HUD, whatever a zip did afterwards.
+   */
+  function noteDetail(stage, detail) {
+    var line = '[' + stage + ']' + (detail === undefined ? '' : ' ' + detail);
+    run.log.push(line);
+    if (window.console && window.console.log) {
+      window.console.log('%c[forgejs] ' + line, 'color:#29c');
+    }
+  }
+
   function fail(stage, error) {
     run.stage = stage;
     run.ok = false;
@@ -726,14 +742,97 @@
     return null;
   }
 
-  /** `assets/<domain>/<path>` in a loaded jar, or null */
+  /**
+   * Read the player's resource packs out of the client's own storage.
+   *
+   * The client keeps them in its own IndexedDB filesystem — the launcher writes
+   * there, the client reads there, so the page reads there too rather than
+   * inventing a second home for packs. Only `resourcepacks/*.zip` rows are pulled:
+   * the launcher also writes an exploded copy of every pack, and loading both would
+   * cost twice the memory for the same bytes.
+   *
+   * Nothing about this is fatal. A browser that has never run this build has no
+   * database, a locked database is a browser with two tabs open, and neither is a
+   * reason for a launch to fail — the sky then simply has the jars to look at.
+   */
+  function readPacks(packsModule, packList) {
+    var sourceModule = window.ForgeJS.require('tools/forgejs/forge/packsource.js');
+    var source = sourceModule.createPackSource({
+      rows: readPackRows,
+      unzip: unzip,
+      pack: packsModule.openPack,
+      note: noteDetail
+    });
+    source.read().then(function (found) {
+      run.packSource = { folders: found.folders, problems: found.problems, filtered: found.filtered };
+      if (!found.packs.length) return;
+      found.packs.forEach(function (pack) { packList.userPacks.push(pack); });
+      noteDetail('sky', run.sky ? run.sky.summary() : 'no sky reader');
+    }).catch(function (error) {
+      run.packSource = { problems: [String(error && error.message || error)] };
+    });
+  }
+
+  /** the `resourcepacks/*.zip` rows of the client's filesystem, or an empty list */
+  function readPackRows() {
+    return new Promise(function (resolve, reject) {
+      var idb = window.indexedDB;
+      if (!idb) { reject(new Error('this browser has no IndexedDB')); return; }
+      /* 1.12.2 opens its own store — the launcher writes to both, and this is the
+       * one this build reads */
+      var name = '_net_lax1dude_eaglercraft_v1_8_internal_PlatformFilesystem_1_12_2_resourcePacks';
+      var request;
+      try { request = idb.open(name); } catch (e) { reject(e); return; }
+      request.onupgradeneeded = function () { /* never ran the build here: no packs */ };
+      request.onblocked = function () { reject(new Error('pack storage is locked')); };
+      request.onerror = function () { reject(request.error || new Error('could not open pack storage')); };
+      request.onsuccess = function () {
+        var db = request.result;
+        if (!db.objectStoreNames.contains('filesystem')) {
+          db.close();
+          reject(new Error('no filesystem store'));
+          return;
+        }
+        var rows = [];
+        var tx = db.transaction('filesystem', 'readonly');
+        var cursor = tx.objectStore('filesystem').openCursor();
+        cursor.onsuccess = function () {
+          var current = cursor.result;
+          if (!current) { db.close(); resolve(rows); return; }
+          var record = current.value || {};
+          var path = typeof record.path === 'string' ? record.path : (current.key && current.key[0]) || '';
+          if (/^resourcepacks\/[^/]+\.zip$/i.test(path)) rows.push({ path: path, data: record.data });
+          current.continue();
+        };
+        cursor.onerror = function () {
+          db.close();
+          reject(cursor.error || new Error('could not read pack storage'));
+        };
+      };
+    });
+  }
+
+  /**
+   * `assets/<domain>/<path>` in a resource pack, or null.
+   *
+   * Packs come first and jars second, which is the order the client's own resource
+   * manager searches in: a player's pack overrides a mod's texture, and a mod's jar
+   * is a *default* pack that is always on. Getting this backwards is why "my pack
+   * doesn't retexture this mod" happens.
+   */
   function assetIn(files, shown) {
-    if (!files || !files.has) return null;
     var text = String(shown);
     var colon = text.indexOf(':');
     var domain = colon < 0 ? 'minecraft' : text.slice(0, colon);
     var path = colon < 0 ? text : text.slice(colon + 1);
     var entry = 'assets/' + domain + '/' + path;
+    if (run.packs && typeof run.packs.getResource === 'function') {
+      try {
+        var fromPack = run.packs.getResource(domain + ':' + path, 'assets');
+        if (fromPack) return fromPack;
+      } catch (e) { /* a pack that will not answer is not a texture */ }
+    }
+    if (!files || !files.has) return null;
     return files.has(entry) ? files.get(entry) : null;
   }
 
@@ -892,6 +991,11 @@
         run.packs = packList;
         run.sky = skyModule.createCustomSky({ packs: packList, note: note });
         note('sky', run.sky.summary());
+        /* and then the player's own packs, out of the client's filesystem. This is
+         * async (a zip is read and inflated), so it lands after the launch and
+         * re-logs the sky it found: a pack that ships a sky is worth waiting a few
+         * milliseconds for, and the first frames simply draw nothing. */
+        readPacks(packsModule, packList);
       } catch (skyError) {
         run.sky = null;
         note('sky', 'no sky reader: ' + String(skyError && skyError.message || skyError));
@@ -1541,6 +1645,8 @@
     /* from here on the loader rides the client's own HUD render; the probe stays
      * only to say what is missing while no frame has arrived yet */
     installFrameHook(runtime);
+    installSkyHook();
+    installDrawCapture();
     installTooltipHook(runtime);
     installTitleLine(runtime);
     installTick(runtime);
@@ -1583,6 +1689,377 @@
     var init = { elementType: elementType.FOOD, partialTicks: partialTicks || 0, resolution: resolution };
     runtime.bus.post(runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Pre', init));
     runtime.bus.post(runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Post', init));
+  }
+
+  /* ============================================================
+   * CUSTOM SKY
+   * ============================================================
+   *
+   * The sky is drawn where the client draws its own: inside
+   * `RenderGlobal.renderSky(float, int)`, after the vanilla sky it already drew,
+   * with the camera transform already on the stack. Six quads of a box around the
+   * camera, textured from the layer's 3x2 face atlas, blended the way the layer's
+   * `skyN.properties` asks.
+   *
+   * Three rules hold this together, and each of them is the difference between a
+   * sky and a broken frame:
+   *
+   *   1. The hook runs *after* the client's own method and only when that method
+   *      did not suspend. A suspended frame belongs to the client's scheduler;
+   *      drawing into it would be drawing into somebody else's stack.
+   *   2. Every client call is followed by the same suspension check. If one of
+   *      them suspends anyway, the pass stops where it is, is counted, and after
+   *      three failures the sky turns itself off rather than cost frames for a
+   *      feature that is not working.
+   *   3. The GL state it touches is put back: matrix pushed and popped, blend and
+   *      depth and cull restored, colour reset. A sky that leaves blending on
+   *      changes how the world is drawn, which looks like a client bug.
+   *
+   * What it does not do is stated in the report rather than approximated: the sun
+   * and moon are not replaced yet, and a layer whose blend mode needs fragment
+   * maths (screen, dodge, burn, subtract, overlay) is not drawn at all.
+   */
+
+  function suspended() {
+    var b = window.forgejsClient;
+    try {
+      var fn = b && b.lookup ? b.lookup('$rt_suspending') : null;
+      return typeof fn === 'function' ? !!fn() : false;
+    } catch (e) {
+      return true;                        /* unknown is not a licence to draw */
+    }
+  }
+
+  /** the client functions the sky pass needs, looked up once, or null */
+  function skyGl() {
+    if (run.skyGl !== undefined) return run.skyGl;
+    var b = window.forgejsClient;
+    var one = function (name) {
+      var fn = b && b.lookup ? b.lookup('nleo_GlStateManager_' + name) : null;
+      return typeof fn === 'function' ? fn : null;
+    };
+    var get = function (name) {
+      var value = b && b.lookup ? b.lookup(name) : null;
+      return value === null ? null : value;
+    };
+    /* `DefaultVertexFormats` fills its own statics in a `<clinit>`; without it the
+     * format is null and `begin` would be handed nothing */
+    var clinit = get('nmcrv_DefaultVertexFormats__clinit_');
+    if (typeof clinit === 'function') {
+      try { clinit(); } catch (e) { /* reported by the missing format below */ }
+    }
+    var gl = {
+      push: one('pushMatrix'), pop: one('popMatrix'), rotate: one('rotate'),
+      bind: one('bindTexture'), color: one('color'), resetColor: one('resetColor'),
+      enableTexture: one('enableTexture2D'),
+      enableBlend: one('enableBlend'), disableBlend: one('disableBlend'),
+      blendFunc: one('blendFunc'),
+      enableDepth: one('enableDepth'), disableDepth: one('disableDepth'),
+      enableCull: one('enableCull'), disableCull: one('disableCull'),
+      tessellator: get('nmcr_Tessellator_instance'),
+      draw: get('nmcr_Tessellator_draw'),
+      buffer: get('nmcr_Tessellator_getBuffer'),
+      begin: get('nleo_WorldRenderer_begin'),
+      pos: get('nleo_WorldRenderer_pos'),
+      tex: get('nleo_WorldRenderer_tex'),
+      endVertex: get('nleo_WorldRenderer_endVertex'),
+      format: get('nmcrv_DefaultVertexFormats_POSITION_TEX')
+    };
+    var missing = Object.keys(gl).filter(function (key) { return !gl[key]; });
+    if (missing.length) {
+      note('sky', 'this build has no ' + missing.join(', ') + ', so nothing can be drawn');
+      gl = null;
+    }
+    run.skyGl = gl;
+    return gl;
+  }
+
+  /** the dimension the player is standing in, read as fields, never as calls */
+  function skyDimension() {
+    try {
+      var mc = window.forgejsClient.lookup('nmc_Minecraft_theMinecraft');
+      var world = mc && mc.$world;
+      var provider = world && world.$provider;
+      var id = provider && provider.$dimension;
+      return typeof id === 'number' ? id : 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  /**
+   * The client's own day clock, as the angle the sky turns by.
+   *
+   * Vanilla's `getCelestialAngle` is `(time % 24000) / 24000 - 0.25`, wrapped into
+   * `[-0.25, 0.75)`; it is a *method*, and a method here is a resumable call this
+   * page must not make. The clock under it is a field (`WorldInfo.totalTime`), so
+   * the same number is computed from that. A world with no clock answers null and
+   * the layer is drawn unrotated rather than not drawn at all.
+   */
+  function skyAngle(partialTicks) {
+    try {
+      var mc = window.forgejsClient.lookup('nmc_Minecraft_theMinecraft');
+      var world = mc && mc.$world;
+      var info = world && world.$worldInfo;
+      var total = info && info.$totalTime;
+      if (typeof total !== 'number' || !isFinite(total)) return null;
+      var f = ((total + (Number(partialTicks) || 0)) % 24000) / 24000;
+      var angle = f - 0.25;
+      if (angle < 0) angle += 1;
+      else if (angle > 1) angle -= 1;
+      /* one turn per day, the opposite way: the sky turns under a fixed sun */
+      return -angle * 360;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  var BLEND_FUNCS = {
+    /* GlStateManager.blendFunc(src, dst) — the GL enum values, which are the same
+     * numbers in this client's GL as anywhere else */
+    add: [770 /* SRC_ALPHA */, 1 /* ONE */],
+    alpha: [770, 771 /* ONE_MINUS_SRC_ALPHA */],
+    multiply: [774 /* DST_COLOR */, 0 /* ZERO */],
+    replace: [1, 0]
+  };
+
+  /**
+   * One layer: its box, its texture, its blend mode.
+   *
+   * Answers 'drawn', 'pending' (its texture is still decoding — not this frame),
+   * 'missing' (no texture anywhere) or 'stopped' (a client call suspended, which
+   * ends the pass).
+   */
+  function drawSkyLayer(layer, state, angle) {
+    var gl = skyGl();
+    if (!gl) return 'stopped';
+    var blend = BLEND_FUNCS[layer.blend];
+    if (!blend) return 'skipped';
+    var texture = run.textures ? run.textures.lookup(layer.source) : null;
+    if (!texture || texture.state === 'pending') return 'pending';
+    if (texture.state !== 'bound' || !texture.handle) {
+      state.missing = state.missing || (layer.source + ': ' + (texture && (texture.message || texture.state)));
+      return 'missing';
+    }
+
+    if (typeof gl.push === 'function') gl.push();
+    if (layer.rotate && angle !== null) {
+      var speed = typeof layer.speed === 'number' ? layer.speed : 1;
+      gl.rotate(angle * speed, layer.axis[0], layer.axis[1], layer.axis[2]);
+      if (suspended()) { if (typeof gl.pop === 'function') gl.pop(); return 'stopped'; }
+    }
+    gl.disableDepth();
+    gl.disableCull();
+    gl.enableTexture();
+    gl.enableBlend();
+    gl.blendFunc(blend[0], blend[1]);
+    gl.color(1, 1, 1, 1);
+    gl.bind(texture.handle);
+
+    var tessellator = gl.tessellator;
+    var buffer = gl.buffer(tessellator);
+    if (suspended()) { restoreSkyState(gl); return 'stopped'; }
+    gl.begin(buffer, 7 /* GL_QUADS */, gl.format);
+    if (suspended()) { restoreSkyState(gl); return 'stopped'; }
+    var quads = run.sky.cube(100);
+    for (var q = 0; q < quads.length && !suspended(); q++) {
+      var face = quads[q];
+      for (var v = 0; v < face.vertices.length; v++) {
+        var point = face.vertices[v];
+        gl.pos(buffer, point.x, point.y, point.z);
+        gl.tex(buffer, point.u, point.v);
+        gl.endVertex(buffer);
+      }
+    }
+    gl.draw(tessellator);
+    restoreSkyState(gl);
+    return suspended() ? 'stopped' : 'drawn';
+  }
+
+  /** put back what a sky layer changed, whatever happened inside it */
+  function restoreSkyState(gl) {
+    try {
+      gl.disableBlend();
+      gl.enableDepth();
+      gl.enableCull();
+      if (typeof gl.resetColor === 'function') gl.resetColor();
+      else gl.color(1, 1, 1, 1);
+      if (typeof gl.pop === 'function') gl.pop();
+    } catch (e) { /* the frame is already over */ }
+  }
+
+  /**
+   * One frame's sky: the layers of the dimension the player is in.
+   *
+   * It runs once per frame, answers nothing, and never throws into the client —
+   * a sky is decoration, and a decoration that can take a frame down is a bug.
+   */
+  function drawCustomSky(partialTicks) {
+    var state = run.skyState;
+    if (!state || !run.sky || !run.sky.isEnabled()) return;
+    if (!run.textures) return;
+    var plan;
+    try {
+      plan = run.sky.plan(skyDimension());
+    } catch (error) {
+      state.error = String(error && error.message || error);
+      return;
+    }
+    if (!plan.layers.length) {
+      state.waiting = plan.problems[0] || 'no layers';
+      return;
+    }
+    var angle = skyAngle(partialTicks);
+    if (angle === null) state.noClock = state.noClock !== false;
+    state.asked += 1;
+    for (var i = 0; i < plan.layers.length; i++) {
+      var verdict = drawSkyLayer(plan.layers[i], state, angle);
+      if (verdict === 'pending') { state.pending = true; return; }
+      if (verdict === 'stopped') {
+        state.failures += 1;
+        if (state.failures >= 3) {
+          run.sky.setEnabled(false);
+          note('sky', 'a client call suspended while drawing the sky: turned off after 3 frames');
+          return;
+        }
+        return;
+      }
+      if (verdict === 'drawn') {
+        state.pending = false;
+        state.layersDrawn += 1;
+        state.framesDrawn = state.asked;
+      }
+    }
+  }
+
+  /* ============================================================
+   * THE DRAW STREAM — the seam a shader pipeline would need
+   * ============================================================
+   *
+   * Every triangle this client submits goes through one function:
+   * `Tessellator.draw()`, which finishes the buffer it was given and hands it to
+   * the vertex uploader. That means the geometry of a whole frame is visible in
+   * *one* place — the vertices are in the buffer's own typed array, the attribute
+   * layout in its `VertexFormat`, the primitive in its draw mode — which is what
+   * makes a port-side renderer possible at all: capture the draw, and draw it
+   * again through your own program.
+   *
+   * This is that capture, in the least invasive form: the buffer is read, the
+   * client's own draw runs unchanged, and the counts are reported. Nothing is
+   * re-drawn, nothing is intercepted, and a frame that throws here is not a frame
+   * that changed. It answers the question that comes before writing a shader
+   * pipeline — "can this port see the geometry, and how much of it is there" —
+   * with numbers instead of an opinion.
+   */
+  function installDrawCapture() {
+    var bridge = window.forgejsClient;
+    if (!bridge || typeof bridge.wrap !== 'function') return null;
+    var name = 'nmcr_Tessellator_draw';
+    if (typeof bridge.lookup(name) !== 'function') {
+      noteDetail('draws', 'this build has no ' + name + ' to read the geometry from');
+      return null;
+    }
+    var state = { hooked: name, draws: 0, vertices: 0, modes: {}, strides: {}, frames: 0,
+      gl: null, error: null };
+    run.drawCapture = state;
+    var verdict = bridge.wrap(name, function (original) {
+      return function ($this) {
+        var count = 0;
+        var mode = 0;
+        var stride = 0;
+        try {
+          var buffer = $this && $this.$worldRenderer;
+          if (buffer) {
+            count = Number(buffer.$vertexCount0) || 0;
+            mode = Number(buffer.$drawMode) || 0;
+            var format = buffer.$vertexFormat;
+            stride = format ? Number(format.$attribStride) || 0 : 0;
+          }
+        } catch (error) {
+          state.error = 'draws: ' + (error && error.message ? error.message : error);
+        }
+        if (count > 0) {
+          state.draws += 1;
+          state.vertices += count;
+          state.modes[mode] = (state.modes[mode] || 0) + 1;
+          if (stride) state.strides[stride] = (state.strides[stride] || 0) + 1;
+        }
+        if (!state.gl) state.gl = glVersion();
+        return original($this);
+      };
+    });
+    if (verdict !== 'wrapped') noteDetail('draws', 'the draw capture was not installed: ' + verdict);
+    return verdict === 'wrapped' ? state : null;
+  }
+
+  /**
+   * Which GL context the client got.
+   *
+   * It asks for `webgl2` and falls back to `webgl`, and the difference decides
+   * whether a shader pipeline can exist here at all: multiple render targets,
+   * float and depth textures, and GLSL ES 3.00 are the things deferred shading and
+   * shadow passes are made of, and WebGL1 has none of them. So the version is
+   * reported rather than assumed.
+   */
+  function glVersion() {
+    var gl = null;
+    try {
+      gl = window.forgejsClient.lookup('nlei_PlatformRuntime_webgl');
+    } catch (e) {
+      return null;
+    }
+    if (!gl || typeof gl.getParameter !== 'function') return null;
+    try {
+      if (typeof window.WebGL2RenderingContext !== 'undefined'
+        && gl instanceof window.WebGL2RenderingContext) return 'webgl2';
+      if (typeof window.WebGLRenderingContext !== 'undefined'
+        && gl instanceof window.WebGLRenderingContext) return 'webgl1';
+    } catch (e) { /* a context wrapper that is not a real instance */ }
+    return null;
+  }
+
+  /**
+   * Hook the client's own overworld sky.
+   *
+   * `RenderGlobal.renderSky(float partialTicks, int pass)` is where 1.12.2 draws
+   * the sky, and this build has it as `nmcr_RenderGlobal_renderSky0`. It is a
+   * resumable TeaVM function, so it is called first and unchanged, and the sky is
+   * drawn only if it came back without suspending — the same bracket the HUD hook
+   * uses, for the same reason.
+   */
+  function installSkyHook() {
+    var bridge = window.forgejsClient;
+    if (!run.sky) return null;
+    if (!bridge || typeof bridge.wrap !== 'function') {
+      note('sky', 'no client bridge, so the sky cannot be drawn');
+      return null;
+    }
+    var name = 'nmcr_RenderGlobal_renderSky0';
+    if (typeof bridge.lookup(name) !== 'function') {
+      note('sky', 'this build has no ' + name + ' to draw the sky from');
+      return null;
+    }
+    var state = { hooked: name, asked: 0, layersDrawn: 0, framesDrawn: 0, pending: false,
+      failures: 0, error: null, waiting: null, noClock: false, missing: null };
+    run.skyState = state;
+    var verdict = bridge.wrap(name, function (original) {
+      return function ($this, partialTicks, pass) {
+        var out = original($this, partialTicks, pass);
+        if (!suspended()) {
+          try {
+            drawCustomSky(partialTicks);
+          } catch (error) {
+            /* a throwing sky is turned off, not retried every frame */
+            state.error = 'sky: ' + (error && error.message ? error.message : error);
+            note('sky', state.error);
+            run.sky.setEnabled(false);
+          }
+        }
+        return out;
+      };
+    });
+    if (verdict !== 'wrapped') note('sky', 'the sky hook was not installed: ' + verdict);
+    return verdict === 'wrapped' ? state : null;
   }
 
   function installFrameHook(runtime) {

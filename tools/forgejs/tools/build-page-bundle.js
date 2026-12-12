@@ -38,6 +38,7 @@ const ENTRIES = [
    * client's own resource manager asks it */
   'tools/forgejs/forge/packs.js',
   'tools/forgejs/forge/customsky.js',
+  'tools/forgejs/forge/packsource.js',
   'tools/forgejs/forge/gl.js',
   'tools/forgejs/eventbus.js',
   'tools/forgejs/symbols/srg.js',
