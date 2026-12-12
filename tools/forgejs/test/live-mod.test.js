@@ -249,6 +249,13 @@ const waitFor = async (predicate, ms) => {
             !!dropped && dropped.name === 'TypeError' && /\$foodStats/.test(dropped.message),
             dropped && dropped.message);
     }
+    /* the two statics the page's texture upload goes through: the client has to
+     * generate the texture (its bindTexture(int) only knows handles it made) */
+    check('the client answers the statics a texture upload needs',
+        typeof bridge.lookup('nleo_GlStateManager_generateTexture') === 'function'
+        && typeof bridge.lookup('nleo_GlStateManager_bindTexture') === 'function',
+        typeof bridge.lookup('nleo_GlStateManager_generateTexture') + '/'
+        + typeof bridge.lookup('nleo_GlStateManager_bindTexture'));
     check('a method called on a subclass is declared by one class in this build',
         typeof bridge.lookup('nme_EntityLivingBase_getHeldItemMainhand') === 'function',
         String(typeof bridge.lookup('nme_EntityLivingBase_getHeldItemMainhand')));

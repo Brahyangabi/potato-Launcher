@@ -567,7 +567,7 @@ function createRuntime(opts = {}) {
   /* `java.lang.reflect` and Forge's helper: a reflected read is the same `$name`
    * lookup a direct one is, so it is the same seam. */
   /* methods this client build pruned but the 1.12.2 API has */
-  const shims = createShims({ invoke: spec => invoke(spec), log });
+  const shims = createShims({ invoke: spec => invoke(spec), log, textures: opts.textures || null });
 
   const reflection = createReflection({
     client,

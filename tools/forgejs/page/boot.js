@@ -185,6 +185,10 @@
       parts.push('stopped at ' + String(run.error).replace(/^runtime: /, ''));
     } else if (run.stage === 'render') {
       parts.push('the overlay ran on the client\'s own HUD render');
+    } else if (run.texturePending) {
+      /* a texture the port uploads from the mod's own jar: the frame that asked for
+       * it is skipped, the next one draws */
+      parts.push('the overlay is ready; its texture is uploading (' + run.texturePending + ')');
     } else if (run.waitingFor) {
       /* not a failure: the mod is loaded and the game has not started */
       parts.push('waiting for ' + run.waitingFor);

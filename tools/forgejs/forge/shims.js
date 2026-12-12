@@ -16,7 +16,7 @@
  * frame is skipped rather than drawn with whatever happened to be bound.
  */
 
-function createShims({ invoke, log }) {
+function createShims({ invoke, log, textures }) {
   const table = {
     /**
      * 1.12.2 `TextureManager.bindTexture(ResourceLocation)`:
@@ -60,9 +60,37 @@ function createShims({ invoke, log }) {
         receiver: spec.receiver
       });
       if (!found) {
+        /* Not in the client's map. The mod may have shipped this asset in its jar,
+         * in which case the page has uploaded (or is uploading) it into a texture
+         * the client generated — see forge/textures.js. */
+        const held = textures ? textures.lookup(shown) : null;
+        if (held && held.state === 'bound') {
+          return invoke({
+            kind: 'invokestatic',
+            owner: 'net.minecraft.client.renderer.GlStateManager',
+            name: 'bindTexture',
+            desc: '(I)V',
+            args: [held.handle],
+            receiver: undefined
+          });
+        }
+        if (held && held.state === 'pending') {
+          /* Texture reads suspend, so the upload is the browser's, not the
+           * client's; this frame was asked for a texture that is not ready. */
+          const waiting = new Error('runtime: ' + shown + ' is being uploaded into the '
+            + 'client; this frame skips it and the next one retries');
+          waiting.texture = shown;
+          waiting.pending = true;
+          throw waiting;
+        }
+        if (held && held.state === 'failed') {
+          const failed = new Error('runtime: could not upload ' + shown + ' — ' + held.message);
+          failed.texture = shown;
+          throw failed;
+        }
         const error = new Error('runtime: the client has no texture loaded for ' + shown);
         error.texture = shown;
-        error.hint = 'the mod\'s assets are not in the client\'s resource manager yet';
+        error.hint = 'no jar that was loaded ships assets/' + shown.replace(':', '/');
         throw error;
       }
       /* GlStateManager.bindTexture(tex.getGlTextureId()) */
