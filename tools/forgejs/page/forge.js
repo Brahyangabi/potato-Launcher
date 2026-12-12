@@ -375,6 +375,55 @@
     };
 
     /**
+     * Build a client object the way the client itself would.
+     *
+     * A jar constructs client classes too — 3dSkinLayers' own `Direction` enum is
+     * built out of `new Vec3i(x, y, z)`, and `new BlockPos(…)`/`new ResourceLocation(…)`
+     * are ordinary in a mod. On the JVM that is just a constructor; here the class
+     * belongs to the compiled client, so the object has to be one of *its* objects,
+     * with its fields and methods.
+     *
+     * TeaVM emits two shapes for one constructor: a body taking `$this` first
+     * (`Cls__init_($this, x, y, z)`) and a factory taking the java arguments
+     * (`Cls__init_1(x, y, z)` → `new Cls(); Cls__init_(obj, x, y, z); return obj`).
+     * The factory is preferred because it is exactly what the client's own code
+     * calls, and a class that has only the body is built here from the body's own
+     * first parameter.
+     *
+     * Nothing is guessed: a class with no constructor of that arity is a named miss.
+     */
+    lookup.instantiate = function (owner, desc, args) {
+      var js = javaToJs[owner];
+      if (!js) return { ok: false, why: 'this build has no class ' + owner };
+      var wanted = arity(desc);
+      if (wanted < 0) wanted = (args || []).length;
+      var factory = null;
+      var body = null;
+      var names = [js + '__init_'];
+      for (var n = 0; n < 10; n++) names.push(js + '__init_' + n);
+      for (var i = 0; i < names.length; i++) {
+        var fn = bridge.lookup(names[i]);
+        if (typeof fn !== 'function') continue;
+        /* TeaVM's bodies take the instance as their first parameter */
+        if (fn.length === wanted + 1) { if (!body) body = fn; }
+        else if (fn.length === wanted) { if (!factory) factory = fn; }
+      }
+      try {
+        if (factory) return { ok: true, value: factory.apply(null, args || []) };
+        if (!body) {
+          return { ok: false, why: 'this build has no ' + owner + ' constructor of arity ' + wanted };
+        }
+        var ctor = bridge.lookup(js);
+        if (typeof ctor !== 'function') return { ok: false, why: 'this build has no class function ' + js };
+        var made = new ctor();
+        body.apply(null, [made].concat(args || []));
+        return { ok: true, value: made };
+      } catch (e) {
+        return { ok: false, why: String((e && e.message) || e) };
+      }
+    };
+
+    /**
      * Is this member in the client's own name table but absent from the build?
      *
      * TeaVM keeps only what the client still calls, and its deobfuscation table is
@@ -504,6 +553,14 @@
       /* `getstatic` runs a class's `<clinit>` on the JVM, and this build keeps it as
        * `jsClass_$callClinit`: an enum constant or a registry static read before the
        * client touched the class would otherwise be `null` */
+      /* `new Vec3i(x, y, z)` from a jar's own `<clinit>`: the object has to be the
+       * client's, so the client builds it with its own constructor */
+      runtime.client.useConstructor(function (owner, desc, args) {
+        if (typeof clientLookup.instantiate !== 'function') {
+          return { ok: false, why: 'no client class table, so no object can be built' };
+        }
+        return clientLookup.instantiate(owner, desc, args);
+      });
       runtime.client.useClassInitializer(function (owner) {
         var map = clientLookup && clientLookup.javaToJs;
         if (!map) return false;

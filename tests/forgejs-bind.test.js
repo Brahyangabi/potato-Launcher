@@ -267,6 +267,36 @@ check('calling a shim runs the jar\'s own method, not a stub', (() => {
     return threwCall instanceof TypeError && jar.calls.length === before;
 })(), 'a missing method was not a TypeError');
 
+/* ---------- a static initialiser that throws ----------
+ * 3dSkinLayers' `Direction` enum is built out of `new Vec3i(...)`, a *client*
+ * class. On a host that cannot build that object the enum's `<clinit>` throws —
+ * and java's rule is that the class is then erroneous: every later use throws the
+ * same thing, rather than handing out the default value of the field. Otherwise
+ * the mod reads `null` and dereferences it somewhere else, and the report names
+ * the symptom (`Vec3i.getX() was called on null`) instead of the cause.
+ */
+const skinRuntime = createRuntime({ loadedMods: [], srg: SRG });
+const skinFiles = zip.readAll(fs.readFileSync(path.join(ROOT, '3dSkinLayers-forge-mc1.12.2-1.2.0.jar')));
+const skinJar = new JarModule({ files: skinFiles, runtime: skinRuntime });
+skinRuntime.useJar(skinJar);
+const readDirection = () => skinJar.host().getStatic('dev.tr7zw.skinlayers.Direction',
+    'DOWN', 'Ldev/tr7zw/skinlayers/Direction;');
+
+let clinitFirst = null;
+try { readDirection(); } catch (e) { clinitFirst = e; }
+check('a jar <clinit> that cannot build a client object says which one',
+    !!clinitFirst && /net\.minecraft\.util\.math\.Vec3i/.test(String(clinitFirst.message))
+    && /not bound/.test(String(clinitFirst.message)), clinitFirst && clinitFirst.message);
+
+let clinitAgain = null;
+try { readDirection(); } catch (e) { clinitAgain = e; }
+check('and the class stays erroneous instead of answering null',
+    !!clinitAgain && String(clinitAgain.message) === String(clinitFirst.message),
+    clinitAgain ? String(clinitAgain.message) : 'answered a value');
+check('the enum is not left half-filled behind the error',
+    skinJar.staticsOf('dev.tr7zw.skinlayers.Direction').size === 0,
+    String(skinJar.staticsOf('dev.tr7zw.skinlayers.Direction').size));
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

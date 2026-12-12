@@ -670,6 +670,13 @@ function createRuntime(opts = {}) {
     if (JDK_COLLECTIONS.CLASSES[owner]) return { $new: owner };
     if (MINECRAFT.CLASSES[owner]) return { $new: owner };
     if (owner === 'net.minecraftforge.fml.common.eventhandler.EventBus') return { $new: owner };
+    /* A class of the live client. The object has to be the client's own — a mod's
+     * `new Vec3i(0, -1, 0)` is a client object with the client's fields and methods,
+     * not a bag of numbers — so the allocation is left to `construct`, which asks
+     * the page for the constructor this build compiled. */
+    if (/^net\.minecraft\./.test(owner) && typeof client.canConstruct === 'function' && client.canConstruct()) {
+      return { $new: owner, $client: true };
+    }
     /* An exception is a java class the mod throws, not something to fake: the
      * interpreter's `athrow` and a `catch` clause both match on its type name. */
     if (isThrowableName(owner)) return { $new: owner };
@@ -680,6 +687,12 @@ function createRuntime(opts = {}) {
   }
 
   function construct(holder, owner, desc, args) {
+    if (holder && holder.$client) {
+      const made = client.construct(owner, desc, args);
+      if (!made || !made.ok) throw miss(owner, '<init>', desc, 'client constructor');
+      holder.$instance = made.value;
+      return undefined;
+    }
     /* An enum's `<init>` calls `Enum.<init>(String,int)` on the instance the jar
      * allocated, and that is where `name()` and `ordinal()` get their answers. The
      * jar's own field table has no room for them (the superclass is the runtime's),
