@@ -510,7 +510,7 @@ function createRuntime(opts = {}) {
         error.nullReceiver = true;
         throw error;
       }
-      const attempt = client.call(owner, spec.name, args, receiver);
+      const attempt = client.call(owner, spec.name, args, receiver, spec.desc);
       if (attempt.called) return attempt.value;
       throw miss(owner, attempt.name, spec.desc, 'client method (' + spec.name + ')');
     }
@@ -551,7 +551,7 @@ function createRuntime(opts = {}) {
       return FORGE_STATICS[owner][name];
     }
     if (/^net\.minecraft\./.test(owner)) {
-      const attempt = client.call(owner, name, [], undefined);
+      const attempt = client.call(owner, name, [], undefined, '');
       if (attempt.called) return attempt.value;
       throw miss(owner, attempt.name, desc, 'client static (' + name + ')');
     }

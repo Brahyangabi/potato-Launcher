@@ -485,18 +485,22 @@
       },
 
       /** Call a mounted symbol, or answer null so the caller can report it. */
-      call(owner, member, args, receiver) {
+      call(owner, member, args, receiver, desc) {
         const fn = this.get(owner, member);
         if (!fn) {
           /* not mounted: ask the client whether it has it under its own name */
           const mcp = translate(member);
-          let found = resolved.get(key(owner, mcp));
+          /* the descriptor is part of the identity: java overloads share a name, and
+           * this build tells them apart by number, so two calls that a jar separates
+           * by type must not share one cached answer */
+          const cacheKey = key(owner, mcp) + (desc || '');
+          let found = resolved.get(cacheKey);
           if (found === undefined && staticResolver) {
             /* both spellings: this build names some of its own functions with the SRG
              * name (`nmi_ItemStack_func_190926_b` for `isEmpty`), because MCP never
              * named it for the code that was compiled away */
-            found = staticResolver(owner, mcp, String(member)) || null;
-            if (found) resolved.set(key(owner, mcp), found);
+            found = staticResolver(owner, mcp, String(member), desc) || null;
+            if (found) resolved.set(cacheKey, found);
           }
           if (found) {
             /* a static can be a *field*: `Gui.ICONS` is a ResourceLocation, and
@@ -2197,7 +2201,7 @@
           error.nullReceiver = true;
           throw error;
         }
-        const attempt = client.call(owner, spec.name, args, receiver);
+        const attempt = client.call(owner, spec.name, args, receiver, spec.desc);
         if (attempt.called) return attempt.value;
         throw miss(owner, attempt.name, spec.desc, 'client method (' + spec.name + ')');
       }
@@ -2238,7 +2242,7 @@
         return FORGE_STATICS[owner][name];
       }
       if (/^net\.minecraft\./.test(owner)) {
-        const attempt = client.call(owner, name, [], undefined);
+        const attempt = client.call(owner, name, [], undefined, '');
         if (attempt.called) return attempt.value;
         throw miss(owner, attempt.name, desc, 'client static (' + name + ')');
       }

@@ -104,6 +104,9 @@ const deobfMethods = [
     ['nmc_Minecraft_getTextureManager', 'getTextureManager'],
     ['nmcrt_TextureManager_getTexture', 'getTexture'],
     ['nmi_ItemStack_getItem', 'getItem'],
+    ['nmcg_Gui_drawTexturedModalRect', 'drawTexturedModalRect'],
+    ['nmcg_Gui_drawTexturedModalRect0', 'drawTexturedModalRect'],
+    ['nmcg_Gui_drawTexturedModalRect1', 'drawTexturedModalRect'],
     /* this build names `ItemStack.isEmpty` with the SRG name: MCP never named it,
      * because nothing inside the client called it */
     ['nmi_ItemStack_func_190926_b', 'func_190926_b']
@@ -228,10 +231,35 @@ function makeSandbox(opts = {}) {
             ['minecraft:textures/gui/icons.png', { $getGlTextureId: () => 3 }]
         ]);
 
+        /* Classes, with the metadata this build gives every constructor: `$meta`
+         * carries the java name and the *superclass constructor*, which is the only
+         * inheritance data a jar's call can be resolved against. */
+        /* named the way the build declares them, because `$meta.name` is null for a
+         * class nothing has reflected on — the function's own name is what answers */
+        var Gui = function nmcg_Gui() {};
+        Gui.$meta = { name: 'net.minecraft.client.gui.Gui', superclass: null };
+        clientScope.nmcg_Gui = Gui;
+        var GuiIngame = function nmcg_GuiIngame() {};
+        GuiIngame.$meta = { name: 'net.minecraft.client.gui.GuiIngame', superclass: Gui };
+        clientScope.nmcg_GuiIngame = GuiIngame;
+
+        /* the three overloads of one java name, numbered the way TeaVM numbers them,
+         * with the arities the real build has */
+        clientScope.nmcg_Gui_drawTexturedModalRect = function ($this, x, y, u, v, w, h) {
+            clientCalls.push('drawTexturedModalRect(ints)');
+        };
+        clientScope.nmcg_Gui_drawTexturedModalRect0 = function ($this, x, y, u, v, w, h) {
+            clientCalls.push('drawTexturedModalRect(floats)');
+        };
+        clientScope.nmcg_Gui_drawTexturedModalRect1 = function ($this, x, y, sprite, w, h) {
+            clientCalls.push('drawTexturedModalRect(sprite)');
+        };
+
         clientScope.nmc_Minecraft_theMinecraft = {
             $scaledResolution: { $scaledWidth: 854, $scaledHeight: 480, $scaleFactor: 1 },
             $player: player,
-            $ingameGUI: { $drawTexturedModalRect: function () {} },
+            /* the HUD object carries fields only: its methods are scope functions */
+            $ingameGUI: {},
             $renderEngine: textureManager,
             $gameSettings: { $showDebugInfo: 0 },
             $fontRendererObj: {}
@@ -462,6 +490,28 @@ function waitFor(sb, predicate, ms) {
         (richRun.inherited || []).some(line =>
             /EntityPlayer\.getHeldItemMainhand -> nme_EntityLivingBase_getHeldItemMainhand/.test(line)),
         JSON.stringify(richRun.inherited));
+
+    /* Drawing: 1.12.2 calls `drawTexturedModalRect` on the HUD object, which is a
+     * `GuiIngame` — the method is declared on `Gui`, so it is only findable through
+     * the client's own superclass metadata. Asserts the *ints* overload ran, not the
+     * float or sprite one that share its java name. */
+    check('the overlay drew through the HUD\'s inherited drawTexturedModalRect',
+        richCalls.indexOf('drawTexturedModalRect(ints)') >= 0
+        && richCalls.indexOf('drawTexturedModalRect(floats)') < 0
+        && richCalls.indexOf('drawTexturedModalRect(sprite)') < 0, JSON.stringify(richCalls));
+    check('and the substitution is in the report, with the class that declares it',
+        (richRun.inherited || []).some(line =>
+            /GuiIngame\.drawTexturedModalRect -> nmcg_Gui_drawTexturedModalRect$/.test(line)),
+        JSON.stringify(richRun.inherited));
+
+    /* the descriptor decides between overloads of one name */
+    const spriteCall = clientRuntime && clientRuntime.client.call(
+        'net.minecraft.client.gui.GuiIngame', 'drawTexturedModalRect',
+        [0, 0, { $texture: true }, 16, 16], rich.sb.__clientScope.nmc_Minecraft_theMinecraft.$ingameGUI,
+        '(IILnet/minecraft/client/renderer/texture/TextureAtlasSprite;II)V');
+    check('a five-parameter descriptor picks the five-parameter overload',
+        !!spriteCall && spriteCall.called === true && richCalls.indexOf('drawTexturedModalRect(sprite)') >= 0,
+        JSON.stringify(spriteCall));
 
     /* The mod's own asset: the client has never had it, so the page uploads the
      * jar's PNG into a texture the *client* generated. The first frame that asks is
