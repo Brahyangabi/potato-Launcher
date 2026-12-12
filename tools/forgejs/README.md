@@ -33,7 +33,7 @@ refused **by name**, before anything else happens.
 | # | milestone | state |
 |---|---|---|
 | 1 | jar → contract: parse every class in the page, list `@Mod`, phases, handlers, every Forge and Minecraft symbol, assets, coremod markers | **done** (30 checks, `test/run.js`) |
-| 2 | Forge core in JS: `EventBus` (priorities, cancelable, `receiveCanceled`), `Configuration`/`Property`, the Forge pause menu | **in progress** — `eventbus.js`, `forge/config.js` and `forge/gui/ingamemenu.js` are ported and tested; loader phases / `@Mod` still next |
+| 2 | Forge core in JS: `EventBus` (priorities, cancelable, `receiveCanceled`), `Configuration`/`Property`, the Forge pause menu, `Loader` phases | **in progress** — `eventbus.js`, `forge/config.js`, `forge/gui/ingamemenu.js` and `loader.js` are ported and tested; what is left is the emitter and the binding |
 | 2b | symbol resolution against the live client: class table from the bundle, inheritance-aware member lookup, srg bridge, per-class report | **done** — `symbols/`; AppleSkin goes from 3.4% to 98.3% of its `net.minecraft` calls with no new game code |
 | 3 | binding layer: symbol → real client class or Forge implementation, hard fail otherwise; wired to `ModAPI.reflect` in the page | |
 | 4 | emitter: the jar's own bytecode → JS classes (a class loader, not a `mod.js` scaffold — this is the part `tools/mod2efi` does not do) | |
@@ -66,6 +66,32 @@ verdict: needs-forge-runtime — 29 Forge API symbols to provide, 20 Minecraft s
 
 That list is the work order for milestones 2 and 3 — not a guess about what
 AppleSkin needs, but what its bytecode names.
+
+## Testing it in the launcher, today
+
+There is a **1.12.2 ForgeJS** entry in the Versions tab. It is not a second
+client and there is no `game/1.12.2-forgejs` folder: the catalog entry carries
+
+```js
+{ id: '1.12.2-forgejs', base: '1.12.2', patch: 'forgejs', … }
+```
+
+so `resolveGameUrl()` asks the same mirror for `game/1.12.2/index.html` that the
+plain 1.12.2 entry asks for, and `injectForgeJsIntoHtml()` adds
+`tools/forgejs/page/boot.js` to the HTML the launcher was already rewriting.
+Launching it therefore tells you two things at once: the mirror path works for a
+build that is not in the deploy, and the loader script runs inside the client's
+own document.
+
+What you should see: a small panel bottom-left reading
+`ForgeJS · 1.12.2-forgejs`, a `[forgejs] patched into …` line in the console,
+and `forgejs.status()` in the console answering with the instance, its client
+version and the client-script blob once the client hands its classes to its
+worker. `forgejs.ready` is false: no jar is executed yet, and the panel says so
+rather than implying otherwise.
+
+Regular mode opens the raw URL, which would skip the patch entirely, so a
+patched instance is launched as a blob even when Regular is selected.
 
 ## What the symbol layer already says
 
@@ -123,6 +149,12 @@ gap" and "loads and behaves wrong".
   and `receiveCanceled` handling inside the listener (as `ASMEventHandler`).
 - `forge/config.js`, `forge/file.js` — `Configuration`/`Property` with the real
   `.cfg` dialect; writes go through a File shim (IndexedDB in the page).
+- `loader.js` — `Loader`: `@Mod` containers, `@Instance`, `@SidedProxy`, the
+  phase order (`preInit`, `init`, `postInit`, `loadComplete`), with the active
+  container stamped around every phase so the bus can blame the right jar.
+- `page/boot.js` — what the launcher injects into a `1.12.2-forgejs` instance:
+  the status panel, the `createObjectURL` watch that finds the client's own
+  compiled script, and `window.forgejs`.
 - `forge/gui/ingamemenu.js` — Forge's pause menu from
   `GuiIngameMenu.java.patch`: rows, button ids, `showInGameModOptions`, and a
   collision check so a Forge slot that this client already uses (Invite, in the

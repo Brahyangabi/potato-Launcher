@@ -42,8 +42,20 @@ const folders = fs.readdirSync(path.join(ROOT, 'game'))
   .filter(name => fs.statSync(path.join(ROOT, 'game', name)).isDirectory());
 const have = new Set(folders);
 
-const missing = all.filter(v => !have.has(v.id)).map(v => v.id);
-check('every catalog entry has a folder in game/', missing.length === 0, missing.join(', '));
+/* A patched instance (ForgeJS) is a view of another build: it must have a
+   `base` that exists, and it must NOT need a folder of its own. */
+const missing = all.filter(v => {
+  if (have.has(v.id)) return false;
+  return !(v.base && have.has(v.base));
+}).map(v => v.id);
+check('every catalog entry has a folder in game/ (or a base that does)', missing.length === 0, missing.join(', '));
+
+const badBase = all.filter(v => v.base && (v.base === v.id || !ids.includes(v.base)));
+check('every base points at a real separate build', badBase.length === 0, badBase.map(v => v.id + '->' + v.base).join(', '));
+
+const patched = all.filter(v => v.patch);
+const unbacked = patched.filter(v => !v.base);
+check('every patched instance names its base', unbacked.length === 0, unbacked.map(v => v.id).join(', '));
 
 const orphans = folders.filter(f => !ids.includes(f));
 // Not an error: some builds ship without being listed. Printed so drift is visible.

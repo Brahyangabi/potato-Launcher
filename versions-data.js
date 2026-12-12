@@ -32,6 +32,9 @@ const VERSION_CATALOG = [
   { id: '1.13.2',                    name: '1.13.2',              label: '1.13.2 (u1)',                 wasm: false, group: 'release' },
   { id: '1.12.2-wasm',               name: '1.12.2',              label: '1.12.2 WASM (u3)',            wasm: true , group: 'release' },
   { id: '1.12.2',                    name: '1.12.2',              label: '1.12.2 (u3)',                 wasm: false, group: 'release' },
+  /* Not its own client: `base` says whose files it uses, `patch` says what the
+     launcher adds. There is deliberately no game/1.12.2-forgejs folder. */
+  { id: '1.12.2-forgejs',            name: '1.12.2 ForgeJS',      label: '1.12.2 ForgeJS (u3)',         wasm: false, group: 'release', base: '1.12.2', patch: 'forgejs' },
   { id: '1.9.4-wasm',                name: '1.9.4',               label: '1.9.4 WASM (u0)',             wasm: true , group: 'release' },
   { id: '1.9.4',                     name: '1.9.4',               label: '1.9.4 (u0)',                  wasm: false, group: 'release' },
   { id: '1.8.8-wasm',                name: '1.8.8',               label: '1.8.8 WASM (u53)',            wasm: true , group: 'release' },
