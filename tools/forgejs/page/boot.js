@@ -86,6 +86,221 @@
       + 'forgejs.status() for detail';
   }
 
+  /* ---------- the Mods menu ----------
+   * DOM, not a GuiScreen, and deliberately so. Drawing inside the client would
+   * mean calling nmcg_FontRenderer_drawString / nmcg_Gui_drawRect, which TeaVM
+   * compiles as resumable functions: safe only while a runtime thread is live,
+   * and quietly corrupting if a call suspends (that is what killed the first
+   * startup build). A DOM panel has none of that risk, can use the real Minecraft
+   * font, scrolls for free, and can show a jar's logo PNG — a texture the GL path
+   * cannot touch without an image pipeline that does not exist yet.
+   *
+   * The pause menu stays behind it, dimmed, which is what a modal should look
+   * like. Done / Esc closes; Up/Down walk the list. */
+
+  var MODS = (global.__forgejsMods && global.__forgejsMods.length) ? global.__forgejsMods : [];
+  var MOD_NOTES = global.__forgejsModNotes || [];
+  state.mods = MODS;
+
+  var ui = { box: null, rows: [], selected: 0, detail: null, keys: null };
+
+  function css() {
+    if (ui.style) return ui.style;
+    var fontBase = (cfg.assetBase || '') + 'Minecraft.ttf';
+    var style = doc.createElement('style');
+    style.textContent = [
+      '@font-face{font-family:ForgeJS;src:url("' + fontBase + '") format("truetype");font-display:swap}',
+      '.fj-back{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.55);',
+      '  display:flex;align-items:center;justify-content:center;',
+      '  font-family:ForgeJS,"Minecraft",ui-monospace,monospace}',
+      '.fj-panel{width:min(860px,94vw);height:min(520px,90vh);box-sizing:border-box;',
+      '  background:#1b1b1b;border:2px solid #000;box-shadow:0 0 0 2px #3a3a3a inset,0 14px 44px rgba(0,0,0,.65);',
+      '  display:flex;flex-direction:column;padding:14px 16px 12px}',
+      '.fj-title{text-align:center;font-size:22px;color:#fff;text-shadow:2px 2px 0 #3f3f3f;margin:0 0 12px;letter-spacing:1px}',
+      '.fj-body{flex:1;display:flex;gap:14px;min-height:0}',
+      '.fj-list{width:250px;overflow-y:auto;background:#101010;border:1px solid #000;',
+      '  box-shadow:0 0 0 1px #2f2f2f inset;padding:3px}',
+      '.fj-row{padding:6px 8px;cursor:pointer;border:1px solid transparent}',
+      '.fj-row:hover{background:#282828}',
+      '.fj-row.sel{background:#3a3a3a;border-color:#000;box-shadow:0 0 0 1px #6a6a6a inset}',
+      '.fj-n{color:#e6e6e6;font-size:15px;line-height:1.25}',
+      '.fj-row.sel .fj-n{color:#ffff55}',
+      '.fj-v{color:#9a9a9a;font-size:11px;line-height:1.3}',
+      '.fj-detail{flex:1;overflow-y:auto;padding-right:4px;color:#e6e6e6}',
+      '.fj-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}',
+      '.fj-head img{width:32px;height:32px;image-rendering:pixelated;border:1px solid #000;background:#000}',
+      '.fj-name{color:#ffff55;font-size:20px;text-shadow:2px 2px 0 #3f3f3f}',
+      '.fj-line{font-size:12px;line-height:1.7;color:#e6e6e6;white-space:pre-wrap}',
+      '.fj-k{color:#a8a8a8}',
+      '.fj-desc{margin-top:8px;font-size:12px;line-height:1.6;color:#d6d6d6;white-space:pre-wrap}',
+      '.fj-empty{color:#9a9a9a;font-size:13px;line-height:1.6}',
+      '.fj-foot{margin-top:10px;display:flex;flex-direction:column;gap:7px}',
+      '.fj-done{width:200px;height:26px;margin:0 auto;background:#6f6f6f;border:2px solid #000;',
+      '  box-shadow:0 0 0 2px #a0a0a0 inset;color:#fff;font-family:inherit;font-size:13px;cursor:pointer;',
+      '  text-shadow:2px 2px 0 #3f3f3f}',
+      '.fj-done:hover{background:#7f8ea8}',
+      '.fj-note{text-align:center;font-size:10px;color:#8d8d8d;line-height:1.4}'
+    ].join('');
+    (doc.head || doc.documentElement).appendChild(style);
+    ui.style = style;
+    return style;
+  }
+
+  function el(tag, cls, textValue) {
+    var node = doc.createElement(tag);
+    if (cls) node.className = cls;
+    if (textValue !== undefined && textValue !== null) node.textContent = String(textValue);
+    return node;
+  }
+
+  function detailFor(mod) {
+    var box = el('div', 'fj-detail');
+    if (!mod) {
+      box.appendChild(el('div', 'fj-empty',
+        'No mods in this instance.\n\nDrop .jar files onto the launcher and they will be listed here —'
+        + ' read from mcmod.info, the same metadata Forge shows.'));
+      return box;
+    }
+    var head = el('div', 'fj-head');
+    if (mod.logo) {
+      var img = doc.createElement('img');
+      img.src = mod.logo;
+      img.alt = '';
+      head.appendChild(img);
+    }
+    head.appendChild(el('div', 'fj-name', mod.name || mod.id || mod.jar || 'unknown'));
+    box.appendChild(head);
+
+    var lines = [
+      ['Version: ', mod.version],
+      ['Mod Id: ', mod.id],
+      ['Minecraft: ', mod.mcversion],
+      ['Credits: ', mod.credits],
+      ['Authors: ', (mod.authors && mod.authors.length) ? mod.authors.join(', ') : null],
+      ['File: ', mod.jar]
+    ];
+    for (var i = 0; i < lines.length; i++) {
+      if (!lines[i][1]) continue;
+      var line = el('div', 'fj-line');
+      line.appendChild(el('span', 'fj-k', lines[i][0]));
+      line.appendChild(el('span', null, lines[i][1]));
+      box.appendChild(line);
+    }
+    box.appendChild(el('div', 'fj-desc', mod.description || 'This mod ships no description in mcmod.info.'));
+    return box;
+  }
+
+  function select(index) {
+    if (!ui.rows.length) return;
+    ui.selected = Math.max(0, Math.min(ui.rows.length - 1, index));
+    ui.rows.forEach(function (row, i) {
+      row.classList.toggle('sel', i === ui.selected);
+    });
+    if (ui.box && ui.box.body) {
+      if (ui.detail) ui.box.body.removeChild(ui.detail);
+      ui.detail = detailFor(MODS[ui.selected]);
+      ui.box.body.appendChild(ui.detail);
+      ui.detail.scrollTop = 0;
+    }
+    if (ui.rows[ui.selected] && ui.rows[ui.selected].scrollIntoView) {
+      try { ui.rows[ui.selected].scrollIntoView({ block: 'nearest' }); } catch (e) { /* older DOM */ }
+    }
+  }
+
+  function onKey(e) {
+    if (!ui.back) return;
+    var k = e.key || '';
+    if (k === 'Escape' || k === 'Enter') {
+      if (e.preventDefault) e.preventDefault();
+      if (e.stopPropagation) e.stopPropagation();
+      api.closeMods();
+      return;
+    }
+    if (k === 'ArrowDown' || k === 'ArrowUp' || k === 'PageDown' || k === 'PageUp') {
+      if (e.preventDefault) e.preventDefault();
+      if (e.stopPropagation) e.stopPropagation();
+      var step = (k === 'PageDown') ? 5 : (k === 'PageUp') ? -5 : 1;
+      select(ui.selected + (k === 'ArrowUp' || k === 'PageUp' ? -step : step));
+      return;
+    }
+    /* everything else must not reach the game while a menu is open */
+    if (e.stopPropagation) e.stopPropagation();
+  }
+
+  var api = {
+    openMods: function () {
+      if (!doc || !doc.createElement) return false;
+      if (ui.back) { api.closeMods(); }
+      css();
+      var back = el('div', 'fj-back');
+      var panel = el('div', 'fj-panel');
+      panel.appendChild(el('div', 'fj-title', 'Mods'));
+
+      var body = el('div', 'fj-body');
+      var list = el('div', 'fj-list');
+      ui.rows = [];
+      MODS.forEach(function (mod, i) {
+        var row = el('div', 'fj-row');
+        row.appendChild(el('div', 'fj-n', mod.name || mod.id || mod.jar || 'unknown'));
+        row.appendChild(el('div', 'fj-v', mod.version || 'no version'));
+        row.addEventListener('click', function () { select(i); });
+        list.appendChild(row);
+        ui.rows.push(row);
+      });
+      if (!MODS.length) {
+        list.appendChild(el('div', 'fj-empty', 'No mods loaded'));
+      }
+      body.appendChild(list);
+      if (!MODS.length) {
+        /* an empty instance still gets the panel and the explanation, not a blank
+         * box: "nothing loaded" is information, a grey rectangle is not */
+        ui.detail = detailFor(null);
+        body.appendChild(ui.detail);
+      }
+      panel.appendChild(body);
+      ui.box = { root: panel, body: body };
+
+      var foot = el('div', 'fj-foot');
+      var done = el('button', 'fj-done', 'Done');
+      done.addEventListener('click', function () { api.closeMods(); });
+      foot.appendChild(done);
+      var note = 'ForgeJS · ' + MODS.length + (MODS.length === 1 ? ' mod' : ' mods')
+        + ' listed from their jars · nothing is executed yet';
+      if (MOD_NOTES.length) note += ' · ' + MOD_NOTES.join(' · ');
+      foot.appendChild(el('div', 'fj-note', note));
+      panel.appendChild(foot);
+
+      back.appendChild(panel);
+      (doc.body || doc.documentElement).appendChild(back);
+      ui.back = back;
+      select(0);
+
+      if (global.addEventListener) {
+        ui.keys = onKey;
+        global.addEventListener('keydown', ui.keys, true);
+      }
+      text('Mods menu opened with ' + MODS.length + ' mods');
+      return true;
+    },
+
+    closeMods: function () {
+      if (ui.back && ui.back.parentNode) ui.back.parentNode.removeChild(ui.back);
+      ui.back = null;
+      ui.box = null;
+      ui.detail = null;
+      ui.rows = [];
+      if (ui.keys && global.removeEventListener) {
+        global.removeEventListener('keydown', ui.keys, true);
+        ui.keys = null;
+      }
+      return true;
+    },
+
+    isOpen: function () { return !!ui.back; }
+  };
+
+  global.forgejsUI = api;
+
   /* ---------- the client's own script ----------
    * 1.12.2 hands its compiled classes to the worker as a Blob URL. Catching the
    * blob is how the loader finds the script it must splice its epilogue into,
@@ -136,6 +351,11 @@
           clicks: state.bridge.state ? state.bridge.state.clicks : 0,
           tries: state.bridge.state ? state.bridge.state.tries : 0
         } : null,
+        mods: (state.mods || []).map(function (m) {
+          return { name: m.name, id: m.id, version: m.version, jar: m.jar };
+        }),
+        modNotes: global.__forgejsModNotes || [],
+        menuOpen: !!(global.forgejsUI && global.forgejsUI.isOpen && global.forgejsUI.isOpen()),
         patchNotes: global.__forgejsPatchNotes || null,
         blobs: state.blobs.slice(-8),
         notes: state.notes.slice(-20),

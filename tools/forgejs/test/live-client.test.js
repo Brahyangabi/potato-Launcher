@@ -193,6 +193,7 @@ const probe = `
     sc.$actionPerformed(mine);
     R.afterLabel = String.fromCharCode.apply(null, mine.$displayString.$characters.data);
     R.stateAfter = JSON.parse(JSON.stringify(window.forgejsBridge.state));
+    R.menuOpened = !!(window.forgejsUI && window.forgejsUI.isOpen && window.forgejsUI.isOpen());
     /* a click on somebody else's button is only checked here for "it was not
      * swallowed": the client's own handler for Invite asks whether the browser
      * has WebRTC, which this sandbox does not have to answer */
@@ -208,6 +209,13 @@ const probe = `
 const spliced = client.slice(0, at) + '\n' + epilogue + '\n' + probe + client.slice(at);
 const sb = globals();
 sb.document.getElementById = id => (id === 'forgejs-epilogue' ? { textContent: epilogue } : null);
+/* boot.js (the menu itself) is exercised in tests/forgejs-mods-menu.test.js under
+ * jsdom; here the hook is stubbed so the check is "a real client click reaches
+ * the menu", not "the menu renders", which would need a DOM this harness lacks */
+sb.forgejsUI = {
+    openMods: function () { sb.__opened = (sb.__opened || 0) + 1; return true; },
+    isOpen: function () { return !!sb.__opened; }
+};
 vm.createContext(sb);
 let loadError = null;
 const t0 = Date.now();
@@ -238,7 +246,8 @@ check('it is full width, above Options', R.pos && R.pos[2] === 200 && R.pos[3] =
 check('no leftover icons on the clone', R.icons && !R.icons[0] && !R.icons[1], JSON.stringify(R.icons));
 check('the click handler is on $actionPerformed, where the client dispatches',
     R.state && R.state.handler === '$actionPerformed', R.state && String(R.state.handler));
-check('clicking relabels the button', R.afterLabel === 'Mods OK', String(R.afterLabel));
+check('the button keeps its name after the click', R.afterLabel === 'Mods', String(R.afterLabel));
+check('and the mods menu is what opens', R.menuOpened === true, String(R.menuOpened));
 check('the epilogue never called the scheduler-bound getter', R.getterCalls === 0,
     String(R.getterCalls));
 check('and the click is counted', R.stateAfter && R.stateAfter.clicks === 1,

@@ -365,6 +365,64 @@ const RUNJS_STATEMENT = 's.text=new TextDecoder("utf-8",{ignoreBOM:true}).decode
 const RUNJS_PATCHED   = 's.text=__forgejsSplice(id,new TextDecoder("utf-8",{ignoreBOM:true}).decode(eaglerDecode(id,len)))';
 const CLIENT_CALL = /<script>eaglerRunJS\("eagler-js-0",\d+\)<\/script>/;
 
+/* The ForgeJS mod list is read from the jars themselves, in the page, before the
+ * client is rewritten: mcmod.info holds what Forge would show (name, version,
+ * modid, authors, credits, description, logo). Nothing is executed — the menu
+ * says so — but nothing is invented either, so a jar that cannot be read is
+ * reported by name instead of vanishing from the list. */
+const FORGEJS_SAMPLE_JARS = [
+    'AppleSkin-mc1.12-1.0.14.jar',
+    'worldedit-forge-mc1.12.2-6.1.10-dist.jar'
+];
+const FORGEJS_MOD_STORE = 'potato.forgejs.mods';
+
+/* Adding the same jar twice must not list the same mod twice. */
+function mergeMods(existing, incoming) {
+    const key = m => String(m.jar || '') + '\u0000' + String(m.id || m.name || '');
+    const seen = new Set();
+    const out = [];
+    (existing || []).concat(incoming || []).forEach(m => {
+        if (!m || !m.name) return;
+        const k = key(m);
+        if (seen.has(k)) return;
+        seen.add(k);
+        out.push(m);
+    });
+    return out;
+}
+
+async function forgejsMods() {
+    const list = [];
+    const notes = [];
+    const meta = (typeof ForgeJarMeta !== 'undefined') ? ForgeJarMeta : null;
+    if (!meta) notes.push('jar-meta.js did not load, so no jar could be read');
+
+    if (meta) {
+        for (const jar of FORGEJS_SAMPLE_JARS) {
+            try {
+                const res = await fetch(new URL(jar, location.href).href, { cache: 'no-cache' });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const read = await meta.readBytes(new Uint8Array(await res.arrayBuffer()), jar);
+                (read.mods || []).forEach(m => list.push(Object.assign({ sample: true }, m)));
+                if (read.note) notes.push(jar + ': ' + read.note);
+            } catch (e) {
+                notes.push(jar + ': ' + (e && e.message ? e.message : e));
+            }
+        }
+    }
+
+    let stored = [];
+    try {
+        stored = JSON.parse(localStorage.getItem(FORGEJS_MOD_STORE) || '[]');
+        if (!Array.isArray(stored)) stored = [];
+    } catch (e) {
+        notes.push('the saved mod list could not be read');
+        stored = [];
+    }
+
+    return { list: mergeMods(list, stored), notes: notes };
+}
+
 /* Both page files, fetched once per launch so they can be carried inline: a
  * patched client must not depend on a second request from inside a blob page. */
 async function forgeJsPageSource() {
@@ -420,9 +478,16 @@ function injectForgeJsIntoHtml(html, versionId, page) {
     }
 
     /* 3. the loader itself, inline when we have it and as a tag otherwise */
-    const config = '<script>window.__forgejsConfig = ' + JSON.stringify({
-        instance: patch.instance, minecraft: patch.minecraft, patch: 'forgejs'
-    }) + ';</script>';
+    const mods = (sources.mods && Array.isArray(sources.mods.list)) ? sources.mods : { list: [], notes: [] };
+    /* `<` is escaped because this is carried inside an HTML script element */
+    const asJson = v => JSON.stringify(v).replace(/</g, '\\u003c');
+    /* the menu draws in the page, so it needs a font URL that survives the blob page */
+    let assetBase = 'resources/fonts/';
+    try { assetBase = new URL('resources/fonts/', location.href).href; } catch (e) { /* keep relative */ }
+    const config = '<script>window.__forgejsConfig = ' + asJson({
+        instance: patch.instance, minecraft: patch.minecraft, patch: 'forgejs', assetBase: assetBase
+    }) + ';window.__forgejsMods = ' + asJson(mods.list)
+        + ';window.__forgejsModNotes = ' + asJson(mods.notes || []) + ';</script>';
     let loader;
     if (sources.boot) {
         loader = '<script data-forgejs="' + patch.instance + '">' + sources.boot + '</script>';
@@ -631,6 +696,7 @@ async function playGame() {
 
     /* both page files are carried inline; fetched before the rewrite starts */
     const forgePage = forgeJsPatchFor(launchVersion) ? await forgeJsPageSource() : null;
+    if (forgePage) forgePage.mods = await forgejsMods();
     // Blob, about:blank and WISP all fetch the client's text and rewrite it; regular and popup just
     // open it. The difference decides which mirror is worth asking first — and, if none of them can
     // be read, whether the launch fails or falls back to opening the URL directly.
@@ -1133,6 +1199,56 @@ function saveStyle(name, el) {
 }
 
 // ===== DOM READY =====
+/* ---------- loading mods before the game starts ----------
+ * A Forge mod is a jar with mcmod.info in it; the launcher can read that here,
+ * without the game. Dropping jars on the launcher fills the list the Mods menu
+ * shows, so "which mods does this instance have" is answered before launch and
+ * not inside the client after it. */
+(function forgejsJarDrop() {
+    if (typeof document === 'undefined') return;
+
+    const jarsIn = e => {
+        const dt = e.dataTransfer;
+        if (!dt) return [];
+        const files = dt.files ? [...dt.files] : [];
+        return files.filter(f => /\.jar$/i.test(f.name));
+    };
+
+    document.addEventListener('dragover', e => {
+        if (jarsIn(e).length) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }
+    });
+
+    document.addEventListener('drop', async e => {
+        const jars = jarsIn(e);
+        if (!jars.length) return;
+        e.preventDefault();
+        if (typeof ForgeJarMeta === 'undefined') {
+            showToast('The jar reader did not load, so those jars cannot be read.', true);
+            return;
+        }
+        let stored = [];
+        try { stored = JSON.parse(localStorage.getItem(FORGEJS_MOD_STORE) || '[]'); } catch (err) { stored = []; }
+        const found = [];
+        for (const file of jars) {
+            try {
+                const read = await ForgeJarMeta.readBytes(new Uint8Array(await file.arrayBuffer()), file.name);
+                (read.mods || []).forEach(m => found.push(m));
+                if (read.note) showToast(file.name + ': ' + read.note, true, 6000);
+            } catch (err) {
+                showToast(file.name + ' could not be read: ' + (err && err.message ? err.message : err), true, 6000);
+            }
+        }
+        const merged = mergeMods(stored, found);
+        localStorage.setItem(FORGEJS_MOD_STORE, JSON.stringify(merged));
+        if (!found.length) {
+            showToast('No Forge mod metadata in those jars — nothing was added.', true, 6000);
+        } else {
+            showToast(found.length + ' mod' + (found.length === 1 ? '' : 's')
+                + ' added to 1.12.2 ForgeJS. They are listed in its Mods menu; nothing is executed yet.');
+        }
+    });
+})();
+
 document.addEventListener('DOMContentLoaded', () => {
 
     // Build the game profile in the background so a launch can hand it over
