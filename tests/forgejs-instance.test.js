@@ -89,6 +89,7 @@ check('the source block is in script.js', start > 0 && end > start);
 check('the forgejs patch lives inside it',
   script.indexOf('/* ===== FORGEJS INSTANCE PATCH =====') > start);
 const block = script.slice(start, end);
+const SCRIPT_SRC = script;   /* the whole file, for checks about how it fetches */
 
 const sandbox = {
   console,
@@ -182,6 +183,18 @@ group('eaglerRunJS is taught to splice', () => {
   check('the helper was inserted', PATCHED.indexOf('function __forgejsSplice(') > 0);
   check('the original decode call is untouched',
     PATCHED.indexOf('decode(eaglerDecode(id,len))') > 0);
+});
+
+group('the page sources are never taken from a stale cache', () => {
+  /* A cached epilogue outlived a fix once: the launcher kept fetching the old
+   * copy after a deploy, so a crash that was already fixed kept happening, and
+   * the deploy looked like the culprit. These two files change with every
+   * deploy, so they must be revalidated, not trusted. */
+  check('the fetch revalidates', /cache:\s*'no-cache'/.test(SCRIPT_SRC), 'cache option');
+  check('and does not force the cache', SCRIPT_SRC.indexOf("'force-cache'") < 0);
+  check('both page files are asked for',
+    SCRIPT_SRC.indexOf('tools/forgejs/page/epilogue.js') > 0
+      && SCRIPT_SRC.indexOf('tools/forgejs/page/boot.js') > 0);
 });
 
 group('the loader is carried inline, so no second request can fail', () => {

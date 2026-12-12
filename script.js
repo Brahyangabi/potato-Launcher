@@ -370,7 +370,10 @@ const CLIENT_CALL = /<script>eaglerRunJS\("eagler-js-0",\d+\)<\/script>/;
 async function forgeJsPageSource() {
     const get = async function (path) {
         try {
-            const res = await fetch(new URL(path, location.href).href, { cache: 'force-cache' });
+            /* no-cache, not force-cache: these files change with every deploy, and a
+             * stale epilogue is indistinguishable from a broken one — it was a cached
+             * copy that kept an already-fixed crash alive across a relaunch. */
+            const res = await fetch(new URL(path, location.href).href, { cache: 'no-cache' });
             if (res.ok) return await res.text();
         } catch (e) { /* leave it empty: the patch degrades to the panel */ }
         return '';
