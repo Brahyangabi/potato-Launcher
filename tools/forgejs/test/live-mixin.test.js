@@ -333,14 +333,92 @@ const waitFor = async (predicate, ms) => {
             JSON.stringify(Object.getOwnPropertyNames(proto.prototype).filter(n => /Layer/.test(n))));
     }
 
+    /* The whole point of the injection: run its handler on a real RenderPlayer and
+     * the mod's two layer renderers must exist on it afterwards. This is the step a
+     * missing constructor, a missing config or a missing client static would all stop
+     * at — and each of them looks identical on screen. */
+    let layerRun = null;
+    let layerRunError = null;
+    try {
+        /* `Items.SKULL` is filled by the client's own `Items.doBootstrap()`, which the
+         * game runs at startup — this harness never starts the game, so the one static
+         * the mod's renderer reads is mounted here. Everything else the handler needs
+         * (the enum constants, the mod's config) is the port's own work. */
+        const clinit = sb.forgejsClient.lookup('nmi_Items_doBootstrap');
+        sb.__forgejsRuntime.putStatic('net.minecraft.init.Items', 'field_151144_bL',
+            'Lnet/minecraft/item/Item;', { $class: 'net.minecraft.item.Item' });
+        const cls = sb.forgejsClient.lookup('nmcre_RenderPlayer');
+        const player = cls ? new cls() : null;
+        const jarModule2 = sb.__forgejsJarModule;
+        jarModule2.invokeJar('dev.tr7zw.skinlayers.mixin.PlayerRendererMixin', 'onCreate',
+            '(Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V',
+            [{ $class: 'org.spongepowered.asm.mixin.injection.callback.CallbackInfo' }], player);
+        layerRun = {
+            head: !!player.headLayer,
+            body: !!player.bodyLayer,
+            headClass: player.headLayer && player.headLayer.$jar
+        };
+        /* and the object it built is a layer the client can call */
+        layerRun.dispatch = typeof (player.headLayer || {}).$doRenderLayer === 'function';
+    } catch (e) { layerRunError = e; }
+    check('the constructor handler builds the mod\'s two layer renderers on a RenderPlayer',
+        !!layerRun && layerRun.head && layerRun.body,
+        layerRunError ? String(layerRunError.message) : JSON.stringify(layerRun));
+    check('and the renderer it built answers the client\'s own dispatch',
+        !!layerRun && layerRun.dispatch === true,
+        layerRunError ? String(layerRunError.message) : JSON.stringify(layerRun && layerRun.headClass));
+
     check('the mixin outcome is part of the run report, so the page can print it',
         !!R.mixins && typeof R.mixins.summary === 'string' && R.mixins.summary.length > 0,
         JSON.stringify(R.mixins && R.mixins.summary));
+    /* The mod's own constructor is where its config is built; the report carries
+     * whether it ran, so the panel can say "config was never created" instead of
+     * leaving it in the log. */
+    const modReports = R.mods || [];
+    check('the report says the mod\'s constructor ran and did not stop',
+        modReports.length === 1 && modReports[0].mainClass === 'dev.tr7zw.skinlayers.SkinLayersMod'
+        && !modReports[0].constructorError, JSON.stringify(modReports));
+
     /* one jar: every mixin in the report is this jar's */
     const perJar = (R.mixins && R.mixins.perJar) || [];
     check('a one-jar launch attributes its mixins to that jar',
         perJar.length === 1 && perJar[0].jar === '3dSkinLayers-forge-mc1.12.2-1.2.0.jar'
         && perJar[0].applied === 5, JSON.stringify(perJar));
+
+    /* The client calls a layer the way it calls its own: `$doRenderLayer(...)` on the
+     * object, plus `$shouldCombineTextures()` — an interface default this build
+     * compiled into each of its own layers, so a jar layer has to be answered. */
+    const jarModuleForLayers = sb.__forgejsJarModule;
+    if (jarModuleForLayers) {
+        const layer = jarModuleForLayers.instanceOf('dev.tr7zw.skinlayers.renderlayers.HeadLayerFeatureRenderer');
+        check('a jar layer answers the client\'s `$doRenderLayer` dispatch',
+            typeof layer.$doRenderLayer === 'function');
+        let combine = null;
+        let combineError = null;
+        try { combine = layer.$shouldCombineTextures(); } catch (e) { combineError = e; }
+        check('and the interface default the build did not keep answers as the JVM does',
+            combine === false, combineError ? String(combineError.message) : String(combine));
+    }
+
+    /* The client builds its renderers before a jar is read, so a constructor
+     * injection has to find the objects that already exist. The walk that finds them
+     * is bounded and runs from the client's own `Minecraft` instance; here a fake
+     * one holds a real RenderPlayer, which is the shape the walk has to cope with. */
+    if (typeof sb.forgejsClient.instancesOf === 'function') {
+        let found = null;
+        let walkError = null;
+        try {
+            const cls = sb.forgejsClient.lookup('nmcre_RenderPlayer');
+            const player = cls ? new cls() : null;
+            sb.__rig.setMinecraft({ $renderManager: { $skinMap: { data: [player] } } });
+            found = sb.forgejsClient.instancesOf('nmcre_RenderPlayer');
+        } catch (e) { walkError = e; }
+        check('the objects of a class that already exist are found from the client instance',
+            Array.isArray(found) && found.length === 1,
+            walkError ? String(walkError.message) : JSON.stringify(found && found.length));
+        check('and a class with no objects answers none rather than everything',
+            (sb.forgejsClient.instancesOf('nmc_Minecraft') || []).length === 0, ''); 
+    }
 
     /* ---------- two jars: whose mixins are whose? ----------
      * The panel is per mod and the report used to be one object over the whole

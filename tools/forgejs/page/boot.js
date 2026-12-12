@@ -173,78 +173,79 @@
   /* What the loader managed to run, in the page, right now. A mod that is listed
    * but never executed looks identical to one that is simply not ported yet, so the
    * menu says which it is: the phases that passed, how many interpreted calls they
-   * took, and the one symbol the render path stopped on. */
+   * took, and the one symbol the render path stopped on.
+   *
+   * Rows, not one sentence: the facts have different owners (the launch, this mod's
+   * own drawing, this mod's mixins, the launch's mixins) and joining them with dots
+   * made a paragraph that read as one claim. */
   function describeRun(mod) {
     var run = global.__forgejsRun;
     if (!run || !run.stage) return null;
-    var parts = [];
+    var rows = [];
+    var add = function (key, text) { if (text) rows.push({ key: key, text: text }); };
     /* one client, one classpath, one launch: the frame and call counts are about the
-     * launch as a whole, and saying so keeps them from reading as this mod's own */
+     * launch as a whole */
     var many = !!(run.jars && run.jars.length > 1);
-    if (run.calls) parts.push(run.calls + ' interpreted calls');
-    if (run.config) parts.push(run.config);
-    if (run.frames) parts.unshift(run.frames + (run.frames === 1 ? ' frame' : ' frames'));
+    var state = [];
+    if (run.frames) state.push(run.frames + (run.frames === 1 ? ' frame' : ' frames'));
+    if (run.calls) state.push(run.calls + ' interpreted calls');
     if (run.error) {
-      parts.push('stopped at ' + String(run.error).replace(/^runtime: /, ''));
+      state.push('stopped at ' + String(run.error).replace(/^runtime: /, ''));
     } else if (run.stage === 'render') {
-      parts.push('the overlay ran on the client\'s own HUD render');
+      state.push('the overlay runs on the client\'s own HUD render');
     } else if (run.texturePending) {
       /* a texture the port uploads from the mod's own jar: the frame that asked for
        * it is skipped, the next one draws */
-      parts.push('the overlay is ready; its texture is uploading (' + run.texturePending + ')');
+      state.push('the overlay is ready; its texture is uploading (' + run.texturePending + ')');
     } else if (run.waitingFor) {
       /* not a failure: the mod is loaded and the game has not started */
-      parts.push('waiting for ' + run.waitingFor);
+      state.push('waiting for ' + run.waitingFor);
     } else if (run.stage === 'hud') {
-      parts.push('phases done, render path reached');
+      state.push('phases done, the render path is reached');
     } else {
-      parts.push(run.stage);
+      state.push(run.stage);
     }
+    add(many ? 'Load (whole launch)' : 'Load', state.join(' · '));
+
     /* Forge's food event has two halves on two different sides of the client's own
      * draw; a half that stopped is worth saying, because it is the difference
      * between the underlay behind the icons and nothing at all */
     if (run.halfError) {
-      parts.push('one half of the food event stopped: ' + String(run.halfError).replace(/^runtime: /, ''));
+      add('Event', 'one half of the food event stopped: '
+        + String(run.halfError).replace(/^runtime: /, ''));
     }
+
     /* What the mod's own handlers drew, in the client's terms. A frame that draws
      * nothing and a frame that draws somewhere nobody can see are both silent on
-     * screen, so the report carries the numbers instead of a claim. */
-    var draws = [];
+     * screen, so the report carries the numbers instead of a claim. The underlay's
+     * width comes from the mod's own arithmetic (exhaustion/4 * 81), and a resting
+     * player's exhaustion is 0 — the correct answer, and invisible. */
+    var drew = [];
     ['pre', 'post'].forEach(function (phase) {
       var list = run['draws_' + phase];
       if (!list) return;
-      if (!list.length) { draws.push(phase + ' drew nothing'); return; }
+      if (!list.length) { drew.push(phase + ' drew nothing'); return; }
       var last = list[list.length - 1];
-      draws.push(phase + ' drew ' + last[4] + 'x' + last[5] + ' at (' + last[0] + ',' + last[1] + ')'
+      drew.push(phase + ' drew ' + last[4] + 'x' + last[5] + ' at (' + last[0] + ',' + last[1] + ')'
         + ' from sprite (' + last[2] + ',' + last[3] + ')'
-        + (list.length > 1 ? ' +' + (list.length - 1) : ''));
+        + (list.length > 1 ? ' (+' + (list.length - 1) + ' more)' : ''));
     });
-    if (draws.length) parts.push(draws.join('; '));
-
-    /* The underlay's width comes from the mod's own arithmetic: exhaustion/4 * 81.
-     * A resting player's exhaustion is 0, so a zero-width strip is the correct
-     * answer the reference mod gives, and looks identical to never drawing. Say the
-     * number; do not let the coordinates imply a decode fault. */
     if (run.underlay) {
       var strip = run.underlay;
-      parts.push('exhaustion ' + strip.exhaustion + ' of ' + strip.max + ' -> underlay ' + strip.width
-        + 'px wide at (' + strip.x + ',' + strip.y + ')'
-        + (strip.width ? '' : ' (a resting player has none; sprint or jump to fill it)'));
+      drew.push('underlay ' + strip.width + 'px wide (exhaustion ' + strip.exhaustion + ' of ' + strip.max
+        + (strip.width ? ')' : ' — a resting player has none; sprint or jump to fill it)'));
     } else if (run.exhaustionRead && run.exhaustionRead.found === false) {
-      parts.push('the mod could not read ' + run.exhaustionRead.field);
+      drew.push('the mod could not read ' + run.exhaustionRead.field);
     }
+    add('Drew', drew.join(' · '));
 
-    /* Mixin is the other half of a Forge mod's reach: a mod that is listed, loaded
-     * and drawing nothing is often a mod whose mixin could not be placed, and the
-     * difference matters — "no injections" and "five injections this build could
-     * not honour" look identical on screen. */
     /* Which mod the mixin numbers belong to.
      *
      * The plan covers every jar in the launch, so one mod's detail panel used to
      * show another mod's mixins — a mod whose own weaving was perfect read as "15
      * steps this launcher cannot do", because a second mod in the same instance
      * asked for them. The per-jar split is exact (a config is a file, the file came
-     * from a jar), so this mod gets its own line, and the launch-wide one appears
+     * from a jar), so this mod gets its own row, and the launch-wide one appears
      * only when other jars also have mixins. */
     var perJar = (run.mixins && run.mixins.perJar) || [];
     var mine = null;
@@ -255,32 +256,73 @@
     }
     if (!mine && perJar.length === 1) mine = perJar[0];
     if (mine && mine.summary && mine.summary !== 'no mixins in this jar') {
-      parts.push('mixin' + (many ? ' (this mod)' : '') + ': ' + mine.summary);
+      add('Mixins', mine.summary);
+    } else if (!perJar.length && run.mixins && run.mixins.summary
+        && run.mixins.summary !== 'no mixins in this jar') {
+      add('Mixins', run.mixins.summary);
     }
     if (run.mixins && run.mixins.summary && run.mixins.summary !== 'no mixins in this jar'
         && perJar.length > 1) {
-      /* the same report over every jar: only worth saying when it is not just this
-       * mod's own work repeated */
-      parts.push('mixin (every mod in this launch): ' + run.mixins.summary);
-    } else if (!perJar.length && run.mixins && run.mixins.summary
-        && run.mixins.summary !== 'no mixins in this jar') {
-      parts.push('mixin: ' + run.mixins.summary);
+      add('Launch mixins', run.mixins.summary);
+    }
+
+    /* A constructor injection is early on the JVM and late here (the client builds
+     * its renderers before any jar is read), so the loader replays the handler on
+     * the objects that already existed. Whether it found any is the difference
+     * between "the mod was extended" and "the mod loaded too late". */
+    var ctor = (run.mixins && run.mixins.appliedList || []).filter(function (one) {
+      return one.method === '<init>';
+    });
+    if (ctor.length) {
+      add('Constructors', ctor.map(function (one) {
+        return String(one.where).split(',')[0].replace(/^nmc[a-z0-9]*_/, '')
+          + (one.replayed ? ' — ' + one.replayed + ' object(s) built before the mod was read were caught up'
+            : ' — no object of that class existed yet');
+      }).join(' · '));
+    }
+
+    /* A mod's own constructor is where 3dSkinLayers builds its config, and a
+     * constructor that stopped leaves a mod object that exists and a config that is
+     * null — every later layer then fails for a reason that has nothing to do with
+     * layers. Say it at the top level instead of leaving it in the log. */
+    (run.mods || []).forEach(function (report) {
+      if (report && report.constructorError) {
+        add('Constructor', (report.mainClass || report.name) + ' <init> stopped: '
+          + String(report.constructorError).replace(/^runtime: /, ''));
+      }
+    });
+
+    /* Did the mod's renderer run at all? Its classes are named in the jar, so a
+     * call into one is either a frame drawing a player or the mod's own setup. */
+    if (run.layers) {
+      var calls = run.layers.calls || {};
+      var names = Object.keys(calls);
+      var layerCalls = 0;
+      names.forEach(function (name) { if (/\.doRenderLayer$/.test(name)) layerCalls += calls[name]; });
+      var text = layerCalls
+        ? 'its layer renderer ran ' + layerCalls + ' time' + (layerCalls === 1 ? '' : 's')
+        : 'its layer renderer has not been asked to draw yet';
+      if (run.layers.errors && run.layers.errors.length) {
+        var firstError = run.layers.errors[0];
+        text += ' · stopped in ' + firstError.call + ': ' + firstError.why;
+      }
+      add('Layers', text);
     }
 
     /* what the jar's own texture reads back as once uploaded: a texture of zeroes
      * draws nothing and looks exactly like a mod that never ran */
-    if (run.textureCheck) parts.push(run.textureCheck);
+    if (run.textureCheck) add('Texture', run.textureCheck);
 
     /* the tooltip is a second seam with its own answer: a loader that draws the
      * HUD and not the tooltip should say which of the two it got */
     if (run.tooltips) {
-      parts.push(run.tooltips + ' tooltip' + (run.tooltips === 1 ? '' : 's') + ' drawn by the mod');
+      add('Tooltip', run.tooltips + ' tooltip' + (run.tooltips === 1 ? '' : 's') + ' drawn by the mod');
     } else if (run.tooltipError) {
-      parts.push('tooltip stopped: ' + String(run.tooltipError).replace(/^runtime: /, ''));
+      add('Tooltip', 'stopped: ' + String(run.tooltipError).replace(/^runtime: /, ''));
     } else if (run.tooltipHook && !/wrapped/.test(String(run.tooltipHook))) {
-      parts.push('tooltip: ' + run.tooltipHook);
+      add('Tooltip', run.tooltipHook);
     }
-    return parts.join(' · ');
+    return rows;
   }
 
   function detailFor(mod) {
@@ -328,12 +370,14 @@
     }
     box.appendChild(el('div', 'fj-desc', mod.description || 'This mod ships no description in mcmod.info.'));
 
-    var run = describeRun(mod);
-    if (run) {
-      var status = el('div', 'fj-run');
-      status.appendChild(el('span', 'fj-k', 'Load: '));
-      status.appendChild(el('span', null, run));
-      box.appendChild(status);
+    var rows = describeRun(mod);
+    if (rows) {
+      for (var r = 0; r < rows.length; r++) {
+        var status = el('div', 'fj-run');
+        status.appendChild(el('span', 'fj-k', rows[r].key + ': '));
+        status.appendChild(el('span', null, rows[r].text));
+        box.appendChild(status);
+      }
     }
     return box;
   }

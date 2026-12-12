@@ -25,6 +25,7 @@ function createClientBindings(opts = {}) {
   const requestedFields = new Map();
   const resolved = new Map();       /* 'owner#mcpMember' -> function, found in the client */
   let staticResolver = null;        /* (owner, mcpName) -> function|null */
+  let classInitializer = null;      /* (owner) -> true when a <clinit> ran */
 
   const key = (owner, member) => String(owner) + '#' + String(member);
 
@@ -146,6 +147,31 @@ function createClientBindings(opts = {}) {
     useStaticResolver(resolver) {
       staticResolver = typeof resolver === 'function' ? resolver : null;
       return staticResolver !== null;
+    },
+
+    /**
+     * Run a client class's static initialiser, the way `getstatic` does on the JVM.
+     *
+     * TeaVM keeps `<clinit>` as `jsClass_$callClinit`, and the client calls it before
+     * the first use of any static it owns. A mod reading a static this build has not
+     * touched yet would otherwise see `null` — an enum constant is the plain case:
+     * `EnumPlayerModelParts.LEFT_PANTS_LEG` is a variable that `$callClinit` fills.
+     *
+     * @param {(owner: string) => boolean} fn
+     */
+    useClassInitializer(fn) {
+      classInitializer = typeof fn === 'function' ? fn : null;
+      return classInitializer !== null;
+    },
+
+    /** initialise a client class once; false when this build has no `<clinit>` */
+    initClass(owner) {
+      if (!classInitializer) return false;
+      try {
+        return !!classInitializer(String(owner));
+      } catch (e) {
+        return false;
+      }
     },
 
     /** symbols the client itself answered, so the report can tell them apart */

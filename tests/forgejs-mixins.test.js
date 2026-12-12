@@ -362,6 +362,41 @@ async function planOf(jarName) {
   check('a construction that goes through a factory as well runs the handler once',
     handlerCalls.length === say + 1, String(handlerCalls.length - say));
 
+  /* A constructor that already ran cannot be wrapped back into existence: on the
+   * JVM the mixin is in place before the class is first loaded, here the client has
+   * already built its renderers when the jar is read. The seam hands over the
+   * objects that exist, and the handler runs on them once. */
+  let replayFactory = null;
+  const early = { $player: 1 };
+  const late = { $player: 2 };
+  const caught = [];
+  const replayReport = mixins.apply({
+    configs: [], notes: [], skipped: [], unsupported: [],
+    mixins: [{ name: 'M', targets: ['net.minecraft.client.renderer.entity.RenderPlayer'],
+      fields: [], shadows: [], shadowMethods: [], merged: [], injects: [], rewrites: [] }],
+    injects: [{ mixin: 'M', handler: { name: 'onCreate', desc: '()V' },
+      target: 'net.minecraft.client.renderer.entity.RenderPlayer', method: '<init>*',
+      at: 'RETURN', isConstructor: true, wildcard: true }]
+  }, {
+    method: () => ({ ok: true }), wrapAsMethod: () => ({ ok: true }),
+    constructors: () => ({ ok: true, jsClass: 'nmcre_RenderPlayer', bodies: [{ name: 'nmcre_RenderPlayer__init_' }] }),
+    wrapConstructor: (jsClass, name, factory) => { replayFactory = factory(() => undefined); return { ok: true }; },
+    instances: jsClass => (jsClass === 'nmcre_RenderPlayer' ? [early] : []),
+    field: () => ({ ok: true }), shadowMethod: () => ({ ok: true }), mergedMethod: () => ({ ok: true }),
+    invoke: (injection, target) => { caught.push(target); }, note: () => {}
+  });
+  check('an object built before the mod was read is caught up, once',
+    caught.length === 1 && caught[0] === early
+    && replayReport.applied[0].replayed === 1,
+    JSON.stringify([caught.length, replayReport.applied[0] && replayReport.applied[0].replayed]));
+  /* the wrapper and the replay must not both run it for the same object */
+  replayFactory.call(early, early);
+  check('and asking the wrapped body about the same object does not run it twice',
+    caught.length === 1, String(caught.length));
+  replayFactory.call(late, late);
+  check('while an object built after the launch still runs it',
+    caught.length === 2 && caught[1] === late, String(caught.length));
+
   /* a class whose constructors this build does not have is reported, not applied */
   const noCtor = mixins.apply({
     configs: [], notes: [], skipped: [], unsupported: [],

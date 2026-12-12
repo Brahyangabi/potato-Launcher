@@ -94,6 +94,65 @@
   }
 
   /**
+   * Objects of one client class that already exist.
+   *
+   * A constructor injection is only early on the JVM. Here the client is running
+   * before any jar is read — `Minecraft.init` has already made the render manager
+   * and its two `RenderPlayer`s — so wrapping a constructor body only reaches
+   * objects built after the launch. A mod that builds its layer renderers in
+   * `@Inject("<init>")` would then load, report its injections placed, and draw
+   * nothing, because the renderers it wanted to extend were built without it.
+   *
+   * Finding them is a bounded walk from the client's own `Minecraft` instance: the
+   * fields are plain own properties (`$renderManager`, `$skinMap`), so the objects
+   * are reachable without knowing any of their names. The caps are the honest part:
+   * a walk that gave up says so rather than pretending the class has no instances.
+   */
+  function clientInstances(jsName, opts) {
+    var bridge = window.forgejsClient || {};
+    if (typeof bridge.lookup !== 'function') return [];
+    var cls = null;
+    try { cls = bridge.lookup(String(jsName)); } catch (e) { cls = null; }
+    if (typeof cls !== 'function') return [];
+    var settings = opts || {};
+    var maxDepth = settings.maxDepth || 6;
+    var maxNodes = settings.maxNodes || 20000;
+    var maxFound = settings.maxFound || 200;
+    var roots = [clientInstance()];
+    var seen = new Set();
+    var found = [];
+    var queue = [];
+    roots.forEach(function (root) { if (root && typeof root === 'object') queue.push([root, 0]); });
+    while (queue.length && found.length < maxFound && seen.size < maxNodes) {
+      var item = queue.shift();
+      var value = item[0];
+      if (seen.has(value)) continue;
+      seen.add(value);
+      if (value instanceof cls) { found.push(value); continue; }
+      var depth = item[1];
+      if (depth >= maxDepth) continue;
+      var children = null;
+      if (Array.isArray(value)) children = value;
+      else if (value.data && Array.isArray(value.data)) children = value.data;   /* TeaVM array */
+      if (children) {
+        for (var i = 0; i < children.length && i < 400; i++) {
+          var element = children[i];
+          if (element && typeof element === 'object' && !seen.has(element)) queue.push([element, depth + 1]);
+        }
+        continue;
+      }
+      var keys = [];
+      try { keys = Object.keys(value); } catch (e) { keys = []; }
+      for (var k = 0; k < keys.length && k < 200; k++) {
+        var child = null;
+        try { child = value[keys[k]]; } catch (e) { child = null; }
+        if (child && typeof child === 'object' && !seen.has(child)) queue.push([child, depth + 1]);
+      }
+    }
+    return found;
+  }
+
+  /**
    * The client's own symbols, as far as they can be reached from here.
    *
    * Only statics and getters: a TeaVM method is resumable, and calling one from a
@@ -442,6 +501,19 @@
        * asks: "where is this client method", and "does this class exist" */
       window.__forgejsLookup = resolve;
       runtime.client.useStaticResolver(resolve);
+      /* `getstatic` runs a class's `<clinit>` on the JVM, and this build keeps it as
+       * `jsClass_$callClinit`: an enum constant or a registry static read before the
+       * client touched the class would otherwise be `null` */
+      runtime.client.useClassInitializer(function (owner) {
+        var map = clientLookup && clientLookup.javaToJs;
+        if (!map) return false;
+        var js = map[owner];
+        if (!js) return false;
+        var run = bridge.lookup(js + '_$callClinit');
+        if (typeof run !== 'function') return false;
+        run();
+        return true;
+      });
       /* `stack.getItem() instanceof ItemFood` decides whether a mod draws at all,
        * and only the client knows what its own objects are */
       runtime.useClassResolver(function (java) {
@@ -787,6 +859,7 @@
       window.__forgejsJarModule = jar;
       window.__forgejsRuntime = runtime;
       watchOverlayNumbers(jar, run);
+      watchLayerRenders(jar, run);
 
       mountClient(runtime);
       runPhases(runtime, jar, fileModule);
@@ -817,6 +890,44 @@
    * standing still has exhaustion 0, so the honest width is 0 and the dark bar
    * is correct and invisible. Watching the call says which it is, instead of
    * leaving "0x9 at (323,207)" to look like a decode bug. */
+  /**
+   * Did the mod's own render layers run?
+   *
+   * A mod that draws nothing is in one of three states, and from the outside they
+   * look identical: its objects were never built, they were built and never called,
+   * or they were called and stopped at the first thing they did not like. Every
+   * interpreted call into the mod's renderer classes is counted here, and the first
+   * failure is kept with the symbol that caused it, so the panel can say which.
+   */
+  function watchLayerRenders(jar, run) {
+    /* the record exists from the start for a jar that ships renderers, so "no call
+     * yet" is a fact the panel can print rather than an absence it has to explain */
+    var ships = false;
+    try {
+      var entries = jar.classes.entries();
+      for (var i = 0; i < entries.length; i++) {
+        if (/renderlayers/i.test(String(entries[i]))) { ships = true; break; }
+      }
+    } catch (e) { ships = false; }
+    if (ships) run.layers = run.layers || { calls: {}, errors: [] };
+    var invoke = jar.invokeJar;
+    jar.invokeJar = function (className, name, desc, args, receiver) {
+      var cls = String(className);
+      if (!/renderlayers/i.test(cls)) return invoke.call(this, className, name, desc, args, receiver);
+      if (!run.layers) run.layers = { calls: {}, errors: [] };
+      var key = cls.slice(cls.lastIndexOf('.') + 1) + '.' + name;
+      run.layers.calls[key] = (run.layers.calls[key] || 0) + 1;
+      try {
+        return invoke.call(this, className, name, desc, args, receiver);
+      } catch (error) {
+        if (run.layers.errors.length < 4) {
+          run.layers.errors.push({ call: key, why: String((error && error.message) || error) });
+        }
+        throw error;
+      }
+    };
+  }
+
   function watchOverlayNumbers(jar, run) {
     var invoke = jar.invokeJar;
     jar.invokeJar = function (className, name, desc, args, receiver) {
@@ -916,6 +1027,10 @@
   function applyMixins(runtime, jar, srg) {
     var mixinModule = window.ForgeJS.require('tools/forgejs/forge/mixins.js');
     var bridge = window.forgejsClient;
+    /* the bounded walk is reachable from the bridge too: "does this class have
+     * objects already?" is the whole question a constructor injection has to answer
+     * here, and it is worth being able to ask it from the console */
+    if (bridge && typeof bridge === 'object') bridge.instancesOf = clientInstances;
     var planned;
     try {
       planned = mixinModule.plan(run.files, jar.classes, {
@@ -996,6 +1111,10 @@
           wildcard: !!injection.wildcard,
           desc: injection.desc
         });
+      },
+      /* the objects of this class that were built before the mod was read */
+      instances: function (jsClass) {
+        return clientInstances(jsClass);
       },
       wrapConstructor: function (jsClass, name, factory) {
         var verdict = bridge.wrap(name, factory);
@@ -1147,6 +1266,10 @@
       fields: report.fields.length,
       shadows: report.shadows.length,
       merged: (report.merged || []).length,
+      /* constructors whose objects were already built: the panel says how many
+       * were caught up, because a mod whose renderers predate the launch otherwise
+       * looks exactly like one that never made any */
+      replayed: (report.applied || []).reduce(function (n, one) { return n + (one.replayed || 0); }, 0),
       shadowMethods: (report.shadowMethods || []).length,
       fieldShadows: report.fieldShadows.length,
       failed: report.failed.slice(0, 8),
@@ -1195,6 +1318,21 @@
       try {
         instance = jar.instanceOf(modClass);
         note('instance', modClass);
+        /* Forge makes the mod object with `new`, and a mod is allowed to do its
+         * setup there. 3dSkinLayers does exactly that — its `@Mod` constructor calls
+         * `onInitialize()`, which creates the config its layer renderers read — and
+         * has no preInit or init at all, so a bare holder would leave `config` null
+         * and its layers would throw the first time the game drew a player. */
+        if (jar.declaresMethod(modClass, '<init>', '()V')) {
+          try {
+            jar.invokeJar(modClass, '<init>', '()V', [], instance);
+            note('constructor', modClass + ' ran its own <init>');
+          } catch (constructorError) {
+            /* the object exists and the phases can still run: report, do not abort */
+            report.constructorError = String((constructorError && constructorError.message) || constructorError);
+            note('constructor', modClass + ' <init> stopped: ' + report.constructorError);
+          }
+        }
       } catch (error) {
         /* "does not ship it" and "could not read it" are different bugs */
         var problems = jar.classes && jar.classes.problems ? jar.classes.problems : [];

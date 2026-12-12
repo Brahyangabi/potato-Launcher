@@ -26,6 +26,23 @@ const { JarClasses, defaultOf, dotted } = require('./classes');
 
 const coerce = interp.coerce;
 
+/**
+ * Interface methods a jar class inherits as a *default*, which this build compiled
+ * into each of its own implementing classes instead of keeping once.
+ *
+ * The client calls every layer as `obj.$shouldCombineTextures()`, and for its own
+ * layers that method exists per class. A jar class that implements the interface
+ * declares only what it overrides, so there is no function to find for the default —
+ * and the JVM's answer is the interface's, which is `false` here. Written out by
+ * name rather than guessed: an invented default would be a wrong answer that looks
+ * like a working one.
+ */
+const INTERFACE_DEFAULTS = {
+  'net.minecraft.client.renderer.entity.layers.LayerRenderer': {
+    shouldCombineTextures: false
+  }
+};
+
 const unwrap = value => (value && value.$instance !== undefined ? value.$instance : value);
 
 let instanceIDs = 0;
@@ -49,6 +66,7 @@ class JarModule {
     this.initialized = new Set();      /* classes whose <clinit> has run */
     this.clinitRuns = new Map();       /* class -> how many times, for tests */
     this.aliases = new Map();          /* 'mixin#name(desc)' -> the class that has it */
+    this.protos = new Map();            /* class -> the prototype its instances share */
     this.mixinInterfaces = new Map();  /* interface a mixin adds -> the class it mixes into */
   }
 
@@ -91,6 +109,59 @@ class JarModule {
     return this.mixinInterfaces.get(dotted(name)) || null;
   }
 
+  /**
+   * The prototype every instance of a jar class shares.
+   *
+   * The client does not go through this port to call a jar object: it calls it the
+   * way it calls its own, `obj.$doRenderLayer(...)` / `obj.$shouldCombineTextures()`,
+   * because that is TeaVM's calling convention. A jar instance is a holder
+   * (`$jar`, `$fields`), so without these shims the first client method that stores
+   * one and calls it throws `$doRenderLayer is not a function` — and a mixin mod
+   * that hands the client a layer renderer gets it back as a type error mid-frame.
+   *
+   * The shims are non-enumerable and inherited, so a jar object still looks like
+   * `{ $jar, $fields }` to anything that enumerates it (gson, `for..in`), and the
+   * client's virtual dispatch finds them where it looks: on the instance.
+   */
+  protoOf(name) {
+    const dottedName = dotted(name);
+    if (this.protos.has(dottedName)) return this.protos.get(dottedName);
+    const proto = Object.create(null);
+    const jar = this;
+    const reserved = new Set(['$jar', '$class', '$fields', '$id', '$instance']);
+    const define = (holder, fn) => {
+      if (reserved.has(holder) || Object.prototype.hasOwnProperty.call(proto, holder)) return;
+      Object.defineProperty(proto, holder, {
+        value: fn, enumerable: false, writable: true, configurable: true
+      });
+    };
+    for (const cls of this.classes.chain(dottedName)) {
+      for (const [key, method] of cls.methods) {
+        const at = key.indexOf('(');
+        if (at <= 0) continue;
+        const member = key.slice(0, at);
+        if (member.charCodeAt(0) === 0x3C) continue;      /* <init>, <clinit> */
+        define('$' + member, function () {
+          return jar.invokeJar(cls.name, member, key.slice(at),
+            Array.prototype.slice.call(arguments), this);
+        });
+      }
+    }
+    /* the interface defaults, by the class's own `implements` list */
+    for (const cls of this.classes.chain(dottedName)) {
+      for (const iface of cls.interfaces || []) {
+        const defaults = INTERFACE_DEFAULTS[dotted(iface)];
+        if (!defaults) continue;
+        for (const member of Object.keys(defaults)) {
+          const value = defaults[member];
+          define('$' + member, () => value);
+        }
+      }
+    }
+    this.protos.set(dottedName, proto);
+    return proto;
+  }
+
   instanceOf(name) {
     const cls = this.classes.get(name);
     if (!cls) throw new Error('bind: the jar does not ship ' + name);
@@ -101,7 +172,11 @@ class JarModule {
     };
     let cur = fill(cls);
     while (cur) cur = fill(cur);
-    return { $jar: cls.name, $fields: fields, $id: ++instanceIDs };
+    const instance = Object.create(this.protoOf(cls.name));
+    instance.$jar = cls.name;
+    instance.$fields = fields;
+    instance.$id = ++instanceIDs;
+    return instance;
   }
 
   /**

@@ -326,6 +326,9 @@ function createRuntime(opts = {}) {
   const statics = new Map();                 /* owner.name -> value */
   const eventClasses = new Map();
   const unbound = new Map();                 /* 'owner.name(desc)' -> count */
+  /* client classes whose `<clinit>` this port has already asked for: `getstatic`
+   * initialises a class once, and asking twice would re-run a static initialiser */
+  const clientClassesInitialized = new Set();
   let jarModule = null;
   /* Gson is built on the jar reflection above, because what it serialises is a mod's
    * own class: `fromJson(reader, Config.class)` fills the fields the class file
@@ -1177,6 +1180,13 @@ function createRuntime(opts = {}) {
       return JDK_COLLECTIONS.STATIC_METHODS[owner][spec.name](...args);
     }
 
+    /* Guava's collection factories: `Sets.newHashSet(...)` is how a Forge mod
+     * builds a set, and Forge ships Guava, so a mod is entitled to it */
+    if (own(JDK_COLLECTIONS.GUAVA_STATIC_METHODS, owner)
+        && own(JDK_COLLECTIONS.GUAVA_STATIC_METHODS[owner], spec.name)) {
+      return JDK_COLLECTIONS.GUAVA_STATIC_METHODS[owner][spec.name](...args);
+    }
+
     /* the libraries this port supplies: Gson's `JsonParser`, `java.math`'s factories */
     if (own(gsonModule().STATIC_METHODS, owner) && own(gsonModule().STATIC_METHODS[owner], spec.name)) {
       return gsonModule().STATIC_METHODS[owner][spec.name](...args);
@@ -1323,6 +1333,14 @@ function createRuntime(opts = {}) {
     const jdkStatics = JDK_COLLECTIONS.STATICS[owner];
     if (jdkStatics && Object.prototype.hasOwnProperty.call(jdkStatics, name)) return jdkStatics[name];
     if (/^net\.minecraft\./.test(owner)) {
+      /* `getstatic` initialises the class on the JVM, and a mod is entitled to that:
+       * `EnumPlayerModelParts.LEFT_PANTS_LEG` is a variable this build fills in its
+       * `<clinit>`, and reading it before the client touched the class would hand
+       * the mod `null` for a constant it treats as present. */
+      if (!clientClassesInitialized.has(owner)) {
+        clientClassesInitialized.add(owner);
+        if (typeof client.initClass === 'function') client.initClass(owner);
+      }
       const attempt = client.call(owner, name, [], undefined, '');
       if (attempt.called) return attempt.value;
       throw miss(owner, attempt.name, desc, 'client static (' + name + ')');

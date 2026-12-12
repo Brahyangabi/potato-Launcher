@@ -611,8 +611,50 @@ const STATIC_METHODS = {
   }
 };
 
+/**
+ * Guava's collection factories.
+ *
+ * Forge itself ships Guava, so a mod may call it freely — 3dSkinLayers builds the
+ * set of head items that hide the 3D layers with `Sets.newHashSet(Items.SKULL)`
+ * and its model parts with `Lists.newArrayList(...)`. The port supplies those two
+ * factories (and the arity variants that share the name), built on the same
+ * `JavaList`/`JavaSet` the rest of the JDK layer uses, so a mod's set behaves like
+ * the client's sets: `contains` on a client item, `iterator` in insertion order.
+ *
+ * The varargs form arrives as a Java array (a JS array, or a TeaVM one with `.data`),
+ * and the Iterable form arrives as one of those collections — both are unwrapped by
+ * `guavaItems`, because guessing which overload was meant is how a set ends up
+ * containing one array instead of its elements.
+ */
+const guavaItems = args => {
+  const list = Array.isArray(args) ? args : [];
+  if (list.length !== 1) return list.slice();
+  const only = list[0];
+  if (only === null || only === undefined) return [];
+  if (Array.isArray(only)) return only.slice();
+  if (only.data && Array.isArray(only.data)) return only.data.slice();
+  if (only instanceof JavaList) return only.items.slice();
+  if (only instanceof JavaSet) return [...only.set];
+  if (only.items && Array.isArray(only.items)) return only.items.slice();
+  return [only];
+};
+
+const GUAVA_STATIC_METHODS = {
+  'com.google.common.collect.Sets': {
+    newHashSet: (...args) => new JavaSet(guavaItems(args)),
+    newHashSetWithExpectedSize: () => new JavaSet(),
+    newConcurrentHashSet: () => new JavaSet(),
+    newLinkedHashSet: (...args) => new JavaSet(guavaItems(args))
+  },
+  'com.google.common.collect.Lists': {
+    newArrayList: (...args) => new JavaList(guavaItems(args)),
+    newArrayListWithCapacity: () => new JavaList(),
+    newLinkedList: (...args) => new JavaList(guavaItems(args))
+  }
+};
+
 module.exports = {
-  CLASSES, STATICS, STATIC_METHODS, STRING_METHODS, NUMBER_METHODS, BOOLEAN_METHODS, javaStringHash,
+  CLASSES, STATICS, STATIC_METHODS, GUAVA_STATIC_METHODS, STRING_METHODS, NUMBER_METHODS, BOOLEAN_METHODS, javaStringHash,
   JavaMap, JavaList, JavaSet, JavaIterator,
   JavaDecimalFormat, JavaStringBuilder, JavaSemaphore, JavaAtomic, JavaLock
 };
