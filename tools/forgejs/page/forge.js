@@ -1177,6 +1177,70 @@
     }
   }
 
+  /** the client's own `GlStateManager.bindTexture`, looked up once */
+  function clientBindTexture(run) {
+    if (run.clientBind !== undefined) return run.clientBind;
+    var bind = null;
+    try {
+      var b = window.forgejsClient;
+      bind = b && b.lookup ? b.lookup('nleo_GlStateManager_bindTexture') : null;
+    } catch (e) { bind = null; }
+    run.clientBind = typeof bind === 'function' ? bind : null;
+    return run.clientBind;
+  }
+
+  /**
+   * Put the texture a layer is meant to draw with back before it draws.
+   *
+   * A `LayerRenderer` binds nothing: vanilla binds the entity's texture once in
+   * `doRender` and every layer runs with it — `shouldCombineTextures` exists because
+   * that is the contract. In this client the binding a layer actually sees is
+   * whatever was left over, and the report measured it: the skin was read as a
+   * 64x64 texture (id 32) and the layers drew with a 1024x512 atlas (id 29), which
+   * on screen is the wrong picture stitched over the model and nowhere near an
+   * error. So the port restores the contract with the one texture it can name
+   * without guessing — the texture the mod itself read to build this geometry,
+   * which for a layer renderer is the player's skin — and puts the client's own
+   * binding back afterwards so nothing downstream is changed by it.
+   */
+  function bindForLayerDraw(run) {
+    var seam = run.gl;
+    if (!seam || typeof seam.boundTexture !== 'function') return null;
+    var reads = typeof seam.textureReads === 'function' ? seam.textureReads() : null;
+    var wanted = reads && reads.last;
+    if (!wanted || !wanted.id) return null;
+    /* Only a skin: the format has exactly two sizes for one (64x64 and the older
+     * 64x32), so a mod that read something else — an icon atlas, a font sheet — is
+     * not mistaken for a layer drawing with a player's skin. */
+    var skinSized = wanted.width === 64 && (wanted.height === 64 || wanted.height === 32);
+    if (!skinSized) return null;
+    var bind = clientBindTexture(run);
+    if (!bind) return null;
+    var had = seam.boundTexture();
+    if (had === wanted.id) return { had: had, bind: bind, changed: false };
+    try { bind(wanted.id); } catch (e) { return null; }
+    if (seam.boundTexture() !== wanted.id) {
+      /* the bind is a resumable client function and can return before it lands */
+      run.layers.bindMisses = (run.layers.bindMisses || 0) + 1;
+      return { had: had, bind: bind, changed: false };
+    }
+    if (!run.layers.bindFix) {
+      var before = layerTextureNow();
+      run.layers.bindFix = {
+        draws: 0, wanted: wanted.id, width: wanted.width, height: wanted.height,
+        had: had, hadWidth: before && before.width, hadHeight: before && before.height
+      };
+    }
+    run.layers.bindFix.draws += 1;
+    return { had: had, bind: bind, changed: true };
+  }
+
+  /** put the client's own binding back after a layer draw */
+  function restoreBoundTexture(frame) {
+    if (!frame || !frame.changed || !frame.had) return;
+    try { frame.bind(frame.had); } catch (e) { /* the client's state is its own */ }
+  }
+
   function watchLayerRenders(jar, run) {
     /* the record exists from the start for a jar that ships renderers, so "no call
      * yet" is a fact the panel can print rather than an absence it has to explain */
@@ -1205,6 +1269,8 @@
         run.layerTexture = layerTextureNow();
       }
       var matrix = matrixDepth();
+      var layerFrame = null;
+      if (name === 'doRenderLayer' || name === 'renderLayers') layerFrame = bindForLayerDraw(run);
       try {
         var answer = invoke.call(this, className, name, desc, args, receiver);
         /* `setupModel` is the mod's own question — "does this player have a skin I
@@ -1230,6 +1296,8 @@
           });
         }
         throw error;
+      } finally {
+        restoreBoundTexture(layerFrame);
       }
     };
   }

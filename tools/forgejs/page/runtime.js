@@ -1968,12 +1968,6 @@
       if (environmentClouds) {
         out.clouds.environment = { source: CLIENT_NS + ':textures/environment/clouds.png', from: environmentClouds.pack.modid || null };
       }
-      if (cloudImages.length || out.clouds.environment) {
-        out.unsupported.push('clouds: the pack replaces the cloud image ('
-          + [].concat(cloudImages, out.clouds.environment ? ['textures/environment/clouds.png'] : []).join(', ')
-          + '), but the client draws its clouds from its own texture — this port does not swap that in yet');
-      }
-
       for (let index = start; ; index++) {
         const relative = folder + '/sky' + index + '.properties';
         if (!present.has('sky' + index + '.properties')) break;
@@ -2042,6 +2036,19 @@
         }
       });
 
+      /* A cloud-named picture is not automatically a cloud: a pack is free to point a
+       * layer at `cloud1.png` (the one in this repo's test pack does, with a 6144x4096
+       * image — six 2048px faces), and calling that "a cloud image that is not drawn"
+       * would be wrong about a picture that is drawn every frame. So the cloud names are
+       * split by what the pack actually does with them. */
+      out.clouds.asSky = out.clouds.images.filter(name => used.has(folder + '/' + name));
+      out.clouds.cloudOnly = out.clouds.images.filter(name => !used.has(folder + '/' + name));
+      if (out.clouds.cloudOnly.length || out.clouds.environment) {
+        out.unsupported.push('clouds: the pack replaces the cloud image ('
+          + [].concat(out.clouds.cloudOnly, out.clouds.environment ? ['textures/environment/clouds.png'] : []).join(', ')
+          + '), but the client draws its clouds from its own texture — this port does not swap that in yet');
+      }
+
       /* unnumbered pictures sitting in a sky folder are what a pack editor leaves
        * behind; naming them beats drawing six faces of the wrong image */
       present.forEach(name => {
@@ -2107,9 +2114,10 @@
           parts.push(overworld.problems[0]);
         }
         const clouds = overworld.clouds;
-        if (clouds && (clouds.layers || clouds.environment)) {
+        const cloudOnly = (clouds && clouds.cloudOnly) || [];
+        if (clouds && (cloudOnly.length || clouds.environment)) {
           const names = []
-            .concat(clouds.images || [])
+            .concat(cloudOnly)
             .concat(clouds.environment ? ['textures/environment/clouds.png'] : []);
           parts.push('a cloud image (' + names.join(', ') + ') that is not drawn');
         } else if (overworld.unsupported.length) {

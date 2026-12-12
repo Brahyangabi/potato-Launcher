@@ -317,6 +317,36 @@ check('a layer whose picture the pack does not ship says exactly that',
 check('and the summary says every layer is missing its texture',
     /every one names a texture the pack does not ship/.test(theirs.summary()), theirs.summary());
 
+/* ---------- a cloud-named picture that is a layer, not a cloud ---------- */
+/* The pack in the repo root does exactly this: `sky2.properties` points at
+ * `cloud1.png` (6144x4096 — six 2048px faces), so the picture named "cloud" is the
+ * sky. Calling it "a cloud image that is not drawn" would be wrong about a texture
+ * drawn every frame. */
+const namedCloud = new Map([
+    ['assets/minecraft/mcpatcher/sky/world0/cloud1.png', png()],
+    ['assets/minecraft/mcpatcher/sky/world0/sky1.properties', enc('source=./cloud2.png\nblend=replace\n')],
+    ['assets/minecraft/mcpatcher/sky/world0/sky2.properties',
+        enc('source=./cloud1.png\nblend=replace\nstartFadeIn=5:30\nendFadeIn=6:00\nstartFadeOut=17:50\nendFadeOut=18:40\n')],
+    ['assets/minecraft/mcpatcher/sky/world0/sky3.properties', enc('source=./cloud1.png\nblend=screen\n')],
+    ['assets/minecraft/textures/environment/clouds.png', png()]
+]);
+const rem = skyModule.createCustomSky({ packs: packs.openPack({ modid: 'rem', files: namedCloud }) });
+const remPlan = rem.plan(0, { time: 0, day: 3, weather: 'clear' });
+check('a cloud-named picture used by a layer is a layer picture, not a cloud',
+    remPlan.clouds.asSky.join(',') === 'cloud1.png' && remPlan.clouds.cloudOnly.length === 0,
+    JSON.stringify(remPlan.clouds));
+check('and the cloud complaint only names what is really a cloud image',
+    remPlan.unsupported.every(w => !/cloud1\.png/.test(w.split('textures/')[0]))
+    && remPlan.unsupported.some(w => /textures\/environment\/clouds\.png/.test(w)),
+    remPlan.unsupported.join('; '));
+check('a layer pointing at a picture the pack does not ship is still named',
+    remPlan.layers[0].problems.some(p => /cloud2\.png is not in any pack/.test(p)),
+    remPlan.layers[0].problems.join('; '));
+check('the fade times of that pack give it brightness at the right hours',
+    Math.round(remPlan.layers[1].brightness * 100) === 100   /* 06:00 - between endFadeIn and startFadeOut */
+    && Math.round(remPlan.layers[2].brightness * 100) === 100,
+    JSON.stringify(remPlan.layers.map(l => l.brightness)));
+
 /* ---------- both folders in one pack: OptiFine's own wins ---------- */
 
 const both = new Map([

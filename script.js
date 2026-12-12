@@ -554,7 +554,7 @@ async function forgeJsPageSource() {
      * stale bundle is obviously wrong; a stale *boot* is worse in a quieter way —
      * the panel keeps printing the old sentence for a bug that is already fixed,
      * which reads as "still broken". All five move together. */
-    const v = '?v=32';
+    const v = '?v=33';
     const all = await Promise.all([
         get('tools/forgejs/page/epilogue.js' + v),
         get('tools/forgejs/page/boot.js' + v),
