@@ -216,6 +216,41 @@ check('status reports the mod list', (() => {
     return st && Array.isArray(st.mods) && st.mods.length === 2;
 })(), 'status().mods');
 
+/* ---------- the run report, as the panel prints it ----------
+ * These are the sentences a player reads when a mod does not appear. Two of them
+ * used to be wrong in ways that mattered: a constructor injection that is wrapped
+ * into the client (and so catches every instance the client builds from then on)
+ * read as "no object of that class existed yet", and a mod's own refusal read as
+ * "java exception" with no reason attached.
+ */
+const reported = run(MODS);
+reported.w.__forgejsRun = {
+    stage: 'hud', frames: 185, calls: 39, error: null,
+    mixins: {
+        summary: '4 fields added to the client, 14 methods added to the client',
+        appliedList: [
+            { mixin: 'PlayerRendererMixin', method: '<init>', where: 'nmcre_RenderPlayer__init_', replayed: 0 },
+            { mixin: 'OtherMixin', method: '<init>', where: 'nmcre_EntityRenderer__init_', replayed: 2 }
+        ]
+    },
+    layers: { calls: { 'dev.tr7zw.skinlayers.renderlayers.HeadLayerFeatureRenderer.doRenderLayer': 357 } },
+    mods: [{ name: 'Zume', mainClass: 'zume.b', constructorError:
+        'java exception: java.lang.AssertionError: Mixins did not load! Zume requires Mixins in order to work properly.' }]
+};
+reported.w.forgejsUI.openMods();
+const report = reported.doc.querySelector('.fj-detail').textContent;
+
+check('a wrapped constructor is not reported as a miss',
+    /RenderPlayer\.<init> — wrapped/.test(report), report.slice(0, 240));
+check('and the client\'s own instance is the thing it catches',
+    /none existed when the mod was read/.test(report));
+check('a replay says how many objects it caught up',
+    /EntityRenderer\.<init> — 2 object\(s\) caught up|EntityRenderer\.<init> — 2 object/.test(report), report.slice(0, 240));
+check('a layer that ran says how often it was asked',
+    /357 times/.test(report), report.slice(0, 240));
+check('a constructor that stopped carries the mod\'s own words',
+    /AssertionError: Mixins did not load/.test(report), report.slice(0, 240));
+
 windows.forEach(dom => { try { dom.window.close(); } catch (e) { /* already gone */ } });
 
 console.log('');

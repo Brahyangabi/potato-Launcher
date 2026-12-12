@@ -432,6 +432,11 @@ const waitFor = async (predicate, ms) => {
             { name: 'zume-1.2.2.jar', url: 'http://localhost/zume-1.2.2.jar' }
         ];
         delete sb.__forgejsConfig.jarUrl;
+        sb.__forgejsMods = [
+            { id: 'skinlayers3d', name: '3dSkinLayers', jar: '3dSkinLayers-forge-mc1.12.2-1.2.0.jar',
+              mainClass: 'dev.tr7zw.skinlayers.SkinLayersMod' },
+            { id: 'zume', name: 'Zume', jar: 'zume-1.2.2.jar', mainClass: 'zume.b' }
+        ];
         try {
             vm.runInContext(starter, sb, { timeout: 120000 });
         } catch (e) { /* the run reports its own failure; the report is what is read */ }
@@ -460,6 +465,14 @@ const waitFor = async (predicate, ms) => {
             JSON.stringify(zumeEntry && zumeEntry.summary));
         check('the launch-wide summary still adds both up',
             /injection/.test(String(both.summary)), String(both.summary));
+        /* zume refuses to start unless it recognises the loader: its `<init>` probes
+         * for a class file and throws `AssertionError("Mixins did not load!")` when
+         * the probe says no to everything. The port is 1.12.2 Forge, so it has to
+         * answer the legacy `ClientRegistry` and let the constructor run. */
+        if (process.env.SHOW_PANEL) console.log('mods:', JSON.stringify((run().mods || []).map(m => ({ n: m.name, k: m.mainClass, e: m.error, c: m.constructorError }))));
+        const zumeReport = (run().mods || []).find(m => /zume/.test(String(m.mainClass)));
+        check('the mod that asks what loader this is gets an answer and starts',
+            !!zumeReport && !zumeReport.constructorError, JSON.stringify(zumeReport));
     }
 
     if (failures.length) {

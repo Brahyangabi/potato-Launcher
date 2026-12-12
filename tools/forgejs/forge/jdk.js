@@ -101,7 +101,14 @@ class JavaList {
     (other && other.items ? other.items : other || []).forEach(v => this.items.push(v));
     return true;
   }
-  toArray() { return this.items.slice(); }
+  /* `Collection.toArray()` and `toArray(Object[])`: java returns the array it was
+   * given when it is long enough (padding with nulls), a fresh one otherwise — and a
+   * caller keeps the reference it passed in, so filling it in place matters. */
+  toArray(array) {
+    if (!Array.isArray(array)) return this.items.slice();
+    for (let i = 0; i < array.length; i++) array[i] = i < this.items.length ? this.items[i] : null;
+    return array.length >= this.items.length ? array : this.items.slice();
+  }
   iterator() { return new JavaIterator(this.items); }
   subList(from, to) { return new JavaList(this.items.slice(from, to)); }
   sort(fn) {
@@ -125,6 +132,15 @@ class JavaSet {
   addAll(other) {
     (other ? [...(other.set || other)] : []).forEach(v => this.set.add(v));
     return true;
+  }
+  /* how a mod turns a set into an array it indexes — 3dSkinLayers' `setupModel`
+   * walks the model parts it toggles; insertion order, as java's HashSet here is
+   * index-ordered by the port's own set */
+  toArray(array) {
+    const items = [...this.set];
+    if (!Array.isArray(array)) return items;
+    for (let i = 0; i < array.length; i++) array[i] = i < items.length ? items[i] : null;
+    return array.length >= items.length ? array : items;
   }
 }
 

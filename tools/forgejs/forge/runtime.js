@@ -394,6 +394,15 @@ function createRuntime(opts = {}) {
       if (/^java\./.test(name)) return true;
       if (CLASSES[name] || ENUMS[name] || JDK_COLLECTIONS.CLASSES[name]
         || JDK_COLLECTIONS.STATICS[name] || MINECRAFT.CLASSES[name] || MINECRAFT.STATICS[name]) return true;
+      /* Forge surface this port answers itself. `Class.forName("cpw.mods.fml.client
+       * .registry.ClientRegistry")` and `ClassLoader.getResource` are how a mod asks
+       * *what loader it is running on*, and 1.12.2 Forge really does have that class
+       * — the port implements `registerKeyBinding` on it, so saying it is missing
+       * would be a lie the mod then acts on (zume refuses to start without it). */
+      if (name === KEY_BINDING || (keybinds && typeof keybinds.isRegistry === 'function'
+          && keybinds.isRegistry(name))) return true;
+      if (name === 'net.minecraftforge.fml.common.eventhandler.EventBus') return true;
+      if (eventClasses.has(name)) return true;
       if (jarModule && typeof jarModule.classes.has === 'function' && jarModule.classes.has(name)) return true;
       if (typeof opts.hasClass === 'function') {
         try { return !!opts.hasClass(name); } catch (e) { return false; }
@@ -1178,6 +1187,29 @@ function createRuntime(opts = {}) {
     if (spec.kind === 'invokestatic' && own(JDK_COLLECTIONS.STATIC_METHODS, owner)
         && own(JDK_COLLECTIONS.STATIC_METHODS[owner], spec.name)) {
       return JDK_COLLECTIONS.STATIC_METHODS[owner][spec.name](...args);
+    }
+
+    /* `Enum.valueOf(SomeEnum.class, "NAME")` — every jar enum's generated
+     * `valueOf(String)` is three lines ending in this call, and it is how a config
+     * string becomes a constant (`Direction` read out of 3dSkinLayers' config). The
+     * constants are the class's own static fields, so they are read, never invented:
+     * a name the enum does not have is java's `IllegalArgumentException`. */
+    if (owner === 'java.lang.Enum' && spec.name === 'valueOf') {
+      const asked = args[0] || {};
+      const className = String(asked.$class || asked.$name || asked.name || '');
+      const wanted = String(args[1]);
+      const known = ENUMS[className];
+      if (known && Object.prototype.hasOwnProperty.call(known, wanted)) return known[wanted];
+      let found = null;
+      if (jarModule && typeof jarModule.staticsOf === 'function' && className) {
+        jarModule.staticsOf(className).forEach(value => {
+          if (found) return;
+          if (value && value.$enumName === wanted) found = value;
+        });
+      }
+      if (found) return found;
+      throw new JavaThrowable('java.lang.IllegalArgumentException',
+        'no enum constant ' + className + '.' + wanted);
     }
 
     /* Guava's collection factories: `Sets.newHashSet(...)` is how a Forge mod
