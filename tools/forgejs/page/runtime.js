@@ -1943,6 +1943,7 @@
     const eventClasses = new Map();
     const unbound = new Map();                 /* 'owner.name(desc)' -> count */
     let jarModule = null;
+    let classResolver = null;               /* java class name -> the client's constructor */
     /* the client symbols: mounted by the page, empty in Node */
     const client = opts.client || createClientBindings({ srg: opts.srg });
 
@@ -2303,12 +2304,51 @@
       putField: (obj, name, desc, value) => { if (obj) obj[name] = value; },
       newArray: (kind, length) => new Array(length).fill(kind === 'ref' ? null : 0),
       getResourceStream: () => null,
+      /**
+       * `instanceof`, answered by whoever owns the class.
+       *
+       * A mod asks `stack.getItem() instanceof ItemFood`, and that answer decides
+       * whether the food overlay draws at all — so "yes for everything" (the old
+       * fallback) is a wrong answer that looks like a mod that does nothing.
+       *
+       * Three kinds of object reach this, and each has its own truth:
+       *   * a Forge event this port modelled     -> a JS class of its own;
+       *   * an object the jar allocated          -> its class chain is in the jar;
+       *   * an object the *client* allocated     -> this build links JS prototypes
+       *     along the java hierarchy (`cls.prototype = Object.create(super.prototype)`),
+       *     so the client's own `instanceof` is the answer.
+       */
       isInstance: (value, className) => {
-        const cls = eventClasses.get(String(className).replace(/\//g, '.'));
-        return cls ? value instanceof cls : !!value;
+        const name = String(className).replace(/\//g, '.');
+        const cls = eventClasses.get(name);
+        if (cls) return value instanceof cls;
+        if (value === null || value === undefined) return false;
+
+        if (jarModule && value.$jar) {
+          let model = jarModule.classes.get(String(value.$jar).replace(/\//g, '.'));
+          let guard = 0;
+          while (model && guard++ < 32) {
+            if (model.name === name) return true;
+            model = model.superName ? jarModule.classes.get(String(model.superName).replace(/\//g, '.')) : null;
+          }
+          return false;
+        }
+
+        if (classResolver) {
+          const ctor = classResolver(name);
+          if (typeof ctor === 'function') {
+            try { return value instanceof ctor; } catch (e) { /* not that class */ }
+          }
+        }
+        return !!value;
       },
       /** let the binder answer for jar objects (the bus needs it) */
       useJar(jar) { jarModule = jar; return jarModule; },
+      /** let the client answer `instanceof` for its own objects */
+      useClassResolver(resolver) {
+        classResolver = typeof resolver === 'function' ? resolver : null;
+        return classResolver !== null;
+      },
       /** unbound symbols, most-asked first: the binding backlog, in order */
       unbound() {
         return [...unbound.entries()].sort((a, b) => b[1] - a[1]).map(([symbol, count]) => ({ symbol, count }));

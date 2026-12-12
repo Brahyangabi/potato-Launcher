@@ -181,6 +181,32 @@ const probe = `
 
   R.install = window.forgejsBridge.install();
   step('install ' + R.install);
+
+  /* The title screen: same GuiScreen machinery and same button list, so the same
+   * Mods button goes there — a launcher you can only reach from inside a world is
+   * one you cannot reach before it. Built from the client's own class, not a stub. */
+  try {
+    var T = new ju_ArrayList();
+    T.$array1 = $rt_createArray(jl_Object, 0);
+    ju_ArrayList_add(T, __mk(0, 327, 112, 200, 20));   /* Singleplayer */
+    ju_ArrayList_add(T, __mk(1, 327, 136, 200, 20));   /* Multiplayer  */
+    var title = new nmcg_GuiMainMenu();
+    title.$width7 = 854; title.$height10 = 480; title.$buttonList = T;
+    R.titleClass = title.constructor.$meta && title.constructor.$meta.name;
+    R.titleSeen = window.forgejsBridge.isTitleScreen(title);
+    R.pauseSeen = window.forgejsBridge.isPauseMenu(title);
+    nmc_Minecraft_theMinecraft = { $currentScreen: title };
+    R.titleInstall = window.forgejsBridge.install();
+    var tarr = T.$array1.data, tmine = null, ti;
+    for (ti = 0; ti < T.$size0; ti++) if (tarr[ti] && tarr[ti].$id1 === 4244) tmine = tarr[ti];
+    R.titleSize = T.$size0;
+    R.titlePos = tmine ? [tmine.$xPosition2, tmine.$yPosition, tmine.$width19, tmine.$height21] : null;
+    R.titleLabel = tmine ? String.fromCharCode.apply(null, tmine.$displayString.$characters.data) : null;
+    /* put the pause menu back, so the rest of the run checks what it always did */
+    nmc_Minecraft_theMinecraft = { $currentScreen: sc };
+  } catch (e) {
+    R.titleError = String(e && e.message || e);
+  }
   R.state = JSON.parse(JSON.stringify(window.forgejsBridge.state));
   var arr = L.$array1.data, mine = null, i;
   for (i = 0; i < L.$size0; i++) if (arr[i] && arr[i].$id1 === 4244) mine = arr[i];
@@ -248,6 +274,15 @@ check('the client list could be seeded', R.seeded === 4, String(R.seeded));
 check('this client\'s getMinecraft really is a resumable function',
     R.getterIsResumable === true);
 check('the epilogue installed itself', R.install === 'added', String(R.install));
+
+/* ---------- the title screen ---------- */
+check('the title screen is recognised as one', R.titleSeen === true && R.pauseSeen === false,
+    JSON.stringify([R.titleClass, R.titleSeen, R.pauseSeen, R.titleError]));
+check('and the Mods button goes there too', R.titleInstall === 'added' && R.titleSize === 3,
+    JSON.stringify([R.titleInstall, R.titleSize, R.titleError]));
+check('labelled like the pause menu one, and inside the menu',
+    R.titleLabel === 'Mods' && !!R.titlePos && R.titlePos[0] >= 0 && R.titlePos[1] >= 0
+    && R.titlePos[0] + R.titlePos[2] <= 854, JSON.stringify(R.titlePos));
 check('through the client\'s own append function',
     R.state && R.state.how === 'ju_ArrayList_add', R.state && String(R.state.how));
 check('into Forge\'s LAN row', R.state && R.state.where === 'forge-lan-row', R.state && String(R.state.where));

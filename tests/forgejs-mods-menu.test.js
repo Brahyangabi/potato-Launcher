@@ -129,6 +129,21 @@ check('and a missing texture is named as a texture, not a symbol', (() => {
     w.w.forgejsUI.openMods();
     return /no texture loaded for appleskin/.test(w.doc.querySelector('.fj-run').textContent);
 })());
+check('in fullscreen the game is brought back to a window first, and returned to it after', (() => {
+    const w2 = run([{ id: 'appleskin', name: 'AppleSkin', version: '1.0.14', jar: 'a.jar' }]);
+    const calls = [];
+    const canvas = w2.doc.querySelector('canvas');
+    /* the client fullscreens its canvas, and a browser draws only that element's
+     * subtree — so the panel cannot live in <body> while it is on */
+    canvas.requestFullscreen = () => { calls.push('enter'); return Promise.resolve(); };
+    canvas.webkitRequestFullscreen = canvas.requestFullscreen;
+    w2.doc.exitFullscreen = () => { calls.push('exit'); return Promise.resolve(); };
+    w2.doc.fullscreenElement = canvas;
+    w2.w.forgejsUI.openMods();
+    const opened = calls.slice();
+    w2.w.forgejsUI.closeMods();
+    return opened.length === 1 && opened[0] === 'exit' && calls[1] === 'enter';
+})());
 check('and no report when there is nothing to report', !run([{ id: 'b', name: 'B', version: '1', jar: 'b.jar' }])
     .doc.querySelector('.fj-run'));
 check('and what it would contribute as a resource pack',
