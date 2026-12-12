@@ -453,7 +453,7 @@ async function forgejsMods() {
 
     if (meta) {
         for (const jar of repo.rows) {
-            const row = { name: jar.name, source: 'repo', size: jar.size, mods: [], note: jar.note };
+            const row = { name: jar.name, source: 'repo', size: jar.size, mods: [], note: jar.note, mixin: false };
             jars.push(row);
             if (!jar.forge) continue;      /* named with its reason; nothing is fetched */
             try {
@@ -465,6 +465,7 @@ async function forgejsMods() {
                 const read = await meta.readBytes(bytes, path);
                 row.mods = (read.mods || []).map(m => m.name);
                 row.note = read.note || null;
+                row.mixin = (read.mods || []).some(m => m.mixin);
                 (read.mods || []).forEach(m => list.push(Object.assign({ sample: true }, m)));
                 if (read.note) notes.push(jar.name + ': ' + read.note);
             } catch (e) {
@@ -484,13 +485,14 @@ async function forgejsMods() {
                 + (e && e.message ? e.message : e));
         }
         for (const row of rows) {
-            const entry = { name: row.name, source: 'user', size: row.size, mods: [], note: null };
+            const entry = { name: row.name, source: 'user', size: row.size, mods: [], note: null, mixin: false };
             jars.push(entry);
             try {
                 const bytes = new Uint8Array(row.bytes);
                 const read = meta ? await meta.readBytes(bytes, row.name) : { mods: [], note: 'no jar reader' };
                 entry.mods = (read.mods || []).map(m => m.name);
                 entry.note = read.note || null;
+                entry.mixin = (read.mods || []).some(m => m.mixin);
                 if (read.note) notes.push(row.name + ': ' + read.note);
                 const carry = bytes.length <= FORGEJS_MAX_INLINE_JAR
                     ? 'data:application/java-archive;base64,' + ForgeJarStore.toBase64(bytes)
@@ -552,8 +554,8 @@ async function forgeJsPageSource() {
         get('tools/forgejs/page/epilogue.js'),
         get('tools/forgejs/page/boot.js'),
         get('tools/forgejs/page/forge.js'),
-        get('tools/forgejs/page/runtime.js?v=3'),
-        get('tools/forgejs/jar-meta.js?v=1')
+        get('tools/forgejs/page/runtime.js?v=4'),
+        get('tools/forgejs/jar-meta.js?v=2')
     ]);
     return { epilogue: all[0], boot: all[1], forge: all[2], runtime: all[3], jarMeta: all[4] };
 }

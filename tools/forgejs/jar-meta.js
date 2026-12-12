@@ -286,6 +286,50 @@
    * would cost seconds on a large mod. So the directory is read, and only the two
    * entries that matter are inflated.
    */
+  /* The @Mod annotation, as it sits in a class file's constant pool: the one fact
+   * that says which class a jar's `@Mod` is. The annotation cache names it cheaply,
+   * but not every jar ships one (both Mixin-built jars in this repository do not),
+   * and "no main class" then means "this port will not run a jar it could run". */
+  var MOD_ANNOTATION = (function () {
+    var out = [];
+    var text = 'Lnet/minecraftforge/fml/common/Mod;';
+    for (var i = 0; i < text.length; i++) out.push(text.charCodeAt(i));
+    return out;
+  })();
+
+  function containsBytes(haystack, needle) {
+    var limit = haystack.length - needle.length;
+    outer: for (var i = 0; i <= limit; i++) {
+      for (var j = 0; j < needle.length; j++) {
+        if (haystack[i + j] !== needle[j]) continue outer;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * The classes in a jar that carry `@Mod`, by reading their class files.
+   *
+   * Only reached when the annotation cache is missing, and it stops after a handful
+   * of hits: a jar with four `@Mod` classes is not a jar with one answer, and the
+   * caller must say so rather than pick one.
+   */
+  async function modClasses(bytes, records, readEntry, limit) {
+    var found = [];
+    var max = limit || 4;
+    for (var i = 0; i < records.length; i++) {
+      var r = records[i];
+      if (!/\.class$/i.test(r.name) || /(^|\/)module-info\.class$/i.test(r.name)) continue;
+      var data;
+      try { data = await readEntry(bytes, records, r); } catch (e) { continue; }
+      if (!containsBytes(data, MOD_ANNOTATION)) continue;
+      found.push(r.name.replace(/\.class$/i, '').replace(/\//g, '.'));
+      if (found.length >= max) break;
+    }
+    return found;
+  }
+
   async function readBytes(bytes, jarName) {
     var records = directory(bytes);
     var byName = new Map();
@@ -328,14 +372,45 @@
 
     /* the annotation cache is a few KB and names the @Mod class */
     var cacheEntry = pick('META-INF/fml_cache_annotation.json');
+    var named = null;
     if (cacheEntry) {
       try {
         var cacheMap = new Map([['META-INF/fml_cache_annotation.json',
           await entryBytes(bytes, records, cacheEntry)]]);
-        var mainClass = mainClassFrom(cacheMap);
-        if (mainClass) parsed.mods.forEach(function (m) { m.mainClass = mainClass; });
+        named = mainClassFrom(cacheMap);
       } catch (e) { /* a broken cache is not worth failing the mod over */ }
     }
+
+    /* no cache, or a cache that does not name it: read the class files instead */
+    if (!named) {
+      try {
+        var candidates = await modClasses(bytes, records, entryBytes);
+        if (candidates.length === 1) named = candidates[0];
+        else if (candidates.length > 1) {
+          parsed.modClasses = candidates;
+          parsed.note = 'more than one @Mod class (' + candidates.join(', ')
+            + '), so none is chosen';
+        }
+      } catch (e) { /* a scan that fails leaves mainClass unset, as before */ }
+    }
+    if (named) parsed.mods.forEach(function (m) { m.mainClass = named; });
+
+    /* A Mixin mod injects into the game's own bytecode at class-load time. This port
+     * hands a jar the Forge events it asks for; it does not rewrite the client's
+     * classes. Saying which of the two a jar needs is the difference between "not
+     * supported yet" and "broken". */
+    var mixin = false;
+    var manifestEntry = pick('META-INF/MANIFEST.MF');
+    if (manifestEntry) {
+      try {
+        var manifest = text(await entryBytes(bytes, records, manifestEntry));
+        if (/MixinTweaker|MixinConfigs/.test(manifest)) mixin = true;
+      } catch (e) { /* an unreadable manifest is not a verdict */ }
+    }
+    if (!mixin) {
+      mixin = records.some(function (r) { return /\.mixins\.json$/i.test(r.name); });
+    }
+    if (mixin) parsed.mods.forEach(function (m) { m.mixin = true; });
 
     /* fetch each logo by name, one entry at a time */
     for (var i = 0; i < parsed.mods.length; i++) {
@@ -355,6 +430,7 @@
     unzip: unzip,
     metaFromFiles: metaFromFiles,
     readBytes: readBytes,
-    directory: directory
+    directory: directory,
+    modClasses: modClasses
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -125,7 +125,11 @@ A launch carries a **classpath**, not one jar. The list has two sources:
   A jar is marked `forge` by the same reader that will read it (`mcmod.info` inside
   it), and one that is not a Forge 1.12.2 mod is listed **by name with that
   reason** rather than dropped: the Fabric build products in this repository share
-  the folder.
+  the folder. The same reader names the `@Mod` class — from the annotation cache
+  when the jar ships one, and otherwise by reading class files for the `@Mod`
+  annotation — and flags a jar whose manifest says `MixinTweaker`/`MixinConfigs` as
+  a **Mixin mod**: this port runs the Forge events a jar asks for, it does not weave
+  bytecode, and a row that said nothing would read as a broken mod.
 * **this browser.** The launcher's instance panel has an **Add jar** button (and
   drag-and-drop still works). The bytes go to IndexedDB (`tools/forgejs/jar-store.js`),
   because a web page has no folder to copy into, and `Remove` takes them back out.

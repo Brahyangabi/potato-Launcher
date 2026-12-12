@@ -2849,6 +2849,17 @@
       }
     }
 
+    /**
+     * Does this class (or a superclass inside the jar) declare `name(desc)`?
+     *
+     * Forge only calls the phase methods a `@Mod` class actually has. Asking first is
+     * the difference between "this mod has no preInit" and a miss that reads like a
+     * broken loader — an obfuscated or Mixin-only mod has neither, and is not at fault.
+     */
+    declaresMethod(className, name, desc) {
+      return !!this.findMethod(className, name, desc);
+    }
+
     /** `Mod.init()` from the outside: an entry point with no arguments */
     callStatic(className, name, desc, args = []) {
       return this.invokeJar(className, name, desc, args, undefined);

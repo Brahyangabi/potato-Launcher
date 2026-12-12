@@ -708,6 +708,14 @@
       var stopped = null;
       var before = jar.calls.length;
       for (var i = 0; i < phases.length; i++) {
+        /* Forge calls the phase methods the class has and nothing else: a mod with
+         * no preInit is a mod with nothing to do there, not a loader miss. */
+        if (typeof jar.declaresMethod === 'function'
+          && !jar.declaresMethod(modClass, phases[i][0], phases[i][1])) {
+          report.missing = (report.missing || []).concat(phases[i][0]);
+          note('phases', modClass + ' has no ' + phases[i][0] + ' method');
+          continue;
+        }
         try {
           jar.invokeJar(modClass, phases[i][0], phases[i][1], [phases[i][2]], instance);
           note(phases[i][0], modClass + ': ' + jar.calls.length + ' calls so far');

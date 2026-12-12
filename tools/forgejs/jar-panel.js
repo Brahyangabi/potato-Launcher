@@ -45,6 +45,7 @@
             source: 'repo',
             size: row.size,
             mods: [],
+            mixin: !!row.mixin,
             note: row.forge ? row.note : (row.note || 'not a Forge 1.12.2 mod')
         }));
         let stored = [];
@@ -61,6 +62,7 @@
                 source: 'user',
                 size: row.size,
                 mods: row.mods || [],
+                mixin: (row.mods || []).some(m => m && m.mixin),
                 note: row.note || null
             });
         });
@@ -88,6 +90,10 @@
             if (mods.length) bits.push(mods.join(', '));
             else if (row.note) bits.push(row.note);
             else if (row.source === 'repo') bits.push('in the repository');
+            /* A Mixin mod rewrites the game's classes at load time. This port runs
+             * the Forge events a jar asks for; it does not weave bytecode, and a row
+             * that said nothing would read as "this mod is broken". */
+            if (row.mixin) bits.push('Mixin mod - event code runs, bytecode injection does not');
             if (row.size) bits.push(formatSize(row.size));
             meta.textContent = bits.join(' · ');
             item.appendChild(name);
