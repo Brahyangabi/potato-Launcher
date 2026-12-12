@@ -57,6 +57,16 @@ jobs:
             --exclude 'out/' --exclude '_site/' --exclude 'game/' \
             ./ _site/
           du -sh _site
+      # The ForgeJS mod list is a fact about the repository, and a web page cannot
+      # list a directory: the jars in the repo root are written into
+      # `tools/forgejs/jars.json` here, so a jar pushed to the repository appears in
+      # the launcher's instance panel without anybody editing code. The same script
+      # runs in tests/forgejs-jars-manifest.test.js, which fails when the committed
+      # copy has drifted — this step makes that drift impossible on the live site.
+      - name: List the mod jars
+        run: |
+          node tools/forgejs/tools/list-jars.js --out _site/tools/forgejs/jars.json
+          cat _site/tools/forgejs/jars.json
       # fabricjs.html loads `out/fabricjs.bundle.js` and its "Or try the small demo" button fetches
       # `out/demo/*`. Both are generated, so a deploy that does not build them ships a page whose
       # only possible answer is "build it with node …" — which is what the live site said. The page

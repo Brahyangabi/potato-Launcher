@@ -370,13 +370,55 @@ const CLIENT_CALL = /<script>eaglerRunJS\("eagler-js-0",\d+\)<\/script>/;
  * modid, authors, credits, description, logo). Nothing is executed — the menu
  * says so — but nothing is invented either, so a jar that cannot be read is
  * reported by name instead of vanishing from the list. */
-/* One mod at a time while the Forge port is being built: AppleSkin is the target,
- * so it is the only jar listed by default. WorldEdit stays in the repo as a test
- * fixture (it uses the other mcmod.info shape) but is not offered. */
+/* Which jars a launch can offer is a fact about the repository, not a constant in
+ * this file: the deploy writes `tools/forgejs/jars.json` from whatever `.jar` files
+ * are in the repo, so dropping a jar in makes it appear here without an edit. The
+ * constant below is only the answer for a checkout that has no manifest yet. */
 const FORGEJS_SAMPLE_JARS = [
     'AppleSkin-mc1.12-1.0.14.jar'
 ];
+const FORGEJS_JAR_MANIFEST = 'tools/forgejs/jars.json';
 const FORGEJS_MOD_STORE = 'potato.forgejs.mods';
+/* A jar the user adds is carried into the patched page as a data URL, because the
+ * client runs in a different document and cannot read this origin's storage. Big
+ * jars are kept but not inlined: hiding a jar behind a silent limit is worse than
+ * saying it is too large to launch. */
+const FORGEJS_MAX_INLINE_JAR = 6 * 1024 * 1024;
+
+/**
+ * The jar list the site publishes, or the built-in jar when there is none.
+ *
+ * Each row says whether the jar is a Forge 1.12.2 mod (`mcmod.info` inside it, so
+ * the same reader decides as will read it at launch) — a Fabric build product in
+ * the same repository is listed by name with the reason it is not offered, not
+ * quietly dropped, and not downloaded to find out.
+ */
+async function repoJarRows() {
+    try {
+        const res = await fetch(new URL(FORGEJS_JAR_MANIFEST, location.href).href, { cache: 'no-cache' });
+        if (res.ok) {
+            const doc = await res.json();
+            const rows = Array.isArray(doc) ? doc : ((doc && doc.jars) || []);
+            const out = rows.map(row => {
+                const name = typeof row === 'string' ? row : (row && (row.path || row.name));
+                if (typeof name !== 'string' || !/\.jar$/i.test(name)) return null;
+                return {
+                    name: (row && row.name) || name,
+                    path: name,
+                    size: (row && row.size) || 0,
+                    /* an older manifest has no flag: read it, which is what used to happen */
+                    forge: !(row && row.forge === false),
+                    note: (row && row.note) || null
+                };
+            }).filter(Boolean);
+            if (out.length) return { rows: out, note: null };
+        }
+    } catch (e) { /* a checkout without the manifest falls back below */ }
+    return {
+        rows: FORGEJS_SAMPLE_JARS.map(name => ({ name, path: name, size: 0, forge: true, note: null })),
+        note: 'the jar list was not on the site, so only the built-in jar is offered'
+    };
+}
 
 /* Adding the same jar twice must not list the same mod twice. */
 function mergeMods(existing, incoming) {
@@ -393,36 +435,106 @@ function mergeMods(existing, incoming) {
     return out;
 }
 
+/**
+ * Every jar this launch can carry: the ones in the repository, then the ones the
+ * user added in this browser. The return value feeds two readers — `list` is the
+ * flat mod list the client shows, `jars` is what the launcher's own panel draws —
+ * and `notes` names every jar that could not be read instead of skipping it.
+ */
 async function forgejsMods() {
     const list = [];
     const notes = [];
+    const jars = [];
     const meta = (typeof ForgeJarMeta !== 'undefined') ? ForgeJarMeta : null;
     if (!meta) notes.push('jar-meta.js did not load, so no jar could be read');
 
+    const repo = await repoJarRows();
+    if (repo.note) notes.push(repo.note);
+
     if (meta) {
-        for (const jar of FORGEJS_SAMPLE_JARS) {
+        for (const jar of repo.rows) {
+            const row = { name: jar.name, source: 'repo', size: jar.size, mods: [], note: jar.note, mixin: false };
+            jars.push(row);
+            if (!jar.forge) continue;      /* named with its reason; nothing is fetched */
             try {
-                const res = await fetch(new URL(jar, location.href).href, { cache: 'no-cache' });
+                const path = jar.path || jar.name;
+                const res = await fetch(new URL(path, location.href).href, { cache: 'no-cache' });
                 if (!res.ok) throw new Error('HTTP ' + res.status);
-                const read = await meta.readBytes(new Uint8Array(await res.arrayBuffer()), jar);
+                const bytes = new Uint8Array(await res.arrayBuffer());
+                row.size = bytes.length;
+                const read = await meta.readBytes(bytes, path);
+                row.mods = (read.mods || []).map(m => m.name);
+                row.note = read.note || null;
+                row.mixin = (read.mods || []).some(m => m.mixin);
                 (read.mods || []).forEach(m => list.push(Object.assign({ sample: true }, m)));
-                if (read.note) notes.push(jar + ': ' + read.note);
+                if (read.note) notes.push(jar.name + ': ' + read.note);
             } catch (e) {
-                notes.push(jar + ': ' + (e && e.message ? e.message : e));
+                row.note = e && e.message ? e.message : String(e);
+                notes.push(jar.name + ': ' + row.note);
             }
         }
     }
 
-    let stored = [];
-    try {
-        stored = JSON.parse(localStorage.getItem(FORGEJS_MOD_STORE) || '[]');
-        if (!Array.isArray(stored)) stored = [];
-    } catch (e) {
-        notes.push('the saved mod list could not be read');
-        stored = [];
+    /* the jars added from the launcher itself: bytes, so a launch can carry them */
+    if (typeof ForgeJarStore !== 'undefined' && ForgeJarStore) {
+        let rows = [];
+        try {
+            rows = await ForgeJarStore.all();
+        } catch (e) {
+            notes.push('the jars added in this browser could not be read: '
+                + (e && e.message ? e.message : e));
+        }
+        for (const row of rows) {
+            const entry = { name: row.name, source: 'user', size: row.size, mods: [], note: null, mixin: false };
+            jars.push(entry);
+            try {
+                const bytes = new Uint8Array(row.bytes);
+                const read = meta ? await meta.readBytes(bytes, row.name) : { mods: [], note: 'no jar reader' };
+                entry.mods = (read.mods || []).map(m => m.name);
+                entry.note = read.note || null;
+                entry.mixin = (read.mods || []).some(m => m.mixin);
+                if (read.note) notes.push(row.name + ': ' + read.note);
+                const carry = bytes.length <= FORGEJS_MAX_INLINE_JAR
+                    ? 'data:application/java-archive;base64,' + ForgeJarStore.toBase64(bytes)
+                    : null;
+                if (!carry) {
+                    entry.note = 'too large to carry into the page (' + Math.round(bytes.length / 1048576) + ' MB)';
+                    notes.push(row.name + ': ' + entry.note);
+                }
+                if (read.mods && read.mods.length) {
+                    read.mods.forEach(m => list.push(Object.assign({ user: true, jarData: carry }, m)));
+                } else if (!read.note) {
+                    notes.push(row.name + ': no mcmod.info, so it is not a Forge 1.12.2 mod');
+                }
+            } catch (e) {
+                entry.note = e && e.message ? e.message : String(e);
+                notes.push(row.name + ': ' + entry.note);
+            }
+        }
+    } else if (typeof ForgeJarStore === 'undefined') {
+        notes.push('the jar store did not load, so jars added here cannot be listed');
     }
 
-    return { list: mergeMods(list, stored), notes: notes };
+    /* metadata added before the store existed (drag-and-drop wrote names only):
+     * still listed, because a list that forgets them looks like lost work */
+    let remembered = [];
+    try {
+        remembered = JSON.parse(localStorage.getItem(FORGEJS_MOD_STORE) || '[]');
+        if (!Array.isArray(remembered)) remembered = [];
+    } catch (e) {
+        notes.push('the saved mod list could not be read');
+        remembered = [];
+    }
+
+    /* one row per file name: a jar in the repo wins over a copy added here */
+    const seenJars = new Set();
+    const uniqueJars = jars.filter(row => {
+        if (seenJars.has(row.name)) return false;
+        seenJars.add(row.name);
+        return true;
+    });
+
+    return { list: mergeMods(list, remembered), notes: notes, jars: uniqueJars };
 }
 
 /* Both page files, fetched once per launch so they can be carried inline: a
@@ -442,8 +554,8 @@ async function forgeJsPageSource() {
         get('tools/forgejs/page/epilogue.js'),
         get('tools/forgejs/page/boot.js'),
         get('tools/forgejs/page/forge.js'),
-        get('tools/forgejs/page/runtime.js?v=3'),
-        get('tools/forgejs/jar-meta.js?v=1')
+        get('tools/forgejs/page/runtime.js?v=4'),
+        get('tools/forgejs/jar-meta.js?v=2')
     ]);
     return { epilogue: all[0], boot: all[1], forge: all[2], runtime: all[3], jarMeta: all[4] };
 }
@@ -495,16 +607,36 @@ function injectForgeJsIntoHtml(html, versionId, page) {
         try { return new URL(path, location.href).href; } catch (e) { return path; }
     };
     const first = (mods.list && mods.list[0]) || null;
-    const jarUrl = (first && first.jar)
-        ? abs(encodeURI(first.jar).replace(/%2F/g, '/'))
-        : null;
+    /* A launch carries every jar it knows, not just the first one's: `jars` is the
+     * classpath, in the order the list has it. A jar read from this browser's store
+     * is a data URL, because the client runs in another document and cannot reach
+     * this origin's storage; a jar from the repo is an absolute URL to the site. */
+    const carriedJars = [];
+    const seenJars = new Set();
+    (mods.list || []).forEach(m => {
+        const name = m && m.jar;
+        if (!name || seenJars.has(name)) return;
+        seenJars.add(name);
+        carriedJars.push({
+            name: name,
+            url: (m && m.jarData) ? m.jarData : abs(encodeURI(name).replace(/%2F/g, '/'))
+        });
+    });
+    /* the bytes travel once, in `jars`: repeating a multi-megabyte data URL inside
+     * every mod entry would bloat the page for no reader */
+    const modList = (mods.list || []).map(m => {
+        const copy = Object.assign({}, m);
+        delete copy.jarData;
+        return copy;
+    });
+    const jarUrl = carriedJars.length ? carriedJars[0].url : null;
     const config = '<script>window.__forgejsConfig = ' + asJson({
         instance: patch.instance, minecraft: patch.minecraft, patch: 'forgejs', assetBase: assetBase,
-        jarUrl: jarUrl, srgUrl: abs('tools/forgejs/data/mcp-1.12.2.json'),
+        jarUrl: jarUrl, jars: carriedJars, srgUrl: abs('tools/forgejs/data/mcp-1.12.2.json'),
         modClass: (first && first.mainClass) || null,
         /* the line the title screen shows: what is running, and on how many mods */
         version: FORGEJS_VERSION
-    }) + ';window.__forgejsMods = ' + asJson(mods.list)
+    }) + ';window.__forgejsMods = ' + asJson(modList)
         + ';window.__forgejsModClass = ' + asJson((first && first.mainClass) || null)
         + ';window.__forgejsModNotes = ' + asJson(mods.notes || []) + ';</script>';
     let loader;
@@ -1248,6 +1380,8 @@ function saveStyle(name, el) {
  * without the game. Dropping jars on the launcher fills the list the Mods menu
  * shows, so "which mods does this instance have" is answered before launch and
  * not inside the client after it. */
+/* Dragging jars onto the page still works, and now stores the bytes rather than a
+ * name: a list that cannot launch the jar it lists is a list of promises. */
 (function forgejsJarDrop() {
     if (typeof document === 'undefined') return;
 
@@ -1266,29 +1400,9 @@ function saveStyle(name, el) {
         const jars = jarsIn(e);
         if (!jars.length) return;
         e.preventDefault();
-        if (typeof ForgeJarMeta === 'undefined') {
-            showToast('The jar reader did not load, so those jars cannot be read.', true);
-            return;
-        }
-        let stored = [];
-        try { stored = JSON.parse(localStorage.getItem(FORGEJS_MOD_STORE) || '[]'); } catch (err) { stored = []; }
-        const found = [];
-        for (const file of jars) {
-            try {
-                const read = await ForgeJarMeta.readBytes(new Uint8Array(await file.arrayBuffer()), file.name);
-                (read.mods || []).forEach(m => found.push(m));
-                if (read.note) showToast(file.name + ': ' + read.note, true, 6000);
-            } catch (err) {
-                showToast(file.name + ' could not be read: ' + (err && err.message ? err.message : err), true, 6000);
-            }
-        }
-        const merged = mergeMods(stored, found);
-        localStorage.setItem(FORGEJS_MOD_STORE, JSON.stringify(merged));
-        if (!found.length) {
-            showToast('No Forge mod metadata in those jars — nothing was added.', true, 6000);
-        } else {
-            showToast(found.length + ' mod' + (found.length === 1 ? '' : 's')
-                + ' added to 1.12.2 ForgeJS. They are listed in its Mods menu; nothing is executed yet.');
+        const added = await ForgeJsJars.addFiles(jars);
+        if (!added.length) {
+            showToast('No jar was added — the reason is on the instance panel.', true, 6000);
         }
     });
 })();

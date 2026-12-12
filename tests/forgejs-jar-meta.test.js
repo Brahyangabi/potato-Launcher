@@ -134,6 +134,29 @@ check('a logo named but absent is not invented', withoutLogo.logo === null, Stri
         catch (e) { return /not a zip/.test(e.message); }
     })());
 
+    /* Two facts a launch needs and mcmod.info does not carry: which class is the
+     * `@Mod` (the annotation cache names it, but not every jar ships one) and
+     * whether the jar wants Mixin bytecode injection (this port runs Forge events,
+     * it does not weave classes). Both are read out of the jar, not guessed from
+     * its name. */
+    const appleskin = await meta.readBytes(
+        new Uint8Array(fs.readFileSync(path.join(ROOT, 'AppleSkin-mc1.12-1.0.14.jar'))),
+        'AppleSkin-mc1.12-1.0.14.jar');
+    check('a jar with an annotation cache keeps its @Mod class',
+        appleskin.mods[0].mainClass === 'squeek.appleskin.AppleSkin', appleskin.mods[0].mainClass);
+    check('and a plain Forge mod is not marked as a Mixin mod', !appleskin.mods[0].mixin,
+        String(appleskin.mods[0].mixin));
+
+    for (const name of ['zume-1.2.2.jar', '3dSkinLayers-forge-mc1.12.2-1.2.0.jar']) {
+        const bytes = new Uint8Array(fs.readFileSync(path.join(ROOT, name)));
+        const read = await meta.readBytes(bytes, name);
+        const mod = (read.mods || [])[0] || {};
+        check(name + ': the @Mod class is found without an annotation cache',
+            !!mod.mainClass, JSON.stringify(mod.mainClass));
+        check(name + ': and the jar is marked as a Mixin mod', mod.mixin === true, String(mod.mixin));
+        check(name + ': nothing is reported as unreadable', !read.note, String(read.note));
+    }
+
     console.log('');
     if (failures.length) {
         failures.forEach(f => console.log('  FAIL ' + f));

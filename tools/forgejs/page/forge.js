@@ -330,21 +330,41 @@
       fail('bundle', 'runtime.js did not run, so nothing can start');
       return Promise.resolve(run);
     }
-    if (!cfg.jarUrl || !cfg.srgUrl) {
+    /* one jar or several: a classpath is a list of jars, and a launch that adds a
+     * second mod means exactly that — the classes of both, over one file map.
+     * `jars` is the list the launcher fills in (`{name, url}`); a jar the user added
+     * in the launcher arrives as a data URL, because this page is a different
+     * document and cannot read the launcher's storage. */
+    var jarEntries = (cfg.jars && cfg.jars.length)
+      ? cfg.jars.map(function (entry) { return (entry && (entry.url || entry)) || ''; })
+      : ((cfg.jarUrls && cfg.jarUrls.length) ? cfg.jarUrls : (cfg.jarUrl ? [cfg.jarUrl] : []));
+    var jarNames = (cfg.jars && cfg.jars.length)
+      ? cfg.jars.map(function (entry, i) { return (entry && entry.name) || ('jar ' + (i + 1)); })
+      : jarEntries.map(function (url, i) {
+        var tail = String(url).split('/').pop().split('?')[0];
+        return tail || ('jar ' + (i + 1));
+      });
+    var jarUrls = jarEntries;
+    if (!jarUrls.length || !cfg.srgUrl) {
       fail('config', 'the launch did not hand over a jar or the mapping table');
       return Promise.resolve(run);
     }
 
-    var jarBytes = null;
-    note('fetch', cfg.jarUrl);
-    return fetchBytes(cfg.jarUrl).then(function (bytes) {
-      jarBytes = bytes;
-      note('jar', jarBytes.length + ' bytes');
+    var jarBytesList = null;
+    return Promise.all(jarUrls.map(function (url) {
+      note('fetch', url);
+      return fetchBytes(url);
+    })).then(function (all) {
+      jarBytesList = all;
+      run.jars = all.map(function (bytes, i) {
+        return { name: jarNames[i], bytes: bytes.length };
+      });
+      note('jar', all.length + ' jar(s), ' + all.reduce(function (n, b) { return n + b.length; }, 0) + ' bytes');
       return fetchJson(cfg.srgUrl);
     }).then(function (srgJson) {
       var srg = window.ForgeJS.require('tools/forgejs/symbols/srg.js').fromJson(srgJson);
       note('srg', srg.size + ' names');
-      return begin(jarBytes, srg);
+      return begin(jarBytesList, srg);
     }).catch(function (error) {
       fail('download', error);
       return run;
@@ -367,6 +387,50 @@
    * are tried because the build asks for `webgl2` and falls back to `webgl`, and a
    * canvas answers `null` for the kind it was not created with.
    */
+  /** The context the client itself draws with, which is the one that matters: a
+   * texture uploaded into some other context is a texture nobody samples. */
+  function clientContext() {
+    var bridge = window.forgejsClient || {};
+    if (typeof bridge.lookup !== 'function') return null;
+    var ctx = null;
+    try { ctx = bridge.lookup('nlei_PlatformOpenGL_ctx'); } catch (e) { ctx = null; }
+    return (ctx && typeof ctx.bindTexture === 'function') ? ctx : null;
+  }
+
+  /**
+   * Read the uploaded texture back, once.
+   *
+   * "It uploaded" and "it has pixels in it" are different claims, and a texture
+   * that is all zeroes draws nothing at all — which looks exactly like a mod that
+   * never ran. Attaching it to a framebuffer and reading 32x32 pixels is the only
+   * way to know from inside the page which of those happened.
+   */
+  function verifyUpload(gl, texture) {
+    var out = { ok: false };
+    try {
+      var fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+      var status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      if (status === gl.FRAMEBUFFER_COMPLETE) {
+        var w = 32;
+        var h = 32;
+        var px = new Uint8Array(w * h * 4);
+        gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        var visible = 0;
+        for (var i = 3; i < px.length; i += 4) if (px[i] > 0) visible++;
+        out = { ok: true, visible: visible, sampled: w * h };
+      } else {
+        out = { ok: false, status: status };
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(fb);
+    } catch (error) {
+      out = { ok: false, error: String(error && error.message || error) };
+    }
+    return out;
+  }
+
   function gameContext() {
     var doc = window.document;
     if (!doc || !doc.getElementsByTagName) return null;
@@ -443,7 +507,7 @@
   function uploadAsset(files, shown, done) {
     var bytes = assetIn(files, shown);
     if (!bytes) return null;                       /* not our asset: reported as a miss */
-    var gl = gameContext();
+    var gl = clientContext() || gameContext();
     if (!gl) {
       var noGl = new Error('the page found no WebGL context to upload into');
       noGl.missingAsset = false;
@@ -473,18 +537,35 @@
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      var error = gl.getError ? gl.getError() : 0;
+      var check = verifyUpload(gl, texture);
+      run.textureCheck = shown + ': ' + (check.ok
+        ? check.visible + ' of ' + check.sampled + ' sampled pixels have alpha'
+        : 'could not be read back (' + (check.status || check.error) + ')')
+        + (error ? ', GL error ' + error : '');
+      note('texture', run.textureCheck);
       return handle;
     });
   }
 
   function begin(jarBytes, srg) {
+    /* an array: every jar the launch handed over, merged into one file map the way a
+     * classpath merges them */
+    var jarList = Array.isArray(jarBytes) ? jarBytes : [jarBytes];
     var runtimeModule = window.ForgeJS.require('tools/forgejs/forge/runtime.js');
     var bindModule = window.ForgeJS.require('tools/forgejs/jvm/bind.js');
     var fileModule = window.ForgeJS.require('tools/forgejs/forge/file.js');
 
     note('unzip');
-    return unzip(jarBytes).then(function (files) {
-      note('unzip', files.size + ' entries');
+    return Promise.all(jarList.map(function (bytes) { return unzip(bytes); })).then(function (maps) {
+      /* merged in order, so the first jar wins a path two of them ship (the same
+       * rule a classpath uses) */
+      var files = new Map();
+      maps.forEach(function (one) {
+        one.forEach(function (value, key) { if (!files.has(key)) files.set(key, value); });
+      });
+      var perJar = maps.map(function (one) { return one.size; });
+      note('unzip', files.size + ' entries' + (maps.length > 1 ? ' from ' + maps.length + ' jars (' + perJar.join('+') + ')' : ''));
       /* the jars this launch loaded, so a texture the client lacks can still be
        * uploaded from the mod's own assets */
       run.files = files;
@@ -496,6 +577,19 @@
       run.textures = textures;
       var runtime = runtimeModule.createRuntime({
         srg: srg, loadedMods: [], textures: textures,
+        /* What the mod reads, when what it reads decides whether anything is
+         * drawn: the underlay is exhaustion/4 * 81 pixels wide, so an
+         * exhaustion of 0 is a strip of nothing — correct, and invisible. */
+        onField: function (owner, name, value, found) {
+          if (!/FoodStats$/.test(String(owner))) return;
+          if (!/exhaustion/i.test(String(name))) return;
+          if (run.exhaustionRead) return;
+          run.exhaustionRead = {
+            field: String(owner) + '.' + String(name),
+            value: found ? Number(value) : null,
+            found: !!found
+          };
+        },
         /* LWJGL's keyboard, answered by the client's own input state */
         keyDown: function (key) {
           var b = window.forgejsClient;
@@ -506,6 +600,7 @@
       runtime.useJar(jar);
       window.__forgejsJarModule = jar;
       window.__forgejsRuntime = runtime;
+      watchOverlayNumbers(jar, run);
 
       mountClient(runtime);
       return runPhases(runtime, jar, fileModule);
@@ -526,42 +621,118 @@
     });
   }
 
+  /* The underlay is a strip whose width the mod computes inside itself:
+   * drawExhaustionOverlay(exhaustion, mc, left, top, partial) draws
+   * (int)(clamp(exhaustion / maxExhaustion, 0, 1) * 81) pixels wide. A player
+   * standing still has exhaustion 0, so the honest width is 0 and the dark bar
+   * is correct and invisible. Watching the call says which it is, instead of
+   * leaving "0x9 at (323,207)" to look like a decode bug. */
+  function watchOverlayNumbers(jar, run) {
+    var invoke = jar.invokeJar;
+    jar.invokeJar = function (className, name, desc, args, receiver) {
+      var value = invoke.call(jar, className, name, desc, args, receiver);
+      if (name === 'getExhaustion' && typeof value === 'number') {
+        run.exhaustion = Math.round(value * 1000) / 1000;
+      } else if (name === 'getMaxExhaustion' && typeof value === 'number') {
+        run.maxExhaustion = Math.round(value * 1000) / 1000;
+      } else if (name === 'drawExhaustionOverlay' && args && args.length >= 4) {
+        var level = Number(args[0]) || 0;
+        var max = run.maxExhaustion > 0 ? run.maxExhaustion : 4;
+        var fraction = Math.min(1, Math.max(0, level / max));
+        /* the mod draws it flush with the right edge of the hunger row: the blit's
+         * x is the row's right edge minus the width, which is the coordinate that
+         * shows up in the trace */
+        var width = Math.floor(fraction * 81);
+        run.underlay = {
+          exhaustion: Math.round(level * 1000) / 1000,
+          max: max,
+          width: width,
+          x: args[2] - width,
+          right: args[2],
+          y: args[3]
+        };
+      }
+      return value;
+    };
+  }
+
   function runPhases(runtime, jar, fileModule) {
-    var modClass = window.__forgejsModClass || (window.__forgejsMods[0] && window.__forgejsMods[0].mainClass);
-    if (!modClass) {
+    /* Every mod the launch handed over, in the order the list has them — that is
+     * what FML.loadMods does, and one mod's failure does not unload the rest. */
+    var mods = (window.__forgejsMods || []).filter(function (m) { return !!m; });
+    if (!mods.length) {
+      mods = [{ name: window.__forgejsModClass || 'mod', mainClass: window.__forgejsModClass || null }];
+    }
+    if (!mods[0].mainClass && window.__forgejsModClass) mods[0].mainClass = window.__forgejsModClass;
+    if (!mods[0].mainClass) {
       fail('mod', 'no @Mod class in the launch config');
       return run;
     }
+    run.mods = [];
 
-    var instance;
-    try {
-      instance = jar.instanceOf(modClass);
-      note('instance', modClass);
-    } catch (error) {
-      /* "does not ship it" and "could not read it" are different bugs */
-      var problems = jar.classes && jar.classes.problems ? jar.classes.problems : [];
-      run.jarProblems = problems.slice(0, 5);
-      fail('instance', error);
-      return run;
-    }
+    for (var m = 0; m < mods.length; m++) {
+      var mod = mods[m];
+      var modClass = mod.mainClass;
+      if (!modClass) {
+        run.mods.push({ name: mod.name || mod.jar, error: 'no @Mod class found in this jar' });
+        continue;
+      }
+      var report = { name: mod.name || mod.jar, mainClass: modClass, calls: 0, error: null };
+      run.mods.push(report);
 
-    var file = storedFile(fileModule, (window.__forgejsMods[0] && window.__forgejsMods[0].id) || 'mod');
-    var phases = [
-      ['preInit', '(Lnet/minecraftforge/fml/common/event/FMLPreInitializationEvent;)V',
-        runtime.preInitEvent([file, { modId: cfg.instance }])],
-      ['init', '(Lnet/minecraftforge/fml/common/event/FMLInitializationEvent;)V',
-        runtime.initEvent([{ modId: cfg.instance }])]
-    ];
-
-    for (var i = 0; i < phases.length; i++) {
+      var instance;
       try {
-        jar.invokeJar(modClass, phases[i][0], phases[i][1], [phases[i][2]], instance);
-        note(phases[i][0], jar.calls.length + ' calls so far');
+        instance = jar.instanceOf(modClass);
+        note('instance', modClass);
       } catch (error) {
-        fail(phases[i][0], error);
+        /* "does not ship it" and "could not read it" are different bugs */
+        var problems = jar.classes && jar.classes.problems ? jar.classes.problems : [];
+        run.jarProblems = problems.slice(0, 5);
+        report.error = String(error && error.message || error);
+        if (mods.length === 1) {
+          fail('instance', error);
+          return run;
+        }
+        note('instance', modClass + ' stopped: ' + report.error);
+        continue;
+      }
+
+      var file = storedFile(fileModule, mod.id || mod.name || 'mod');
+      var phases = [
+        ['preInit', '(Lnet/minecraftforge/fml/common/event/FMLPreInitializationEvent;)V',
+          runtime.preInitEvent([file, { modId: cfg.instance }])],
+        ['init', '(Lnet/minecraftforge/fml/common/event/FMLInitializationEvent;)V',
+          runtime.initEvent([{ modId: cfg.instance }])]
+      ];
+
+      var stopped = null;
+      var before = jar.calls.length;
+      for (var i = 0; i < phases.length; i++) {
+        /* Forge calls the phase methods the class has and nothing else: a mod with
+         * no preInit is a mod with nothing to do there, not a loader miss. */
+        if (typeof jar.declaresMethod === 'function'
+          && !jar.declaresMethod(modClass, phases[i][0], phases[i][1])) {
+          report.missing = (report.missing || []).concat(phases[i][0]);
+          note('phases', modClass + ' has no ' + phases[i][0] + ' method');
+          continue;
+        }
+        try {
+          jar.invokeJar(modClass, phases[i][0], phases[i][1], [phases[i][2]], instance);
+          note(phases[i][0], modClass + ': ' + jar.calls.length + ' calls so far');
+        } catch (error) {
+          stopped = error;
+          report.error = phases[i][0] + ': ' + String(error && error.message || error);
+          note('phases', modClass + ' stopped in ' + phases[i][0]);
+          break;
+        }
+      }
+      report.calls = jar.calls.length - before;
+      if (stopped && mods.length === 1) {
+        fail('phase', stopped);
         run.unbound = runtime.unbound();
         return run;
       }
+      if (stopped) note('phases', modClass + ' did not finish');
     }
 
     run.calls = jar.calls.length;

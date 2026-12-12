@@ -114,6 +114,34 @@ client-script blob once the client hands its classes to its worker, and
 `forgejs.ready` is false: no jar is executed yet, and the panel says so rather
 than implying otherwise.
 
+### Which jars a launch carries
+
+A launch carries a **classpath**, not one jar. The list has two sources:
+
+* **the repository.** `tools/forgejs/tools/list-jars.js` scans the repo for `*.jar`
+  and writes `tools/forgejs/jars.json`; the deploy runs it again so the published
+  manifest always matches the published files. Dropping a jar into the repository
+  is all it takes for it to appear — no code, no build step remembered by hand.
+  A jar is marked `forge` by the same reader that will read it (`mcmod.info` inside
+  it), and one that is not a Forge 1.12.2 mod is listed **by name with that
+  reason** rather than dropped: the Fabric build products in this repository share
+  the folder. The same reader names the `@Mod` class — from the annotation cache
+  when the jar ships one, and otherwise by reading class files for the `@Mod`
+  annotation — and flags a jar whose manifest says `MixinTweaker`/`MixinConfigs` as
+  a **Mixin mod**: this port runs the Forge events a jar asks for, it does not weave
+  bytecode, and a row that said nothing would read as a broken mod.
+* **this browser.** The launcher's instance panel has an **Add jar** button (and
+  drag-and-drop still works). The bytes go to IndexedDB (`tools/forgejs/jar-store.js`),
+  because a web page has no folder to copy into, and `Remove` takes them back out.
+
+The client runs in a *different document* — a blob page, or a window written after
+a fetch — so it cannot read the launcher's storage. A jar added here therefore
+travels as a `data:` URL in `__forgejsConfig.jars`, while a repository jar travels
+as an absolute URL. `page/forge.js` merges every jar into one file map (first jar
+wins a duplicate path, the way a classpath does), runs each `@Mod` class through
+its own `preInit`/`init`, and reports **per mod**: `run.mods` says which class,
+which jar and how many calls, and one mod stopping does not unload the rest.
+
 ### How that is verified without a browser
 
 `npm run test:live-client` takes `game/1.12.2/index.html`, decodes the
@@ -804,6 +832,14 @@ gap" and "loads and behaves wrong".
   classes, decoded and evaluated in node (`npm run test:live-client`).
 - `jar-meta.js` — the jar reader for the page: zip central directory by hand,
   `DecompressionStream` for the inflate, `mcmod.info` and logos out of it.
+- `jar-store.js` — the jars added in this browser: IndexedDB, one record per file
+  name, bytes plus what the reader found in them.
+- `jar-panel.js` — the instance panel's jar list and **Add jar** button: the
+  repository's jars beside the ones added here, each saying where it came from.
+- `jars.json` / `tools/list-jars.js` — the manifest of `*.jar` files in the
+  repository, written by the script and refreshed by the deploy.
+- `test/../tests/forgejs-jar-*.test.js` — the store, the panel, the manifest and
+  what a launch carries out of them.
 - `page/boot.js` also owns `window.forgejsUI`: the Mods overlay (layout, list,
   selection, Done/Esc), which reads `window.__forgejsMods`.
 - `forge/gui/ingamemenu.js` — Forge's pause menu from

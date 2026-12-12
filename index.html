@@ -40,7 +40,7 @@
   <link rel="stylesheet" href="styles.css?v=3">
   <script>try{document.documentElement.setAttribute('data-style', localStorage.getItem('launcherStyle') === 'minecraft' ? 'minecraft' : 'standard');}catch(e){}</script>
 
-  <link rel="stylesheet" href="home.css?v=12">
+  <link rel="stylesheet" href="home.css?v=13">
   <link rel="stylesheet" href="settings.css?v=5">
   <link rel="stylesheet" href="browse.css?v=3">
   <link rel="stylesheet" href="packs.css?v=3">
@@ -50,12 +50,14 @@
   <script src="mod-instances.js?v=1" defer></script>
   <script src="instance-builder-ui.js?v=1" defer></script>
   <script src="sprint-toggle.js?v=1" defer></script>
-  <script src="tools/forgejs/jar-meta.js?v=1" defer></script>
-  <script src="script.js?v=12" defer></script>
+  <script src="tools/forgejs/jar-meta.js?v=2" defer></script>
+  <script src="tools/forgejs/jar-store.js?v=1" defer></script>
+  <script src="script.js?v=13" defer></script>
+  <script src="tools/forgejs/jar-panel.js?v=1" defer></script>
   <script src="packs.js?v=6" defer></script>
   <script src="game-settings.js?v=6" defer></script>
   <script src="versions-data.js?v=5" defer></script>
-  <script src="versions.js?v=11" defer></script>
+  <script src="versions.js?v=12" defer></script>
   <script src="skin-preview.js?v=3" defer></script>
   <script src="account.js?v=5" defer></script>
   <script src="settings.js?v=6" defer></script>
@@ -224,6 +226,17 @@
               <div><dt>Last played</dt><dd id="detail-last">Never</dd></div>
             </dl>
             <p class="instance-desc" id="detail-desc"></p>
+            <section class="instance-mods" id="instance-mods" hidden>
+              <div class="instance-mods-head">
+                <span class="instance-mods-title">Jars <span class="instance-mods-count" id="instance-mods-count"></span></span>
+                <button class="instance-add-jar" id="instance-add-jar" type="button"
+                        onclick="ForgeJsJars.pick()">Add jar</button>
+              </div>
+              <ul class="instance-jar-list" id="instance-jar-list"></ul>
+              <p class="instance-jar-note" id="instance-jar-note" hidden></p>
+              <input class="instance-jar-input" id="instance-jar-input" type="file"
+                     accept=".jar" multiple hidden onchange="ForgeJsJars.picked(this)">
+            </section>
           </div>
           <div class="instance-actions">
             <button class="instance-launch" type="button" onclick="playGame()">Launch</button>

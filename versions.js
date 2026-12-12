@@ -230,6 +230,11 @@ function updateDetails(item) {
   const desc = document.getElementById('detail-desc');
   if (desc) desc.textContent = describeItem(item);
 
+  /* the jar panel belongs to the instances that can load a jar */
+  if (typeof ForgeJsJars !== 'undefined' && ForgeJsJars) {
+    ForgeJsJars.show(item.patch === 'forgejs');
+  }
+
   document.querySelectorAll('.vcard').forEach(card => {
     card.classList.toggle('is-selected', card.dataset.id === item.id);
   });
