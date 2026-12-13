@@ -1053,6 +1053,18 @@
             found: !!found
           };
         },
+        /* What the client answers when the *mod* asks. A renderer that asks
+         * "is this player wearing the jacket?" and gets "no" draws nothing, and
+         * nothing about that is visible from the outside: the call succeeded, the
+         * answer was false. Counted per method so the report can print the answers. */
+        onAnswer: function (owner, name, value) {
+          var key = String(owner).replace(/^net\.minecraft\.(client\.|entity\.|)/, '') + '.' + String(name);
+          var seen = run.answers = run.answers || {};
+          var slot = seen[key] = seen[key] || { yes: 0, no: 0, other: 0 };
+          if (value === true) slot.yes += 1;
+          else if (value === false) slot.no += 1;
+          else slot.other += 1;
+        },
         /* LWJGL's keyboard, answered by the client's own input state */
         keyDown: function (key) {
           var b = window.forgejsClient;
@@ -1265,6 +1277,11 @@
       if (!run.layers) run.layers = { calls: {}, errors: [] };
       var key = cls.slice(cls.lastIndexOf('.') + 1) + '.' + name;
       run.layers.calls[key] = (run.layers.calls[key] || 0) + 1;
+      /* whether a layer renderer that ran actually submitted geometry: a renderer
+       * that runs and submits nothing failed a condition, one that submits and shows
+       * nothing is a state problem, and they need different fixes */
+      run.layers.inCall = key;
+      run.layers.draws = run.layers.draws || {};
       /* The layer renderer draws its geometry with whatever texture the client has
        * bound — it binds nothing itself, exactly like vanilla's layer pipeline,
        * which leaves the entity's skin bound. So "which texture was bound at this
@@ -1277,6 +1294,7 @@
       var matrix = matrixDepth();
       var layerFrame = null;
       if (name === 'doRenderLayer' || name === 'renderLayers') layerFrame = bindForLayerDraw(run);
+      var drawsBefore = run.drawCapture ? run.drawCapture.draws : null;
       try {
         var answer = invoke.call(this, className, name, desc, args, receiver);
         /* `setupModel` is the mod's own question — "does this player have a skin I
@@ -1304,6 +1322,13 @@
         throw error;
       } finally {
         restoreBoundTexture(layerFrame);
+        if (drawsBefore !== null && run.drawCapture) {
+          var submitted = run.drawCapture.draws - drawsBefore;
+          var bucket = run.layers.draws[key] = run.layers.draws[key] || { calls: 0, draws: 0 };
+          bucket.calls += 1;
+          bucket.draws += submitted;
+        }
+        run.layers.inCall = null;
       }
     };
   }
@@ -1777,6 +1802,7 @@
     /* from here on the loader rides the client's own HUD render; the probe stays
      * only to say what is missing while no frame has arrived yet */
     installFrameHook(runtime);
+    installSkinParts();
     installSkyHook();
     installDrawCapture();
     installTooltipHook(runtime);
@@ -1882,7 +1908,11 @@
     }
     var gl = {
       push: one('pushMatrix'), pop: one('popMatrix'), rotate: one('rotate'),
-      bind: one('bindTexture'), color: one('color'), resetColor: one('resetColor'),
+      bind: one('bindTexture'), color: one('color'),
+      /* `resetColor` is a convenience, not a requirement: `restoreSkyState` falls
+       * back to `color(1,1,1,1)` when it is missing, and a build that pruned it must
+       * not lose the whole sky over it */
+      resetColor: one('resetColor'),
       enableTexture: one('enableTexture2D'),
       enableBlend: one('enableBlend'), disableBlend: one('disableBlend'),
       blendFunc: one('blendFunc'),
@@ -1897,9 +1927,13 @@
       endVertex: get('nleo_WorldRenderer_endVertex'),
       format: get('nmcrv_DefaultVertexFormats_POSITION_TEX')
     };
-    var missing = Object.keys(gl).filter(function (key) { return !gl[key]; });
+    var optional = { resetColor: true };
+    var missing = Object.keys(gl).filter(function (key) {
+      return !gl[key] && !optional[key];
+    });
     if (missing.length) {
-      note('sky', 'this build has no ' + missing.join(', ') + ', so nothing can be drawn');
+      run.skyGlWhy = 'this build has no ' + missing.join(', ') + ', so nothing can be drawn';
+      note('sky', run.skyGlWhy);
       gl = null;
     }
     run.skyGl = gl;
@@ -1989,7 +2023,7 @@
    */
   function drawSkyLayer(layer, state, angle) {
     var gl = skyGl();
-    if (!gl) return 'stopped';
+    if (!gl) return 'no-gl';
     var blend = BLEND_FUNCS[layer.blend];
     if (!blend) return 'skipped';
     var texture = run.textures ? run.textures.lookup(layer.source) : null;
@@ -2091,11 +2125,22 @@
       }
       var verdict = drawSkyLayer(plan.layers[i], state, angle);
       if (verdict === 'pending') { state.pending = true; return; }
+      if (verdict === 'no-gl') {
+        /* the seam itself is absent, and no number of frames will bring it back */
+        state.error = run.skyGlWhy || 'the GL seam the sky draws through is not there';
+        run.sky.setEnabled(false);
+        note('sky', 'custom sky cannot draw here: ' + state.error);
+        return;
+      }
       if (verdict === 'stopped') {
         state.failures += 1;
-        if (state.failures >= 3) {
+        /* a suspending client call is a frame that ran out of time, not a sky that
+         * cannot be drawn: the client resumes it and the next frame tries again. Only
+         * a whole second of them is worth turning the feature off for. */
+        if (state.failures >= 30) {
+          state.error = 'a client call suspended ' + state.failures + ' frames running';
           run.sky.setEnabled(false);
-          note('sky', 'a client call suspended while drawing the sky: turned off after 3 frames');
+          note('sky', 'turned the custom sky off: ' + state.error);
           return;
         }
         return;
@@ -2239,111 +2284,139 @@
   }
 
   /**
-   * The player's skin parts, seeded the way a server seeds them.
+   * The player's skin parts, answered the way a server answers them.
    *
    * `EntityPlayer.isWearing(part)` does not read the player's settings: it reads a
    * metadata byte — `PLAYER_MODEL_FLAG`, registered as `0` — that a *server* fills
-   * from the client's `CPacketClientSettings` and echoes back in the entity's
-   * metadata. This launcher has no server to do the round trip, so the byte stays 0
-   * and every part answers "not worn": `RenderPlayer.setModelVisibilities` hides the
-   * whole 2D overlay (hat, jacket, sleeves, pants) and any layer that asks the same
-   * question — which is why the 3D hair draws (its renderer never asks) while the
-   * body layers do not. The mask is therefore seeded from the client's own
-   * `GameSettings.setModelParts`, read as data (the backing hash table's keys) and
-   * written through the client's own `EntityDataManager.set`, which is exactly what
-   * the server does with the packet.
+   * from the client's `CPacketClientSettings` and echoes back with the entity. This
+   * launcher has no server to do that round trip, so the byte stays 0 and every part
+   * answers "not worn": `RenderPlayer.setModelVisibilities` then hides the whole 2D
+   * overlay (hat, jacket, sleeves, pants), and every renderer that asks the same
+   * question draws nothing — which is why the 3D hair drew (its renderer never asks)
+   * while the body layers ran and drew nothing.
+   *
+   * So the port answers it, twice over, because the client asks twice: it writes the
+   * mask the metadata byte would have carried (which is what both the client's own
+   * call and the mod's virtual call read), and it answers `isWearing` itself for the
+   * local player when the byte is still empty. The mask is the client's own
+   * `GameSettings.setModelParts`, read as data — so a part the player turned off in
+   * Skin Customization stays off, and a build with a real server behind it is not
+   * overruled.
    */
-  function ensurePlayerModelParts() {
-    var state = run.modelParts;
-    if (state && state.done) return state;
-    state = run.modelParts = state || { done: false, tries: 0, mask: null, was: null, now: null, why: null };
-    state.tries += 1;
-    if (state.tries > 900) { state.done = true; state.why = 'no player appeared'; return state; }
-
-    var b = window.forgejsClient;
-    var look = function (name) {
-      try { return b && b.lookup ? b.lookup(name) : null; } catch (e) { return null; }
+  function installSkinParts() {
+    var bridge = window.forgejsClient;
+    var state = run.skinParts = {
+      mask: null, parts: [], why: null, patched: false, patchWhy: null,
+      asked: 0, already: 0, answered: 0, wrote: 0
     };
-    var mc = look('nmc_Minecraft_theMinecraft');
-    var player = mc && mc.$player;
-    if (!player || !player.$dataManager) return state;            /* not in a world yet */
-
-    /* the parts the client's own settings have enabled, read as data: a HashSet of
-     * enum constants, whose keys carry the bit each part wears */
-    var mask = 0;
-    var settings = mc.$gameSettings;
-    var enabled = [];
-    try {
-      var set = settings && settings.$setModelParts;
-      var map = set && set.$backingMap;
-      var table = map && map.$elementData && map.$elementData.data;
-      for (var i = 0; table && i < table.length; i++) {
-        var entry = table[i];
-        var part = entry && entry.$key;
-        if (!part || typeof part.$partMask !== 'number') continue;
-        mask |= part.$partMask;
-        if (typeof part.$name === 'string') enabled.push(String(part.$name).toLowerCase());
-      }
-    } catch (e) { /* a build without that shape falls back below */ }
-    if (!mask) {
-      /* the settings could not be read: vanilla's default is every part on, and a
-       * number is better than the player never showing their own jacket */
-      mask = 127;
-      state.guessed = true;
+    if (!bridge || typeof bridge.wrap !== 'function') {
+      state.why = 'no client bridge, so the player keeps whatever its server said';
+      return state;
     }
-    state.mask = mask;
-    state.enabled = enabled;
 
-    var isWearing = look('nmep_EntityPlayer_isWearing');
-    var wearers = ['CAPE', 'JACKET', 'LEFT_SLEEVE', 'RIGHT_SLEEVE', 'LEFT_PANTS_LEG', 'RIGHT_PANTS_LEG', 'HAT'];
-    var parts = [];
-    wearers.forEach(function (name) {
-      var part = look('nmep_EnumPlayerModelParts_' + name);
-      if (part) parts.push(part);
+    /* the bits the client's own settings have enabled */
+    function settingsMask() {
+      if (state.mask) return state.mask;
+      var mask = 0;
+      var names = [];
+      try {
+        var mc = clientInstance();
+        var set = mc && mc.$gameSettings && mc.$gameSettings.$setModelParts;
+        var table = set && set.$backingMap && set.$backingMap.$elementData && set.$backingMap.$elementData.data;
+        /* the table is buckets of singly linked entries, not a flat array: the keys
+         * are only all there if each bucket's chain is walked too */
+        for (var i = 0; table && i < table.length; i++) {
+          for (var entry = table[i], guard = 0; entry && guard < 32; guard += 1) {
+            var part = entry.$key;
+            if (part && typeof part.$partMask === 'number') {
+              mask |= part.$partMask;
+              if (typeof part.$name === 'string') names.push(String(part.$name).toLowerCase());
+            }
+            entry = entry.$next5;
+          }
+        }
+      } catch (e) { mask = 0; }
+      if (!mask && !names.length && state.mask === null) {
+        /* an unreadable table is not an empty one: vanilla's own default is every
+         * part on, so that is the assumption, and the report names it */
+        try {
+          var mc2 = clientInstance();
+          var set2 = mc2 && mc2.$gameSettings && mc2.$gameSettings.$setModelParts;
+          var read = !!(set2 && set2.$backingMap);
+          if (!read) { mask = 127; state.assumed = true; }
+        } catch (e2) { mask = 127; state.assumed = true; }
+      }
+      if (mask) { state.mask = mask; state.parts = names; }
+      return mask;
+    }
+
+    /* the player's own data entries, as data: `EntityDataManager.entries` is an
+     * int → DataEntry open hash map, and the model flag's entry holds the boxed byte
+     * that `isWearing` reads. Writing it is what a server's metadata packet does. */
+    state.tryPatch = function () {
+      if (state.patched || state.patchWhy) return state;
+      var mask = settingsMask();
+      if (!mask) return state;
+      var mc = null;
+      try { mc = clientInstance(); } catch (e) { mc = null; }
+      var player = mc && mc.$player;
+      if (!player) return state;
+      var id = 13;
+      try {
+        var flag = bridge.lookup('nmep_EntityPlayer_PLAYER_MODEL_FLAG');
+        if (flag && typeof flag.$id12 === 'number') id = flag.$id12;
+      } catch (e) { /* the byte was registered as 13, and stays 13 */ }
+      var map = player.$dataManager && player.$dataManager.$entries0;
+      var used = map && map.$used && map.$used.data;
+      var keys = map && map.$key1 && map.$key1.data;
+      var values = map && map.$value9 && map.$value9.data;
+      if (!used || !keys || !values) {
+        state.patchWhy = 'this build keeps a player\'s data entries somewhere else, so the byte stays 0';
+        return state;
+      }
+      for (var i = 0; i < used.length; i++) {
+        if (!used[i] || keys[i] !== id) continue;
+        var entry = values[i];
+        var boxed = entry && entry.$value16;
+        if (boxed && typeof boxed.$value11 === 'number') {
+          /* bits are only ever added: a part the player has on must never be turned
+           * off by a settings read this port got wrong, so the byte is ORed, not
+           * replaced — and if it was already right, nothing is written at all */
+          var merged = boxed.$value11 | mask;
+          if (merged !== boxed.$value11) { boxed.$value11 = merged; state.wrote += 1; }
+          state.patched = true;
+          note('parts', 'the player\'s skin parts are now ' + mask + ' ('
+            + (state.parts.length ? state.parts.join(', ') : 'every part on')
+            + '): the client had no server to tell it, so the port filled the byte in');
+          return state;
+        }
+        state.patchWhy = 'the model-flag entry holds no byte this port can write';
+        return state;
+      }
+      return state;
+    };
+
+    var verdict = bridge.wrap('nmep_EntityPlayer_isWearing', function (original) {
+      return function ($this, $part) {
+        var said = original.call(this, $this, $part);
+        if (suspended()) return said;
+        if (said) { state.asked += 1; state.already += 1; return said; }
+        /* the byte is 0 for every part: only now is the local player worth finding */
+        state.asked += 1;
+        var me = null;
+        try { var mc = clientInstance(); me = mc && mc.$player; } catch (e) { me = null; }
+        if (!me || $this !== me || !$part || typeof $part.$partMask !== 'number') return said;
+        var mask = settingsMask();
+        if (!mask) return said;
+        var worn = (mask & $part.$partMask) === $part.$partMask ? 1 : 0;
+        if (worn) state.answered += 1;
+        return worn;
+      };
     });
-    var countWorn = function () {
-      var worn = 0;
-      if (typeof isWearing !== 'function' || !parts.length) return null;
-      for (var i = 0; i < parts.length; i++) {
-        try { if (isWearing(player, parts[i])) worn += 1; } catch (e) { return null; }
-        if (suspended()) return null;
-      }
-      return worn;
-    };
-    if (state.was === null) state.was = countWorn();
-    if (state.was !== null && state.was >= parts.length && parts.length) {
-      /* the client already knows its own parts: nothing to seed */
-      state.done = true;
-      state.now = state.was;
-      return state;
+    if (verdict !== 'wrapped') {
+      state.why = verdict;
+      note('parts', 'the player\'s skin parts stay as the client has them: ' + verdict);
     }
-
-    var key = look('nmep_EntityPlayer_PLAYER_MODEL_FLAG');
-    var boxed = look('jl_Byte_valueOf');
-    var setValue = look('nmnd_EntityDataManager_set');
-    if (!key || typeof boxed !== 'function' || typeof setValue !== 'function') {
-      state.done = true;
-      state.why = 'this build has no ' + (!key ? 'PLAYER_MODEL_FLAG' : (!boxed ? 'Byte.valueOf' : 'EntityDataManager.set'));
-      return state;
-    }
-    try {
-      var clinit = look('nmep_EntityPlayer_$callClinit');
-      if (typeof clinit === 'function') clinit();
-    } catch (e) { /* the key is a static and may already be there */ }
-    if (suspended()) return state;
-    try {
-      setValue(player.$dataManager, key, boxed(mask));
-    } catch (e) {
-      state.done = true;
-      state.why = 'EntityDataManager.set threw: ' + String((e && e.message) || e);
-      return state;
-    }
-    if (suspended()) return state;
-    state.now = countWorn();
-    state.done = state.now === null ? true : state.now > (state.was || 0);
-    if (state.done && state.now === null) state.why = 'could not ask isWearing afterwards';
-    if (state.done) note('parts', 'player skin parts seeded: ' + mask + ' ('
-      + (state.enabled.length ? state.enabled.join(', ') : 'all') + ')');
     return state;
   }
 
@@ -2405,9 +2478,10 @@
 
     window.forgejsRenderFrame = function (gui, partialTicks) {
       if (run.frameFailures >= 3) return;
-      /* before anything draws the player: the parts a server would have told the
-       * client it is wearing (see `ensurePlayerModelParts`) */
-      try { ensurePlayerModelParts(); } catch (e) { /* reported by its own state */ }
+      /* the player's skin parts, as soon as there is a player to write them on */
+      try {
+        if (run.skinParts && typeof run.skinParts.tryPatch === 'function') run.skinParts.tryPatch();
+      } catch (e) { /* its own state says what it could not do */ }
       /* the client ticks its own keybinds every frame; the mod's are ticked here,
        * so `isPressed()` is an edge and `isKeyDown()` is this frame's truth */
       tickKeybinds(runtime);

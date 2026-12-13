@@ -7948,6 +7948,10 @@
     /* told every time the mod reads a field off a client object: the page uses it
      * to report the numbers a blank overlay is made of */
     const onField = typeof opts.onField === 'function' ? opts.onField : null;
+    /* told every time a client method answers the mod: a `boolean` answer is how a
+     * renderer decides whether it has anything to draw, so the answer is a number the
+     * report can print instead of "the renderer ran and drew nothing" */
+    const onAnswer = typeof opts.onAnswer === 'function' ? opts.onAnswer : null;
 
     /**
      * A Forge event class, made on demand (the listener list is per class).
@@ -8807,7 +8811,20 @@
           throw error;
         }
         const attempt = client.call(owner, spec.name, args, receiver, spec.desc);
-        if (attempt.called) return attempt.value;
+        if (attempt.called) {
+          /* a question with a yes/no answer, handed out: the caller decides what is
+           * worth reporting, and a probe must never change the answer */
+          if (onAnswer && attempt.value !== undefined && attempt.value !== null) {
+            const kind = String(spec.desc || '').charAt(String(spec.desc || '').length - 1);
+            if (kind === 'Z') {
+              try {
+                onAnswer(owner, client.translate(spec.name), attempt.value === true || attempt.value === 1
+                  ? true : (attempt.value === false || attempt.value === 0 ? false : attempt.value));
+              } catch (e) { /* reported elsewhere or not at all, never fatal */ }
+            }
+          }
+          return attempt.value;
+        }
         /* The client's own code is asked first, and only then the methods this build
          * pruned but the 1.12.2 API has. A static method has no receiver to carry the
          * shim lookup above (`bindTexture` is an instance method and gets there), so
