@@ -236,7 +236,9 @@ function mountsOf(entries) {
     const file = textLike(pack, /resourcepack.*file|^file$/i);
     const name = textLike(pack, /displayname|packname|^name$/i);
     if (!file && !name) continue;
-    out.push({ file, name });
+    /* the pack object itself, so a reader can ask it for its files instead of
+     * unzipping a second copy of it out of storage */
+    out.push({ file, name, pack });
   }
   return out.length ? out : null;
 }

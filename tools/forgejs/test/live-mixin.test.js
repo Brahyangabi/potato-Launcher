@@ -228,6 +228,30 @@ try {
         /* the game's own resource-pack repository, built out of the client's classes:
          * four folder packs, installed in the order the packs screen would list them.
          * Nothing here is a fake shape — these are the client's constructors. */
+        + ' mountsForPage: function () {'
+        + ' var cp = window.ForgeJS.require("tools/forgejs/forge/clientpacks.js");'
+        + ' var mc = nmc_Minecraft_theMinecraft;'
+        + ' return cp.readMounts(null, window.forgejsClient, null);'
+        + ' },'
+        + ' livePacks: function () {'
+        + ' var lp = window.ForgeJS.require("tools/forgejs/forge/livepack.js");'
+        + ' var cp = window.ForgeJS.require("tools/forgejs/forge/clientpacks.js");'
+        + ' var mounts = cp.readMounts(null, window.forgejsClient, null);'
+        + ' var b = window.forgejsClient;'
+        + ' return lp.fromMounts(mounts, { location: b.liveLocation, text: b.clientText });'
+        + ' },'
+        + ' mountsForPage: function () {'
+        + ' var cp = window.ForgeJS.require("tools/forgejs/forge/clientpacks.js");'
+        + ' var mc = nmc_Minecraft_theMinecraft;'
+        + ' return cp.readMounts(null, window.forgejsClient, null);'
+        + ' },'
+        + ' livePacks: function () {'
+        + ' var lp = window.ForgeJS.require("tools/forgejs/forge/livepack.js");'
+        + ' var cp = window.ForgeJS.require("tools/forgejs/forge/clientpacks.js");'
+        + ' var mounts = cp.readMounts(null, window.forgejsClient, null);'
+        + ' var b = window.forgejsClient;'
+        + ' return lp.fromMounts(mounts, { location: b.liveLocation, text: b.clientText });'
+        + ' },'
         + ' setPacks: function (names) {'
         + ' var repo = new nmcr_ResourcePackRepository();'
         + ' var list = new ju_ArrayList();'
@@ -854,6 +878,33 @@ const waitFor = async (predicate, ms) => {
             const after = sb.forgejsClient.ctmFlush();
             check('the request is answered, not dropped',
                 after.reloadAsked === false, JSON.stringify(after));
+        }
+    }
+
+    /* ---------- the packs are read through the game's own pack objects ---------- */
+    {
+        /* `nlem_EaglerFolderResourcePack` is the class the client mounts, and its own
+         * reader is `$getEaglerFileIndex` + `$getInputStream`. If the mount list does
+         * not carry that object, no page-side reader can ever be reading the packs the
+         * game is drawing with. */
+        const mounted = sb.__rig.setPacks(['BetterBedwarsRE-2_1_4', 'BackportingGlassTextures-1_0']);
+        check('two packs are mounted by the client itself', mounted === 2, String(mounted));
+        const mounts = sb.forgejsClient && typeof sb.__rig.mountsForPage === 'function'
+            ? sb.__rig.mountsForPage() : null;
+        if (mounts) {
+            check('the mount list carries the pack object, not just its name',
+                !!mounts[0] && !!mounts[0].pack && typeof mounts[0].pack.$getEaglerFileIndex === 'function',
+                JSON.stringify(Object.keys(mounts[0] || {})));
+            const live = sb.__rig.livePacks();
+            check('a live adapter is built for a real client pack', !!live && live.length === 2,
+                String(live && live.length));
+            check('and it is marked as the game\'s own, so the sky may pick it',
+                !!live && live[0].fromGame === true, String(live && live[0].fromGame));
+            check('the adapter found the client\'s own index and reader',
+                !!live && live[0].api.index === true && live[0].api.read === true,
+                JSON.stringify(live && live[0].api));
+        } else {
+            check('the mount list carries the pack object, not just its name', false, 'no mountsForPage');
         }
     }
 
