@@ -2124,7 +2124,7 @@
     }, 1000);
     if (gpuTimer && gpuTimer.unref) gpuTimer.unref();
     watchLongFrames();
-    installContinuations();
+    installDirectPresent();
     installSleepClock();
     installSkyHook();
     installCloudHook();
@@ -3270,8 +3270,8 @@
     out.gpu = run.gpu || null;
     out.longFrames = run.longFrameList || [];
     out.longFrameClock = run.longFrameWatching || false;
-    out.immediate = run.continuationScheduler ? (run.immediateContinuations !== false) : false;
-    out.continuations = run.continuations || 0;
+    out.directPresent = run.directPresentInstalled ? (run.directPresent !== false) : false;
+    out.directPresentSkips = run.directPresentSkips || 0;
     if (run.presentCosts) out.presentMs = run.presentCost / run.presentCosts;
     if (run.sleeps) {
       out.sleepAskedMs = run.sleepAsked / run.sleeps;
@@ -3361,7 +3361,33 @@
       verdict = bridge.wrap('nleit_WebGLBackBuffer_flipBuffer', function (original) {
         return function () {
           var startedAt = nowMs();
-          var out = original.apply(this, arguments);
+          var out;
+          if (run.directPresent !== false && run.directPresentInstalled) {
+            /* the scene is already on the canvas: the copy from the back buffer would
+             * present a framebuffer nothing draws into any more */
+            run.directPresentSkips = (run.directPresentSkips || 0) + 1;
+            run.directPresentFrames = (run.directPresentFrames || 0) + 1;
+            if (run.directPresentFrames % 120 === 0) {
+              var glCheck = null;
+              try { glCheck = bridge.lookup('nlei_PlatformOpenGL_ctx'); } catch (e) { glCheck = null; }
+              if (canvasLooksBlank(glCheck)) {
+                run.directPresentBlank = (run.directPresentBlank || 0) + 1;
+                if (run.directPresentBlank >= 3) {
+                  /* three checks, a few seconds apart, all blank: the client needed its
+                   * framebuffer and this launcher put the wrong thing on screen */
+                  run.directPresent = false;
+                  run.directPresentWhy = 'the canvas came back blank; back on the client framebuffer';
+                  if (window.console && typeof console.log === 'function') {
+                    console.log('[forgejs] direct present turned itself off: the canvas came back blank');
+                  }
+                }
+              } else {
+                run.directPresentBlank = 0;
+              }
+            }
+          } else {
+            out = original.apply(this, arguments);
+          }
           var spent = nowMs() - startedAt;
           if (spent >= 0 && spent < 5000) {
             run.presentCost = (run.presentCost || 0) + spent;
@@ -3424,63 +3450,71 @@
   }
 
   /**
-   * Pace frames on the animation clock instead of on a timer.
+   * Draw straight into the canvas, and stop copying a framebuffer nothing draws into.
    *
-   * The client's frame pacer is `Thread.sleep`: `PlatformRuntime.sleep0` calls
-   * `otp_Platform_schedule`, which is a bare `setTimeout`. Browsers clamp nested
-   * timers (4 ms, and far worse for a background or occluded frame) and coalesce
-   * them; a pacer that asks for 8 ms and gets 180 ms is the difference between 60
-   * and 5 frames a second, and it is invisible in any JavaScript profile because the
-   * time is spent waiting, not running.
+   * This build never renders into the default framebuffer: `wglBindFramebuffer(target, null)`
+   * does not unbind, it binds `PlatformRuntime.mainFramebuffer`, because that is the
+   * client's idea of "the screen". Every frame is then composited by hand: `flipBuffer`
+   * binds a read framebuffer, blits the whole surface to the canvas with
+   * `blitFramebuffer`, and binds the framebuffer back.
    *
-   * So a short sleep waits for the next presented frame instead: `requestAnimationFrame`
-   * is the display's own clock, it is never clamped to a timer minimum, and it is what
-   * the client itself uses on the vsync path. Long sleeps (a real pause, a backoff) are
-   * left exactly as the client wrote them.
+   * That copy is a full surface of fragments per frame — a second pass over every pixel
+   * the world just drew — and it exists only because the client was written to have an
+   * explicit back buffer. A canvas already has one: the browser composites it for free.
+   * So the null bind is pointed at the canvas, and the copy is skipped. Render-to-texture
+   * is untouched: those passes bind a real FramebufferGL, not null.
    */
-  function makeImmediate() {
+  /**
+   * Is the canvas actually being drawn into?
+   *
+   * Redirecting the client's back buffer at the canvas is only correct if every path that
+   * used to end up in that framebuffer still ends up somewhere. A canvas nothing wrote to
+   * composits as transparent black, and its alpha byte stays 0, which a drawn pixel's does
+   * not (the context is created with alpha:false). Sampling a few points once in a while is
+   * therefore enough to notice, and the mode turns itself off if it ever looks wrong.
+   */
+  function canvasLooksBlank(gl) {
     try {
-      return window.ForgeJS.require('tools/forgejs/forge/immediate.js').create(window);
+      if (!gl || typeof gl.readPixels !== 'function') return false;
+      var w = gl.drawingBufferWidth;
+      var h = gl.drawingBufferHeight;
+      if (!w || !h) return false;
+      var pixel = new Uint8Array(4);
+      var drawn = 0;
+      var points = [[w >> 1, h >> 1], [w >> 2, h >> 2], [(w * 3) >> 2, (h * 3) >> 2], [w >> 3, (h * 7) >> 3]];
+      for (var i = 0; i < points.length; i++) {
+        var x = points[i][0] < 0 ? 0 : (points[i][0] >= w ? w - 1 : points[i][0]);
+        var y = points[i][1] < 0 ? 0 : (points[i][1] >= h ? h - 1 : points[i][1]);
+        gl.readPixels(x, y, 1, 1, 6408, 5121, pixel);
+        if (pixel[3] !== 0 || pixel[0] !== 0 || pixel[1] !== 0 || pixel[2] !== 0) drawn += 1;
+      }
+      return drawn === 0;
     } catch (e) {
-      return function (fn) { setTimeout(fn, 0); };
+      /* a readback that is not allowed is not evidence of a blank canvas */
+      return false;
     }
   }
 
-  /**
-   * Schedule the client's continuations on a message channel instead of a timer.
-   *
-   * TeaVM compiles this client as resumable state machines: a frame's work is cut into
-   * continuations, and each is resumed from `otp_Platform_schedule` — a bare
-   * `setTimeout`. Chrome clamps a nested zero-delay timer to about 4 ms and coalesces
-   * timers across frames, so a dozen continuations per frame is tens to hundreds of
-   * milliseconds of dead time that no JavaScript profile can attribute, because the
-   * time is spent *between* the slices rather than inside them.
-   *
-   * A message channel is a real macrotask. The browser still paints and reads input
-   * between continuations, but there is no clamp and no coalescing, so one frame's
-   * slices run inside one animation frame. A delay above a millisecond is a real wait
-   * — a sleep, a backoff, the pacer's own delay — and is left to the timer.
-   *
-   * The page's own `setTimeout` is wrapped for the zero-delay case too, because parts of
-   * the client (`immediateContinue`, the singleplayer server thread) schedule their
-   * continuations inline rather than through the platform function.
-   */
-  function installContinuations() {
+  function installDirectPresent() {
     var bridge = window.forgejsClient || null;
     if (!bridge || typeof bridge.wrap !== 'function') return false;
-    if (run.continuationScheduler) return true;
-    var immediate = makeImmediate();
+    if (run.directPresentInstalled) return true;
+    if (run.directPresent === false) return false;
     var verdict = 'not tried';
     try {
-      verdict = bridge.wrap('otp_Platform_schedule', function (original) {
-        return function (runnable, millis) {
-          var delay = Number(millis);
-          if (!isFinite(delay)) delay = 0;
-          if (run.immediateContinuations !== false && delay <= 1
-            && runnable && typeof runnable.$run === 'function') {
-            run.continuations = (run.continuations || 0) + 1;
-            immediate(function () { runnable.$run(); });
-            return -1;
+      verdict = bridge.wrap('nlei_PlatformOpenGL__wglBindFramebuffer', function (original) {
+        return function (target, framebuffer) {
+          if (framebuffer === null && run.directPresent !== false) {
+            try {
+              var gl = bridge.lookup('nlei_PlatformOpenGL_ctx');
+              if (gl && typeof gl.bindFramebuffer === 'function') {
+                gl.bindFramebuffer(target, null);
+                run.directPresentBinds = (run.directPresentBinds || 0) + 1;
+                /* the client's own null path also sets draw buffers, which the default
+                 * framebuffer does not accept; leaving it out is part of the point */
+                return;
+              }
+            } catch (e) { /* fall through to the client's own binding */ }
           }
           return original.apply(this, arguments);
         };
@@ -3488,29 +3522,9 @@
     } catch (e) {
       verdict = 'threw: ' + (e && e.message ? e.message : e);
     }
-    run.continuationScheduler = verdict === 'wrapped';
-    run.continuationWhy = verdict;
-
-    /* the inline ones: the client holds the global `setTimeout` and calls it directly */
-    if (run.immediateContinuations !== false && !run.timerWrapped) {
-      try {
-        var realSetTimeout = window.setTimeout;
-        window.setTimeout = function (fn, delay) {
-          var wait = Number(delay);
-          if (!isFinite(wait)) wait = 0;
-          if (wait <= 0 && typeof fn === 'function') {
-            run.continuations = (run.continuations || 0) + 1;
-            immediate(fn);
-            return -1;
-          }
-          return realSetTimeout.apply(window, arguments);
-        };
-        run.timerWrapped = true;
-      } catch (e) {
-        run.timerWrapped = false;
-      }
-    }
-    return run.continuationScheduler;
+    run.directPresentInstalled = verdict === 'wrapped';
+    run.directPresentWhy = verdict;
+    return run.directPresentInstalled;
   }
 
   function installFrameHook(runtime) {
