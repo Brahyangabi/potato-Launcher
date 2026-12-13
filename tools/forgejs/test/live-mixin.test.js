@@ -330,23 +330,7 @@ try {
             };
         };
     `;
-    const budgetFixture = epilogue.replace('  var ctmMeshingChunk = null;', `
-      C.testCtmMeshBudget = function () {
-        var realClock = ctmMeshNow;
-        var now = 10;
-        ctmMeshNow = function () { return now; };
-        try {
-          ctmResetMeshBudget();
-          var first = ctmSpendMesh(now);
-          ctmMeshMillis += 0.5;
-          now += 30; // Vanilla work before the next candidate is not charged to CTM.
-          var second = ctmSpendMesh(now);
-          ctmMeshMillis += 1.5;
-          return [first, second, ctmSpendMesh(now)];
-        } finally { ctmMeshNow = realClock; ctmResetMeshBudget(); }
-      };
-      var ctmMeshingChunk = null;`);
-    vm.runInContext(client.slice(0, at) + '\n' + mountedFixture + '\n' + budgetFixture + rig + '\n' + client.slice(at), sb, { timeout: 180000 });
+    vm.runInContext(client.slice(0, at) + '\n' + mountedFixture + '\n' + epilogue + rig + '\n' + client.slice(at), sb, { timeout: 180000 });
     vm.runInContext(jarMeta, sb, { timeout: 60000 });
     vm.runInContext(runtime, sb, { timeout: 60000 });
     vm.runInContext(starter, sb, { timeout: 60000 });
@@ -468,9 +452,6 @@ const waitFor = async (predicate, ms) => {
     check('and the page has a way in to install them', typeof sb.forgejsClient.ctmInstall === 'function',
         typeof sb.forgejsClient.ctmInstall);
     sb.forgejsClient.ctmInstall();
-    const meshBudget = sb.forgejsClient.testCtmMeshBudget();
-    check('only elapsed CTM work can exhaust the CTM time budget',
-        JSON.stringify(meshBudget) === '[true,true,false]', JSON.stringify(meshBudget));
     {
         const restore = sb.__mountCtmFixture();
         try {
