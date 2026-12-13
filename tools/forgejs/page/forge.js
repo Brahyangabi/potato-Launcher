@@ -1434,6 +1434,45 @@
           return true;
         }
 
+        var appliedSnapshot = null;
+        var appliedPacks = [];
+        var appliedRead = { state: 'waiting for the resource manager', packs: [] };
+        function refreshAppliedPacks() {
+          var snapshot = typeof bridge.ctmMountedPacks === 'function' && bridge.ctmMountedPacks();
+          if (!snapshot || snapshot === appliedSnapshot) return;
+          appliedSnapshot = snapshot;
+          appliedPacks = [];
+          var progress = appliedRead = { state: 'reading mounted files', packs: [] };
+          var loaded = [];
+          snapshot.reduce(function (chain, item) {
+            return chain.then(function () {
+              if (appliedSnapshot !== snapshot) return;
+              return bridge.ctmReadMountedPack(item, function (files) {
+                var rules = [];
+                files.forEach(function (bytes, path) {
+                  rules.push(ctmModule.compileRule(path, new TextDecoder().decode(bytes)));
+                });
+                return ctmModule.atlasNames(rules).map(ctmModule.atlasPath);
+              }).then(function (files) {
+                progress.packs.push({ pack: item.name, files: files.size });
+                loaded.push(window.ForgeJS.require('tools/forgejs/forge/packs.js').openPack({ name: item.name, files: files }));
+              }, function (error) {
+                progress.packs.push({ pack: item.name, error: String(error && error.message || error) });
+              });
+            });
+          }, Promise.resolve()).then(function () {
+            if (appliedSnapshot !== snapshot) return;
+            appliedPacks = loaded;
+            progress.state = 'finished';
+            if (state.enabled) scan();
+          }).catch(function (error) {
+            if (appliedSnapshot === snapshot) {
+              progress.state = 'failed';
+              state.error = String(error && error.message || error);
+            }
+          });
+        }
+
         function ruleFiles() {
           var out = [];
           var packs = run.packs;
@@ -1447,12 +1486,14 @@
             var aliases = reader.folderNames([{ file: entry.file }, { name: entry.name }]);
             aliases.forEach(function (name) { selected.add(name.toLowerCase()); });
           });
-          list.forEach(function (pack) {
+          appliedPacks.concat(list).forEach(function (pack) {
             var name = ctmPackName(pack);
-            var user = users.indexOf(pack) >= 0;
-            var eligible = !user || selected.has(String(name).toLowerCase());
+            var mounted = appliedPacks.indexOf(pack) >= 0;
+            var storage = users.indexOf(pack) >= 0;
+            var eligible = !storage;
             var files = eligible ? filesOf(pack) : [];
-            rows.push({ pack: name, user: user, eligible: eligible, ruleFiles: eligible ? files.length : null });
+            rows.push({ pack: name, user: mounted || storage, mounted: mounted,
+              eligible: eligible, ruleFiles: eligible ? files.length : null });
             out = out.concat(files);
           });
           ctmPackScan = { source: ctmMounts && ctmMounts.source, field: ctmMounts && ctmMounts.at,
@@ -1613,6 +1654,7 @@
 
         function scan() {
           refreshCtmMounts();
+          refreshAppliedPacks();
           var files = ruleFiles();
           // Replace, rather than append to, the active rules when the game changes packs.
           ctm = ctmModule.createCtm({ note: note });
@@ -1652,9 +1694,9 @@
          */
         function whyNothing(seen) {
           if (seen) return seen + ' CTM rule file(s) found but none indexed';
-          if (!ctmPackScan || !ctmPackScan.source) return 'no confirmed live pack selection';
+          if (appliedRead.state !== 'finished') return 'CTM: ' + appliedRead.state;
           var opened = ctmPackScan.openedPacks.filter(function (row) { return row.user && row.eligible; });
-          if (!opened.length) return 'none of the selected pack names matched an opened user pack';
+          if (!opened.length) return 'no mounted folder packs could be read for CTM';
           return 'no CTM rule files in the matched user packs: '
             + opened.map(function (row) { return row.pack; }).join(', ');
         }
@@ -1775,12 +1817,14 @@
         };
 
         run.ctmDiagnostics = function () {
+          refreshAppliedPacks();
           if (refreshCtmMounts()) scan();
           report();
           var snapshot = typeof bridge.ctmPictureTrace === 'function' ? bridge.ctmPictureTrace() : null;
           return {
-            source: 'Running game selected packs and loaded mod resources',
+            source: 'Folder packs applied by the running resource manager and loaded mod resources',
             packSelection: ctmPackScan,
+            appliedPackRead: appliedRead,
             status: state.status, error: state.error, packReport: packReport(),
             renderer: state.summary, selection: selection, examples: examples,
             discoveredFiles: ruleInventory,
@@ -1796,7 +1840,7 @@
         run.ctmStatus = function () {
           /* asked now rather than remembered: the write pass finishes after the scan, and
            * a panel that showed the numbers from the scan would never say it happened */
-          try { if (refreshCtmMounts()) scan(); report(); } catch (e) { /* the panel still has something to show */ }
+          try { refreshAppliedPacks(); if (refreshCtmMounts()) scan(); report(); } catch (e) { /* the panel still has something to show */ }
           var parts = [];
           parts.push(state.rules + ' rule' + (state.rules === 1 ? '' : 's'));
           parts.push(state.pictures + ' picture' + (state.pictures === 1 ? '' : 's'));
@@ -1849,6 +1893,7 @@
          */
         run.ctmRefresh = function () {
           if (!state.enabled) return;
+          refreshAppliedPacks();
           var mountsChanged = refreshCtmMounts();
           var files = [];
           try { files = ruleFiles(); } catch (e) { files = []; }

@@ -295,7 +295,30 @@ try {
         + ' nmc_Minecraft_theMinecraft = mc;'
         + ' return data.length;'
         + ' } };\n';
-    vm.runInContext(client.slice(0, at) + '\n' + epilogue + rig + '\n' + client.slice(at), sb, { timeout: 180000 });
+    const mountedFixture = `
+        var realReloadForFixture = nmcr_SimpleReloadableResourceManager_reloadResources;
+        nmcr_SimpleReloadableResourceManager_reloadResources = function (manager, list) {
+            if (!manager.fixture) return realReloadForFixture.apply(this, arguments);
+        };
+        window.__mountCtmFixture = function () {
+            var pack = { $prefix: $rt_str('resourcepacks'), $resourcePackFile: $rt_str('actual-folder'),
+                $displayName: $rt_str('Actual Mounted Glass'), $resourceIndex: {} };
+            var index = nlem_ResourceIndex_getPropertiesFiles, init = nleiv_VFile2__init_, read = nleiv_VFile2_getAllBytes;
+            nlem_ResourceIndex_getPropertiesFiles = function () {
+                return { $size0: 1, $array1: { data: [$rt_str('mcpatcher/ctm/glass/glass.properties')] } };
+            };
+            nleiv_VFile2__init_ = function (file, parts) { file.fixturePath = parts.data.map($rt_ustr).join('/'); };
+            nleiv_VFile2_getAllBytes = function (file) {
+                if (!file.fixturePath.startsWith('resourcepacks/actual-folder/assets/minecraft/')) throw Error(file.fixturePath);
+                return { data: new Int8Array([-1, 2]) };
+            };
+            nmcr_SimpleReloadableResourceManager_reloadResources({ fixture: true }, { $size0: 1, $array1: { data: [pack] } });
+            return function () {
+                nlem_ResourceIndex_getPropertiesFiles = index; nleiv_VFile2__init_ = init; nleiv_VFile2_getAllBytes = read;
+            };
+        };
+    `;
+    vm.runInContext(client.slice(0, at) + '\n' + mountedFixture + '\n' + epilogue + rig + '\n' + client.slice(at), sb, { timeout: 180000 });
     vm.runInContext(jarMeta, sb, { timeout: 60000 });
     vm.runInContext(runtime, sb, { timeout: 60000 });
     vm.runInContext(starter, sb, { timeout: 60000 });
@@ -417,6 +440,17 @@ const waitFor = async (predicate, ms) => {
     check('and the page has a way in to install them', typeof sb.forgejsClient.ctmInstall === 'function',
         typeof sb.forgejsClient.ctmInstall);
     sb.forgejsClient.ctmInstall();
+    {
+        const restore = sb.__mountCtmFixture();
+        try {
+            const [pack] = sb.forgejsClient.ctmMountedPacks();
+            const base = 'assets/minecraft/mcpatcher/ctm/glass/';
+            const files = await sb.forgejsClient.ctmReadMountedPack(pack, () => [base + '0.png']);
+            check('CTM reads the applied pack handle and exact rule and picture paths',
+                pack.name === 'Actual Mounted Glass' && files.get(base + 'glass.properties')[0] === 255
+                && files.get(base + '0.png')[1] === 2, JSON.stringify(Array.from(files.keys())));
+        } finally { restore(); }
+    }
     check('connected textures hook both quad paths when asked to',
         /smooth: wrapped/.test(String(ctm.hooked)) && /flat: wrapped/.test(String(ctm.hooked)),
         String(ctm.hooked));
