@@ -638,6 +638,50 @@ const waitFor = async (predicate, ms) => {
             !!zumeReport && !zumeReport.constructorError, JSON.stringify(zumeReport));
     }
 
+    /* A mixin handler runs inside one of the client's resumable functions, and while
+     * the scheduler has just resumed one, every client method it calls pops another
+     * call's state: TeaVM answers "Invalid recorded state" and the frame is lost.
+     * This is the exact mechanism behind the freeze on server join, so it is checked
+     * against the real client rather than a fake. */
+    {
+        const guard = bridge.withoutFrameBudget;
+        check('the bridge can run a handler outside the client\'s resume state',
+            typeof guard === 'function', typeof guard);
+        let thread = null;
+        try { thread = bridge.lookup('$rt_currentNativeThread'); } catch (e) { thread = null; }
+        if (typeof guard === 'function' && thread) {
+            const status = thread.status;
+            thread.status = 2;                       /* as resumed */
+            let seen = null;
+            try {
+                guard(() => { seen = thread.isResuming(); });
+            } catch (e) { seen = 'threw: ' + e.message; }
+            check('a handler does not think the outer call is resuming', seen === false, String(seen));
+            check('and the thread is left exactly as it was found',
+                thread.status === status, status + ' -> ' + thread.status);
+        } else {
+            /* no native thread while idle is the normal state; make one and install it */
+            let made = null;
+            try {
+                const Thread = bridge.lookup('TeaVMThread');
+                made = new Thread();
+                made.status = 2;
+                sb.__testThread = made;
+                bridge.lookup('($rt_currentNativeThread = __testThread, 1)');
+                let seen = null;
+                guard(() => { seen = made.isResuming(); });
+                check('a handler does not think the outer call is resuming', seen === false, String(seen));
+                check('and the thread is left exactly as it was found', made.status === 2,
+                    String(made.status));
+            } catch (e) {
+                check('a handler does not think the outer call is resuming', false, String(e && e.message));
+            } finally {
+                try { bridge.lookup('($rt_currentNativeThread = null, 1)'); } catch (e) { /* gone */ }
+                sb.__testThread = null;
+            }
+        }
+    }
+
     if (failures.length) {
         failures.forEach(f => console.log('  FAIL ' + f));
         console.log('\nlive mixin: ' + pass + ' passed, ' + failures.length + ' failed');

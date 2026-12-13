@@ -514,10 +514,59 @@ async function planOf(jarName) {
     JSON.stringify(throwing.handlerErrors));
   check('the same failure counts instead of repeating the entry', (() => {
     throwingWrapper();
-    return throwing.handlerErrors.length === 1 && throwing.handlerErrors[0].calls >= 2;
+    const one = throwing.handlerErrors[0];
+    return throwing.handlerErrors.length === 1 && (one.calls >= 2 || !!one.cooldowns);
   })(), JSON.stringify(throwing.handlerErrors && throwing.handlerErrors[0]));
   check('and the summary says a handler stopped, so the menu is not silent',
     /handler stopped/.test(mixins.summary(throwing)), mixins.summary(throwing));
+  /* A handler that throws on every frame is not a bad frame, it is a mod that
+   * cannot run here — and each throw leaves the client mid-state on this runtime.
+   * Trying it 60 times a second is how a log line becomes a freeze. */
+  check('a handler that keeps throwing is stood down instead of run every frame', (() => {
+    for (let i = 0; i < 6; i++) throwingWrapper();
+    const one = throwing.handlerErrors[0];
+    /* 2 before this block, one more makes 3: the rest are passed through */
+    return one.calls === 1 && !!one.cooldowns && one.cooldowns === 1;
+  })(), JSON.stringify(throwing.handlerErrors[0]));
+  check('and the client\'s method still runs untouched while it is stood down',
+    throwingWrapper() === 'the client\'s own answer');
+  check('the summary says the handler was stood down',
+    /stood down/.test(mixins.summary(throwing)), mixins.summary(throwing));
+
+  /* The handler runs inside one of the client's resumable functions: during a resume,
+   * a client method it calls pops another call's state and TeaVM answers "Invalid
+   * recorded state". The seam's `withoutFrameBudget` is what makes that impossible,
+   * so it has to be used for every handler, not just remembered as an option. */
+  {
+    let held = 0;
+    let inner = null;
+    let guardedWrapper = null;
+    const guarded = mixins.apply({
+      configs: [], notes: [], skipped: [], unsupported: [],
+      mixins: [{ name: 'SkinMixin', targets: ['net.minecraft.client.renderer.entity.RenderPlayer'],
+        fields: [], shadows: [], shadowMethods: [], merged: [], injects: [] }],
+      injects: [{ mixin: 'SkinMixin', handler: { name: 'render', desc: '(F)V' },
+        target: 'net.minecraft.client.renderer.entity.RenderPlayer', method: 'renderRightArm',
+        desc: '(F)V', at: 'HEAD', atTarget: null, ordinal: null, shift: null, by: null,
+        cancellable: false, returnable: false, require: null, refmap: false }]
+    }, {
+      target: () => ({ ok: true, jsClass: 'nmcre_RenderPlayer' }),
+      method: () => ({ ok: true, kind: 'virtual', where: 'nmcre_RenderPlayer.prototype.$renderRightArm',
+        call: () => 'client', fn: function () { return 'client'; } }),
+      wrapAsMethod: (address, injection, factory) => {
+        guardedWrapper = factory(function () { return 'plain'; });
+        return { ok: true };
+      },
+      withoutFrameBudget: fn => { held += 1; return fn(); },
+      invoke: () => { inner = 'ran'; },
+      note: () => {}
+    });
+    guardedWrapper();
+    check('a handler runs through the seam that clears the client\'s resume mark',
+      held === 1 && inner === 'ran', held + ' / ' + inner);
+    check('and the injection is still reported as applied',
+      guarded.applied.length === 1, JSON.stringify(guarded.failed));
+  }
 
   /* a suspension is how a resumable client call hands control back to the page: it
    * is not a handler failure, and swallowing it would strand the frame */
