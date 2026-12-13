@@ -188,7 +188,8 @@ check('every fetch failure tries it before giving up',
   (script.match(/if \(_launchDirect\(absUrl, err2?\.message\)\) return;/g) || []).length);
 check('the fallback opens the real URL', /window\.open\(absUrl, '_blank'/.test(script));
 check('and says what is off', /WISP and profile sync are off for this launch/.test(script));
-check('the regular path still opens the mirror directly', /window\.open\(absUrl, '_blank'\);\n        setStatus\('LAUNCHED'\)/.test(script));
+check('the regular path still opens the mirror directly',
+  /focusGameWindow\(window\.open\(absUrl, '_blank'\)\);\n        setStatus\('LAUNCHED'\)/.test(script));
 
 console.log('');
 if (fail) {

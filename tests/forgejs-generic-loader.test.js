@@ -59,18 +59,30 @@ const FORMAT_READERS = new Set([
     'page/runtime.js'
 ]);
 
+/* The client menu writes a sentence for each of its switches, and one of those sentences
+ * says which mod's custom-sky implementation this one recreates. That is copy shown to the
+ * player, the same kind of data as a pack's description — not a name the loader compares.
+ * Held to the same rule as the format reader: the name may be written, never branched on. */
+const COPY_WRITERS = new Set(['page/boot.js']);
+
 const offenders = [];
 sources.forEach(file => {
     const relative = path.relative(ENGINE, file).split(path.sep).join('/');
     const text = fs.readFileSync(file, 'utf8').toLowerCase();
     FORBIDDEN.forEach(name => {
         if (text.indexOf(name) < 0) return;
-        if (name === 'optifine' && FORMAT_READERS.has(relative)) return;
+        if (name === 'optifine' && (FORMAT_READERS.has(relative) || COPY_WRITERS.has(relative))) return;
         offenders.push(path.relative(ROOT, file) + ' mentions ' + name);
     });
 });
 
 check('no engine file names a mod', offenders.length === 0, offenders.join('; '));
+
+/* the allowance for copy is for a sentence, not for a branch */
+const copyWriter = fs.readFileSync(path.join(ENGINE, 'page', 'boot.js'), 'utf8');
+check('the menu copy only names it in a sentence, never compares it',
+    !/['"]optifine['"]\s*[=!]==?/.test(copyWriter.toLowerCase())
+    && !/test\(\s*\/optifine|optifine\s*===|===\s*['"]optifine/i.test(copyWriter.toLowerCase()));
 
 /* the allowance is for a format, not for a mod: prove the reader cannot branch on one */
 const formatReader = fs.readFileSync(path.join(ENGINE, 'forge', 'customsky.js'), 'utf8');

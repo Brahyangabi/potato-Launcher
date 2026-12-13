@@ -381,7 +381,11 @@
          * which are resumable and unsafe to call from a plain click handler. */
         var opened = false;
         try {
-          if (window.forgejsUI && window.forgejsUI.openMods) opened = window.forgejsUI.openMods();
+          if (window.forgejsUI && window.forgejsUI.openOverlay) {
+            opened = window.forgejsUI.openOverlay('mods');
+          } else if (window.forgejsUI && window.forgejsUI.openMods) {
+            opened = window.forgejsUI.openMods();
+          }
         } catch (e) { fail('open mods', e); }
         B.state.menuOpen = !!opened;
         if (window.console) {

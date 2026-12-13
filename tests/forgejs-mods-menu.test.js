@@ -269,6 +269,84 @@ check('a layer that ran says how often it was asked',
 check('a constructor that stopped carries the mod\'s own words',
     /AssertionError: Mixins did not load/.test(report), report.slice(0, 240));
 
+/* ---------- the client menu (Right Shift) ---------- */
+
+const menu = run(MODS);
+const mw = menu.w;
+const mdoc = menu.doc;
+
+check('the client menu is offered by the loader',
+    typeof mw.forgejsUI.openOverlay === 'function' && typeof mw.forgejsUI.toggleOverlay === 'function');
+check('and nothing of it is on screen yet', mdoc.querySelector('.pot-back') === null);
+
+mw.forgejsUI.openOverlay('mods');
+check('opening it puts a window over the game', !!mdoc.querySelector('.pot-back .pot-win'));
+const tabs = [...mdoc.querySelectorAll('.pot-tab')].map(t => t.textContent);
+check('the tabs are the mods and the client\'s own switches',
+    tabs.length === 2 && tabs[0] === 'Mods' && tabs[1] === 'Tweaks', JSON.stringify(tabs));
+check('the Mods tab is the one it opened on',
+    mdoc.querySelector('.pot-tab.sel').getAttribute('data-tab') === 'mods');
+
+const cards = [...mdoc.querySelectorAll('.pot-card')];
+check('every mod is a card with its name on it',
+    cards.length === MODS.length && /AppleSkin/.test(cards[0].textContent), JSON.stringify(cards.length));
+check('and the card says which shelf it came from', !!mdoc.querySelector('.pot-card-cat'));
+check('a card is picked and its description is beside the grid',
+    /food-related/.test(mdoc.querySelector('.pot-info').textContent));
+
+cards[1].dispatchEvent(new mw.MouseEvent('click', { bubbles: true }));
+check('clicking another card moves the description with it',
+    /world editor/.test(mdoc.querySelector('.pot-info').textContent));
+
+const search = mdoc.querySelector('.pot-search');
+search.value = 'apple';
+search.dispatchEvent(new mw.Event('input', { bubbles: true }));
+check('the filter keeps only what matches',
+    mdoc.querySelectorAll('.pot-card').length === 1
+    && /AppleSkin/.test(mdoc.querySelector('.pot-card').textContent));
+
+/* the switches */
+
+[...mdoc.querySelectorAll('.pot-tab')].find(t => t.getAttribute('data-tab') === 'tweaks')
+    .dispatchEvent(new mw.MouseEvent('click', { bubbles: true }));
+const tweakRows = [...mdoc.querySelectorAll('.pot-tw')];
+check('the Tweaks tab lists the client\'s own switch',
+    tweakRows.length >= 1 && /potato Custom Skies/.test(tweakRows[0].textContent), String(tweakRows.length));
+check('with the sentence that explains what it does',
+    /OptiFine/.test(mdoc.querySelector('.pot-tw-desc').textContent)
+    && /custom sky/i.test(mdoc.querySelector('.pot-tw-desc').textContent));
+check('and it starts on, because the client draws that sky by default',
+    mdoc.querySelector('.pot-sw').classList.contains('on') && mw.__potatoCustomSky === true);
+
+mdoc.querySelector('.pot-sw').dispatchEvent(new mw.MouseEvent('click', { bubbles: true }));
+check('turning it off reaches the client, not just the picture',
+    mw.__potatoCustomSky === false && mw.__potatoTweakState.customSky === false
+    && !mdoc.querySelector('.pot-sw').classList.contains('on'));
+mdoc.querySelector('.pot-sw').dispatchEvent(new mw.MouseEvent('click', { bubbles: true }));
+check('and back on again', mw.__potatoCustomSky === true);
+
+/* the key, and what happens to the game's keys while the window is up */
+
+mw.forgejsUI.closeOverlay();
+check('closing takes the window away', mdoc.querySelector('.pot-back') === null);
+
+const rightShift = () => new mw.KeyboardEvent('keydown', { key: 'Shift', code: 'ShiftRight', keyCode: 16, location: 2, bubbles: true });
+mdoc.dispatchEvent(rightShift());
+check('Right Shift opens it', !!mdoc.querySelector('.pot-back'));
+mdoc.dispatchEvent(rightShift());
+check('and Right Shift closes it again', mdoc.querySelector('.pot-back') === null);
+
+mdoc.dispatchEvent(rightShift());
+let reachedGame = 0;
+const spy = () => { reachedGame += 1; };
+/* the client listens on the document, below the capture phase this menu uses */
+mdoc.addEventListener('keydown', spy);
+mdoc.dispatchEvent(new mw.KeyboardEvent('keydown', { key: 'e', code: 'KeyE', bubbles: true }));
+check('a key typed at the menu does not reach the game behind it', reachedGame === 0, String(reachedGame));
+mdoc.removeEventListener('keydown', spy);
+mdoc.dispatchEvent(new mw.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+check('Escape closes it', mdoc.querySelector('.pot-back') === null);
+
 windows.forEach(dom => { try { dom.window.close(); } catch (e) { /* already gone */ } });
 
 console.log('');

@@ -1275,6 +1275,9 @@
         });
         run.packs = packList;
         run.sky = skyModule.createCustomSky({ packs: packList, note: note });
+        /* the client menu's switch is the truth, not the default: a launch that turned
+         * custom skies off must not draw one for the frames before anyone opens the menu */
+        if (window.__potatoCustomSky === false && run.sky) run.sky.setEnabled(false);
         note('sky', run.sky.summary());
         /* and then the player's own packs, out of the client's filesystem. This is
          * async (a zip is read and inflated), so it lands after the launch and
