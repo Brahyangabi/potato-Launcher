@@ -498,17 +498,21 @@ const waitFor = async (predicate, ms) => {
         pointerNameReachable, pointerName);
 
     /* ---------- the sky hook ----------
-     * The sky is drawn from inside the client's own `RenderGlobal.renderSky`, which
-     * this build keeps as `nmcr_RenderGlobal_renderSky0`. The hook has to be on that
-     * binding, not on a lookalike: a wrapper on a name nobody calls draws nothing and
-     * looks exactly like a pack with no sky.
+     * The sky is drawn from inside the client's own `RenderGlobal.renderSky(float, int)`,
+     * which this build keeps as `nmcr_RenderGlobal_renderSky`. The hook has to be on
+     * that binding, not on a lookalike: `renderSky0` is `renderSky(WorldRenderer,
+     * float, boolean)`, the display-list builder, and a wrapper on it draws the sky
+     * into a list instead of into the frame — a sky that reports draws and never
+     * appears, which looks exactly like a pack with no sky.
      */
     const wrapped = sb.forgejsClient.wrapped || {};
-    check('the sky hook wrapped the client\'s own renderSky',
-        wrapped.nmcr_RenderGlobal_renderSky0 === true, JSON.stringify(Object.keys(wrapped)));
+    check('the sky hook wrapped the client\'s own per-frame renderSky',
+        wrapped.nmcr_RenderGlobal_renderSky === true, JSON.stringify(Object.keys(wrapped)));
+    check('and it is not on the display-list builder',
+        wrapped.nmcr_RenderGlobal_renderSky0 !== true, JSON.stringify(Object.keys(wrapped)));
     const skyState = R.skyState || null;
     check('and the sky says which frame it is waiting for',
-        !!skyState && skyState.hooked === 'nmcr_RenderGlobal_renderSky0'
+        !!skyState && skyState.hooked === 'nmcr_RenderGlobal_renderSky'
         && skyState.asked === 0 && skyState.error === null,
         JSON.stringify(skyState));
     /* no pack in this harness, so the plan is empty and says so rather than throwing */
