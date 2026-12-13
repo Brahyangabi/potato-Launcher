@@ -674,9 +674,7 @@
             + '; our handlers ' + frame.ourMs.toFixed(2) + ' ms'
             + (typeof frame.busyMs === 'number' ? '; JS busy ' + frame.busyMs.toFixed(1) + ' ms' : '')
             + (typeof frame.presentMs === 'number' ? '; present ' + frame.presentMs.toFixed(1) + ' ms' : '')
-            + (frame.directPresent
-              ? '; drawing straight to the canvas (' + Number(frame.directPresentSkips).toLocaleString() + ' copies removed)'
-              : (frame.directPresent === false ? '' : ''))
+            + (frame.presentPath ? '; ' + frame.presentPath : '')
             + (typeof frame.sleepAskedMs === 'number'
               ? '; pacer asks ' + frame.sleepAskedMs.toFixed(1) + ' ms, lands '
                 + (typeof frame.sleepLateMs === 'number' ? (+frame.sleepLateMs).toFixed(1) : '?')
