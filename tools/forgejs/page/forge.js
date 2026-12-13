@@ -822,6 +822,43 @@
      * which is why the re-read passes `fromGame` and cannot re-enter here.
      */
     if (!fromGame) {
+      /**
+       * Ask the client for its pack list from *here*, not only from inside a frame.
+       *
+       * The sky hook is the usual place, and it is the wrong place to depend on: a
+       * build that never calls the method it was wrapped round (another spelling of
+       * `renderSky`, a different seam) leaves the page with nothing but the disk, and
+       * the panel then says "the sky hook has not run yet" forever. The console
+       * proves the list is readable at any time — it is a static field — so it is read
+       * here as well, at boot, from the same scope the console uses.
+       */
+      run.askGamePacks = function () {
+        if (run.gameMounts && (run.gameMounts.source === 'selected' || run.gameMounts.source === 'settings')) {
+          return run.gameMounts;
+        }
+        var clientBridge = window.forgejsClient;
+        if (!clientBridge || typeof clientBridge.lookup !== 'function') return null;
+        var clientPacks = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
+        var table = run.classTable || (window.__forgejsRun && window.__forgejsRun.classTable) || null;
+        var found = null;
+        try { found = clientPacks.readMounts(null, clientBridge, table); } catch (e) { /* nothing yet */ }
+        if (!found || (found.source !== 'selected' && found.source !== 'settings')) return null;
+        run.gameMounts = found;
+        if (run.skyState) run.skyState.mounts = found;
+        if (typeof run.onMounts === 'function') {
+          try { run.onMounts(found); } catch (e) { /* the re-read is already queued */ }
+        }
+        return found;
+      };
+      /* once early, and then on a slow timer until the client answers: the game
+       * instance is constructed after this runs on this build */
+      run.askGamePacks();
+      var tries = 0;
+      var timer = setInterval(function () {
+        if (run.gameMounts || ++tries > 60) return clearInterval(timer);
+        run.askGamePacks();
+      }, 1000);
+
       run.onMounts = function (mounts) {
         if (!mounts || (mounts.source !== 'selected' && mounts.source !== 'settings')) {
           noteDetail('packs', 'the client lists ' + ((mounts && mounts.length) || 0)
@@ -2734,6 +2771,13 @@
      * client actually called. */
     var NAMES = ['nmcr_RenderGlobal_renderSky', 'nmcr_RenderGlobal_renderSky0',
       'nmcr_RenderGlobal_renderSky1'];
+    /* and every other spelling the scope actually has: the client's functions are
+     * bare globals, so the scope can be asked instead of guessed at */
+    try {
+      Object.keys(window).forEach(function (key) {
+        if (/(^|_)renderSky\d*$/.test(key) && NAMES.indexOf(key) < 0) NAMES.push(key);
+      });
+    } catch (e) { /* an unreadable scope is the same as no extra names */ }
     var have = NAMES.filter(function (n) { return typeof bridge.lookup(n) === 'function'; });
     if (!have.length) {
       note('sky', 'this build has no RenderGlobal.renderSky(float, int) to draw the sky from');
