@@ -564,6 +564,23 @@
       } else {
         line += ' — not drawn: no RenderGlobal.renderSky in this build';
       }
+      /* The picture the sky is made of, verified in its own right: the Texture row
+       * shows whichever texture uploaded last, which is usually a mod's. */
+      if (state && run.skyTextureCheck) line += ' — its picture: ' + run.skyTextureCheck;
+      /* Did the draw reach the screen? The pixel at the top of the frame, before and
+       * after the first layer draw with a picture in it. */
+      if (state && state.lastProbe) {
+        var probe = state.lastProbe;
+        line += probe.before === probe.after
+          ? ' — the draw changed nothing in the sky (still ' + probe.before
+            + ' before and after), so the layer is not reaching the screen'
+          : ' — the draw reached the screen (' + probe.before + ' became ' + probe.after
+            + '), so something drawn after it is covering it';
+      }
+      if (run.cloudHook && run.cloudHook.skipped) {
+        line += ' — the client\'s clouds are not drawn (' + run.cloudHook.skipped + ' cloud passes skipped)'
+          + ', because the pack\'s cloud picture is empty';
+      }
       if (state && state.clockWhy && line.indexOf('clock') < 0) {
         /* the pack's fade times are only a schedule if there is a clock to read
          * them against; without one the layers are drawn at every hour, and that

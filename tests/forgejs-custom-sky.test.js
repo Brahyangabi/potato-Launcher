@@ -313,10 +313,10 @@ check('cloud1.png is read as the pack\'s cloud image, not as a stray layer',
 check('textures/environment/clouds.png is noticed as the other cloud path',
     !!legacyPlan.clouds.environment, JSON.stringify(legacyPlan.clouds));
 check('and the clouds are named as not drawn, rather than silently ignored',
-    legacyPlan.unsupported.some(w => /clouds/.test(w) && /does not swap/.test(w)),
+    legacyPlan.unsupported.some(w => /clouds/.test(w) && /cloud renderer|cloud texture/.test(w)),
     legacyPlan.unsupported.join('; '));
 check('the summary mentions the clouds instead of pretending the sky is complete',
-    /cloud image/.test(oldFolder.summary()), oldFolder.summary());
+    /cloud picture/.test(oldFolder.summary()), oldFolder.summary());
 
 /* ---------- the folder the user's pack actually has ---------- */
 /* A real 1.12 legacy pack: three properties and a cloud picture, and no skyN.png at
@@ -468,6 +468,35 @@ check('a layer faded to nothing is not drawn at all, rather than drawn black',
     timedSky.plan(0, { time: 6000, day: 0, weather: 'clear' }).layers[0].visible === false);
 check('and it is drawn once it has faded in',
     timedSky.plan(0, { time: 14000, day: 0, weather: 'clear' }).layers[0].visible === true);
+
+/* ---------- the cloud picture, and what it asks the client to do ---------- */
+/* `RenderGlobal.renderClouds` binds textures/environment/clouds.png, so a 1x1
+ * transparent picture of that name is a request for no vanilla clouds — and the
+ * page acts on it by not drawing them. */
+const realClouds = new Uint8Array(stub);
+realClouds[19] = 64; realClouds[23] = 64;          /* 64x64, a real cloud texture */
+const hidingClouds = skyModule.createCustomSky({ packs: packs.openPack({ modid: 'h', files: new Map([
+    ['assets/minecraft/mcpatcher/sky/world0/sky1.properties', enc('blend=add\n')],
+    ['assets/minecraft/mcpatcher/sky/world0/sky1.png', png()],
+    ['assets/minecraft/textures/environment/clouds.png', stub]
+]) }) });
+const keepingClouds = skyModule.createCustomSky({ packs: packs.openPack({ modid: 'k', files: new Map([
+    ['assets/minecraft/mcpatcher/sky/world0/sky1.properties', enc('blend=add\n')],
+    ['assets/minecraft/mcpatcher/sky/world0/sky1.png', png()],
+    ['assets/minecraft/textures/environment/clouds.png', realClouds]
+]) }) });
+check('a 1x1 cloud picture asks for no clouds, and the reader says so',
+    hidingClouds.hidesClouds() === true);
+check('a picture with clouds in it is not a request to hide them',
+    keepingClouds.hidesClouds() === false);
+check('a picture in a sky folder is recognised as one the sky draws',
+    skyModule.isSkyPicture('minecraft:mcpatcher/sky/world0/cloud1.png') === true
+    && skyModule.isSkyPicture('minecraft:optifine/sky/world0/sky1.png') === true);
+check('a picture anywhere else is not',
+    skyModule.isSkyPicture('minecraft:textures/environment/clouds.png') === false
+    && skyModule.isSkyPicture(null) === false);
+check('no pack at all means the client keeps its clouds',
+    skyModule.createCustomSky({}).hidesClouds() === false);
 
 /* ---------- one blend table, and a picture the GPU can take ---------- */
 /* The module decides what `blend=` means; the page draws with the pair. Two tables

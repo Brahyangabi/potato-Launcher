@@ -279,6 +279,21 @@ function numberOf(value, seen) {
   return null;
 }
 
+/**
+ * Whether a picture is one a sky layer draws — i.e. it lives in a sky folder.
+ *
+ * The page uploads every texture a mod or a pack asks for and keeps the last
+ * verification for the panel; this is how it knows which of them the sky is made of
+ * without spelling the folder name itself, which the port's own rule forbids outside
+ * this file.
+ */
+function isSkyPicture(source) {
+  const text = String(source || '');
+  const at = text.indexOf(':');
+  const path = at >= 0 ? text.slice(at + 1) : text;
+  return ROOTS.some(root => path.indexOf(root) === 0);
+}
+
 /* The fields a world's clock lives in, in the order the client itself reads them:
  * `getWorldTime()` is the one the sky's angle and OptiFine's times are written
  * against, and `getWorldTotalTime()` never wraps. The names carry the build's own
@@ -696,9 +711,11 @@ function createCustomSky(opts = {}) {
     /* Clouds are the other thing these folders carry. `cloud<N>.png` next to the sky
      * layers, and `textures/environment/clouds.png`, replace the cloud image — a
      * picture, not a layer: it has no properties file and must not be read as one
-     * (a sky made of a cloud texture's six faces is nonsense on screen). The client
-     * draws its clouds from its own texture, so having the picture is not the same as
-     * drawing it; that gap is stated rather than papered over. */
+     * (a sky made of a cloud texture's six faces is nonsense on screen). The client's
+     * `RenderGlobal.renderClouds` really does bind `textures/environment/clouds.png`,
+     * so a picture of that name is a request about the client's own clouds; a
+     * `cloud<N>.png` in the sky folder is OptiFine's extra cloud layer, which this
+     * port has no renderer for. The two are told apart below. */
     const cloudImages = [...present].filter(name => /^cloud\d+\.png$/i.test(name)).sort();
     out.clouds = {
       images: cloudImages,
@@ -818,10 +835,18 @@ function createCustomSky(opts = {}) {
      * split by what the pack actually does with them. */
     out.clouds.asSky = out.clouds.images.filter(name => used.has(folder + '/' + name));
     out.clouds.cloudOnly = out.clouds.images.filter(name => !used.has(folder + '/' + name));
-    if (out.clouds.cloudOnly.length || out.clouds.environment) {
-      out.unsupported.push('clouds: the pack replaces the cloud image ('
-        + [].concat(out.clouds.cloudOnly, out.clouds.environment ? ['textures/environment/clouds.png'] : []).join(', ')
-        + '), but the client draws its clouds from its own texture — this port does not swap that in yet');
+    if (out.clouds.cloudOnly.length) {
+      out.unsupported.push('clouds: the pack ships ' + out.clouds.cloudOnly.join(', ')
+        + ' in the sky folder — the custom-sky format draws those as extra cloud layers, and'
+        + ' this port has no cloud renderer of its own, so they are not drawn');
+    }
+    if (out.clouds.environment && !out.clouds.environment.hidesVanilla) {
+      /* an *empty* cloud picture is applied as "no clouds" by the page (see
+       * `hidesClouds`); a picture with clouds in it would have to be uploaded into
+       * the client's own texture, which is the one thing the page cannot do safely */
+      out.unsupported.push('clouds: the pack replaces textures/environment/clouds.png with an image,'
+        + ' and this port cannot put new pixels into the client\'s own cloud texture, so the client'
+        + ' keeps its clouds');
     }
 
     /* unnumbered pictures sitting in a sky folder are what a pack editor leaves
@@ -868,6 +893,24 @@ function createCustomSky(opts = {}) {
     folders,
     /** the world's clock out of the client's own `WorldInfo`, as ticks (or null) */
     worldClock,
+    /**
+     * Whether the packs replace the vanilla cloud picture with an empty one.
+     *
+     * The client's `RenderGlobal.renderClouds` binds `locationCloudsPng` — the same
+     * `textures/environment/clouds.png` a pack overrides — so this is a real request
+     * about the client's own clouds, not a picture lying around. A 1x1 fully
+     * transparent picture is the standard way to ask for *no* clouds, and that is
+     * what the answer means.
+     */
+    hidesClouds() {
+      try {
+        const overworld = plan(0);
+        const environment = overworld.clouds && overworld.clouds.environment;
+        return !!(environment && environment.hidesVanilla);
+      } catch (e) {
+        return false;
+      }
+    },
     /** the six quads of one dimension's sky box, at `radius` */
     cube(radius) { return cube(radius); },
     atlas,
@@ -901,13 +944,14 @@ function createCustomSky(opts = {}) {
       if (clouds && clouds.environment && clouds.environment.hidesVanilla && !cloudOnly.length) {
         /* the common case, and the one that has been reported as a fault twice: a
          * 1x1 cloud image is the pack asking for no vanilla clouds at all */
-        parts.push('the pack replaces the cloud image with a 1x1 picture, so vanilla clouds are hidden on purpose');
+        parts.push('the pack replaces the cloud image with a 1x1 picture, so vanilla clouds are hidden on purpose'
+          + ' (the client\'s own cloud draw is skipped)');
       } else if (clouds && (cloudOnly.length || clouds.environment)) {
         const names = []
           .concat(cloudOnly)
           .concat(clouds.environment ? ['textures/environment/clouds.png'] : []);
-        parts.push('the pack replaces the cloud image (' + names.join(', ')
-          + ') — the client draws its clouds from its own texture, so those pictures are not used');
+        parts.push('the pack ships a cloud picture (' + names.join(', ')
+          + ') that this build does not draw from — the client\'s clouds stay the client\'s');
       } else if (overworld.unsupported.length) {
         parts.push(overworld.unsupported[0]);
       }
@@ -919,7 +963,7 @@ function createCustomSky(opts = {}) {
 module.exports = {
   createCustomSky, worldFolder, hasSky, layerIndex, parseProperties, parseDays, parseTime,
   resolveSource, atlas, cube, FACES, BLENDS, BLENDS_NEED_SHADER, BLEND_GL, pngSize, fitTextureSize,
-  numberOf, worldClock,
+  numberOf, worldClock, isSkyPicture,
   /* the clock and the curve, so the page can draw a layer at the brightness its
    * fade times ask for without re-deriving the format's definition */
   dayHour, brightnessAt
