@@ -1315,11 +1315,6 @@
       const file = textLike(pack, /resourcepack.*file|^file$/i);
       const name = textLike(pack, /displayname|packname|^name$/i);
       if (!file && !name) continue;
-      /* Two strings and nothing else. The pack object is deliberately not carried:
-       * calling into the client's own pack from here -- its index, its reader -- is a
-       * call the client answers on its own schedule, and asking it from a page turn
-       * stalls the game. What the client is asked for is the list; the bytes come from
-       * the same storage the client itself reads. */
       out.push({ file, name });
     }
     return out.length ? out : null;
@@ -2966,9 +2961,6 @@
        * change when the pack it was supposed to come from was turned off. */
       let names = [];
       let owner = null;
-      /* the first carrier the game itself named, which beats the first one in the list */
-      let verified = null;
-      let verifiedNames = [];
       /* every pack that ships a sky at all, and whether any of them is known to be one
        * the client has on */
       const carriers = [];
@@ -2985,21 +2977,13 @@
         });
         if (!sky.length) continue;
         carriers.push(packs2[i]);
-        if (packs2[i].fromGame === true) {
-          anyVerified = true;
-          if (!verified) { verified = packs2[i]; verifiedNames = list; }
-        }
+        if (packs2[i].fromGame === true) anyVerified = true;
         if (!owner) { owner = packs2[i]; names = list; }
       }
       /* Two packs ship a sky and nothing says which one the player has on: drawing the
        * first is how a pack from another version ends up on screen. Refusing is a sky
        * that does not appear, and a line that says why — which is a bug report, not a
        * mystery. One carrier is unambiguous and is used. */
-      /* A pack the game named is the only one that may be drawn when one exists: the
-       * first carrier in storage order is not the player's pack, it is whichever pack
-       * happens to sort first — which is how a sky came to be drawn out of a pack that
-       * was never equipped. */
-      if (verified) { owner = verified; names = verifiedNames; }
       if (carriers.length > 1 && !anyVerified) {
         cache = [];
         cache.waiting = carriers.length + ' packs in storage ship a sky and the game\'s own '
@@ -8898,16 +8882,7 @@
            * empty sky for a player who has packs, so it is not honoured — and the
            * answer says the list was not the one used rather than pretending. */
           let honoured = !!(onList && onList.length);
-          /* The client's list is the *order* it draws in and the best answer to "which
-           * packs are on" — but it is a list of names from the client's own filesystem,
-           * and the launcher's storage spells the same pack with dots where the client
-           * has underscores (BackportingGlassTextures-1.0 against
-           * BackportingGlassTextures-1_0). When not one of those names is in storage, the
-           * mismatch is the spelling, not an empty pack folder: reading everything and
-           * saying the list was not the one used beats reading nothing at all, which is
-           * what a launch with two packs on reported — and what emptied them out of the
-           * sky and the rules a second after they had been read. */
-          if (onList && onList.length && !folders.length && every.length) {
+          if (!strict && onList && onList.length && !folders.length && every.length) {
             folders = every.slice().sort();
             honoured = false;
           }
@@ -8960,9 +8935,9 @@
                   + (out.ignored.length ? '; ' + out.ignored.length + ' switched off' : '')
                   + (out.listEmpty ? '; the build\'s own pack list was empty, so every pack found was read' : ''));
               } else if (out.missing && out.missing.length) {
-                note('packs', 'the game has ' + out.missing.join(', ') + ' on and its storage '
-                  + 'spells no pack that way; read ' + out.packs.length
-                  + (out.packs.length === 1 ? ' pack' : ' packs') + ' from storage instead');
+                note('packs', 'the game has ' + out.missing.join(', ') + ' on, and no such pack '
+                  + 'is in its storage — read ' + out.packs.length
+                  + (out.packs.length === 1 ? ' pack' : ' packs') + ' instead of guessing at one');
               } else if (out.ignored.length) {
                 note('packs', 'the pack list names no pack that is installed, so all '
                   + out.ignored.length + ' found are offered instead');

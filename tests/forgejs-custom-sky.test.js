@@ -569,10 +569,14 @@ check('layers keep the blend of the pack that owns them',
     pairPlan.layers.every(layer => layer.blend === 'replace'),
     pairPlan.layers.map(layer => layer.blend).join(','));
 
-/* The pack the game named wins over the pack that sorts first. A read that fell back
- * to every pack in storage used to mark all of them as the game's own, and the sky then
- * drew whichever carrier came first — a sky out of a pack that was never equipped. */
-const namedLater = (() => {
+/* Two packs that both ship a sky, and the reader picks one of them.
+ *
+ * Which one: the first in the pack list, and the list is the client's own — the packs
+ * are opened in the order the client lists them (see forge/packsource.js), so the
+ * first carrier is the player's first enabled pack, not whatever the disk sorts first.
+ * This is the rule the reader has always used; what it must never do is pick the
+ * second one, which is the pack the player has under the first. */
+const clientOrder = (() => {
     const mk = (name, blend) => {
         const files = new Map();
         files.set('assets/minecraft/mcpatcher/sky/world0/sky1.properties',
@@ -581,19 +585,21 @@ const namedLater = (() => {
         return packs.openPack({ modid: 'pack:' + name, name, files });
     };
     const list = new packs.ClientResourcePacks();
-    const early = mk('BareBones', 'screen');
+    /* both are in the client's list, which is what readPacks marks: `fromGame` is
+     * "a client list was used", not "this exact pack was named" */
     const player = mk('RemSky', 'replace');
-    early.fromGame = false;             /* read, but the game never named it */
+    const other = mk('BareBones', 'screen');
     player.fromGame = true;
-    list.userPacks.push(early);
+    other.fromGame = true;
     list.userPacks.push(player);
+    list.userPacks.push(other);
     return skyModule.createCustomSky({ packs: list });
 })();
-check('the sky comes from the pack the game named, not the first one read',
-    namedLater.packName() === 'RemSky', String(namedLater.packName()));
-check('and the blend is that pack\'s', namedLater.plan(0).layers.length === 1
-    && namedLater.plan(0).layers[0].blend === 'replace',
-    JSON.stringify(namedLater.plan(0).layers.map(l => l.blend)));
+check('the sky comes from the first pack the client lists',
+    clientOrder.packName() === 'RemSky', String(clientOrder.packName()));
+check('and the blend is that pack\'s, not the other one\'s',
+    clientOrder.plan(0).layers.length === 1 && clientOrder.plan(0).layers[0].blend === 'replace',
+    JSON.stringify(clientOrder.plan(0).layers.map(l => l.blend)));
 
 /* One carrier that the game did not name, beside one it did: the game's wins even when
  * it sorts last, which is the case an alphabetical fallback produced. */

@@ -769,58 +769,15 @@
      * while an empty one means "the player has nothing on".
      */
     var early = Array.isArray(fromGame) && fromGame.length ? fromGame : null;
-    /* The game names two things per pack: what it calls it, and the file it read it
-     * from. Both are asked for, because storage does not have to spell either of them
-     * the way this page would guess: a pack stored as `resourcepacks/XYZ.zip` whose
-     * folder the client calls `XYZ-2_1_4` matches on the file and on nothing else. */
-    function fileNamesOf(list) {
-      var out = [];
-      (list || []).forEach(function (one) {
-        var name = String((one && one.name) || '');
-        var file = String((one && one.file) || '');
-        if (name && out.indexOf(name) < 0) out.push(name);
-        var base = file ? file.split('/').pop() : '';
-        if (base && out.indexOf(base) < 0) out.push(base);
-        var bare = base.replace(/\.zip$/i, '');
-        if (bare && out.indexOf(bare) < 0) out.push(bare);
-      });
-      return out;
-    }
     if (!early && run.gameMounts) {
       /* "everything installed" is a list of packs, not a list of packs that are on:
        * filtering by it would read exactly what reading nothing reads */
       var source = run.gameMounts.source;
       if (source === 'selected' || source === 'settings') {
         var named = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js').folderNames(run.gameMounts);
-        var spelled = fileNamesOf(run.gameMounts);
-        if (spelled.length) early = spelled;
-        else if (named.length) early = named;
+        if (named.length) early = named;
       }
     }
-    /* What the client is asked for is its list, never its bytes.
-     *
-     * The page used to call the client's own pack methods -- `$getEaglerFileIndex` to
-     * enumerate a pack, `$getInputStream` to read one -- and that is a call the client
-     * answers on its own schedule. A page turn that asks it holds the game where it
-     * stands: joining a world or a server and never leaving the loading screen. The
-     * list is a field read and is safe; the bytes come from the same storage the client
-     * itself reads, which is what this page already did before it tried the shortcut. */
-    var clientNames = [];
-    try {
-      var mounts = run.gameMounts
-        || (typeof readGameMounts === 'function' ? readGameMounts() : null);
-      if (mounts && mounts.length) {
-        var clientPacksModule = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
-        clientNames = clientPacksModule.folderNames(mounts) || [];
-        note('packs', 'the client says ' + clientNames.length + ' pack'
-          + (clientNames.length === 1 ? '' : 's') + ' on: '
-          + (clientNames.join(', ') || 'none'));
-      }
-    } catch (clientError) {
-      note('packs', 'the client\'s list could not be read: '
-        + String(clientError && clientError.message || clientError));
-    }
-
     var listed = early ? Promise.resolve(early) : Promise.resolve(undefined);
     listed.then(function (enabled) {
       return sourceModule.createPackSource({
@@ -836,52 +793,21 @@
         note: noteDetail
       }).read();
     }).then(function (found) {
-      /* "from the game" is a fact about the packs, not about the request: a read that
-       * fell back to everything in storage is not the game's list, and saying it was is
-       * what let the sky draw a pack that was never equipped. */
-      var readFromGame = !!early && found.packs.length > 0
-        && found.packs.every(function (pack) { return pack.fromGame === true; });
       run.packSource = { folders: found.folders, problems: found.problems,
         filtered: found.filtered, ignored: found.ignored || [],
-        databases: readPackRows.databases || [], fromGame: readFromGame,
-        asked: !!early, mountSource: (run.gameMounts && run.gameMounts.source) || null };
-      if (early && !readFromGame) {
-        note('packs', 'the game has ' + early.join(', ') + ' on and none of them is in storage: '
-          + found.packs.length + ' other pack(s) were read instead, and none of them counts as '
-          + 'the game\'s own');
-      }
+        databases: readPackRows.databases || [], fromGame: !!early,
+        mountSource: (run.gameMounts && run.gameMounts.source) || null };
       /* a re-read replaces the packs the first read added rather than stacking them.
        * `fromGame` says whether the client's own list named this pack: without that,
        * two packs shipping a sky is ambiguous and the reader refuses to pick. */
-      /* `fromGame` means the game named *this pack*, not "a list was asked for".
-       *
-       * Setting it from the request alone is how a read that fell back to every pack
-       * in storage got marked as the game's own, and the sky — which trusts exactly
-       * this flag to decide whether it may pick a pack — drew a sky out of a pack the
-       * player does not have equipped. The flag is a match: the pack's folder against
-       * the client's own names, spelled the way both sides spell them. */
-      var namedByGame = [];
-      if (early) {
-        namedByGame = early.map(function (name) {
-          return String(name).toLowerCase().replace(/[^a-z0-9]/g, '');
-        });
-      }
       packList.userPacks = found.packs.map(function (pack) {
-        var mine = String(pack.folder || pack.name || pack.modid || '')
-          .toLowerCase().replace(/[^a-z0-9]/g, '');
-        try { pack.fromGame = !!(mine && namedByGame.indexOf(mine) >= 0); }
-        catch (e) { /* a pack is a plain object */ }
+        try { pack.fromGame = !!early; } catch (e) { /* a pack is a plain object */ }
         return pack;
       });
       /* the reader may have answered before these packs existed, or with the
        * previous set: ask it again either way */
       if (run.sky && typeof run.sky.refresh === 'function') run.sky.refresh();
       noteDetail('sky', run.sky ? run.sky.summary() : 'no sky reader');
-      /* the connected-texture rules come out of these packs, so the same news has to
-       * reach that reader: it is a scan, not a subscription */
-      if (typeof run.ctmRefresh === 'function') {
-        try { run.ctmRefresh(); } catch (e) { noteDetail('ctm', 're-read failed: ' + String(e && e.message || e)); }
-      }
       if (!found.packs.length) return;
     }).catch(function (error) {
       run.packSource = { problems: [String(error && error.message || error)] };
@@ -906,69 +832,32 @@
        * proves the list is readable at any time — it is a static field — so it is read
        * here as well, at boot, from the same scope the console uses.
        */
-      /**
-       * The client's own list, asked fresh.
-       *
-       * Reading it once is wrong in a way the player finds immediately: equipping a
-       * different pack in the client's menu changes what should be drawn, and a list
-       * cached at boot keeps answering with the packs from before — the panel then
-       * reports the old pack as "on" and the sky never changes until the page is
-       * reloaded. So the question is re-asked, and asking is cheap: these are field
-       * reads (`$repositoryEntries` is a static), not client calls, and nothing here
-       * runs inside a frame.
-       */
-      function readGameMounts() {
+      run.askGamePacks = function () {
+        if (run.gameMounts && (run.gameMounts.source === 'selected' || run.gameMounts.source === 'settings')) {
+          return run.gameMounts;
+        }
         var clientBridge = window.forgejsClient;
         if (!clientBridge || typeof clientBridge.lookup !== 'function') return null;
         var clientPacks = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
         var table = run.classTable || (window.__forgejsRun && window.__forgejsRun.classTable) || null;
         var found = null;
-        try { found = clientPacks.readMounts(null, clientBridge, table); } catch (e) { return null; }
+        try { found = clientPacks.readMounts(null, clientBridge, table); } catch (e) { /* nothing yet */ }
         if (!found || (found.source !== 'selected' && found.source !== 'settings')) return null;
-        return found;
-      }
-
-      /** Whether two mount lists name the same folders, in any order. */
-      function sameMounts(a, b) {
-        if (!a || !b) return false;
-        var clientPacks = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
-        var one = clientPacks.folderNames(a).map(function (n) { return n.toLowerCase(); }).sort();
-        var two = clientPacks.folderNames(b).map(function (n) { return n.toLowerCase(); }).sort();
-        return one.length === two.length && one.every(function (n, i) { return n === two[i]; });
-      }
-
-      /**
-       * Ask now. `force` re-reads even when a list is already known — the panel and
-       * the watcher both do, because "already known" is exactly the stale answer.
-       */
-      run.askGamePacks = function (force) {
-        if (!force && run.gameMounts
-          && (run.gameMounts.source === 'selected' || run.gameMounts.source === 'settings')) {
-          return run.gameMounts;
-        }
-        var found = readGameMounts();
-        if (!found) return null;
-        var changed = !sameMounts(run.gameMounts, found);
         run.gameMounts = found;
         if (run.skyState) run.skyState.mounts = found;
-        if (changed && typeof run.onMounts === 'function') {
+        if (typeof run.onMounts === 'function') {
           try { run.onMounts(found); } catch (e) { /* the re-read is already queued */ }
         }
         return found;
       };
-
-      /* Fast until the client answers, then steady: the pack menu is in the game, so
-       * the only way to notice it is to keep asking. Field reads, no client calls. */
-      /* asked on the next turn, because `run.onMounts` — the thing that turns a list
-       * into a re-read — is defined twenty lines below this one */
-      setTimeout(function () { run.askGamePacks(true); }, 0);
-      run.packsWatcher = setInterval(function () { run.askGamePacks(true); }, 2000);
-      /* a test process must not be held open by this */
-      if (run.packsWatcher && run.packsWatcher.unref) run.packsWatcher.unref();
-      run.stopGamePacks = function () {
-        if (run.packsWatcher) clearInterval(run.packsWatcher);
-        run.packsWatcher = null;
-      };
+      /* once early, and then on a slow timer until the client answers: the game
+       * instance is constructed after this runs on this build */
+      run.askGamePacks();
+      var tries = 0;
+      var timer = setInterval(function () {
+        if (run.gameMounts || ++tries > 60) return clearInterval(timer);
+        run.askGamePacks();
+      }, 1000);
 
       run.onMounts = function (mounts) {
         if (!mounts || (mounts.source !== 'selected' && mounts.source !== 'settings')) {
@@ -3558,19 +3447,6 @@
      * them has already crashed this client once, in the constructor, on the other
      * overload.
      */
-    /**
-     * Run one sky draw with the frame flag set.
-     *
-     * `run.inFrame` is how the pack reader knows it is about to be asked for the packs
-     * from inside a draw. A filesystem read there can hold the frame open, and a held
-     * frame is a launch that stops at the loading screen -- so the read is refused and
-     * queued for the next turn instead, and the frame draws what it already has.
-     */
-    function inFrame(fn) {
-      run.inFrame = true;
-      try { return fn(); } finally { run.inFrame = false; }
-    }
-
     function frame(original, self, args, where) {
       state.hits[where] = (state.hits[where] || 0) + 1;
       if (!state.mounts) {
@@ -3585,23 +3461,8 @@
         }
         if (mounts) {
           state.mounts = mounts;
-          /* The list is read here because this is where the game hands it over, but
-           * nothing else happens in the frame: reading the packs is a filesystem read
-           * of the client's own, and a read that lands inside a render frame can hold
-           * the frame open -- which is a game that stops at the loading screen rather
-           * than one that draws a wrong sky. So it is queued for the next turn. */
           if (typeof run.onMounts === 'function') {
-            run.pendingMounts = mounts;
-            if (!run.mountsQueued) {
-              run.mountsQueued = true;
-              setTimeout(function () {
-                run.mountsQueued = false;
-                var queued = run.pendingMounts;
-                run.pendingMounts = null;
-                if (!queued) return;
-                try { run.onMounts(queued); } catch (e) { /* the read is already queued */ }
-              }, 0);
-            }
+            try { run.onMounts(mounts); } catch (e) { /* never break a frame over a report */ }
           }
         } else if (!state.mountsWhy) {
           state.mountsWhy = gamePacks.diagnose(candidates[0], bridge, run.classTable);
@@ -3638,21 +3499,6 @@
        * it has none, the call is passed straight through and the vanilla sky runs
        * as it always did. Nothing to latch, nothing to fall out of step. */
       state.passes += 1;
-      /* `renderSky` is called once per `renderWorldPass`, and this client runs exactly one
-       * pass per frame — `renderWorldPass(2, ...)` — unless anaglyph (the red/blue 3D
-       * setting) is on, which runs the world twice with a colour mask for each eye. The
-       * sky is identical in both of those passes, so drawing it twice is a full set of
-       * full-screen blended quads spent on nothing. A call that repeats the one just
-       * served with the same clock is answered by skipping the client's sky again without
-       * drawing; a real frame has a different clock even when `partialTicks` is frozen by
-       * a pause. */
-      var skyNow = Date.now();
-      if (state.drewTicks === ticks && state.drewAt && skyNow - state.drewAt < 4) {
-        state.repeatedPasses = (state.repeatedPasses || 0) + 1;
-        return undefined;
-      }
-      state.drewTicks = ticks;
-      state.drewAt = skyNow;
       var drew = null;
       state.drawing = true;
       try {
@@ -3711,16 +3557,7 @@
       install(label, function () {
         return bridge.wrap(global, function (original) {
           return function () {
-            var args = Array.prototype.slice.call(arguments);
-            try {
-              return inFrame(function () { return frame(original, null, args, label); });
-            } catch (error) {
-              /* a draw of ours that throws must not take the client's frame with it:
-               * that is a game that stops dead, and it looks like a frozen loading
-               * screen rather than like a sky that failed */
-              if (run.skyState) run.skyState.error = String(error && error.message || error);
-              return original.apply(this, args);
-            }
+            return frame(original, null, Array.prototype.slice.call(arguments), label);
           };
         });
       });
@@ -3730,14 +3567,7 @@
         install('prototype.' + key, function () {
           return bridge.wrapMethod('nmcr_RenderGlobal', key, function (original) {
             return function () {
-              var self = this;
-              var args = Array.prototype.slice.call(arguments);
-              try {
-                return inFrame(function () { return frame(original, self, args, 'prototype.' + key); });
-              } catch (error) {
-                if (run.skyState) run.skyState.error = String(error && error.message || error);
-                return original.apply(self, args);
-              }
+              return frame(original, this, Array.prototype.slice.call(arguments), 'prototype.' + key);
             };
           });
         }, true);
