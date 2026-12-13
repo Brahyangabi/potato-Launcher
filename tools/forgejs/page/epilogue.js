@@ -1358,6 +1358,21 @@
     return true;
   }
 
+  /**
+   * Whether a running world exists — the only place a rebuild may be asked for.
+   *
+   * The rebuild is the heaviest thing this seam can do, and the one time it is never
+   * needed is before a world: the atlas that matters is the one built when the world
+   * loads, and that build already sees the names this seam registered. So nothing is
+   * rebuilt at the title screen, and a launch cannot be made to wait on this code.
+   */
+  function ctmInGame() {
+    if (!ctmCanFlush()) return false;
+    var m = mc();
+    if (!m) return false;
+    try { return !!m.$world; } catch (e) { return false; }
+  }
+
   /** The file the client asked for, if this seam is holding it. */
   function ctmServe(location) {
     var files = ctmState.files;
@@ -1412,6 +1427,9 @@
     ctmState.inAtlas = live;
     ctmState.missing = absent;
     ctmState.atlas = live ? 'live' : 'missing';
+    /* the build these names were registered into has them: a rebuild would only throw
+     * away the atlas the client just made */
+    if (live) ctmState.reloadAsked = false;
     /* the pictures are in the atlas, but every chunk in the world was built from the model's own
      * coordinates and is still cached that way. Loaded chunks are re-meshed where the client owns
      * that: loadRenderers, on the game's thread, once. */
@@ -1596,10 +1614,13 @@
 
   function ctmFlushReload() {
     var m = mc();
-    if (!ctmCanFlush()) return;
+    if (!ctmInGame()) return;
     if (ctmState.reloadAsked) {
       ctmState.reloadAsked = false;
       if (!m) { ctmState.error = 'no client instance to reload textures for'; return; }
+      /* one rebuild per atlas this seam needs, and never a second one for the same
+       * names: a rebuild loop is a game that never draws a frame */
+      if ((ctmState.reloads | 0) >= 3) { ctmState.error = 'the atlas was rebuilt three times; not again'; return; }
       try {
         nmc_Minecraft_refreshResources(m);
         ctmState.reloads = (ctmState.reloads | 0) + 1;
@@ -1629,7 +1650,7 @@
       quads: ctmState.quads, blocks: ctmState.blocks,
       reloads: ctmState.reloads, worldRebuilt: ctmState.worldRebuilt | 0,
       reloadAsked: !!ctmState.reloadAsked, worldAsked: !!ctmState.worldAsked,
-      ready: ctmCanFlush(),
+      ready: ctmCanFlush(), inGame: ctmInGame(),
       error: ctmState.error
     };
   };
@@ -1638,8 +1659,11 @@
   C.ctmMoveQuad = function (quad, from, to) { return ctmMove(quad, from, to); };
 
   /** Put one picture in front of the client and say whether it can read it at all. */
-  /** Whether a rebuild may be asked for now — the loading screen is the client's. */
+  /** Whether the seam may touch the client at all (past its loading screen). */
   C.ctmCanFlush = ctmCanFlush;
+
+  /** Whether a rebuild may be asked for now (a running world). */
+  C.ctmInGame = ctmInGame;
 
   /** Run the queue the frame hook runs, for a caller that has no frame. */
   C.ctmFlush = function () { ctmFlushReload(); return C.ctmSummary(); };

@@ -1418,6 +1418,14 @@
             setTimeout(function () { watch(tries); }, 500);
             return;
           }
+          /* No world yet: the atlas that matters is built when one loads, and that build
+           * already has the names. Asking for a rebuild here would be asking for nothing
+           * at the worst possible time, so this waits instead of counting tries. */
+          if (summary && summary.inGame === false) {
+            state.status = 'waiting for a world — the atlas is built when it loads';
+            setTimeout(function () { watch(tries); }, 1000);
+            return;
+          }
           if (summary && summary.atlas === 'live') {
             state.status = 'in the atlas: ' + summary.inAtlas + ' of ' + summary.named + ' pictures';
             note('ctm', state.rules + ' rule(s), ' + summary.inAtlas + '/' + summary.named
