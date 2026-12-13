@@ -179,6 +179,20 @@ const none = skyModule.createCustomSky({ packs: new packs.ClientResourcePacks() 
 check('no packs at all is a plain answer', /no pack ships/.test(none.summary()), none.summary());
 check('and the plan says the same', /no pack ships/.test(none.plan(0).problems[0]));
 
+/* ---------- a pack that arrives after the reader was asked ---------- */
+
+/* The player's own packs are read out of the browser's filesystem after launch, so
+ * the reader is asked for a summary before they exist. That empty answer must not be
+ * remembered, or an installed pack reports "no pack ships a sky" for the session. */
+const late = new packs.ClientResourcePacks();
+const reader = skyModule.createCustomSky({ packs: late });
+check('before the player\'s packs are read, the answer is honest', /no pack ships/.test(reader.summary()));
+late.userPacks.push(packs.openPack({ modid: 'rem', files: fromOne }));
+check('a pack that lands later is found without a refresh',
+    /optifine\/sky/.test(reader.summary()) && reader.plan(0).layers.length === 1, reader.summary());
+check('refresh() is there for a pack list that changes again',
+    typeof reader.refresh === 'function' && reader.plan(0).layers.length === 1);
+
 /* ---------- the toggle ---------- */
 
 const toggled = skyModule.createCustomSky({ packs: handler, note: (s, d) => notes.push(s + ':' + d) });
@@ -314,8 +328,9 @@ check('the three-layer pack is read as three layers', theirsPlan.layers.length =
 check('a layer whose picture the pack does not ship says exactly that',
     theirsPlan.layers.every(l => l.problems.some(p => /not in any pack/.test(p))),
     JSON.stringify(theirsPlan.layers.map(l => l.problems)));
-check('and the summary says every layer is missing its texture',
-    /every one names a texture the pack does not ship/.test(theirs.summary()), theirs.summary());
+check('and the summary says none of them can be drawn, naming each reason',
+    /0 of 3 can be drawn/.test(theirs.summary())
+    && /sky1: the pack does not ship/.test(theirs.summary()), theirs.summary());
 
 /* ---------- a cloud-named picture that is a layer, not a cloud ---------- */
 /* The pack in the repo root does exactly this: `sky2.properties` points at
@@ -342,6 +357,13 @@ check('and the cloud complaint only names what is really a cloud image',
 check('a layer pointing at a picture the pack does not ship is still named',
     remPlan.layers[0].problems.some(p => /cloud2\.png is not in any pack/.test(p)),
     remPlan.layers[0].problems.join('; '));
+check('the middle layer can be drawn even though its neighbours cannot',
+    remPlan.layers.map(l => l.canDraw).join(',') === 'false,true,false',
+    JSON.stringify(remPlan.layers.map(l => [l.index, l.canDraw, l.cannotDraw])));
+check('and the reasons are the pack\'s own gaps, not a verdict on the pack',
+    /1 of 3 can be drawn/.test(rem.summary())
+    && /cloud2\.png/.test(rem.summary()) && /blend "screen" needs a shader/.test(rem.summary()),
+    rem.summary());
 check('the fade times of that pack give it brightness at the right hours',
     Math.round(remPlan.layers[1].brightness * 100) === 100   /* 06:00 - between endFadeIn and startFadeOut */
     && Math.round(remPlan.layers[2].brightness * 100) === 100,

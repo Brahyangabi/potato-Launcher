@@ -326,6 +326,22 @@
       var text = layerCalls
         ? 'its layer renderer ran ' + layerCalls + ' time' + (layerCalls === 1 ? '' : 's')
         : 'its layer renderer has not been asked to draw yet';
+      /* which of its two entry points runs is the difference between "the mod drew
+       * the hair" and "the mod drew the body": both are doRenderLayer, on different
+       * classes, and a body renderer that is asked and draws nothing means the client
+       * told it the player is not wearing those parts */
+      var byClass = {};
+      names.forEach(function (name) {
+        if (!/\.doRenderLayer$/.test(name)) return;
+        var cls = name.slice(0, name.indexOf('.'));
+        byClass[cls] = (byClass[cls] || 0) + calls[name];
+      });
+      var classNames = Object.keys(byClass);
+      if (classNames.length > 1) {
+        text += ' (' + classNames.map(function (cls) {
+          return cls.replace(/(FeatureRenderer|Renderer)$/, '') + ' ' + byClass[cls];
+        }).join(', ') + ')';
+      }
       if (run.layers.errors && run.layers.errors.length) {
         var firstError = run.layers.errors[0];
         text += ' · stopped in ' + firstError.call + ': ' + firstError.why;
@@ -366,6 +382,19 @@
 
     /* what the jar's own texture reads back as once uploaded: a texture of zeroes
      * draws nothing and looks exactly like a mod that never ran */
+    /* The player's own skin parts. A 1.12.2 client learns them from a server's
+     * metadata echo, and this launcher has no server: without them the whole 2D
+     * overlay is hidden and any renderer that asks the same question draws nothing,
+     * which looks like "the mod only did the hair". */
+    if (run.modelParts && run.modelParts.done) {
+      var parts = run.modelParts;
+      add('Skin parts', (parts.was === null ? 'unknown' : parts.was + ' of 7')
+        + ' when the game started'
+        + (parts.was !== null && parts.now !== null && parts.now > parts.was
+          ? ' — the port seeded ' + parts.mask + ' from the client\'s own settings, now ' + parts.now + ' of 7'
+          : (parts.why ? ' — ' + parts.why : '')));
+    }
+
     if (run.textureCheck) add('Texture', run.textureCheck);
     if (run.bindingCheck) {
       add('Texture state', run.bindingCheck.misses + ' upload' + (run.bindingCheck.misses === 1 ? '' : 's')

@@ -767,6 +767,8 @@
       run.packSource = { folders: found.folders, problems: found.problems, filtered: found.filtered };
       if (!found.packs.length) return;
       found.packs.forEach(function (pack) { packList.userPacks.push(pack); });
+      /* the reader answered once before these packs existed; ask it again */
+      if (run.sky && typeof run.sky.refresh === 'function') run.sky.refresh();
       noteDetail('sky', run.sky ? run.sky.summary() : 'no sky reader');
     }).catch(function (error) {
       run.packSource = { problems: [String(error && error.message || error)] };
@@ -1218,14 +1220,18 @@
     if (!bind) return null;
     var had = seam.boundTexture();
     if (had === wanted.id) return { had: had, bind: bind, changed: false };
+    /* what the client had, described *before* the bind: reading it afterwards is how
+     * the first version of this line reported the skin it had just bound as the wrong
+     * texture the client was using */
+    var first = !run.layers.bindFix;
+    var before = first ? layerTextureNow() : null;
     try { bind(wanted.id); } catch (e) { return null; }
     if (seam.boundTexture() !== wanted.id) {
       /* the bind is a resumable client function and can return before it lands */
       run.layers.bindMisses = (run.layers.bindMisses || 0) + 1;
       return { had: had, bind: bind, changed: false };
     }
-    if (!run.layers.bindFix) {
-      var before = layerTextureNow();
+    if (first) {
       run.layers.bindFix = {
         draws: 0, wanted: wanted.id, width: wanted.width, height: wanted.height,
         had: had, hadWidth: before && before.width, hadHeight: before && before.height
@@ -2068,9 +2074,19 @@
     if (angle === null) state.noClock = state.noClock !== false;
     state.asked += 1;
     state.worldUnknown = !!plan.worldUnknown;
+    state.undrawable = 0;
     for (var i = 0; i < plan.layers.length; i++) {
-      if (plan.layers[i].active === false) {
-        state.filtered = plan.layers[i].inactive;
+      var layer = plan.layers[i];
+      if (layer.active === false) {
+        state.filtered = layer.inactive;
+        continue;
+      }
+      /* a layer the pack shipped without a picture, or one whose blend needs a shader,
+       * is skipped on its own — the layers after it still draw. That is the difference
+       * between "this pack is odd" and "the port does nothing", and it is the normal
+       * case: packs in the wild have holes in them. */
+      if (layer.canDraw === false) {
+        state.undrawable = (state.undrawable || 0) + 1;
         continue;
       }
       var verdict = drawSkyLayer(plan.layers[i], state, angle);
@@ -2222,6 +2238,115 @@
     return verdict === 'wrapped' ? state : null;
   }
 
+  /**
+   * The player's skin parts, seeded the way a server seeds them.
+   *
+   * `EntityPlayer.isWearing(part)` does not read the player's settings: it reads a
+   * metadata byte — `PLAYER_MODEL_FLAG`, registered as `0` — that a *server* fills
+   * from the client's `CPacketClientSettings` and echoes back in the entity's
+   * metadata. This launcher has no server to do the round trip, so the byte stays 0
+   * and every part answers "not worn": `RenderPlayer.setModelVisibilities` hides the
+   * whole 2D overlay (hat, jacket, sleeves, pants) and any layer that asks the same
+   * question — which is why the 3D hair draws (its renderer never asks) while the
+   * body layers do not. The mask is therefore seeded from the client's own
+   * `GameSettings.setModelParts`, read as data (the backing hash table's keys) and
+   * written through the client's own `EntityDataManager.set`, which is exactly what
+   * the server does with the packet.
+   */
+  function ensurePlayerModelParts() {
+    var state = run.modelParts;
+    if (state && state.done) return state;
+    state = run.modelParts = state || { done: false, tries: 0, mask: null, was: null, now: null, why: null };
+    state.tries += 1;
+    if (state.tries > 900) { state.done = true; state.why = 'no player appeared'; return state; }
+
+    var b = window.forgejsClient;
+    var look = function (name) {
+      try { return b && b.lookup ? b.lookup(name) : null; } catch (e) { return null; }
+    };
+    var mc = look('nmc_Minecraft_theMinecraft');
+    var player = mc && mc.$player;
+    if (!player || !player.$dataManager) return state;            /* not in a world yet */
+
+    /* the parts the client's own settings have enabled, read as data: a HashSet of
+     * enum constants, whose keys carry the bit each part wears */
+    var mask = 0;
+    var settings = mc.$gameSettings;
+    var enabled = [];
+    try {
+      var set = settings && settings.$setModelParts;
+      var map = set && set.$backingMap;
+      var table = map && map.$elementData && map.$elementData.data;
+      for (var i = 0; table && i < table.length; i++) {
+        var entry = table[i];
+        var part = entry && entry.$key;
+        if (!part || typeof part.$partMask !== 'number') continue;
+        mask |= part.$partMask;
+        if (typeof part.$name === 'string') enabled.push(String(part.$name).toLowerCase());
+      }
+    } catch (e) { /* a build without that shape falls back below */ }
+    if (!mask) {
+      /* the settings could not be read: vanilla's default is every part on, and a
+       * number is better than the player never showing their own jacket */
+      mask = 127;
+      state.guessed = true;
+    }
+    state.mask = mask;
+    state.enabled = enabled;
+
+    var isWearing = look('nmep_EntityPlayer_isWearing');
+    var wearers = ['CAPE', 'JACKET', 'LEFT_SLEEVE', 'RIGHT_SLEEVE', 'LEFT_PANTS_LEG', 'RIGHT_PANTS_LEG', 'HAT'];
+    var parts = [];
+    wearers.forEach(function (name) {
+      var part = look('nmep_EnumPlayerModelParts_' + name);
+      if (part) parts.push(part);
+    });
+    var countWorn = function () {
+      var worn = 0;
+      if (typeof isWearing !== 'function' || !parts.length) return null;
+      for (var i = 0; i < parts.length; i++) {
+        try { if (isWearing(player, parts[i])) worn += 1; } catch (e) { return null; }
+        if (suspended()) return null;
+      }
+      return worn;
+    };
+    if (state.was === null) state.was = countWorn();
+    if (state.was !== null && state.was >= parts.length && parts.length) {
+      /* the client already knows its own parts: nothing to seed */
+      state.done = true;
+      state.now = state.was;
+      return state;
+    }
+
+    var key = look('nmep_EntityPlayer_PLAYER_MODEL_FLAG');
+    var boxed = look('jl_Byte_valueOf');
+    var setValue = look('nmnd_EntityDataManager_set');
+    if (!key || typeof boxed !== 'function' || typeof setValue !== 'function') {
+      state.done = true;
+      state.why = 'this build has no ' + (!key ? 'PLAYER_MODEL_FLAG' : (!boxed ? 'Byte.valueOf' : 'EntityDataManager.set'));
+      return state;
+    }
+    try {
+      var clinit = look('nmep_EntityPlayer_$callClinit');
+      if (typeof clinit === 'function') clinit();
+    } catch (e) { /* the key is a static and may already be there */ }
+    if (suspended()) return state;
+    try {
+      setValue(player.$dataManager, key, boxed(mask));
+    } catch (e) {
+      state.done = true;
+      state.why = 'EntityDataManager.set threw: ' + String((e && e.message) || e);
+      return state;
+    }
+    if (suspended()) return state;
+    state.now = countWorn();
+    state.done = state.now === null ? true : state.now > (state.was || 0);
+    if (state.done && state.now === null) state.why = 'could not ask isWearing afterwards';
+    if (state.done) note('parts', 'player skin parts seeded: ' + mask + ' ('
+      + (state.enabled.length ? state.enabled.join(', ') : 'all') + ')');
+    return state;
+  }
+
   function installFrameHook(runtime) {
     var bridge = window.forgejsClient || null;
     if (!bridge || typeof bridge.hookFrame !== 'function') {
@@ -2280,6 +2405,9 @@
 
     window.forgejsRenderFrame = function (gui, partialTicks) {
       if (run.frameFailures >= 3) return;
+      /* before anything draws the player: the parts a server would have told the
+       * client it is wearing (see `ensurePlayerModelParts`) */
+      try { ensurePlayerModelParts(); } catch (e) { /* reported by its own state */ }
       /* the client ticks its own keybinds every frame; the mod's are ticked here,
        * so `isPressed()` is an edge and `isKeyDown()` is this frame's truth */
       tickKeybinds(runtime);
