@@ -797,6 +797,39 @@
         else if (named.length) early = named;
       }
     }
+    /* The packs the game is drawing with, read through the game. This is the
+     * reader the client itself uses: each mounted entry carries its pack object,
+     * and that object can enumerate its own files and hand back their bytes. A
+     * copy unzipped out of browser storage is only ever a guess at the same thing,
+     * and a guess that can name a pack the player does not have on. */
+    var livePacks = [];
+    try {
+      var liveModule = window.ForgeJS.require('tools/forgejs/forge/livepack.js');
+      var liveBridge = window.forgejsClient || null;
+      var mounts = run.gameMounts
+        || (typeof readGameMounts === 'function' ? readGameMounts() : null);
+      livePacks = liveModule.fromMounts(mounts, {
+        location: liveBridge && typeof liveBridge.liveLocation === 'function' ? liveBridge.liveLocation : null,
+        text: liveBridge && typeof liveBridge.clientText === 'function' ? liveBridge.clientText : null
+      });
+      if (livePacks.length) {
+        note('packs', livePacks.length + ' pack' + (livePacks.length === 1 ? '' : 's')
+          + ' read through the game itself: '
+          + livePacks.map(function (one) { return one.name; }).join(', ')
+          + '(' + livePacks.map(function (one) {
+            var api = one.api || {};
+            return (api.index ? 'index' : 'no index') + '/' + (api.read ? 'read' : 'no read');
+          }).join(', ') + ')');
+      } else if (mounts && mounts.length) {
+        note('packs', 'the game named ' + mounts.length + ' pack(s) and none of them could be '
+          + 'read through the game, so nothing is drawn from them');
+      }
+    } catch (liveError) {
+      livePacks = [];
+      note('packs', 'the game\'s own packs could not be read: '
+        + String(liveError && liveError.message || liveError));
+    }
+
     var listed = early ? Promise.resolve(early) : Promise.resolve(undefined);
     listed.then(function (enabled) {
       return sourceModule.createPackSource({
@@ -842,13 +875,13 @@
           return String(name).toLowerCase().replace(/[^a-z0-9]/g, '');
         });
       }
-      packList.userPacks = found.packs.map(function (pack) {
+      packList.userPacks = livePacks.concat(found.packs.map(function (pack) {
         var mine = String(pack.folder || pack.name || pack.modid || '')
           .toLowerCase().replace(/[^a-z0-9]/g, '');
         try { pack.fromGame = !!(mine && namedByGame.indexOf(mine) >= 0); }
         catch (e) { /* a pack is a plain object */ }
         return pack;
-      });
+      }));
       /* the reader may have answered before these packs existed, or with the
        * previous set: ask it again either way */
       if (run.sky && typeof run.sky.refresh === 'function') run.sky.refresh();
