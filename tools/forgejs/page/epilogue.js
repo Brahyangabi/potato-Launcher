@@ -1341,10 +1341,30 @@
     return resource;
   }
 
+  /**
+   * Whether the client is past its own loading screen.
+   *
+   * The rebuild this seam asks for is the client's own refreshResources, and the loading
+   * screen is running that same load to get the game up: asking for one from here while it
+   * runs is a reload inside a reload, and the launch stops on the splash screen with nothing
+   * drawn. The request is kept, and answered on the first frame after the client is up —
+   * which is the same work, a few seconds later, with nothing above it in the stack.
+   */
+  function ctmCanFlush() {
+    var m = mc();
+    if (!m) return false;
+    try { if (m.$loadingScreen) return false; } catch (e) { /* not this build */ }
+    try { if (m.$loadingScreenRenderer) return false; } catch (e) { /* older spelling */ }
+    return true;
+  }
+
   /** The file the client asked for, if this seam is holding it. */
   function ctmServe(location) {
     var files = ctmState.files;
     if (!files || !location) return null;
+    /* the startup reload is the client's own; a resource built from here while it runs
+     * is one more object being made inside a call that is yielding */
+    if (!ctmCanFlush()) return null;
     var requested = null;
     try { requested = $rt_ustr(location.$toString()); } catch (e) { return null; }
     var bytes = files[requested];
@@ -1355,6 +1375,10 @@
   function ctmRegister(map) {
     var names = ctmState.names;
     if (!names || !names.length) return;
+    /* the startup atlas is the client's own build; every name is registered again by the
+     * rebuild this seam asks for once the loading screen is gone, so nothing is lost by
+     * leaving the first build alone */
+    if (!ctmCanFlush()) return;
     var named = 0;
     for (var i = 0; i < names.length; i++) {
       try {
@@ -1371,6 +1395,8 @@
   function ctmVerify(map) {
     var names = ctmState.names;
     if (!names || !names.length || !map || !map.$mapUploadedSprites) return;
+    /* an atlas built during the client's own load has none of these names in it yet */
+    if (!ctmCanFlush()) return;
     var uploaded = map.$mapUploadedSprites;
     var size = 0;
     try { size = ju_HashMap_size(uploaded); } catch (e) { size = 0; }
@@ -1570,6 +1596,7 @@
 
   function ctmFlushReload() {
     var m = mc();
+    if (!ctmCanFlush()) return;
     if (ctmState.reloadAsked) {
       ctmState.reloadAsked = false;
       if (!m) { ctmState.error = 'no client instance to reload textures for'; return; }
@@ -1601,6 +1628,8 @@
       missing: ctmState.missing, atlas: ctmState.atlas,
       quads: ctmState.quads, blocks: ctmState.blocks,
       reloads: ctmState.reloads, worldRebuilt: ctmState.worldRebuilt | 0,
+      reloadAsked: !!ctmState.reloadAsked, worldAsked: !!ctmState.worldAsked,
+      ready: ctmCanFlush(),
       error: ctmState.error
     };
   };
@@ -1609,6 +1638,12 @@
   C.ctmMoveQuad = function (quad, from, to) { return ctmMove(quad, from, to); };
 
   /** Put one picture in front of the client and say whether it can read it at all. */
+  /** Whether a rebuild may be asked for now — the loading screen is the client's. */
+  C.ctmCanFlush = ctmCanFlush;
+
+  /** Run the queue the frame hook runs, for a caller that has no frame. */
+  C.ctmFlush = function () { ctmFlushReload(); return C.ctmSummary(); };
+
   C.ctmProbe = function (name) {
     var map = ctmBlocksMap();
     if (!map) return { ok: false, why: 'no blocks atlas' };

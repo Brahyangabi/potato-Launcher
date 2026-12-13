@@ -1409,6 +1409,15 @@
          */
         function watch(tries) {
           var summary = report();
+          /* The client runs its own resource load to get the game up, and this seam waits
+           * for it: a rebuild asked for in the middle of that load is a reload inside a
+           * reload, which stops the launch on the splash screen. That wait does not count
+           * against the tries, because it is the client's time, not a missing atlas. */
+          if (summary && summary.ready === false) {
+            state.status = 'waiting for the client to finish loading';
+            setTimeout(function () { watch(tries); }, 500);
+            return;
+          }
           if (summary && summary.atlas === 'live') {
             state.status = 'in the atlas: ' + summary.inAtlas + ' of ' + summary.named + ' pictures';
             note('ctm', state.rules + ' rule(s), ' + summary.inAtlas + '/' + summary.named
