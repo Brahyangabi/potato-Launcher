@@ -1481,10 +1481,16 @@
            * for it: a rebuild asked for in the middle of that load is a reload inside a
            * reload, which stops the launch on the splash screen. That wait does not count
            * against the tries, because it is the client's time, not a missing atlas. */
-          if (summary && summary.ready === false) {
+          if (summary && summary.ready === false && summary.world !== true) {
             state.status = 'waiting for the client to finish loading';
             setTimeout(function () { watch(tries); }, 500);
             return;
+          }
+          /* A world and a loading screen that is still there: on a build whose loading
+           * screen is never cleared those are the same moment, and the world is the one
+           * that matters. Saying so means the next report is answerable. */
+          if (summary && summary.ready === false && summary.world === true) {
+            state.status = 'a world is up; this build keeps its loading screen set, asking anyway';
           }
           /* No world yet: the atlas that matters is built when one loads, and that build
            * already has the names. Asking for a rebuild here would be asking for nothing

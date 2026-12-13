@@ -228,6 +228,11 @@ try {
         /* the game's own resource-pack repository, built out of the client's classes:
          * four folder packs, installed in the order the packs screen would list them.
          * Nothing here is a fake shape — these are the client's constructors. */
+        + ' setCtmReadiness: function () {'
+        + ' var mc = nmc_Minecraft_theMinecraft;'
+        + ' mc.$loadingScreen = { resetProgressAndMessage: function () {} };'
+        + ' mc.$world = { };'
+        + ' },'
         + ' mountsForPage: function () {'
         + ' var cp = window.ForgeJS.require("tools/forgejs/forge/clientpacks.js");'
         + ' return cp.readMounts(null, window.forgejsClient, null);'
@@ -853,6 +858,23 @@ const waitFor = async (predicate, ms) => {
             check('the request is answered, not dropped',
                 after.reloadAsked === false, JSON.stringify(after));
         }
+    }
+
+    /* ---------- the connected-texture seam does not wait for a loading screen that
+     * never goes away ---------- */
+    {
+        /* `$loadingScreen` is built once in the client's constructor on this build and
+         * never cleared. The seam used to require it to be null before it would register
+         * a picture, serve one, or ask for the atlas -- so all three were dead, and a
+         * pack full of connected textures drew none of them while the report sat at
+         * "waiting for the client to finish loading". */
+        sb.__rig.setCtmReadiness();
+        const summary = sb.forgejsClient.ctmSummary();
+        check('a client with a world counts as in game even with a loading screen set',
+            summary.inGame === true, JSON.stringify({ inGame: summary.inGame, world: summary.world }));
+        check('and the world itself is reported separately from the loading screen',
+            summary.world === true && summary.ready === false,
+            JSON.stringify({ world: summary.world, ready: summary.ready }));
     }
 
     /* ---------- the page never calls into the client's pack ---------- */
