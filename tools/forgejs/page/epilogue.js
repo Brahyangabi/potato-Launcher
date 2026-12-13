@@ -2763,11 +2763,88 @@
    * in it: the client comes up with none of this installed, and the seam is added
    * afterwards, where a reload or a world load will call it anyway.
    */
+  var ctmMounted = null;
+  C.ctmMountedPacks = function () { return ctmMounted; };
+
+  // Each VFS operation gets its own resumable TeaVM thread. Do not invoke these
+  // methods from a render wrapper or chain two resumable calls in one runner.
+  function ctmFilesystemCall(fn) {
+    return new Promise(function (resolve, reject) {
+      setTimeout(function () {
+        try {
+          $rt_startThread(fn, function (value) {
+            if (value instanceof Error) reject(value);
+            else resolve(value);
+          });
+        } catch (e) { reject(e); }
+      }, 0);
+    });
+  }
+  function ctmMountedFile(pack, path) {
+    var file = new nleiv_VFile2();
+    var parts = $rt_createArrayFromData(jl_Object, [pack.$prefix, pack.$resourcePackFile, $rt_str(path)]);
+    return ctmFilesystemCall(function () { return nleiv_VFile2__init_(file, parts); })
+      .then(function () { return file; });
+  }
+  C.ctmReadMountedPack = function (item, picturesFor) {
+    if (!ctmMounted || ctmMounted.indexOf(item) < 0) return Promise.reject(new Error('pack is no longer mounted'));
+    var pack = item.handle;
+    var files = new Map();
+    var size = 0;
+    function readPaths(paths) {
+      if (paths.length > 4096) throw new Error('mounted CTM pack exceeds 4096 files per stage');
+      return paths.reduce(function (chain, path) {
+        return chain.then(function () {
+          if (!ctmMounted || ctmMounted.indexOf(item) < 0) throw new Error('pack changed during CTM read');
+          if (!/^assets\/[^/]+\//.test(path) || /(?:^|\/)\.\.(?:\/|$)|\\/.test(path)) return;
+          return ctmMountedFile(pack, path).then(function (file) {
+            return ctmFilesystemCall(function () { return nleiv_VFile2_getAllBytes(file); });
+          }).then(function (bytes) {
+            if (!bytes || !bytes.data) return;
+            size += bytes.data.length;
+            if (size > 32 * 1024 * 1024) throw new Error('mounted CTM pack exceeds 32 MiB');
+            files.set(path, new Uint8Array(bytes.data));
+          });
+        });
+      }, Promise.resolve());
+    }
+    if (!pack.$resourceIndex) return Promise.reject(new Error('mounted pack has no client resource index'));
+    return ctmFilesystemCall(function () { return nlem_ResourceIndex_getPropertiesFiles(pack.$resourceIndex); })
+      .then(function (list) {
+        var paths = [];
+        var data = list && list.$array1 && list.$array1.data;
+        for (var i = 0; data && i < list.$size0; i++) {
+          var path = $rt_ustr(data[i]);
+          if (!/^assets\//.test(path)) path = 'assets/minecraft/' + path.replace(/^\/+/, '');
+          if (/^assets\/[^/]+\/(?:optifine|mcpatcher)\/ctm\/.*\.properties$/i.test(path)) paths.push(path);
+        }
+        return readPaths(paths);
+      }).then(function () { return readPaths(picturesFor(files)); })
+      .then(function () { return files; });
+  };
+
   var ctmInstalled = false;
   function installCtm() {
     if (ctmInstalled) return ctmState.hooked;
     ctmInstalled = true;
     ctmState.installed = true;
+    C.wrap('nmcr_SimpleReloadableResourceManager_reloadResources', function (original) {
+      return function (manager, list) {
+        var result = original.apply(this, arguments);
+        try { if (!$rt_suspending() && list && list.$array1 && list.$array1.data) {
+          var mounted = [];
+          // The resource manager searches the most recently added pack first.
+          for (var i = list.$size0 - 1; i >= 0; i--) {
+            var pack = list.$array1.data[i];
+            if (pack && pack.$prefix && pack.$resourcePackFile) {
+              mounted.push({ name: $rt_ustr(pack.$displayName || pack.$resourcePackFile), handle: pack });
+            }
+          }
+          ctmMounted = mounted;
+        } } catch (e) { /* a CTM observation must not break the client reload */ }
+        return result;
+      };
+    });
     /* the client asks its resource manager for the file behind a sprite's name; for the pictures
      * this seam holds, the answer is here rather than "not found" */
     ctmState.resourceHook = C.wrap('nmcr_SimpleReloadableResourceManager_getResource', function (original) {
