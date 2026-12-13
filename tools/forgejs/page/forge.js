@@ -1259,6 +1259,22 @@
     try { frame.bind(frame.had); } catch (e) { /* the client's state is its own */ }
   }
 
+  /** per part: how many cubes it holds, and whether it is visible at all */
+  function describeParts(parts) {
+    var out = [];
+    for (var i = 0; i < parts.length && i < 8; i++) {
+      var part = parts[i];
+      var fields = part && part.$fields;
+      var cubes = fields && typeof fields.get === 'function' ? fields.get('cubes') : null;
+      var count = -1;
+      if (cubes && cubes.items && typeof cubes.items.length === 'number') count = cubes.items.length;
+      else if (cubes && typeof cubes.size === 'function') count = cubes.size();
+      var visible = fields && typeof fields.get === 'function' ? fields.get('visible') : null;
+      out.push({ cubes: count, visible: !!visible });
+    }
+    return out;
+  }
+
   function watchLayerRenders(jar, run) {
     /* the record exists from the start for a jar that ships renderers, so "no call
      * yet" is a fact the panel can print rather than an absence it has to explain */
@@ -1290,6 +1306,15 @@
        * and reading a texture costs a framebuffer round trip. */
       if (!run.layerTexture && (name === 'doRenderLayer' || name === 'renderLayers')) {
         run.layerTexture = layerTextureNow();
+      }
+      /* What the body renderer was handed to draw. Its gates can all pass — the
+       * player wears the part, the vanilla model does not hide it, the mod's config
+       * enables it — and the frame still come out empty, because the part objects
+       * themselves carry no cubes or are marked invisible. That is the difference
+       * between "the mod decided not to draw" and "it asked and got nothing", and
+       * it is one array read once. */
+      if (name === 'renderLayers' && !run.layers.parts && args && args[1] && args[1].length) {
+        run.layers.parts = describeParts(args[1]);
       }
       var matrix = matrixDepth();
       var layerFrame = null;
