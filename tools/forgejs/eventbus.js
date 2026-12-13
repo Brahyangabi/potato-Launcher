@@ -228,6 +228,10 @@ class EventBus {
   constructor(exceptionHandler) {
     this.busID = maxID++;
     this.listeners = new Map();          /* target -> [listener] */
+    /* events whose handlers threw, by event name — the client boundary absorbs
+     * them, so this is how a report can still say it happened */
+    this.failures = Object.create(null);
+    this.lastFailure = null;
     this.listenerOwners = new Map();     /* target -> mod container */
     this.exceptionHandler = exceptionHandler || this;
     this.shutdown = false;
@@ -297,6 +301,32 @@ class EventBus {
       throw throwable;
     }
     return event.isCancelable() && event.isCanceled();
+  }
+
+  /**
+   * Post an event from *inside a client frame*: no exception leaves this call.
+   *
+   * Forge's bus logs and rethrows, and in the real game that is survivable — the
+   * exception unwinds into Forge's own wrapper around the client's render loop, and
+   * the loop is entered again next frame. Here the loop is the client's own TeaVM
+   * frame: a JavaScript exception crossing it leaves the frame's state machine
+   * unfinished, and the client stops drawing. That is a freeze, not a stack trace.
+   *
+   * So the boundary is here: the mod's exception is logged with the mod's name (as
+   * Forge does), counted per event, and dropped. The frame carries on without that
+   * handler, which is what a broken handler deserves.
+   *
+   * @returns {boolean} whether the event was delivered without a handler throwing
+   */
+  postFromClient(event) {
+    try {
+      return this.post(event);
+    } catch (throwable) {
+      const name = (event && event.constructor && event.constructor.name) || '?';
+      this.failures[name] = (this.failures[name] || 0) + 1;
+      this.lastFailure = { event: name, error: throwable };
+      return false;
+    }
   }
 
   handleException(bus, event, listeners, index, throwable) {

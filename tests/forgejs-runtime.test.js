@@ -316,7 +316,11 @@ check('a method whose answer is not a boolean is not reported as one',
     answers.length === 2, JSON.stringify(answers));
 
 /* ---------- methods this client build pruned ---------- */
-const shimRuntime = createRuntime({ srg, loadedMods: [] });
+/* a log that remembers, so a shim that reports instead of throwing is still
+ * checkable: reporting is the whole point of not throwing */
+const shimLog = [];
+const shimRuntime = createRuntime({ srg, loadedMods: [],
+    log: { log: m => shimLog.push(String(m)), warn: m => shimLog.push(String(m)), error: m => shimLog.push(String(m)) } });
 const callShim = (owner, name, desc, args, receiver) => shimRuntime.invoke({
     owner, name, desc, args: args || [], receiver,
     kind: receiver !== undefined && receiver !== null ? 'invokevirtual' : 'invokestatic'
@@ -347,7 +351,11 @@ const manager = clientTextureManager({})
 manager.$mapTextureObjects = {};
 const RL2 = shimRuntime.minecraftClasses['net.minecraft.util.ResourceLocation'];
 /* the client has no texture for it: the shim says which location, and stops */
+/* the client has no texture for it: the shim names the location and binds nothing.
+ * It must not throw — a throw here does not skip a frame, it aborts a handler inside
+ * whatever client call invoked it, which is a frozen game, not a skipped frame. */
 let textureError = null;
+let boundBefore = bound.length;
 try {
     callShim('net.minecraft.client.renderer.texture.TextureManager', 'func_110577_a',
         '(Lnet/minecraft/util/ResourceLocation;)V',
@@ -355,12 +363,19 @@ try {
 } catch (e) {
     textureError = e;
 }
-check('a location the client has not loaded is reported by name',
-    !!textureError && /appleskin:textures\/icons\.png/.test(textureError.message),
-    textureError && textureError.message);
-check('and it is marked as a texture problem, not a missing symbol',
-    !!textureError && textureError.texture === 'appleskin:textures/icons.png'
-    && !/is not bound/.test(textureError.message), textureError && textureError.message);
+check('a location the client has not loaded does not throw out of bindTexture',
+    textureError === null, textureError && textureError.message);
+check('and nothing is bound in its place', bound.length === boundBefore, JSON.stringify(bound));
+check('and the location is reported by name',
+    shimLog.some(l => /appleskin:textures\/icons\.png/.test(l)), shimLog.slice(-2).join(' | '));
+/* once, not once a frame: three frames of the same missing texture are one line */
+const linesBefore = shimLog.filter(l => /appleskin:textures\/icons\.png/.test(l)).length;
+callShim('net.minecraft.client.renderer.texture.TextureManager', 'func_110577_a',
+    '(Lnet/minecraft/util/ResourceLocation;)V',
+    [new RL2('appleskin', 'textures/icons.png')], manager);
+check('...reported once, not once per frame',
+    shimLog.filter(l => /appleskin:textures\/icons\.png/.test(l)).length === linesBefore,
+    shimLog.slice(-2).join(' | '));
 
 /* with the texture present, the shim does what 1.12.2 does: bind its GL id */
 const withTexture = clientTextureManager({

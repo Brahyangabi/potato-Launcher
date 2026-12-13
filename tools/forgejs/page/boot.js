@@ -627,6 +627,16 @@
         line += ' — no world clock (' + state.clockWhy + '), so the pack\'s times of day do not apply';
       }
       add('Sky', line);
+      /* A mod handler that threw inside a client frame: absorbed so the frame lives,
+       * but this is where it is still visible without opening the console. */
+      if (run.busFailures) {
+        var names = Object.keys(run.busFailures);
+        if (names.length) {
+          add('Mods', names.map(function (k) { return k + ' threw ' + run.busFailures[k] + '×'; }).join(', ')
+            + (run.busLastFailure ? ' — ' + (run.busLastFailure.error && run.busLastFailure.error.message || run.busLastFailure.error) : '')
+            + ' (the frame carries on)');
+        }
+      }
       if (run.packSource && run.packSource.databases && run.packSource.databases.length > 2) {
         add('Packs', (run.packSource.folders || []).length + ' pack(s) from '
           + run.packSource.databases.length + ' pack storage(s): '

@@ -12,11 +12,27 @@
  *
  * The rule that keeps this honest is the same one the rest of the port follows: a
  * shim never invents data. `bindTexture` binds a texture the client already has;
- * if it has none, it says which location is missing and stops, so the caller's
- * frame is skipped rather than drawn with whatever happened to be bound.
+ * if it has none, it says so once and binds nothing — it does *not* throw. A throw
+ * here does not skip a frame, it aborts a handler inside somebody else's client
+ * call, and the frames after it can be left half-finished.
  */
 
 function createShims({ invoke, log, textures }) {
+  /* one line per location, not one per frame: the first frame a texture is asked for
+   * is worth knowing about, the four-hundredth is noise */
+  const noted = new Set();
+  /* `log` is whatever the runtime was given: a console-like object, or a function */
+  const write = text => {
+    if (typeof log === 'function') { log(text); return; }
+    if (log && typeof log.log === 'function') log.log('[forgejs] ' + text);
+  };
+  const noteOnce = (kind, location, text) => {
+    const key = kind + ':' + location;
+    if (noted.has(key)) return;
+    noted.add(key);
+    write(text);
+  };
+
   const table = {
     /**
      * 1.12.2 `TextureManager.bindTexture(ResourceLocation)`:
@@ -77,7 +93,10 @@ function createShims({ invoke, log, textures }) {
         /* Not in the client's map. The mod may have shipped this asset in its jar,
          * in which case the page has uploaded (or is uploading) it into a texture
          * the client generated — see forge/textures.js. */
-        const held = textures ? textures.lookup(shown) : null;
+        /* asking the cache starts an upload, and an upload that fails to even start
+         * is a texture problem — not a reason to lose the caller's handler */
+        let held = null;
+        try { held = textures ? textures.lookup(shown) : null; } catch (e) { held = null; }
         if (held && held.state === 'bound') {
           return invoke({
             kind: 'invokestatic',
@@ -89,23 +108,26 @@ function createShims({ invoke, log, textures }) {
           });
         }
         if (held && held.state === 'pending') {
-          /* Texture reads suspend, so the upload is the browser's, not the
-           * client's; this frame was asked for a texture that is not ready. */
-          const waiting = new Error('runtime: ' + shown + ' is being uploaded into the '
-            + 'client; this frame skips it and the next one retries');
-          waiting.texture = shown;
-          waiting.pending = true;
-          throw waiting;
+          /* Texture reads suspend, so the upload is the browser's, not the client's:
+           * this frame was asked for a texture that is not ready, and the next one
+           * will have it.
+           *
+           * This used to throw, on the theory that it would skip the caller's frame.
+           * It does not skip a frame — it aborts a *handler*, inside whatever client
+           * call that handler was invoked from, and a handler is not a frame. Binding
+           * nothing and returning leaves the frame intact; the cost is that a mod
+           * drawing this texture draws whatever was bound before it for the frame or
+           * two the upload takes, which nobody sees and which cannot freeze a game. */
+          noteOnce('pending', shown, 'waiting for the upload of ' + shown);
+          return undefined;
         }
         if (held && held.state === 'failed') {
-          const failed = new Error('runtime: could not upload ' + shown + ' — ' + held.message);
-          failed.texture = shown;
-          throw failed;
+          noteOnce('failed', shown, 'could not upload ' + shown + ' — ' + held.message);
+          return undefined;
         }
-        const error = new Error('runtime: the client has no texture loaded for ' + shown);
-        error.texture = shown;
-        error.hint = 'no jar that was loaded ships assets/' + shown.replace(':', '/');
-        throw error;
+        /* A location no loaded jar ships: a named miss, not a frame to lose */
+        noteOnce('missing', shown, 'the client has no texture loaded for ' + shown);
+        return undefined;
       }
       /* GlStateManager.bindTexture(tex.getGlTextureId()) */
       return invoke({

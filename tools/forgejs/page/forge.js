@@ -753,19 +753,24 @@
    * Nothing about this is fatal. A browser that has never run this build has no
    * database, a locked database is a browser with two tabs open, and neither is a
    * reason for a launch to fail — the sky then simply has the jars to look at.
+   *
+   * What is read is the client's storage, and only that: no settings files, no
+   * launcher wish list, no scanning of other builds' keys. Which packs are *on* is
+   * the client's own answer (see `run.onMounts`), not something inferred here.
    */
   function readPacks(packsModule, packList, fromGame) {
     var sourceModule = window.ForgeJS.require('tools/forgejs/forge/packsource.js');
     /*
-     * The game's own mounted pack list, when the sky hook has seen it, beats every
-     * guess made from storage or settings: it is the list the client is actually
-     * drawing with. It arrives one frame after the packs were first read — the page
-     * has no client object before then — so this function can be called again with
-     * it, once, and only when it says something the first read did not.
+     * The game's own mounted pack list when there is one, and otherwise no filter at
+     * all. The page does not read the player's settings, their options blobs or the
+     * launcher's wish list: the client is the authority on what it has on, and it
+     * answers one frame after the first read (the page has no client object before
+     * then). Note `undefined` rather than `[]` — no list means "read what is there",
+     * while an empty one means "the player has nothing on".
      */
     var listed = Array.isArray(fromGame) && fromGame.length
       ? Promise.resolve(fromGame)
-      : readEnabledPacks();
+      : Promise.resolve(undefined);
     listed.then(function (enabled) {
       return sourceModule.createPackSource({
         rows: readPackRows,
@@ -813,111 +818,6 @@
     }
   }
 
-  /**
-   * The packs this build has switched on, in its own order — the client's list.
-   *
-   * Two places can know it and only one of them is authoritative:
-   *
-   *   - the client's own options blob in `localStorage` (`<namespace>.g`: base64 of
-   *     a gzip of the settings text, one `resourcePacks:[...]` line naming the packs
-   *     that are *on*, first on top). This is what the player actually sees, and it
-   *     is what changes when they untick a pack in the game's own menu;
-   *   - `potatoPacksWanted`, which the launcher writes when it switches a pack on
-   *     and which therefore misses anything the player did afterwards.
-   *
-   * The client's list is read first, the launcher's is the fallback, and `null`
-   * means "neither answered" — which the pack reader reports rather than guessing.
-   * An *empty* list is not the same answer as no list: it means every pack is off,
-   * and a sky must not be drawn from a pack the player switched off.
-   */
-  function readEnabledPacks() {
-    var withList = function (text) {
-      var lines = String(text || '').split(/\r?\n/);
-      for (var i = 0; i < lines.length; i++) {
-        if (lines[i].indexOf('resourcePacks:') !== 0) continue;
-        var list;
-        try { list = JSON.parse(lines[i].slice('resourcePacks:'.length)); } catch (e) { return null; }
-        if (!Array.isArray(list)) return null;
-        return list.filter(function (x) { return typeof x === 'string'; }).map(function (id) {
-          /* `file/<folder>.zip` and `<folder>` are the same pack */
-          return String(id).replace(/^file\//, '').replace(/\.zip$/i, '');
-        });
-      }
-      return null;
-    };
-    var gunzipText = function (base64) {
-      try {
-        var binary = window.atob(base64);
-        var bytes = new Uint8Array(binary.length);
-        for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i) & 0xff;
-        if (typeof window.DecompressionStream !== 'function') return Promise.resolve(null);
-        var stream = new window.Blob([bytes]).stream()
-          .pipeThrough(new window.DecompressionStream('gzip'));
-        return new window.Response(stream).arrayBuffer().then(function (buffer) {
-          return new window.TextDecoder('utf-8').decode(buffer);
-        });
-      } catch (e) {
-        return Promise.resolve(null);
-      }
-    };
-    var fromClient = function () {
-      var store = window.localStorage;
-      if (!store || typeof store.key !== 'function') return Promise.resolve(null);
-      var keys = [];
-      for (var i = 0; i < store.length; i++) {
-        var key = store.key(i);
-        if (key && /\.g$/.test(key)) keys.push(key);
-      }
-      /* this build's namespace first, then anything else that answers */
-      keys.sort(function (a, b) {
-        var mine = function (k) { return /1[._]12/.test(k) ? 0 : 1; };
-        return mine(a) - mine(b);
-      });
-      var next = function (at) {
-        if (at >= keys.length) return Promise.resolve(null);
-        var raw = null;
-        try { raw = store.getItem(keys[at]); } catch (e) { raw = null; }
-        if (!raw) return next(at + 1);
-        return gunzipText(raw).then(function (text) {
-          var list = text === null ? null : withList(text);
-          return list === null ? next(at + 1) : list;
-        });
-      };
-      return next(0);
-    };
-    var fromLauncher = function () {
-      try {
-        var raw = window.localStorage.getItem('potatoPacksWanted');
-        if (!raw) return null;
-        var map = JSON.parse(raw);
-        if (!map || typeof map !== 'object') return null;
-        var keys = Object.keys(map).filter(function (k) { return Array.isArray(map[k]); });
-        if (!keys.length) return null;
-        var mine = keys.filter(function (k) { return /1[._]12/.test(String(k)); });
-        var list = mine.length ? map[mine[0]] : (keys.length === 1 ? map[keys[0]] : null);
-        if (!list) return null;
-        return list.filter(function (x) { return typeof x === 'string'; });
-      } catch (e) {
-        return null;
-      }
-    };
-    /* A list is only worth filtering by when it names something. An empty one is
-     * not evidence that the player has no packs — the build may store its choice
-     * elsewhere, or write that line before the packs are installed — and filtering
-     * by it is a sky that never loads for a player with a pack equipped. So: the
-     * client's list if it names packs, the launcher's next, and `null` (read what is
-     * there) when neither does. */
-    return fromClient().then(function (list) {
-      if (list && list.length) return list;
-      var wanted = fromLauncher();
-      return wanted && wanted.length ? wanted : null;
-    }).catch(function () {
-      var wanted = fromLauncher();
-      return wanted && wanted.length ? wanted : null;
-    });
-  }
-
-  /** the `resourcepacks/*.zip` rows of the client's filesystem, or an empty list */
   /* The client's pack storage: every database a client of this family keeps its
    * resource packs in.
    *
@@ -1301,6 +1201,14 @@
       run.gl = glSeam;
       var runtime = runtimeModule.createRuntime({
         srg: srg, loadedMods: [], textures: textures, gl: glSeam,
+        /* Everything the runtime wants to say lands in the report instead of the
+         * console: a texture that is not in the client yet, and a mod's handler that
+         * threw and was absorbed, are both things the panel has to be able to show. */
+        log: {
+          log: function (text) { note('texture', text); },
+          warn: function (text) { note('texture', text); },
+          error: function (text) { note('texture', text); }
+        },
         /* What the mod reads, when what it reads decides whether anything is
          * drawn: the underlay is exhaustion/4 * 81 pixels wide, so an
          * exhaustion of 0 is a strip of nothing — correct, and invisible. */
@@ -2131,8 +2039,18 @@
   function postOverlay(runtime, resolution, partialTicks) {
     var elementType = runtime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'];
     var init = { elementType: elementType.FOOD, partialTicks: partialTicks || 0, resolution: resolution };
-    runtime.bus.post(runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Pre', init));
-    runtime.bus.post(runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Post', init));
+    /* `postFromClient`, not `post`: a handler that throws must not unwind into the
+     * client's overlay frame — that is a freeze, not a logged error. A mod's icons
+     * are uploaded by the browser, so the first frames of a world bind a texture
+     * that is not in the client yet; Forge would have the game carry on regardless,
+     * and so does this. */
+    var pre = runtime.bus.postFromClient(runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Pre', init));
+    var post = runtime.bus.postFromClient(runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Post', init));
+    if (!pre || !post) {
+      /* absorbed, but not hidden: the console has the stack, the panel has the count */
+      run.busFailures = runtime.bus.failures;
+      run.busLastFailure = runtime.bus.lastFailure;
+    }
   }
 
   /* ============================================================
@@ -3006,7 +2924,7 @@
      */
     function postHalf(type, resolution, partialTicks) {
       var elementType = runtime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'];
-      runtime.bus.post(runtime.makeEvent(type, {
+      runtime.bus.postFromClient(runtime.makeEvent(type, {
         elementType: elementType.FOOD, partialTicks: partialTicks || 0, resolution: resolution
       }));
     }
@@ -3187,7 +3105,7 @@
     window.forgejsRenderTooltip = function (stack, lines, x, y, width, height, font) {
       if ((run.tooltipFailures || 0) >= 3) return;
       try {
-        runtime.bus.post(runtime.makeEvent('net.minecraftforge.client.event.RenderTooltipEvent$PostText', {
+        runtime.bus.postFromClient(runtime.makeEvent('net.minecraftforge.client.event.RenderTooltipEvent$PostText', {
           stack: stack, lines: lines, x: x, y: y, width: width, height: height, font: font || null
         }));
         run.tooltips = (run.tooltips || 0) + 1;
@@ -3224,7 +3142,7 @@
     window.setInterval(function () {
       if (!run.ok && !run.frames) return;         /* nothing has drawn yet: no game */
       try {
-        runtime.bus.post(runtime.makeEvent(name, { phase: phase && phase.END }));
+        runtime.bus.postFromClient(runtime.makeEvent(name, { phase: phase && phase.END }));
         run.ticks++;
       } catch (error) {
         if (error && error.nullReceiver) return;
