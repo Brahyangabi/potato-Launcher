@@ -407,8 +407,12 @@ const waitFor = async (predicate, ms) => {
     /* Nothing of the seam is installed at boot: the client's startup reload asks
      * getResource for every resource it loads and builds the splash atlas, and that is
      * where a launch hangs. The page asks for the wrappers once the client is up. */
-    check('connected textures install nothing until the client is up',
-        sb.forgejsClient.ctm.installed !== true && !/wrapped/.test(String(ctm.hooked)),
+    /* The seam used to wait for the client's title screen, and a launch that goes straight
+     * into a world never draws one -- so the wrappers were never placed and no face was ever
+     * asked about, while everything else reported success. It installs from the client's own
+     * body now; a wrapper is a page-level assignment and needs nothing started. */
+    check('connected textures are installed by the client body, not by the title screen',
+        sb.forgejsClient.ctm.installed === true && /smooth: wrapped/.test(String(ctm.hooked)),
         JSON.stringify({ installed: sb.forgejsClient.ctm.installed, hooked: String(ctm.hooked) }));
     check('and the page has a way in to install them', typeof sb.forgejsClient.ctmInstall === 'function',
         typeof sb.forgejsClient.ctmInstall);
@@ -1023,6 +1027,30 @@ const waitFor = async (predicate, ms) => {
         check('a picture this seam does not hold is left to the client',
             sb.forgejsClient.ctmServeLocation(other).served === false,
             JSON.stringify(sb.forgejsClient.ctmServeLocation(other)));
+    }
+
+    /* ---------- the seam is actually wrapped onto the client's own renderer ---------- */
+    {
+        /* A face is only asked about if something wraps the two functions the renderer
+         * builds quads in. Installing the seam is a page-level assignment on the client's
+         * own globals, and this is where that either works or is a report. */
+        let hooked = null;
+        try { hooked = sb.forgejsClient.ctmInstall(); } catch (e) { hooked = 'threw: ' + String(e && e.message); }
+        const summary = sb.forgejsClient.ctmSummary();
+        check('both quad paths are wrapped on the real client',
+            /smooth: wrapped/.test(String(hooked)) && /flat: wrapped/.test(String(hooked)),
+            String(hooked));
+        check('and the atlas build and the resource manager are wrapped with them',
+            /atlas: wrapped/.test(String(hooked)) && /resource: wrapped/.test(String(hooked)),
+            String(hooked));
+        check('the install says it is installed, not just attempted',
+            summary.installed === true && /atlas: wrapped/.test(String(summary.hooked)),
+            JSON.stringify({ installed: summary.installed, hooked: String(summary.hooked) }));
+        /* the seam installs itself at the end of the client's body: a launch that goes
+         * straight into a world never draws a title screen, and waiting for one is how the
+         * two wrappers were never placed at all */
+        check('the seam is installed from the client body, not from the title screen',
+            /installed after the client was up|wrapped/.test(String(hooked)), String(hooked));
     }
 
     /* ---------- the pictures go into the atlas as pixels, with no rebuild ---------- */

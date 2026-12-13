@@ -1719,6 +1719,14 @@
           if (summary && summary.registered && summary.atlas === 'live') {
             parts.push(summary.reloads + ' atlas rebuild' + (summary.reloads === 1 ? '' : 's'));
           }
+          if (summary && summary.hooked) {
+            /* the wrappers, named: a seam that never installed and a seam whose faces never
+             * arrive look the same in every count on this line */
+            parts.push('seam: ' + String(summary.hooked));
+          }
+          if (summary && summary.frames === 0 && summary.installed) {
+            parts.push('no frame has reached the picture pass');
+          }
           if (state.error) parts.push('error: ' + state.error);
           return parts.join(' · ');
         };
