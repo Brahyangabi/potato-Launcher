@@ -1773,6 +1773,9 @@
             rule: rule && rule.file, method: rule && rule.method, mask: mask, tile: tile
           };
         }
+        window.__potatoCtmMayMatchBlock = function (name, id) {
+          return ctm.mayMatchBlock(name, id);
+        };
         window.__potatoCtmResolve = function (blockId, texture, face, same, name, meta) {
           if (!state.enabled) {
             record('disabled', blockId, name, meta, texture, face);
