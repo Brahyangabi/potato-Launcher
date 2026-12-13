@@ -2104,6 +2104,16 @@
     /* from here on the loader rides the client's own HUD render; the probe stays
      * only to say what is missing while no frame has arrived yet */
     installFrameHook(runtime);
+    installPresentClock();
+    /* the client may not have a present path yet: ask again, quietly, until it does */
+    if (!run.presentClock) {
+      var presentTries = 0;
+      var presentTimer = setInterval(function () {
+        if (installPresentClock() || ++presentTries > 30) clearInterval(presentTimer);
+      }, 1000);
+      if (presentTimer && presentTimer.unref) presentTimer.unref();
+    }
+    watchBusy();
     installSkyHook();
     installCloudHook();
     installDrawCapture();
@@ -3049,6 +3059,7 @@
    */
   function noteFrame(phase, cost) {
     var now = nowMs();
+    if (!run.frameSamples) run.frameSamples = [];
     if (phase === 'pre') {
       var last = run.lastFrameAt || 0;
       run.lastFrameAt = now;
@@ -3089,7 +3100,9 @@
       }
     } catch (e) { heap = null; }
     var samples = run.frameSamples || [];
-    var out = { client: client, heap: heap, frames: run.frames || 0, samples: samples.length,
+    var out = { client: client === 0 ? null : client, counterIdle: client === 0,
+      clock: run.presentClock ? 'flipBuffer' : (run.presentClockWhy || 'none'),
+      heap: heap, frames: run.frames || 0, samples: samples.length,
       ourMs: run.hookCosts ? run.hookCost / run.hookCosts : 0,
       renderScale: run.renderScale || null };
     if (!samples.length) return out;
@@ -3165,6 +3178,36 @@
       try { requestAnimationFrame(step); } catch (e) { run.busyWatching = false; }
     };
     requestAnimationFrame(step);
+  }
+
+  /**
+   * A clock that does not depend on the mods, the HUD, or the client's debug counter.
+   *
+   * `flipBuffer` is called exactly once per presented frame, at the end of one
+   * (`PlatformInput.update0`, case 3). Wrapping it is therefore the frame boundary
+   * itself: interval, worst frame and frame rate come from there whether or not a
+   * mod's overlay is installed, and whether or not `Minecraft.debugFPS` is being
+   * maintained (it reads 0 unless the client's own F3 screen has run).
+   */
+  function installPresentClock() {
+    var bridge = window.forgejsClient || null;
+    if (!bridge || typeof bridge.wrap !== 'function') return false;
+    if (run.presentClock) return true;
+    var verdict = 'not tried';
+    try {
+      verdict = bridge.wrap('nleit_WebGLBackBuffer_flipBuffer', function (original) {
+        return function () {
+          var out = original.apply(this, arguments);
+          noteFrame('pre');
+          return out;
+        };
+      });
+    } catch (e) {
+      verdict = 'threw: ' + (e && e.message ? e.message : e);
+    }
+    run.presentClock = verdict === 'wrapped';
+    run.presentClockWhy = verdict;
+    return run.presentClock;
   }
 
   function installFrameHook(runtime) {

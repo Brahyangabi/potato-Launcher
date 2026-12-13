@@ -667,7 +667,9 @@
         if (frame.samples) {
           var line2 = Math.round(frame.fps) + ' fps by frame interval ('
             + frame.ms.toFixed(1) + ' ms, worst ' + frame.worst.toFixed(0) + ' ms)'
-            + (frame.client === null ? ', the client\'s counter is not readable'
+            + (frame.client === null
+              ? (frame.counterIdle ? ', the client\'s counter is idle (no F3 yet)'
+                : ', the client\'s counter is not readable')
               : ', the client says ' + frame.client)
             + '; our handlers ' + frame.ourMs.toFixed(2) + ' ms'
             + (typeof frame.busyMs === 'number' ? '; JS busy ' + frame.busyMs.toFixed(1) + ' ms' : '')
