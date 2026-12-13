@@ -569,6 +569,35 @@ check('layers keep the blend of the pack that owns them',
     pairPlan.layers.every(layer => layer.blend === 'replace'),
     pairPlan.layers.map(layer => layer.blend).join(','));
 
+/* The pack the game named wins over the pack that sorts first. A read that fell back
+ * to every pack in storage used to mark all of them as the game's own, and the sky then
+ * drew whichever carrier came first — a sky out of a pack that was never equipped. */
+const namedLater = (() => {
+    const mk = (name, blend) => {
+        const files = new Map();
+        files.set('assets/minecraft/mcpatcher/sky/world0/sky1.properties',
+            enc('blend=' + blend + '\nsource=./c1.png\n'));
+        files.set('assets/minecraft/mcpatcher/sky/world0/c1.png', png());
+        return packs.openPack({ modid: 'pack:' + name, name, files });
+    };
+    const list = new packs.ClientResourcePacks();
+    const early = mk('BareBones', 'screen');
+    const player = mk('RemSky', 'replace');
+    early.fromGame = false;             /* read, but the game never named it */
+    player.fromGame = true;
+    list.userPacks.push(early);
+    list.userPacks.push(player);
+    return skyModule.createCustomSky({ packs: list });
+})();
+check('the sky comes from the pack the game named, not the first one read',
+    namedLater.packName() === 'RemSky', String(namedLater.packName()));
+check('and the blend is that pack\'s', namedLater.plan(0).layers.length === 1
+    && namedLater.plan(0).layers[0].blend === 'replace',
+    JSON.stringify(namedLater.plan(0).layers.map(l => l.blend)));
+
+/* One carrier that the game did not name, beside one it did: the game's wins even when
+ * it sorts last, which is the case an alphabetical fallback produced. */
+
 /* Two packs ship a sky and *nothing* says which one the player has on: the honest
  * answer is neither. Taking the first is how a sky from a pack belonging to another
  * version ends up on screen — which is exactly the report this rule exists for. */
