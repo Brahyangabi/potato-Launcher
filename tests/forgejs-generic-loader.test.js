@@ -85,12 +85,15 @@ sources.forEach(file => {
 check('no engine file names a mod', offenders.length === 0, offenders.join('; '));
 
 /* and the allowance for a folder is for a folder: every occurrence has to be the folder pair */
-const folderReader = fs.readFileSync(path.join(ENGINE, 'page', 'forge.js'), 'utf8');
-const folderHits = [...folderReader.matchAll(/optifine/gi)].map(match => match.index);
-check('the page names that folder only where it is looking in it',
-    folderHits.length > 0 && folderHits.every(at =>
-        /mcpatcher\|optifine|optifine\\\/ctm/i.test(folderReader.slice(Math.max(0, at - 30), at + 30))),
-    folderHits.length + ' mention(s)');
+for (const relative of FOLDER_READERS) {
+    const reader = fs.readFileSync(path.join(ENGINE, relative), 'utf8');
+    const hits = [...reader.matchAll(/optifine/gi)].map(match => match.index);
+    check('the folder is named only where it is being looked in (' + relative + ')',
+        hits.length > 0 && hits.every(at =>
+            /mcpatcher\|optifine|mcpatcher\/ctm|optifine\\\/ctm/i.test(
+                reader.slice(Math.max(0, at - 30), at + 30))),
+        hits.length + ' mention(s)');
+}
 
 /* the allowance for copy is for a sentence, not for a branch */
 const copyWriter = fs.readFileSync(path.join(ENGINE, 'page', 'boot.js'), 'utf8');

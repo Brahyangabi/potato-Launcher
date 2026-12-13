@@ -1280,27 +1280,57 @@
           atlas: 'idle', inAtlas: 0, quads: 0, error: null, summary: null
         };
 
-        /** every rule file the packs ship, in the two folder layouts the format allows */
-        function ruleFiles() {
-          var packs = run.packs;
-          if (!packs) return [];
-          var list = packs.packs ? packs.packs() : [packs];
+        /** the rule files one pack carries, in the two folder layouts the format allows */
+        function filesOf(pack) {
           var out = [];
-          list.forEach(function (pack) {
-            var names = [];
-            try { names = pack.listResources('assets') || []; } catch (e) { names = []; }
-            names.forEach(function (name) {
-              if (!/\.properties$/i.test(name)) return;
-              if (!/(mcpatcher|optifine)\/ctm\//i.test(name)) return;
-              out.push({ path: name, pack: pack });
-            });
+          var names = [];
+          try { names = pack.listResources('assets') || []; } catch (e) { names = []; }
+          names.forEach(function (name) {
+            if (!/\.properties$/i.test(name)) return;
+            if (!/(mcpatcher|optifine)\/ctm\//i.test(name)) return;
+            out.push({ path: name, pack: pack });
           });
           return out;
         }
 
-        function readText(entry) {
+        /**
+         * Every rule file the packs the client has on carry.
+         *
+         * The client's own pack list is the only list: the packs the player installed are
+         * the packs the game reads its textures from, so those are the packs whose rules
+         * describe what is on screen. A pack the client does not have on cannot be the
+         * reason a face looks bare.
+         */
+        function ruleFiles() {
+          var out = [];
+          var packs = run.packs;
+          if (!packs) return out;
+          var list = packs.packs ? packs.packs() : [packs];
+          list.forEach(function (pack) { out = out.concat(filesOf(pack)); });
+          return out;
+        }
+
+        /* an entry name (`assets/minecraft/...`) is not a resource location (`minecraft:...`):
+         * the pack API takes the second, the zip lists the first */
+        function locationOf(path) {
+          var m = /^assets\/([^/]+)\/(.+)$/.exec(String(path));
+          return m ? (m[1] + ':' + m[2]) : String(path);
+        }
+
+        /** the bytes of one entry, by whichever of the pack's two readers has it */
+        function bytesOf(pack, path) {
           var bytes = null;
-          try { bytes = entry.pack.getResource(entry.path, 'assets'); } catch (e) { bytes = null; }
+          try {
+            if (pack && typeof pack.getInputStream === 'function') bytes = pack.getInputStream(path);
+          } catch (e) { bytes = null; }
+          if (!bytes) {
+            try { bytes = pack.getResource(locationOf(path), 'assets'); } catch (e) { bytes = null; }
+          }
+          return bytes && bytes.length ? bytes : null;
+        }
+
+        function readText(entry) {
+          var bytes = bytesOf(entry.pack, entry.path);
           if (!bytes) return null;
           try {
             if (typeof bytes === 'string') return bytes;
@@ -1352,17 +1382,49 @@
 
         function scan() {
           var files = ruleFiles();
+          state.sources = files.length;
+          state.files = files.length;
           files.forEach(function (entry) {
             var text = readText(entry);
             if (text) ctm.add(entry.path, text);
           });
           state.rules = ctm.rules().length;
           if (!state.rules) {
-            state.status = 'the packs ship no connected-texture rules';
-            note('ctm', state.status + ' (' + files.length + ' properties file(s) seen)');
+            state.status = whyNothing(files.length);
+            note('ctm', state.status);
             return 0;
           }
+          return prepare(files);
+        }
 
+        /**
+         * Why nothing was read, in the words of the step that came back empty.
+         *
+         * Three different answers, and only one of them is about the packs: the client's
+         * pack list may not have been read yet (a zip is inflated per pack, so the list
+         * fills in after the launch), it may be empty, or it may carry every pack and no
+         * rule file in any of them.
+         */
+        function whyNothing(seen) {
+          var clientPacks = 0;
+          try {
+            clientPacks = run.packs && run.packs.packs ? run.packs.packs().length : 0;
+          } catch (e) { clientPacks = 0; }
+          if (!clientPacks) {
+            return run.packSource
+              ? 'the client has no pack on'
+              : 'the client has not finished reading its packs';
+          }
+          if (!seen) {
+            return clientPacks + ' pack' + (clientPacks === 1 ? '' : 's') + ' on · none carries a '
+              + 'mcpatcher/ctm or optifine/ctm rule file';
+          }
+          return clientPacks + ' pack' + (clientPacks === 1 ? '' : 's') + ' on · '
+            + seen + ' rule file' + (seen === 1 ? '' : 's') + ' found but none could be read';
+        }
+
+        /** the pictures the rules name, read out of the pack that named them */
+        function prepare(files) {
           /* every picture the rules name, by the name the client knows it by */
           var names = ctmModule.atlasNames(ctm.rules());
           state.pictures = names.length;
@@ -1373,18 +1435,23 @@
 
           /* the bytes with the names: the client may not have this pack, the page does */
           var held = {};
-          var packs = run.packs;
           names.forEach(function (name) {
             var path = ctmModule.atlasPath(name);
             var bytes = null;
-            try { bytes = packs.getResource(path, 'assets'); } catch (e) { bytes = null; }
-            if (bytes && bytes.length) held[name] = bytes;
+            for (var i = 0; i < files.length && !bytes; i++) {
+              bytes = bytesOf(files[i].pack, path);
+            }
+            if (bytes) held[name] = bytes;
           });
           state.held = Object.keys(held).length;
 
           bridge.ctmFeed(names, held);
           bridge.ctmRequestReload();
-          state.status = 'named ' + names.length + ' picture(s); rebuilding the atlas';
+          state.status = 'named ' + names.length + ' picture(s)';
+          if (state.held < names.length) {
+            state.status += ', ' + (names.length - state.held) + ' unreadable in the pack';
+          }
+          state.status += '; rebuilding the atlas';
           note('ctm', state.rules + ' rule(s) from ' + files.length + ' file(s), '
             + names.length + ' picture(s) named, ' + state.held + ' read out of the pack');
           watch(0);
@@ -1432,15 +1499,12 @@
          * is a zip read and an inflate per pack, so the list is not complete on the first frame.
          * Looking once would report an empty pack list for a launch that is simply still reading;
          * looking again until something turns up does not. */
-        var ATTEMPTS = [1500, 4000, 9000];
+        var ATTEMPTS = [1200, 3000, 6000, 9000];
         function attempt(index) {
-          try {
-            if (!state.rules) scan();
-          } catch (e) {
-            state.error = String(e && e.message || e);
-          }
-          if (!state.rules && index + 1 < ATTEMPTS.length) {
-            setTimeout(function () { attempt(index + 1); }, ATTEMPTS[index + 1]);
+          try { scan(); } catch (e) { state.error = String(e && e.message || e); }
+          if (state.rules) return;
+          if (index + 1 < ATTEMPTS.length) {
+            setTimeout(function () { attempt(index + 1); }, ATTEMPTS[index + 1] - ATTEMPTS[index]);
           }
         }
         setTimeout(function () { attempt(0); }, ATTEMPTS[0]);
