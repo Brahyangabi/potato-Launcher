@@ -2124,7 +2124,8 @@
     }, 1000);
     if (gpuTimer && gpuTimer.unref) gpuTimer.unref();
     watchLongFrames();
-    installDirectPresent();
+    installPresentPath();
+    installAdaptiveScale();
     installAdaptiveScale();
     /* one line, once, twelve seconds in: the frame as the client and the page see it.
      * Nothing has to be opened for it, and it is the same line the panel shows. */
@@ -2138,7 +2139,7 @@
             + (typeof stats.busyMs === 'number' ? ', JS ' + stats.busyMs.toFixed(1) + ' ms' : '')
             + (typeof stats.presentMs === 'number' ? ', present ' + stats.presentMs.toFixed(1) + ' ms' : '')
             + (stats.gpu && stats.gpu.renderer ? ', ' + stats.gpu.renderer : '')
-            + (stats.directPresent ? ', direct present' : '')
+            + (stats.presentPath ? ', ' + stats.presentPath : '')
             + (stats.renderScale ? ', scale ' + stats.renderScale : ''));
         } catch (e) { /* the announcement is not worth a crash */ }
       }, 12000);
@@ -3289,8 +3290,7 @@
     out.gpu = run.gpu || null;
     out.longFrames = run.longFrameList || [];
     out.longFrameClock = run.longFrameWatching || false;
-    out.directPresent = run.directPresentInstalled ? (run.directPresent !== false) : false;
-    out.directPresentSkips = run.directPresentSkips || 0;
+    out.presentPath = run.presentPathWhy || null;
     if (run.presentCosts) out.presentMs = run.presentCost / run.presentCosts;
     if (run.sleeps) {
       out.sleepAskedMs = run.sleepAsked / run.sleeps;
@@ -3380,33 +3380,7 @@
       verdict = bridge.wrap('nleit_WebGLBackBuffer_flipBuffer', function (original) {
         return function () {
           var startedAt = nowMs();
-          var out;
-          if (run.directPresent !== false && run.directPresentInstalled) {
-            /* the scene is already on the canvas: the copy from the back buffer would
-             * present a framebuffer nothing draws into any more */
-            run.directPresentSkips = (run.directPresentSkips || 0) + 1;
-            run.directPresentFrames = (run.directPresentFrames || 0) + 1;
-            if (run.directPresentFrames % 120 === 0) {
-              var glCheck = null;
-              try { glCheck = bridge.lookup('nlei_PlatformOpenGL_ctx'); } catch (e) { glCheck = null; }
-              if (canvasLooksBlank(glCheck)) {
-                run.directPresentBlank = (run.directPresentBlank || 0) + 1;
-                if (run.directPresentBlank >= 3) {
-                  /* three checks, a few seconds apart, all blank: the client needed its
-                   * framebuffer and this launcher put the wrong thing on screen */
-                  run.directPresent = false;
-                  run.directPresentWhy = 'the canvas came back blank; back on the client framebuffer';
-                  if (window.console && typeof console.log === 'function') {
-                    console.log('[forgejs] direct present turned itself off: the canvas came back blank');
-                  }
-                }
-              } else {
-                run.directPresentBlank = 0;
-              }
-            }
-          } else {
-            out = original.apply(this, arguments);
-          }
+          var out = original.apply(this, arguments);
           var spent = nowMs() - startedAt;
           if (spent >= 0 && spent < 5000) {
             run.presentCost = (run.presentCost || 0) + spent;
@@ -3484,45 +3458,14 @@
    * is untouched: those passes bind a real FramebufferGL, not null.
    */
   /**
-   * Is the canvas actually being drawn into?
-   *
-   * Redirecting the client's back buffer at the canvas is only correct if every path that
-   * used to end up in that framebuffer still ends up somewhere. A canvas nothing wrote to
-   * composits as transparent black, and its alpha byte stays 0, which a drawn pixel's does
-   * not (the context is created with alpha:false). Sampling a few points once in a while is
-   * therefore enough to notice, and the mode turns itself off if it ever looks wrong.
-   */
-  function canvasLooksBlank(gl) {
-    try {
-      if (!gl || typeof gl.readPixels !== 'function') return false;
-      var w = gl.drawingBufferWidth;
-      var h = gl.drawingBufferHeight;
-      if (!w || !h) return false;
-      var pixel = new Uint8Array(4);
-      var drawn = 0;
-      var points = [[w >> 1, h >> 1], [w >> 2, h >> 2], [(w * 3) >> 2, (h * 3) >> 2], [w >> 3, (h * 7) >> 3]];
-      for (var i = 0; i < points.length; i++) {
-        var x = points[i][0] < 0 ? 0 : (points[i][0] >= w ? w - 1 : points[i][0]);
-        var y = points[i][1] < 0 ? 0 : (points[i][1] >= h ? h - 1 : points[i][1]);
-        gl.readPixels(x, y, 1, 1, 6408, 5121, pixel);
-        if (pixel[3] !== 0 || pixel[0] !== 0 || pixel[1] !== 0 || pixel[2] !== 0) drawn += 1;
-      }
-      return drawn === 0;
-    } catch (e) {
-      /* a readback that is not allowed is not evidence of a blank canvas */
-      return false;
-    }
-  }
-
-  /**
    * Trade resolution for frames only when the trade actually pays.
    *
    * Resolution is the one lever that helps when the cost is fragments per frame, which is
-   * what a software rasteriser makes of every pass — and it is worthless when the cost is
-   * anywhere else. So it is never assumed: the frame interval is measured, one step is
-   * taken, and the interval is measured again. If the step bought less than a tenth of the
-   * frame, it is undone and the scaling stops for the session. A blurry picture is only
-   * worth having when it is visibly faster.
+   * what a deferred frame is made of — and it is worthless when the cost is anywhere else.
+   * So it is never assumed: the interval is measured, one step is taken, and it is measured
+   * again. If the step bought less than a tenth of the frame it is undone and the walk stops
+   * for the session. A softer picture is only worth having when it is visibly faster, and
+   * every further step has to justify itself against the interval the last one left behind.
    */
   function installAdaptiveScale() {
     if (run.adaptiveScaleInstalled) return;
@@ -3534,18 +3477,14 @@
     var trial = null;
     var step = function () {
       try {
-        if (run.adaptiveScale === false) { run.adaptiveTimer = setTimeout(step, 30000); return; }
+        if (run.adaptiveScale === false) return;
         var stats = run.frameStats ? run.frameStats() : null;
         var ms = stats && stats.samples >= 60 ? stats.ms : null;
         if (ms === null) { run.adaptiveTimer = setTimeout(step, 3000); return; }
         if (trial) {
-          /* did the step buy a frame? a tenth of the interval is the bar */
           if (ms < trial.before * 0.9) {
             run.adaptiveWins = (run.adaptiveWins || 0) + 1;
             trial = null;
-            /* it paid: the frame is made of fragments, so keep walking down while each
-             * step keeps paying. The floor is 0.5, and every step has to justify itself
-             * against the interval the previous one left behind. */
           } else {
             setRenderScale(trial.scale);
             run.adaptiveScale = false;
@@ -3576,36 +3515,32 @@
     step();
   }
 
-  function installDirectPresent() {
+  /**
+   * Why the client cannot draw straight into the canvas, recorded once.
+   *
+   * The page asks for its context with `depth: false` — no depth buffer on the canvas at
+   * all — and the back buffer it renders into carries a DEPTH_COMPONENT16 renderbuffer.
+   * That is what makes the framebuffer necessary rather than wasteful: without it there is
+   * no depth test, so this client draws its world into a framebuffer and copies the colour
+   * out on purpose. Anything that renders to the canvas instead loses the depth test and
+   * draws terrain in the wrong order, which looks like the cost of a copy being saved and
+   * is not.
+   */
+  function installPresentPath() {
     var bridge = window.forgejsClient || null;
-    if (!bridge || typeof bridge.wrap !== 'function') return false;
-    if (run.directPresentInstalled) return true;
-    if (run.directPresent === false) return false;
-    var verdict = 'not tried';
+    if (!bridge || typeof bridge.lookup !== 'function') return false;
+    var depth = null;
     try {
-      verdict = bridge.wrap('nlei_PlatformOpenGL__wglBindFramebuffer', function (original) {
-        return function (target, framebuffer) {
-          if (framebuffer === null && run.directPresent !== false) {
-            try {
-              var gl = bridge.lookup('nlei_PlatformOpenGL_ctx');
-              if (gl && typeof gl.bindFramebuffer === 'function') {
-                gl.bindFramebuffer(target, null);
-                run.directPresentBinds = (run.directPresentBinds || 0) + 1;
-                /* the client's own null path also sets draw buffers, which the default
-                 * framebuffer does not accept; leaving it out is part of the point */
-                return;
-              }
-            } catch (e) { /* fall through to the client's own binding */ }
-          }
-          return original.apply(this, arguments);
-        };
-      });
-    } catch (e) {
-      verdict = 'threw: ' + (e && e.message ? e.message : e);
-    }
-    run.directPresentInstalled = verdict === 'wrapped';
-    run.directPresentWhy = verdict;
-    return run.directPresentInstalled;
+      var gl = bridge.lookup('nlei_PlatformOpenGL_ctx');
+      if (gl && typeof gl.getContextAttributes === 'function') {
+        var attrs = gl.getContextAttributes();
+        depth = attrs ? attrs.depth === true : null;
+      }
+    } catch (e) { depth = null; }
+    run.presentPathWhy = depth === false
+      ? 'canvas has no depth buffer; the client draws into its own framebuffer on purpose'
+      : (depth === true ? 'canvas has a depth buffer' : 'depth attribute not readable');
+    return true;
   }
 
   function installFrameHook(runtime) {
