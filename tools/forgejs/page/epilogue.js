@@ -1492,13 +1492,15 @@
     /* Not at the menu either. The title screen is where the client's own startup load
      * runs, and a reload asked for there is the same reload inside a load. Nothing here
      * needs a rebuild without a world: the atlas that matters is built when one loads. */
-    if (!ctmWorldUp()) {
+    /* the clock starts when the player is actually in the world, and resets whenever
+     * they are not: a world is created before its terrain arrives, and a timer started
+     * there fires in the middle of the join, which is the freeze this waits out */
+    if (!ctmInGame()) {
       ctmState.worldSeenAt = 0;
       return false;
     }
     if (!ctmState.worldSeenAt) ctmState.worldSeenAt = now;
-    if (now - ctmState.worldSeenAt < settleMs) return false;
-    return ctmInGame();
+    return (now - ctmState.worldSeenAt) >= settleMs;
   }
 
   /**
@@ -1532,10 +1534,15 @@
   function ctmServe(location) {
     var files = ctmState.files;
     if (!files || !location) return null;
-    /* A world, and nothing else: this runs inside the client's own atlas build, so it
-     * starts nothing and cannot freeze anything. Requiring the loading screen to be
-     * gone meant it never answered on this build, and the atlas had no pictures. */
-    if (!ctmWorldUp()) return null;
+    /* A settled game, and nothing else.
+     *
+     * The client calls this from inside its own texture build, once per location, and
+     * each call turns two client strings into a name. A join runs that build while the
+     * terrain is still arriving, and doing this work a few thousand times inside a call
+     * the client is already yielding from is a freeze on the way into the world. So
+     * during a join this answers null and the client uses its own resource; the build
+     * this seam asks for once the game has settled runs it for real. */
+    if (!ctmSettle()) return null;
     var requested = ctmName(location);
     if (!requested) return null;
     var bytes = files[requested];
@@ -1556,9 +1563,9 @@
   function ctmRegister(map) {
     var names = ctmState.names;
     if (!names || !names.length) return;
-    /* A world, and only then -- the startup atlas is the client's own build. This is a
-     * passive hook inside that build: it starts nothing, so a world is enough. */
-    if (!ctmWorldUp()) return;
+    /* The same rule, for the same reason: registering names into the build a join runs
+     * is work inside a call that is yielding, and that is the freeze on the way in. */
+    if (!ctmSettle()) return;
     /* A pack set can name more pictures than this machine can stitch: the read that
      * produced a thousand of them had every pack in storage in it, and registering all
      * of them turned one texture reload into a screen that never draws. The cap is a
@@ -1582,8 +1589,9 @@
   function ctmVerify(map) {
     var names = ctmState.names;
     if (!names || !names.length || !map || !map.$mapUploadedSprites) return;
-    /* an atlas built before a world has none of these names in it yet */
-    if (!ctmWorldUp()) return;
+    /* an atlas built before the game settled has none of these names in it: the build
+     * that counts is the one this seam asks for */
+    if (!ctmSettle()) return;
     var uploaded = map.$mapUploadedSprites;
     var size = 0;
     try { size = ju_HashMap_size(uploaded); } catch (e) { size = 0; }
