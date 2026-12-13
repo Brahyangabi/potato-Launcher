@@ -1450,22 +1450,55 @@
    * loads, and that build already sees the names this seam registered. So nothing is
    * rebuilt at the title screen, and a launch cannot be made to wait on this code.
    */
-  function ctmInGame() {
-    /* A world, and nothing else.
-     *
-     * This used to require ctmCanFlush() too, which is m.$loadingScreen being null.
-     * On this build that field is never cleared: the loading screen is built once in
-     * the constructor and stays. So the answer was "still loading" forever -- the
-     * atlas build was asked for on every frame and refused on every frame, the report
-     * sat at "waiting for the client to finish loading", and a pack full of connected
-     * textures drew none of them.
-     *
-     * The loading screen matters while the client is loading, and loading is what a
-     * missing world means. Once there is a world, a rebuild is the thing the client
-     * does when a pack changes, and it can be asked for. */
+  /** a world object exists -- set the moment a join starts, long before it is playable */
+  function ctmWorldUp() {
     var m = mc();
     if (!m) return false;
     try { return !!m.$world; } catch (e) { return false; }
+  }
+
+  /** a world, with no screen over it: playable, not joining, not paused */
+  function ctmInGame() {
+    if (!ctmWorldUp()) return false;
+    var m = mc();
+    var screen = null;
+    try { screen = m.$currentScreen; } catch (e) { screen = null; }
+    return !screen;
+  }
+
+  /**
+   * Whether asking for a texture reload right now cannot land inside the client's own
+   * load. This is the freeze, and it is what this function exists for.
+   *
+   * Three states, and only the last two are safe:
+   *
+   *  - no world: the menu. A reload here is what the packs screen does, and it cannot
+   *    interrupt a join.
+   *  - a world and a screen over it: joining, or paused. Never.
+   *  - a world with nothing over it, some time after the world appeared: playing.
+   *
+   * The wait is there because joining a singleplayer world does not put a GuiScreen up
+   * -- it uses the client's own loading screen, which on this build is never cleared --
+   * so "a world with no screen over it" is also true in the middle of a singleplayer
+   * load. Time is the only signal that covers that case, and a reload asked for at 15
+   * seconds is a reload asked for after the terrain.
+   */
+  function ctmSettle() {
+    var now = (typeof Date !== 'undefined' && Date.now) ? Date.now() : 0;
+    /* how long after a world appears the game may be considered settled. A knob, not a
+     * constant, because a slow machine joins slowly: window.__potatoCtmSettleMs */
+    var settleMs = Number(window.__potatoCtmSettleMs);
+    if (!(settleMs >= 0)) settleMs = 15000;
+    /* Not at the menu either. The title screen is where the client's own startup load
+     * runs, and a reload asked for there is the same reload inside a load. Nothing here
+     * needs a rebuild without a world: the atlas that matters is built when one loads. */
+    if (!ctmWorldUp()) {
+      ctmState.worldSeenAt = 0;
+      return false;
+    }
+    if (!ctmState.worldSeenAt) ctmState.worldSeenAt = now;
+    if (now - ctmState.worldSeenAt < settleMs) return false;
+    return ctmInGame();
   }
 
   /**
@@ -1499,10 +1532,10 @@
   function ctmServe(location) {
     var files = ctmState.files;
     if (!files || !location) return null;
-    /* The same rule as the rest of this seam: a world, and nothing else. Requiring the
-     * loading screen to be gone meant this answered null on every build that keeps the
-     * field set, and the atlas then had no pictures to stitch. */
-    if (!ctmInGame()) return null;
+    /* A world, and nothing else: this runs inside the client's own atlas build, so it
+     * starts nothing and cannot freeze anything. Requiring the loading screen to be
+     * gone meant it never answered on this build, and the atlas had no pictures. */
+    if (!ctmWorldUp()) return null;
     var requested = ctmName(location);
     if (!requested) return null;
     var bytes = files[requested];
@@ -1523,10 +1556,9 @@
   function ctmRegister(map) {
     var names = ctmState.names;
     if (!names || !names.length) return;
-    /* A world, and only then: the startup atlas is the client's own build, and every
-     * name is registered again by the rebuild this seam asks for when a world loads.
-     * Gating on the loading screen instead was a seam that never registered anything. */
-    if (!ctmInGame()) return;
+    /* A world, and only then -- the startup atlas is the client's own build. This is a
+     * passive hook inside that build: it starts nothing, so a world is enough. */
+    if (!ctmWorldUp()) return;
     /* A pack set can name more pictures than this machine can stitch: the read that
      * produced a thousand of them had every pack in storage in it, and registering all
      * of them turned one texture reload into a screen that never draws. The cap is a
@@ -1551,7 +1583,7 @@
     var names = ctmState.names;
     if (!names || !names.length || !map || !map.$mapUploadedSprites) return;
     /* an atlas built before a world has none of these names in it yet */
-    if (!ctmInGame()) return;
+    if (!ctmWorldUp()) return;
     var uploaded = map.$mapUploadedSprites;
     var size = 0;
     try { size = ju_HashMap_size(uploaded); } catch (e) { size = 0; }
@@ -1754,7 +1786,9 @@
 
   function ctmFlushReload() {
     var m = mc();
-    if (!ctmInGame()) return;
+    /* this is the one place that starts something, and a reload in the middle of a join
+     * is the freeze: it waits for a settled game */
+    if (!ctmSettle()) return;
     if (ctmState.reloadAsked) {
       ctmState.reloadAsked = false;
       if (!m) { ctmState.error = 'no client instance to reload textures for'; return; }
@@ -1791,10 +1825,13 @@
       reloads: ctmState.reloads, worldRebuilt: ctmState.worldRebuilt | 0,
       reloadAsked: !!ctmState.reloadAsked, worldAsked: !!ctmState.worldAsked,
       ready: ctmCanFlush(), inGame: ctmInGame(),
-      /* the world itself, without the loading-screen question: they are two different
-       * facts, and one of them is not usable on every build */
+      /* the world itself, without the screen on top: they are two different facts and
+       * one of them is not usable on every build */
       world: (function () {
         try { var m2 = mc(); return !!(m2 && m2.$world); } catch (e) { return false; }
+      })(),
+      screen: (function () {
+        try { var m3 = mc(); return m3 && m3.$currentScreen ? 'up' : null; } catch (e) { return null; }
       })(),
       error: ctmState.error
     };
