@@ -2114,6 +2114,7 @@
       if (presentTimer && presentTimer.unref) presentTimer.unref();
     }
     watchBusy();
+    installSleepClock();
     installSkyHook();
     installCloudHook();
     installDrawCapture();
@@ -3115,6 +3116,12 @@
     out.ms = sum / samples.length;
     out.fps = out.ms > 0 ? 1000 / out.ms : 0;
     out.worst = worst;
+    if (run.presentCosts) out.presentMs = run.presentCost / run.presentCosts;
+    if (run.sleeps) {
+      out.sleepAskedMs = run.sleepAsked / run.sleeps;
+      out.sleepMaxMs = run.sleepMax || 0;
+      if (run.sleepLanded) out.sleepLateMs = run.sleepActual / run.sleepLanded;
+    }
     var busy = run.busySamples || [];
     if (busy.length) {
       var busySum = 0;
@@ -3197,7 +3204,13 @@
     try {
       verdict = bridge.wrap('nleit_WebGLBackBuffer_flipBuffer', function (original) {
         return function () {
+          var startedAt = nowMs();
           var out = original.apply(this, arguments);
+          var spent = nowMs() - startedAt;
+          if (spent >= 0 && spent < 5000) {
+            run.presentCost = (run.presentCost || 0) + spent;
+            run.presentCosts = (run.presentCosts || 0) + 1;
+          }
           noteFrame('pre');
           return out;
         };
@@ -3208,6 +3221,50 @@
     run.presentClock = verdict === 'wrapped';
     run.presentClockWhy = verdict;
     return run.presentClock;
+  }
+
+  /**
+   * What the frame pacer asks the browser for, and what it actually gets.
+   *
+   * The client paces itself with `Thread.sleep`: `PlatformRuntime.sleep0` hands the delay
+   * to `otp_Platform_schedule`, which is a `setTimeout`. A frame that takes 200 ms while
+   * only 20 ms of it is JavaScript is either a pacer that asked for 200 ms, or a browser
+   * that gave a 10 ms timer 200 ms. Those have different fixes, so both numbers are kept.
+   */
+  function installSleepClock() {
+    var bridge = window.forgejsClient || null;
+    if (!bridge || typeof bridge.wrap !== 'function') return false;
+    if (run.sleepClock) return true;
+    var verdict = 'not tried';
+    try {
+      verdict = bridge.wrap('otp_Platform_schedule', function (original) {
+        return function (handler, millis) {
+          var asked = Number(millis);
+          if (!isFinite(asked)) asked = 0;
+          run.sleepAsked = (run.sleepAsked || 0) + asked;
+          run.sleeps = (run.sleeps || 0) + 1;
+          if (asked > (run.sleepMax || 0)) run.sleepMax = asked;
+          var startedAt = nowMs();
+          var wrapped = typeof handler === 'function' ? handler : null;
+          if (wrapped) {
+            /* the handler object is a Java object the runtime launches; its `run` is what
+             * the launch calls, so timing it measures the delay the browser added */
+          }
+          var id = original.apply(this, arguments);
+          var scheduledAt = startedAt;
+          setTimeout(function () {
+            if (run.sleeps) run.sleepActual = (run.sleepActual || 0) + (nowMs() - scheduledAt - asked);
+            run.sleepLanded = (run.sleepLanded || 0) + 1;
+          }, Math.max(0, asked));
+          return id;
+        };
+      });
+    } catch (e) {
+      verdict = 'threw: ' + (e && e.message ? e.message : e);
+    }
+    run.sleepClock = verdict === 'wrapped';
+    run.sleepClockWhy = verdict;
+    return run.sleepClock;
   }
 
   function installFrameHook(runtime) {
