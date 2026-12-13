@@ -1106,6 +1106,10 @@ const waitFor = async (predicate, ms) => {
             const nameA = 'minecraft:mcpatcher/ctm/glass/0';
             const nameB = 'minecraft:mcpatcher/ctm/glass/1';
             sb.forgejsClient.ctmFeed([nameA, nameB], { [nameA]: png, [nameB]: png });
+            /* the faces ask before anything is written: that is the order the game does it
+             * in, and the order the plan follows */
+            sb.forgejsClient.ctmAsk(nameA);
+            sb.forgejsClient.ctmAsk(nameB);
 
             /* the pass: one step starts the decode, the next writes what the plan put in
              * the atlas. Nothing here is called by the page -- it is called from the
@@ -1147,6 +1151,7 @@ const waitFor = async (predicate, ms) => {
                 String(sb.forgejsClient.ctmLive()));
             check('and says they are gone after the atlas it wrote into went away', (function () {
                 sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+            sb.forgejsClient.ctmAsk(nameA);
                 return sb.forgejsClient.ctmLive() === false;
             })(), String(sb.forgejsClient.ctmLive()));
 
@@ -1160,6 +1165,7 @@ const waitFor = async (predicate, ms) => {
             writes.length = 0;
             try { sb.__rig.setAtlas({ size: 256, handle: 1, gl, sprites: 0 }); } catch (e) { /* reported below */ }
             sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+            sb.forgejsClient.ctmAsk(nameA);
             sb.forgejsClient.ctmPixels();
             await new Promise((resolve) => setTimeout(resolve, 10));
             sb.forgejsClient.ctmPixels();
@@ -1174,6 +1180,7 @@ const waitFor = async (predicate, ms) => {
             writes.length = 0;
             try { sb.__rig.setAtlas({ size: 256, handle: 0, gl, sprites: 64 }); } catch (e) { /* reported below */ }
             sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+            sb.forgejsClient.ctmAsk(nameA);
             sb.forgejsClient.ctmPixels();
             await new Promise((resolve) => setTimeout(resolve, 10));
             sb.forgejsClient.ctmPixels();
@@ -1186,6 +1193,7 @@ const waitFor = async (predicate, ms) => {
             sb.__potatoCtmPixels = false;
             try { sb.__rig.setAtlas({ size: 256, handle: 1, gl, sprites: 64 }); } catch (e) { /* reported above */ }
             sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+            sb.forgejsClient.ctmAsk(nameA);
             sb.forgejsClient.ctmPixels();
             await new Promise((resolve) => setTimeout(resolve, 10));
             sb.forgejsClient.ctmPixels();
@@ -1210,6 +1218,7 @@ const waitFor = async (predicate, ms) => {
                 writes.length = 0;
                 try { sb.__rig.setAtlas(Object.assign({ size: 256, handle: 1, gl, sprites: 64 }, variant)); } catch (e) { /* reported */ }
                 sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+            sb.forgejsClient.ctmAsk(nameA);
                 sb.forgejsClient.ctmPixels();
                 await new Promise((resolve) => setTimeout(resolve, 10));
                 sb.forgejsClient.ctmPixels();
@@ -1227,16 +1236,30 @@ const waitFor = async (predicate, ms) => {
              * it names the gate that is closed instead of saying nothing happened. */
             mc.$world = null;
             sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+            sb.forgejsClient.ctmAsk(nameA);
             check('with no world, the pass says so rather than doing nothing',
                 /no world yet/.test(String(sb.forgejsClient.ctmSummary().pixelState)),
                 String(sb.forgejsClient.ctmSummary().pixelState));
+            /* And the one gate that decides what is even worth writing: a 256 atlas holds
+             * about seventy pictures of the thousand a pack set names, so the plan waits for
+             * the first chunk faces. Writing before anything asks is writing the wrong ones. */
             mc.$world = {};
             mc.$currentScreen = null;
-            sb.__potatoCtmSettleMs = 60000;
+            sb.__rig.setAtlas({ size: 256, handle: 1, gl, sprites: 64 });
             sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
-            check('a world that has just appeared says it is settling, not that it failed',
-                /settling/.test(String(sb.forgejsClient.ctmSummary().pixelState)),
-                String(sb.forgejsClient.ctmSummary().pixelState));
+            const noAsks = sb.forgejsClient.ctmSummary();
+            check('with a world up and nothing asked yet, the pass waits for the mesher',
+                /waiting for the first chunk faces/.test(String(noAsks.pixelState))
+                    && noAsks.wantTotal === 0,
+                JSON.stringify({ state: noAsks.pixelState, want: noAsks.wantTotal }));
+            /* and once a face asks, it stops waiting and writes */
+            sb.forgejsClient.ctmAsk(nameA);
+            sb.forgejsClient.ctmPixels();
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            sb.forgejsClient.ctmPixels();
+            const answered = sb.forgejsClient.ctmSummary();
+            check('the first face that asks is what starts the write', answered.pixels === 1
+                && answered.wantTotal === 1, JSON.stringify({ pixels: answered.pixels, want: answered.wantTotal }));
             sb.__potatoCtmSettleMs = 0;
 
             /* the one failure that matters to see in the report: a context that takes
@@ -1246,6 +1269,7 @@ const waitFor = async (predicate, ms) => {
             writes.length = 0;
             try { sb.__rig.setAtlas({ size: 256, handle: 1, gl, sprites: 64 }); } catch (e) { /* reported */ }
             sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+            sb.forgejsClient.ctmAsk(nameA);
             sb.forgejsClient.ctmPixels();
             await new Promise((resolve) => setTimeout(resolve, 10));
             sb.forgejsClient.ctmPixels();
