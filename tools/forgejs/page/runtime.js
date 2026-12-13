@@ -8882,7 +8882,16 @@
            * empty sky for a player who has packs, so it is not honoured — and the
            * answer says the list was not the one used rather than pretending. */
           let honoured = !!(onList && onList.length);
-          if (!strict && onList && onList.length && !folders.length && every.length) {
+          /* The client's list is the *order* it draws in and the best answer to "which
+           * packs are on" — but it is a list of names from the client's own filesystem,
+           * and the launcher's storage spells the same pack with dots where the client
+           * has underscores (BackportingGlassTextures-1.0 against
+           * BackportingGlassTextures-1_0). When not one of those names is in storage, the
+           * mismatch is the spelling, not an empty pack folder: reading everything and
+           * saying the list was not the one used beats reading nothing at all, which is
+           * what a launch with two packs on reported — and what emptied them out of the
+           * sky and the rules a second after they had been read. */
+          if (onList && onList.length && !folders.length && every.length) {
             folders = every.slice().sort();
             honoured = false;
           }
@@ -8935,9 +8944,9 @@
                   + (out.ignored.length ? '; ' + out.ignored.length + ' switched off' : '')
                   + (out.listEmpty ? '; the build\'s own pack list was empty, so every pack found was read' : ''));
               } else if (out.missing && out.missing.length) {
-                note('packs', 'the game has ' + out.missing.join(', ') + ' on, and no such pack '
-                  + 'is in its storage — read ' + out.packs.length
-                  + (out.packs.length === 1 ? ' pack' : ' packs') + ' instead of guessing at one');
+                note('packs', 'the game has ' + out.missing.join(', ') + ' on and its storage '
+                  + 'spells no pack that way; read ' + out.packs.length
+                  + (out.packs.length === 1 ? ' pack' : ' packs') + ' from storage instead');
               } else if (out.ignored.length) {
                 note('packs', 'the pack list names no pack that is installed, so all '
                   + out.ignored.length + ' found are offered instead');

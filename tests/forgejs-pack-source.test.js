@@ -156,13 +156,31 @@ reader.read().then(found => {
         enabled: ['RemSky'], strict: true, note: () => {}
     }).read();
 }).then(strictMiss => {
-    check('a strict list that names a pack this storage lacks reads no pack at all',
-        strictMiss.packs.length === 0 && strictMiss.folders.length === 0,
-        strictMiss.folders.join(','));
-    check('and names what the client has on but storage does not hold',
+    /* The client's list is names from the client's own filesystem, and the launcher's
+     * storage spells the same pack differently (dots where the client has underscores).
+     * A list whose names are all absent from storage is not "no packs on": it is a
+     * mismatch, and reading everything beats reading nothing — a launch with two packs
+     * equipped reported an empty pack list and lost the rules it had just read. */
+    check('a list whose names storage does not spell reads what storage has',
+        strictMiss.folders.join(',') === 'Better PVP', strictMiss.folders.join(','));
+    check('and still names what the client has on but storage does not spell that way',
         strictMiss.missing.join(',') === 'RemSky', JSON.stringify(strictMiss.missing));
-    check('and does not pretend the list was unfiltered', strictMiss.filtered === false,
+    check('and says that list was not the one used', strictMiss.filtered === true,
         String(strictMiss.filtered));
+
+    /* the spelling that broke a real launch: the client names the pack with
+     * underscores, the launcher's storage has dots */
+    return source.createPackSource({
+        rows: rows([{ path: 'resourcepacks/BackportingGlassTextures-1.0.zip', data: skyPack }]),
+        unzip: fakeUnzip, pack: spec => packs.openPack(spec),
+        enabled: ['BackportingGlassTextures-1_0'], strict: true, note: () => {}
+    }).read();
+}).then(underscored => {
+    check('a pack named with underscores in the client and dots in storage is one pack',
+        underscored.folders.join(',') === 'BackportingGlassTextures-1.0',
+        underscored.folders.join(','));
+    check('and it is read as the pack the client has on',
+        underscored.filtered === false, String(underscored.filtered));
 
     /* the client's file name and the folder are allowed to be spelled differently */
     return source.createPackSource({
