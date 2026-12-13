@@ -148,6 +148,55 @@ check('a throwing handler names the event and rethrows', () => {
   assert.throws(() => bus.post(new Base()), /boom/);
 });
 
+check('from inside a client frame a throwing handler is absorbed, not rethrown', () => {
+  const bus = new EventBus();
+  let errors = 0;
+  const realError = console.error;
+  console.error = () => { errors += 1; };
+  let ok = null;
+  try {
+    bus.register(handler(Base, EventPriority.NORMAL, {}, () => { throw new Error('boom'); }));
+    ok = bus.postFromClient(new Base());
+  } finally {
+    console.error = realError;
+  }
+  assert.strictEqual(ok, false);
+  assert.strictEqual(errors, 1);
+  assert.strictEqual(bus.failures.Base, 1);
+  assert.ok(/boom/.test(bus.lastFailure.error.message));
+});
+
+check('the bus itself still rethrows for a direct call', () => {
+  /* Forge's documented behaviour is log-and-rethrow; the client boundary is where
+   * that stops, not this method, so a caller that can afford it still sees it */
+  const bus = new EventBus();
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    bus.register(handler(Base, EventPriority.NORMAL, {}, () => { throw new Error('boom'); }));
+    assert.throws(() => bus.post(new Base()), /boom/);
+  } finally {
+    console.error = realError;
+  }
+});
+
+check('every frame that throws is counted, not just the first', () => {
+  const bus = new EventBus();
+  const seen = [];
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    bus.register(handler(Base, EventPriority.NORMAL, {}, () => { throw new Error('boom'); }));
+    bus.register(handler(Base, EventPriority.NORMAL, {}, () => { seen.push('ran'); }));
+    bus.postFromClient(new Base());
+    bus.postFromClient(new Base());
+  } finally { console.error = realError; }
+  /* the throw stops the list, exactly as Forge's does — the difference is that the
+   * frame after it still happens */
+  assert.strictEqual(seen.length, 0);
+  assert.strictEqual(bus.failures.Base, 2);
+});
+
 check('SubscribeEvent rejects a type that is not an Event', () => {
   assert.throws(() => SubscribeEvent({ fn() {} }, 'fn', class NotAnEvent {}, {}), /must extend Event/);
 });

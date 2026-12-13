@@ -567,8 +567,10 @@ function waitFor(sb, predicate, ms) {
     check('through a handle the client generated, and bound it',
         richCalls.indexOf('generateTexture') >= 0 && richCalls.indexOf('bindTexture(7)') >= 0,
         JSON.stringify(richCalls));
-    check('the frame that asked before the upload finished was told to retry, not failed',
-        (richRun.log || []).some(line => /is uploading/.test(line)),
+    /* it says it is waiting, once — and it does not throw: a throw here aborts the
+     * mod's handler inside the client's frame, which is a frozen game, not a retry */
+    check('the frame that asked before the upload finished was told to wait, not failed',
+        (richRun.log || []).some(line => /waiting for the upload of/.test(line)),
         JSON.stringify((richRun.log || []).slice(-4)));
 
     /* and once it is there, the overlay draws on the client's own frame */
@@ -668,7 +670,9 @@ function waitFor(sb, predicate, ms) {
         hostileError ? hostileError.message : JSON.stringify(hostileDraw));
     rich.sb.__textureManager.$textures = savedTextures;
 
-    /* a location no loaded jar ships is still a miss that names itself */
+    /* a location no loaded jar ships is still a miss that names itself — as a line
+     * in the report, not as an exception crossing a client frame */
+    const missLogFrom = (richRun.log || []).length;
     let assetMiss = null;
     try {
         rich.sb.__forgejsRuntime.invoke({
@@ -681,8 +685,9 @@ function waitFor(sb, predicate, ms) {
         });
     } catch (error) { assetMiss = error; }
     check('a texture no loaded jar ships is still a named miss',
-        !!assetMiss && /no texture loaded for appleskin:textures\/missing\.png/.test(assetMiss.message),
-        assetMiss && assetMiss.message);
+        assetMiss === null
+        && (richRun.log || []).slice(missLogFrom).some(line => /no texture loaded for appleskin:textures\/missing\.png/.test(line)),
+        assetMiss ? 'threw: ' + assetMiss.message : JSON.stringify((richRun.log || []).slice(missLogFrom)));
 
     /* The other half of that rule: when the client's bind *does not land* — it is a
      * resumable TeaVM function and can return before it has done anything — its own
