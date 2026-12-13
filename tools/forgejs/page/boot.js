@@ -687,6 +687,12 @@
           add('Frame', line2);
         }
       }
+      if (run.gpu && run.gpu.renderer) {
+        add('GPU', run.gpu.renderer + (run.gpu.software
+          ? '  — software rasteriser, nothing runs on the card' : ''));
+      } else if (run.gpu && run.gpu.error) {
+        add('GPU', run.gpu.error);
+      }
       /* the client's own functions, by name, for the frames that took too long */
       if (run.longFrameList && run.longFrameList.length) {
         add('Long frames', run.longFrameList.slice(0, 3).map(function (item) {

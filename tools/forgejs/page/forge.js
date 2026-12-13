@@ -2114,6 +2114,15 @@
       if (presentTimer && presentTimer.unref) presentTimer.unref();
     }
     watchBusy();
+    readGpu();
+    /* the context may not exist yet, and the renderer cannot change under it, so ask a
+     * few times and then stop */
+    var gpuTries = 0;
+    var gpuTimer = setInterval(function () {
+      if ((run.gpu && !run.gpu.error) || ++gpuTries > 20) clearInterval(gpuTimer);
+      else readGpu();
+    }, 1000);
+    if (gpuTimer && gpuTimer.unref) gpuTimer.unref();
     watchLongFrames();
     installContinuations();
     installSleepClock();
@@ -3100,6 +3109,67 @@
    * Where the API is missing, a watchdog measures how late a 50 ms timer fires, which is
    * the same "the main thread was busy" fact without the name.
    */
+  /**
+   * Which piece of hardware, or which piece of software, is drawing the game.
+   *
+   * A frame that costs 220 ms with 22 ms of JavaScript in it, on hardware that can run
+   * anything, has one unexamined explanation: WebGL is not on the hardware. Chrome falls
+   * back to a software rasteriser (SwiftShader) when the GPU process is unavailable,
+   * blocklisted, or when hardware acceleration is off, and in that mode every pass costs
+   * tens of milliseconds, resolution changes barely help, and nothing that is fixed in
+   * JavaScript can move the number at all.
+   *
+   * The renderer string says which of those it is, so it is read from the client's own
+   * context and shown, once, in the panel and the console.
+   */
+  function readGpu() {
+    var bridge = window.forgejsClient || null;
+    var gl = null;
+    var names = ['nlei_PlatformOpenGL_ctx', 'nleit_WebGLBackBuffer_ctx'];
+    for (var i = 0; i < names.length && !gl; i++) {
+      try {
+        if (bridge && typeof bridge.lookup === 'function') gl = bridge.lookup(names[i]);
+      } catch (e) { gl = null; }
+    }
+    if (!gl) {
+      try {
+        var probe = document.createElement('canvas');
+        gl = probe.getContext('webgl2') || probe.getContext('webgl');
+      } catch (e) { gl = null; }
+    }
+    if (!gl || typeof gl.getParameter !== 'function') {
+      run.gpu = { error: 'no WebGL context to ask' };
+      return null;
+    }
+    var renderer = null;
+    var vendor = null;
+    try {
+      var info = gl.getExtension('WEBGL_debug_renderer_info');
+      if (info) {
+        renderer = gl.getParameter(info.UNMASKED_RENDERER_WEBGL);
+        vendor = gl.getParameter(info.UNMASKED_VENDOR_WEBGL);
+      }
+      if (!renderer) renderer = gl.getParameter(gl.RENDERER);
+      if (!vendor) vendor = gl.getParameter(gl.VENDOR);
+    } catch (e) {
+      run.gpu = { error: e && e.message ? e.message : String(e) };
+      return null;
+    }
+    var text = String(renderer || 'unknown');
+    var software = /swiftshader|llvmpipe|softwarerasterizer|microsoft basic render|angle \(google, vulkan 1\.\d+ \(swiftshader/i.test(text);
+    run.gpu = { vendor: String(vendor || ''), renderer: text, software: software };
+    var key = 'gpu:' + text;
+    if (run.gpuNoted !== key) {
+      run.gpuNoted = key;
+      if (window.console && typeof console.log === 'function') {
+        console.log('[forgejs] WebGL renderer: ' + text + (software
+          ? '  (software rasteriser: nothing drawn here runs on the GPU)'
+          : ''));
+      }
+    }
+    return run.gpu;
+  }
+
   function watchLongFrames() {
     if (run.longFrameWatching) return;
     run.longFrameTotals = run.longFrameTotals || {};
@@ -3197,6 +3267,7 @@
     out.ms = sum / samples.length;
     out.fps = out.ms > 0 ? 1000 / out.ms : 0;
     out.worst = worst;
+    out.gpu = run.gpu || null;
     out.longFrames = run.longFrameList || [];
     out.longFrameClock = run.longFrameWatching || false;
     out.immediate = run.continuationScheduler ? (run.immediateContinuations !== false) : false;
