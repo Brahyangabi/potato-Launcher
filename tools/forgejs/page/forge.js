@@ -800,14 +800,28 @@
       /* a re-read replaces the packs the first read added rather than stacking them.
        * `fromGame` says whether the client's own list named this pack: without that,
        * two packs shipping a sky is ambiguous and the reader refuses to pick. */
+      /* `fromGame` says the client named *this* pack, and only a list that was
+       * honoured can say that. When the read fell back to what storage holds, none of
+       * these packs is known to be one the player has on, and marking them anyway is
+       * how a sky got drawn out of a pack that was never equipped. */
       packList.userPacks = found.packs.map(function (pack) {
-        try { pack.fromGame = !!early; } catch (e) { /* a pack is a plain object */ }
+        try { pack.fromGame = !!early && !found.filtered; } catch (e) { /* a plain object */ }
         return pack;
       });
       /* the reader may have answered before these packs existed, or with the
        * previous set: ask it again either way */
       if (run.sky && typeof run.sky.refresh === 'function') run.sky.refresh();
       noteDetail('sky', run.sky ? run.sky.summary() : 'no sky reader');
+      /* the rules are read from these packs, and they were scanned once at boot --
+       * before any of them had been opened. Without this the connected-texture reader
+       * keeps the answer it gave to an empty pack list for the rest of the session:
+       * 41 packs read, and "0 rules, no installed pack has been read yet". */
+      if (run.ctmRefresh) {
+        try { run.ctmRefresh(); } catch (ctmError) {
+          note('ctm', 'the rules could not be read after the packs: '
+            + String(ctmError && ctmError.message || ctmError));
+        }
+      }
       if (!found.packs.length) return;
     }).catch(function (error) {
       run.packSource = { problems: [String(error && error.message || error)] };
@@ -1362,6 +1376,21 @@
               ? 'the client lists ' + mounted + ' pack' + (mounted === 1 ? '' : 's')
                 + ' on, none of them read'
               : 'no pack opened');
+          }
+          /* What storage actually held, whether or not any of it matched: "no pack
+           * folder" on its own cannot be answered, and the difference between an empty
+           * database and a name that does not match is the whole question. */
+          var sample = readPackRows.sample || [];
+          var databases = readPackRows.databases || [];
+          parts.push(sample.length
+            ? 'storage holds ' + sample.length + ' pack file'
+              + (sample.length === 1 ? '' : 's') + ': ' + sample.slice(0, 2).join(', ')
+              + (sample.length > 2 ? '…' : '')
+            : 'storage holds no pack file'
+              + (databases.length ? ' in ' + databases.join(', ') : ' in any database this page can open'));
+          if (source.missing && source.missing.length) {
+            parts.push('the client names ' + source.missing.join(', ')
+              + ' and storage has no folder by that name');
           }
           if (source.problems && source.problems.length) parts.push(source.problems[0]);
           return parts.join(' · ');
