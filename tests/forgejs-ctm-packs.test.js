@@ -212,6 +212,36 @@ function waitFor(predicate, ms) {
         }
     }
 
+    /* ---------- a re-read that holds nothing does not blank what was named ---------- */
+    {
+        const { sb, fed } = makeSandbox();
+        await launch(sb);
+        const reached = !!(sb.__forgejsRun && sb.__forgejsRun.ctm);
+        check('a launch that loses its packs still gets the stage', reached,
+            (sb.__forgejsRun || {}).stage);
+        if (reached) {
+            const state = sb.__forgejsRun.ctm;
+            await installPack(sb, PACK);
+            await Promise.resolve(sb.__forgejsRun.ctmScan());
+            check('the pack is read and its pictures held', state.held === 47, String(state.held));
+            const named = fed.names ? fed.names.length : 0;
+
+            /* the client's own list arrives and storage cannot spell it: this is the
+             * read that emptied the packs on a real launch */
+            sb.__forgejsRun.packs.userPacks = [];
+            sb.__forgejsRun.packSource = { folders: [], problems: [], filtered: false,
+                ignored: [], fromGame: true, mountSource: 'selected' };
+            const counted = await Promise.resolve(sb.__forgejsRun.ctmScan());
+            check('a read with nothing behind it names nothing', counted === 0, String(counted));
+            check('and the client keeps the pictures it was already given',
+                fed.names && fed.names.length === named && fed.held
+                && Object.keys(fed.held).length === 47, (fed.names || []).length + '');
+            check('the status says what happened instead of zeroing the count',
+                /hold none of them/.test(String(state.status)), String(state.status));
+            check('the rules already read are not thrown away', state.rules >= 1, String(state.rules));
+        }
+    }
+
     /* ---------- the packs land after the launch, and the ladder asks again ---------- */
     {
         const { sb, fed } = makeSandbox();

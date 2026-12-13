@@ -1510,6 +1510,16 @@
           });
           state.held = Object.keys(held).length;
 
+          /* A read that holds nothing must not take the place of one that held the
+           * pictures: the client registers every name it is given, and a name with no
+           * bytes behind it is a sprite the atlas builds as a missing texture — a
+           * thousand of those, mid-reload, is a launch that stops drawing. */
+          if (!state.held) {
+            state.status = 'the packs name ' + names.length + ' picture(s) and hold none of them'
+              + ' — keeping what was already named';
+            note('ctm', state.status);
+            return 0;
+          }
           bridge.ctmFeed(names, held);
           bridge.ctmRequestReload();
           state.status = 'named ' + names.length + ' picture(s)';
