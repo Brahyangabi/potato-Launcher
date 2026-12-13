@@ -2125,6 +2125,7 @@
     if (gpuTimer && gpuTimer.unref) gpuTimer.unref();
     watchLongFrames();
     installPresentPath();
+    installAlwaysRendering();
     installAdaptiveScale();
     installAdaptiveScale();
     /* one line, once, twelve seconds in: the frame as the client and the page see it.
@@ -3309,6 +3310,7 @@
     out.longFrames = run.longFrameList || [];
     out.longFrameClock = run.longFrameWatching || false;
     out.presentPath = run.presentPathWhy || null;
+    out.hiddenPathBlocked = run.alwaysRenderingInstalled === true;
     if (run.presentCosts) out.presentMs = run.presentCost / run.presentCosts;
     if (run.sleeps) {
       out.sleepAskedMs = run.sleepAsked / run.sleeps;
@@ -3544,6 +3546,41 @@
    * draws terrain in the wrong order, which looks like the cost of a copy being saved and
    * is not.
    */
+  /**
+   * Never let the client fall into its "the document is hidden" frame path.
+   *
+   * The frame pump asks the document whether it is visible:
+   *
+   *     if (!getVisibilityState(document)) { syncTimer = 0.0; $fpsLimit = 50; sleep(50); }
+   *
+   * That is a 50 ms sleep per frame — a hard ceiling of 20 frames a second, plus whatever the
+   * frame itself costs. It is meant for a tab nobody is looking at. But `visibilityState` is
+   * not "is the player watching": a popup window that opened behind another window, a window
+   * the compositor considers occluded, or a remote session all report `hidden` while the game
+   * is being played and looks perfectly fine — and then every frame carries a 50 ms sleep,
+   * which reads as "it starts at 60 and settles at 12" and is unaffected by every setting,
+   * every server and every rendering change.
+   *
+   * So the answer is fixed at visible. The cost is that a minimised window keeps drawing; the
+   * alternative cost was 80% of the frame spent asleep while the player was looking at it.
+   */
+  function installAlwaysRendering() {
+    var bridge = window.forgejsClient || null;
+    if (!bridge || typeof bridge.wrap !== 'function') return false;
+    if (run.alwaysRenderingInstalled) return true;
+    var verdict = 'not tried';
+    try {
+      verdict = bridge.wrap('nlei_PlatformInput_getVisibilityState$js_body$_28', function () {
+        return function () { return true; };
+      });
+    } catch (e) {
+      verdict = 'threw: ' + (e && e.message ? e.message : e);
+    }
+    run.alwaysRenderingInstalled = verdict === 'wrapped';
+    run.alwaysRenderingWhy = verdict;
+    return run.alwaysRenderingInstalled;
+  }
+
   function installPresentPath() {
     var bridge = window.forgejsClient || null;
     if (!bridge || typeof bridge.lookup !== 'function') return false;

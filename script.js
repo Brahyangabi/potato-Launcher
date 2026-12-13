@@ -554,7 +554,7 @@ async function forgeJsPageSource() {
      * stale bundle is obviously wrong; a stale *boot* is worse in a quieter way —
      * the panel keeps printing the old sentence for a bug that is already fixed,
      * which reads as "still broken". All five move together. */
-    const v = '?v=84';
+    const v = '?v=85';
     const all = await Promise.all([
         get('tools/forgejs/page/epilogue.js' + v),
         get('tools/forgejs/page/boot.js' + v),
@@ -952,7 +952,7 @@ async function playGame() {
         if (wispOn) {
             showToast('WISP injection is not supported in Regular mode — use Blob or About:Blank instead.', true);
         }
-        window.open(absUrl, '_blank');
+        focusGameWindow(window.open(absUrl, '_blank'));
         setStatus('LAUNCHED');
         return;
     }
@@ -963,7 +963,7 @@ async function playGame() {
         _fetchWithProgress(absUrl).then(html => injectWispIntoHtml(html)).then(html => injectServersIntoHtml(html)).then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion, forgePage)).then(html => {
             const blob = new Blob([html], { type: 'text/html' });
             const blobUrl = URL.createObjectURL(blob);
-            const w = window.open(blobUrl, '_blank', popupFeatures);
+            const w = focusGameWindow(window.open(blobUrl, '_blank', popupFeatures));
             if (!w) showToast('Popup blocked — allow popups for this site.', true);
             setStatus('LAUNCHED WITH <span class="hl">WISP + POPUP</span>');
         }).catch(err => {
@@ -980,7 +980,7 @@ async function playGame() {
 
 
     if (method === 'popup') {
-        const w = window.open(absUrl, '_blank', popupFeatures);
+        const w = focusGameWindow(window.open(absUrl, '_blank', popupFeatures));
         if (!w) showToast('Popup blocked — allow popups for this site.', true);
 
     } else if (method === 'about-blank') {
@@ -989,7 +989,7 @@ async function playGame() {
         }).then(html => {
             return injectForgeJsIntoHtml(injectProfileIntoHtml(injectServersIntoHtml(html), launchVersion), launchVersion, forgePage);
         }).then(html => {
-            const win = window.open('', '_blank');
+            const win = focusGameWindow(window.open('', '_blank'));
             if (!win) { showToast('Popup blocked.', true); return; }
             win.document.open();
             win.document.write(html);
@@ -1264,6 +1264,21 @@ function reportRenderer() {
     line.style.display = '';
     line.style.opacity = software ? '1' : '0.55';
     line.style.color = software ? '#ffb454' : '';
+}
+
+/**
+ * Give the game's window focus after opening it.
+ *
+ * A popup that opens behind the launcher is, to the browser, a window the player is not
+ * looking at: its document can report itself hidden, and a hidden document makes the client
+ * sleep 50 ms per frame — a 20 fps ceiling before a single block is drawn. Focusing the window
+ * it just opened is the cheap half of that fix; the other half lives in the client, which no
+ * longer believes the report at all.
+ */
+function focusGameWindow(w) {
+    if (!w) return w;
+    try { w.focus(); } catch (e) { /* a window can refuse focus; the game still runs */ }
+    return w;
 }
 
 // ===== NAVIGATION HELPERS =====

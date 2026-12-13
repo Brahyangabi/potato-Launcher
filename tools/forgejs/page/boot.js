@@ -675,6 +675,7 @@
             + (typeof frame.busyMs === 'number' ? '; JS busy ' + frame.busyMs.toFixed(1) + ' ms' : '')
             + (typeof frame.presentMs === 'number' ? '; present ' + frame.presentMs.toFixed(1) + ' ms' : '')
             + (frame.presentPath ? '; ' + frame.presentPath : '')
+            + (frame.hiddenPathBlocked ? '; hidden-frame sleep disabled' : '')
             + (typeof frame.sleepAskedMs === 'number'
               ? '; pacer asks ' + frame.sleepAskedMs.toFixed(1) + ' ms, lands '
                 + (typeof frame.sleepLateMs === 'number' ? (+frame.sleepLateMs).toFixed(1) : '?')
