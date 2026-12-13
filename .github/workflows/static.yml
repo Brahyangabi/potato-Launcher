@@ -37,12 +37,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Do not fetch the multi-GB client tree that Stage the site discards.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/game/
       - name: Setup Pages
         uses: actions/configure-pages@v5
       # The site is the shell, not the repository. `game/` is 2.4 GB of single-file
       # clients (213 files, some 66 MB each); publishing it is what pushed the
       # `deploy-pages` publish past its hard 10-minute wait — twice, at 10m24s and
-      # 10m34s — while the shell is 4.7 MB. The launcher is built for exactly this:
+      # 10m34s — while the staged site is tens of MB. The launcher is built for exactly this:
       # `resolveGameUrl()` in script.js HEADs the same-origin path and, when it is not
       # there, serves the client through `mirror-sw.js` — a service worker that answers
       # `/mirror/…` from a mirror *inside this origin*. Same origin is the point: the
@@ -119,8 +125,7 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v5
         with:
-          # `_site` is ~5 MB, so this is a publish measures in seconds, not
-          # minutes; the retries are for a flaky API call, not for size.
+          # Upload and publish are separate; a fast upload does not imply a fast Pages publish.
           error_count: 30
 
       # The publish failed twice with "No artifacts named github-pages were found for this workflow
