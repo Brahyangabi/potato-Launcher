@@ -542,10 +542,12 @@ const waitFor = async (predicate, ms) => {
         && state.waiting === 'no world yet' && state.passes === 1,
         JSON.stringify({ hits: state.hits, asked: state.asked, waiting: state.waiting,
             passes: state.passes, threw: !!frameError }));
-    /* and the second pass of the same frame is not a second sky */
+    /* The client draws its sky in *every* pass of the frame, so the replacement has
+     * to happen in every pass too — otherwise the second pass paints the client's own
+     * dome over the picture. Both calls must therefore reach the sky. */
     try { frameSky({ $mc6: null }, 0.5, 1); } catch (e) { /* the fake renderer */ }
-    check('the second pass of one frame does not draw again',
-        state.passes === 1 && state.hits['global.renderSky0'] === 2,
+    check('the second pass of one frame reaches the sky as well',
+        state.passes === 2 && state.hits['global.renderSky0'] === 2,
         JSON.stringify({ passes: state.passes, hits: state.hits }));
 
     /* no pack in this harness, so the plan is empty and says so rather than throwing */

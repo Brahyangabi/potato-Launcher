@@ -149,8 +149,20 @@ function fitTextureSize(width, height, max) {
   };
 }
 
-/** the six faces of the sky box, in the order the 3x2 atlas stores them */
-const FACES = ['bottom', 'top', 'east', 'south', 'west', 'north'];
+/**
+ * The six faces of the sky box, in the order the 3x2 atlas stores them.
+ *
+ * This is OptiFine's own table, read out of `CustomSkyLayer` — `renderSide(i)`
+ * takes the cell at `i % 3, i / 3` and the rotations in `render` put that cell
+ * where this list says. Guessing the order instead (as this port did) puts four
+ * of the six pictures on the wrong side of the sky, and the one that matters
+ * most — the cell a sky artist paints a figure into — ends up on the face nobody
+ * is looking at.
+ */
+const FACES = ['bottom', 'top', 'south', 'west', 'north', 'east'];
+
+/** the order OptiFine draws the six sides in, as atlas cell numbers */
+const SIDES = [4, 1, 0, 5, 2, 3];
 
 /** `world0`, `world1`, `world-1` — the dimension, named the way OptiFine names it */
 function worldFolder(dimension) {
@@ -401,11 +413,12 @@ function resolveSource(raw, propertiesPath, root) {
 }
 
 /**
- * The 3x2 face atlas as six uv rectangles, in face order.
+ * The 3x2 face atlas as six uv rectangles, keyed by face.
  *
  * The layout is three cells across and two down, read left to right, top to
- * bottom. A texture with a different aspect is still read this way — the format
- * has no other layout — which is why `atlas()` says what it measured.
+ * bottom, and the cell each face lives in is OptiFine's: bottom, top, south in
+ * the first row and west, north, east in the second. A texture with a different
+ * aspect is still read this way — the format has no other layout.
  */
 function atlas() {
   const faces = {};
@@ -422,33 +435,69 @@ function atlas() {
 }
 
 /**
- * The six quads of the sky box, at `radius`, in the client's own axes:
- * +x east, +y up, +z south. Wound so the face looks at the player from inside.
+ * The six quads of the sky box, at `radius`, in the client's own axes — +x east,
+ * +y up, +z south.
  *
- * The box is drawn *around* the camera, so each face is the one whose normal
- * points away from it — a face wound the other way is invisible, which is the
- * difference between a sky and a black screen.
+ * Transcribed from OptiFine 1.12.2 rather than reasoned about, because the
+ * layout is not something the format document spells out and getting it wrong
+ * looks like a working sky made of the wrong pictures:
+ *
+ *   `renderSide(i)` draws one quad on the plane `y = -r` spanning `x, z` in
+ *   `[-r, r]`, with `u` running along `x` and `v` along `z`, and the cell
+ *   `(i % 3) / 3, (i / 3) / 2`. `render` then rotates it into place:
+ *
+ *     RenderGlobal.renderSky:  push, color, rotate(-90 about Y)   <- here
+ *                              rotate(celestialAngle * 360 about X) ...
+ *     CustomSkyLayer.render:   rotate( 90 about X), rotate(-90 about Z)
+ *                              side 4
+ *                              push, rotate( 90 about X), side 1, pop
+ *                              push, rotate(-90 about X), side 0, pop
+ *                              rotate(90 about Z), side 5
+ *                              rotate(90 about Z), side 2
+ *                              rotate(90 about Z), side 3
+ *
+ * The rotations are folded into the coordinates here — including the
+ * `rotate(-90 about Y)` of the frame the client is in when it calls this, which
+ * the page reproduces by drawing at the top of the same method — so what comes
+ * out is the world-space quad and the uv each of its corners carries. Checked
+ * against the source: cell 0 is the bottom face, 1 the top, 2 south, 3 west,
+ * 4 north, 5 east, and every cell is upright when it is looked at from inside.
+ *
+ * The `SIDES` order matters for the blend modes: `screen` and `add` are drawn
+ * over what is already there, so a box drawn in a different order is a
+ * different picture.
  */
 function cube(radius) {
   const r = Number(radius) || 100;
   const faces = atlas();
-  const quad = (face, points) => {
-    const uv = faces[face];
-    const corners = [
-      { u: uv.u0, v: uv.v0 }, { u: uv.u0, v: uv.v1 },
-      { u: uv.u1, v: uv.v1 }, { u: uv.u1, v: uv.v0 }
+  /* one side of the box, its four corners given as (x, y, z) unit signs and the
+   * corner of the cell each of them samples */
+  const side = (face, corners) => {
+    const cell = faces[face];
+    const uv = [
+      { u: cell.u0, v: cell.v0 }, { u: cell.u0, v: cell.v1 },
+      { u: cell.u1, v: cell.v1 }, { u: cell.u1, v: cell.v0 }
     ];
-    return { face, vertices: points.map((p, i) => ({ x: p[0], y: p[1], z: p[2], u: corners[i].u, v: corners[i].v })) };
+    return {
+      face,
+      tile: FACES.indexOf(face),
+      vertices: corners.map((corner, i) => ({
+        x: corner[0] * r, y: corner[1] * r, z: corner[2] * r,
+        u: uv[i].u, v: uv[i].v
+      }))
+    };
   };
-  return [
-    /* bottom: looking up at it from inside, so its corners run the other way */
-    quad('bottom', [[-r, -r, -r], [-r, -r, r], [r, -r, r], [r, -r, -r]]),
-    quad('top', [[-r, r, r], [-r, r, -r], [r, r, -r], [r, r, r]]),
-    quad('east', [[r, -r, -r], [r, r, -r], [r, r, r], [r, -r, r]]),
-    quad('south', [[r, -r, r], [r, r, r], [-r, r, r], [-r, -r, r]]),
-    quad('west', [[-r, -r, r], [-r, r, r], [-r, r, -r], [-r, -r, -r]]),
-    quad('north', [[-r, -r, -r], [-r, r, -r], [r, r, -r], [r, -r, -r]])
-  ];
+  /* the six sides, each with the corner order `renderSide` uses: the cell's top
+   * left, its bottom left, its bottom right, its top right */
+  const box = {
+    north: side('north', [[-1, 1, -1], [-1, -1, -1], [1, -1, -1], [1, 1, -1]]),
+    top: side('top', [[-1, 1, 1], [-1, 1, -1], [1, 1, -1], [1, 1, 1]]),
+    bottom: side('bottom', [[-1, -1, -1], [-1, -1, 1], [1, -1, 1], [1, -1, -1]]),
+    east: side('east', [[1, 1, -1], [1, -1, -1], [1, -1, 1], [1, 1, 1]]),
+    south: side('south', [[1, 1, 1], [1, -1, 1], [-1, -1, 1], [-1, 1, 1]]),
+    west: side('west', [[-1, 1, 1], [-1, -1, 1], [-1, -1, -1], [-1, 1, -1]])
+  };
+  return SIDES.map(tile => box[FACES[tile]]);
 }
 
 /**
@@ -914,6 +963,7 @@ function createCustomSky(opts = {}) {
     /** the six quads of one dimension's sky box, at `radius` */
     cube(radius) { return cube(radius); },
     atlas,
+    FACES,
     summary() {
       if (!enabled) return 'off (the pack is not asked)';
       const found = this.folders();

@@ -549,7 +549,9 @@
       if (state && state.hooked) {
         if (state.layersDrawn) {
           line += ' — ' + state.layersDrawn + ' layer draw' + (state.layersDrawn === 1 ? '' : 's')
-            + ' over ' + state.asked + ' frame' + (state.asked === 1 ? '' : 's');
+            + ' over ' + state.asked + ' draw call' + (state.asked === 1 ? '' : 's')
+            + ', ' + (state.skippedVanilla || 0) + ' of the client\'s own skies replaced'
+            + (state.stopped ? ', ' + state.stopped + ' layer(s) stopped part way' : '');
         } else if (state.error) {
           line += ' — stopped: ' + state.error;
         } else if (state.missing) {
