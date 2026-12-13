@@ -56,7 +56,7 @@ function makeClient(opts) {
 
 function sandbox(client, table) {
   const Klass = function nmo_Minecraft() {};
-  Klass.$theMinecraft = client;
+  Klass.$meta = { name: 'nmc_Minecraft' };
   const classes = new Map(Object.entries(table || {
     'nmo_Minecraft': 'net.minecraft.client.Minecraft',
     'nmo_Other': 'net.minecraft.client.Other'
@@ -68,9 +68,12 @@ function sandbox(client, table) {
     copy: () => { throw new Error('no clipboard in node'); },
     window: null
   };
+  /* the game's own object is a bare scope variable named after its class — the same
+   * shape this build has, where the class object carries no statics at all */
   sb.forgejsClient = {
     lookup: name => {
       looked.push(name);
+      if (name === 'nmo_Minecraft_theMinecraft' || name === 'nmo_Minecraft.$theMinecraft') return client;
       return name === 'nmo_Minecraft' ? Klass : (name === 'nmo_Other' ? function () {} : null);
     },
     deobf: () => ([])
@@ -102,11 +105,12 @@ function run(sb, index) {
 {
   const { sb } = sandbox(makeClient({}));
   const report = run(sb, 1);
-  check('snippet 1 reports the class table it worked from', /class table: 2 classes/.test(report), report);
-  check('it finds the repository by shape, not by class name',
-    /repositories found: 1/.test(report), report);
-  check('and names the class it came from',
-    /net\.minecraft\.client\.Minecraft/.test(report), report);
+  check('snippet 1 reports the class table and the name Minecraft has',
+    /class table: 2 classes; Minecraft is nmo_Minecraft/.test(report), report);
+  check('it finds the game object as a scope variable named after its class',
+    /nmo_Minecraft_theMinecraft {2}-> object\{/.test(report), report);
+  check('and the pack list under it, by shape',
+    /at \$mcResourcePackRepository, field \$repositoryEntries, 1 entries/.test(report), report);
   check('it lists the selected packs with their own file names',
     /Rem Anime Sky Overlay/.test(report) && /resourcepacks\/Rem Anime Sky Overlay\.zip/.test(report), report);
   check('and their display names, on the same line',
@@ -128,8 +132,10 @@ function run(sb, index) {
 {
   const { sb } = sandbox({ $nothing: true });
   const report = run(sb, 1);
-  check('with no repository it says so', /repositories found: 0/.test(report), report);
-  check('and points at snippet 2', /run snippet 2/.test(report), report);
+  check('with nothing holding a pack list it says so',
+    /packs found:\n {2}\(root has fields|packs found:\n {2}none/.test(report), report);
+  check('and names the class object fields it did see',
+    /no static found|fields/.test(report), report);
 }
 
 /* the wrong frame is named as the wrong frame */
@@ -148,7 +154,7 @@ function run(sb, index) {
   sb.ForgeJS.require = () => ({ classesFromDeobf: () => { throw new Error('should not be needed'); } });
   const report = run(sb, 1);
   check('the page\'s own class table is used when it exists',
-    /class table: 1 classes, from window\.__forgejsRun\.classTable/.test(report), report);
+    /class table: 1 classes; Minecraft is nmo_Minecraft/.test(report), report);
   check('and the packs are still found', /Rem Anime Sky Overlay/.test(report), report);
 }
 
@@ -159,8 +165,11 @@ function run(sb, index) {
   const report = run(sb, 2);
   check('snippet 2 finds Minecraft through the class table',
     /net\.minecraft\.client\.Minecraft -> nmo_Minecraft/.test(report), report);
-  check('and prints the field that holds the instance',
-    /\$theMinecraft : object\{\$mcResourcePackRepository\}/.test(report), report);
+  check('and prints the class fields the build actually has',
+    /\$meta : object\{name\}/.test(report), report);
+  check('and the scope-variable candidates, saying which answered',
+    /nmo_Minecraft_theMinecraft : object\{\$mcResourcePackRepository\}/.test(report)
+    && /nmo_Minecraft\.\$theMinecraft : object/.test(report), report);
 }
 
 /* ---------- 3. what our reader saw ---------- */
