@@ -8882,7 +8882,14 @@
            * empty sky for a player who has packs, so it is not honoured — and the
            * answer says the list was not the one used rather than pretending. */
           let honoured = !!(onList && onList.length);
-          if (!strict && onList && onList.length && !folders.length && every.length) {
+          /* Nothing in storage matches a name on the client's list. That is a spelling
+           * question, not an empty pack folder: the client's names come from its own
+           * filesystem, and the launcher's storage is allowed to spell the same pack
+           * differently. Reading what storage does hold beats reading nothing at all --
+           * a launch with two packs on reported "no pack folder", zero rules and no sky.
+           * `honoured` stays false, so the answer says the list was not the one used and
+           * nothing is claimed to be a pack the client named. */
+          if (onList && onList.length && !folders.length && every.length) {
             folders = every.slice().sort();
             honoured = false;
           }

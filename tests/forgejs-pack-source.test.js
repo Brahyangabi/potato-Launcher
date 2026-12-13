@@ -156,16 +156,17 @@ reader.read().then(found => {
         enabled: ['RemSky'], strict: true, note: () => {}
     }).read();
 }).then(strictMiss => {
-    /* A list whose names are all absent from storage names no pack this build has. The
-     * answer is "no pack", and which one was looked for: reading everything on the disk
-     * instead is how a sky from a pack this player never equipped got drawn. The
-     * spelling differences that are real — dots against underscores — are matched by
-     * name, and that case is the one below. */
-    check('a list that names nothing in storage reads nothing',
-        strictMiss.folders.length === 0, strictMiss.folders.join(','));
-    check('and names what the client has on but storage does not have',
+    /* A list whose names are all absent from storage is a spelling question, not an
+     * empty pack folder: the client's names come from its own filesystem and storage is
+     * allowed to spell the same pack differently. Reading what storage holds beats
+     * reading nothing — a launch with two packs on reported "no pack folder", zero
+     * rules and no sky — and the answer says the list was not the one used, so nothing
+     * read this way is claimed to be a pack the client named. */
+    check('a list whose names storage does not spell reads what storage has',
+        strictMiss.folders.join(',') === 'Better PVP', strictMiss.folders.join(','));
+    check('and names what the client has on but storage does not spell that way',
         strictMiss.missing.join(',') === 'RemSky', JSON.stringify(strictMiss.missing));
-    check('and says the list was the one used', strictMiss.filtered === false,
+    check('and says that list was not the one used', strictMiss.filtered === true,
         String(strictMiss.filtered));
 
     /* the spelling that broke a real launch: the client names the pack with
