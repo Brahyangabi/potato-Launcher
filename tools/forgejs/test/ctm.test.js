@@ -73,8 +73,11 @@ check('a corner the rule does not name falls back to the sides it sits between',
     ctm.resolve(sidesOnly, 1 | 16) === 1, String(ctm.resolve(sidesOnly, 1 | 16)));
 check('a diagonal with no sides beside it is not a corner',
     ctm.resolve(sidesOnly, 16) === 0, String(ctm.resolve(sidesOnly, 16)));
-check('opposite sides cannot both connect through the block',
-    ctm.resolve({ 0: 'none', 1: 'n', 4: 's' }, 5) === 0, String(ctm.resolve({ 0: 'none', 1: 'n', 4: 's' }, 5)));
+/* Two opposite sides *can* both connect — a one-wide row of glass connects north and south, and
+ * that is mask 5, one of the 47. A ladder that takes sides away would answer 0 for every wall. */
+check('opposite sides do connect: mask 5 is a row, not a contradiction', ctm.resolve(full, 5) === 5);
+check('a set that does not carry the row picture says so, rather than inventing one',
+    ctm.resolve({ 0: 'none', 1: 'n', 4: 's' }, 5) === 0);
 check('a set that names nothing usable answers null, so the block keeps its own texture',
     ctm.resolve({}, 255) === null);
 
@@ -122,6 +125,132 @@ check('a single-picture method ignores the neighbours',
 const untouched = ctm.createCtm({});
 untouched.add('assets/minecraft/mcpatcher/ctm/readme.properties', 'note=this is not a rule\n');
 check('a file that is not a rule is not read as one', untouched.rules().length === 0);
+
+/* ---------- which neighbour is which, on each face ---------- */
+
+/* A mask is two-dimensional and every face of a cube has its own plane. Up is north. */
+check('on top, the picture\'s top edge is north',
+    JSON.stringify(ctm.offsetFor('up', 'north')) === JSON.stringify([0, 0, -1]),
+    JSON.stringify(ctm.offsetFor('up', 'north')));
+check('and its right edge is east', JSON.stringify(ctm.offsetFor('up', 'east')) === JSON.stringify([1, 0, 0]));
+check('on the north face, up the picture is up in the world',
+    JSON.stringify(ctm.offsetFor('north', 'north')) === JSON.stringify([0, 1, 0]),
+    JSON.stringify(ctm.offsetFor('north', 'north')));
+check('on the south face, up the picture is still up, and right is -X',
+    JSON.stringify(ctm.offsetFor('south', 'north')) === JSON.stringify([0, 1, 0])
+    && JSON.stringify(ctm.offsetFor('south', 'east')) === JSON.stringify([-1, 0, 0]));
+check('on the east face, right the picture is -Z',
+    JSON.stringify(ctm.offsetFor('east', 'east')) === JSON.stringify([0, 0, -1]));
+check('on the west face, right the picture is +Z',
+    JSON.stringify(ctm.offsetFor('west', 'east')) === JSON.stringify([0, 0, 1]));
+
+/* a column of glass: a block at (0,0,0), glass above and below, nothing beside */
+const column = (dx, dy, dz) => dy !== 0 && dx === 0 && dz === 0;
+const columnMask = ctm.maskFor('east', column);
+check('a column connects up and down on its side', columnMask === (ctm.BITS.north | ctm.BITS.south),
+    String(columnMask));
+check('and the top face of a column connects to nothing at all', ctm.maskFor('up', column) === 0);
+
+/* a row along X: glass to east and west */
+const row = (dx, dy, dz) => dx !== 0 && dy === 0 && dz === 0;
+check('a row connects left and right on its top face',
+    ctm.maskFor('up', row) === (ctm.BITS.east | ctm.BITS.west), String(ctm.maskFor('up', row)));
+/* the same row seen from the side: the glass to the east and west of it are to the picture's
+ * right and left, so the mask is east|west either way — different face, same picture plane */
+check('and that row seen from its north face connects left and right',
+    ctm.maskFor('north', row) === (ctm.BITS.east | ctm.BITS.west), String(ctm.maskFor('north', row)));
+
+/* a truth that throws is a neighbour that does not connect, not a crashed chunk build */
+check('a neighbour test that throws is a miss, not a crash',
+    ctm.maskFor('up', () => { throw new Error('no world'); }) === 0);
+
+/* ---------- the faces a rule was written for ---------- */
+
+check('top and bottom are spelled the format\'s way',
+    JSON.stringify(ctm.parseFaces('top bottom')) === JSON.stringify(['up', 'down']));
+check('sides is four faces', JSON.stringify(ctm.parseFaces('sides'))
+    === JSON.stringify(['north', 'south', 'east', 'west']));
+check('no list means every face', ctm.parseFaces('all') === null && ctm.parseFaces('') === null);
+
+/* ---------- the pack that was uploaded ---------- */
+
+const fs = require('fs');
+const path = require('path');
+const zip = require('../../mod2efi/lib/zip');
+const PACK = path.join(__dirname, '..', '..', '..', 'BackportingGlassTextures-1.0.zip');
+if (fs.existsSync(PACK)) {
+    const buf = fs.readFileSync(PACK);
+    const listing = zip.entries(buf);
+    const wanted = listing.find(entry => /mcpatcher\/ctm\/glass\/glass\.properties$/.test(entry.name));
+    check('the pack ships a ctm rule where the format puts one', !!wanted);
+    const text = zip.read(buf, wanted).toString('utf8');
+    const pack = ctm.createCtm({});
+    pack.add(wanted.name, text);
+    const rule = pack.rules()[0];
+    check('it is the 47-picture method with a full set', rule.method === 'ctm' && rule.tileCount === 47,
+        JSON.stringify([rule.method, rule.tileCount]));
+    check('it applies to glass, which that file names by its block number',
+        pack.rulesFor('minecraft:glass', 0, 'glass', 20).length === 1
+        && pack.rulesFor('minecraft:glass', 0, 'glass', 1).length === 0,
+        JSON.stringify(pack.rulesFor('minecraft:glass', 0, 'glass', 20).map(r => r.file)));
+    check('its pictures are numbered by their position, so mask 5 is 5.png',
+        pack.tileFor(pack.rules()[0], 5) === 'assets/minecraft/mcpatcher/ctm/glass/5.png',
+        String(pack.tileFor(pack.rules()[0], 5)));
+    check('every one of the 47 masks has a picture of its own',
+        Object.keys(rule.tiles).length === 47
+        && [0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 16, 31, 46].every(mask =>
+            /\/glass\/\d+\.png$/.test(pack.tileFor(rule, mask) || '')));
+    check('a mask the classic set does not carry is answered by the ladder, not by nothing',
+        pack.tileFor(rule, 0xFF) !== null);
+} else {
+    check('the uploaded glass pack is in the repository', false, PACK);
+}
+
+/* ---------- moving a quad from one picture to another ---------- */
+
+const from = { minU: 0, minV: 0, maxU: 0.25, maxV: 0.25 };
+const to = { minU: 0.5, minV: 0.5, maxU: 0.75, maxV: 0.75 };
+
+function quad(uvs) {
+    const data = new Int32Array(4 * 8);
+    const floats = new Float32Array(data.buffer);
+    uvs.forEach((pair, i) => { floats[i * 8 + 4] = pair[0]; floats[i * 8 + 5] = pair[1]; });
+    return { data, floats };
+}
+
+const corners = [[0, 0], [0.25, 0], [0.25, 0.25], [0, 0.25]];
+const baked = quad(corners);
+check('a quad is moved whole from one picture to another',
+    ctm.rebakeQuad(baked, from, to) === true
+    && Math.abs(baked.floats[4] - 0.5) < 1e-6 && Math.abs(baked.floats[5] - 0.5) < 1e-6
+    && Math.abs(baked.floats[8 * 2 + 4] - 0.75) < 1e-6 && Math.abs(baked.floats[8 * 2 + 5] - 0.75) < 1e-6,
+    [...baked.floats].slice(4, 6).join(','));
+
+/* a picture of a different size on the atlas still fills the quad: the corners are scaled, not
+ * shifted, which is what makes a 32-pixel picture in a 16-pixel slot line up */
+const wider = { minU: 0.5, minV: 0, maxU: 1, maxV: 0.125 };
+const scaled = quad(corners);
+ctm.rebakeQuad(scaled, from, wider);
+check('a picture with a different size is scaled into, not just offset',
+    Math.abs(scaled.floats[4] - 0.5) < 1e-6 && Math.abs(scaled.floats[8 * 2 + 4] - 1) < 1e-6,
+    [...scaled.floats].slice(4, 30).filter((_, i) => i % 2 === 0).join(','));
+
+check('a sprite with no atlas box is refused rather than dividing by zero',
+    ctm.rebakeQuad(quad(corners), { minU: 0, minV: 0, maxU: 0, maxV: 0 }, to) === false);
+check('and the atlas box is read off the client\'s own sprite fields',
+    JSON.stringify(ctm.boxOf({ $minU: 0.5, $minV: 0.25, $maxU: 0.75, $maxV: 0.5 }))
+    === JSON.stringify({ minU: 0.5, minV: 0.25, maxU: 0.75, maxV: 0.5 }));
+
+/* ---------- special names ---------- */
+
+const specials = ctm.compileRule('a/b.properties', 'method=ctm\nmatchBlocks=dirt\ntiles=0-2 <default> <skip>\n');
+check('a picture that means "the block\'s own" answers nothing, so the block keeps it',
+    specials.tiles[3] === '<default>' && specials.tiles[4] === '<skip>');
+
+/* ---------- methods this does not draw yet say so ---------- */
+
+const compact = ctm.compileRule('a/c.properties', 'method=ctm_compact\nmatchBlocks=dirt\ntiles=0-4\n');
+check('a compact set is not answered with a guess', ctm.createCtm({}).tileFor(compact, 5) === null);
 
 console.log('');
 if (failures.length) {

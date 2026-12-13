@@ -73,21 +73,36 @@ function parseTiles(value) {
   return out;
 }
 
+const ALL_FACES = ['up', 'down', 'north', 'south', 'east', 'west'];
+const SIDE_FACES = ['north', 'south', 'east', 'west'];
+
+/** `faces=` in the format's spelling: bottom/top/north/south/east/west/sides/all. */
 function parseFaces(value) {
-  const text = String(value || '').toLowerCase();
+  const text = String(value || '').toLowerCase().trim();
   if (!text || text === 'all') return null;              /* every face */
-  if (text === 'sides') return ['north', 'east', 'south', 'west'];
-  if (text.indexOf('top') >= 0 && text.indexOf('bottom') >= 0) return ['up', 'down', 'sides'];
-  return text.split(/[\s,]+/).filter(Boolean);
+  const out = [];
+  text.split(/[\s,]+/).filter(Boolean).forEach(entry => {
+    if (entry === 'sides') { SIDE_FACES.forEach(f => { if (out.indexOf(f) < 0) out.push(f); }); return; }
+    const name = entry === 'top' ? 'up' : entry === 'bottom' ? 'down' : entry;
+    if (ALL_FACES.indexOf(name) >= 0 && out.indexOf(name) < 0) out.push(name);
+  });
+  return out.length ? out : null;
 }
 
 /** `matchBlocks`: bare names, `name:meta`, `name:*`, and `*`/`all` for everything. */
-function matchBlockSpec(spec, blockName, meta) {
+function matchBlockSpec(spec, blockName, meta, blockId) {
   const entries = String(spec || '').split(/[\s,]+/).filter(Boolean);
   if (!entries.length) return false;
   for (let i = 0; i < entries.length; i++) {
     let entry = entries[i];
     if (entry === '*' || entry === 'all') return true;
+    /* packs written for 1.6-1.12 use the block's number (`matchBlocks=20` is glass), and those
+     * files are still what people ship. The number is only honoured when the caller hands one
+     * over, because a name and a number are not the same question. */
+    if (/^\d+$/.test(entry)) {
+      if (blockId !== undefined && blockId !== null && (blockId | 0) === parseInt(entry, 10)) return true;
+      continue;
+    }
     let wantedMeta = null;
     /* the namespace is also a colon: only a numeric or `*` tail is metadata */
     const colon = entry.lastIndexOf(':');
@@ -143,20 +158,77 @@ function resolve(tiles, mask) {
   });
   if (has(candidate)) return candidate;
 
-  /* both sides of one axis cannot connect through the block */
-  let axis = candidate;
-  if ((axis & BITS.north) && (axis & BITS.south)) axis &= ~(BITS.north | BITS.south);
-  if ((axis & BITS.east) && (axis & BITS.west)) axis &= ~(BITS.east | BITS.west);
-  if (has(axis)) return axis;
-
-  /* then the diagonals, one at a time, and the sides last */
-  let ladder = axis;
+  /* Two opposite sides *can* both connect — a one-block-wide row of glass connects north and
+   * south, and that is mask 5, one of the 47. So the ladder does not take sides away: it drops
+   * corners first, then the sides. */
+  let ladder = candidate;
   for (let i = 0; i < DIAGONALS.length; i++) {
     ladder &= ~BITS[DIAGONALS[i]];
     if (has(ladder)) return ladder;
   }
   if (has(0)) return 0;
   return null;
+}
+
+/**
+ * The texture plane of each face, as the client draws it.
+ *
+ * A mask is two-dimensional: "the block above me connects" means the neighbour on the texture's
+ * *up* edge, which is a different world direction on every face of a cube. Writing those by hand
+ * is how an implementation gets a wall that connects sideways on its top face and not on its
+ * sides. So each face gives two world vectors — `u` to the texture's right, `v` to its bottom —
+ * and every mask bit is a (du, dv) step in that plane.
+ *
+ * up: seen from above, right is +X and down the picture is +Z, so the picture's top edge is north.
+ */
+const FACE_BASIS = {
+  up: { u: [1, 0, 0], v: [0, 0, 1] },
+  down: { u: [1, 0, 0], v: [0, 0, -1] },
+  north: { u: [1, 0, 0], v: [0, -1, 0] },
+  south: { u: [-1, 0, 0], v: [0, -1, 0] },
+  east: { u: [0, 0, -1], v: [0, -1, 0] },
+  west: { u: [0, 0, 1], v: [0, -1, 0] }
+};
+
+/* each mask bit as a step across the picture: du to the right, dv downwards */
+const PICTURE_STEPS = {
+  north: [0, -1], northEast: [1, -1], east: [1, 0], southEast: [1, 1],
+  south: [0, 1], southWest: [-1, 1], west: [-1, 0], northWest: [-1, -1]
+};
+
+/** The world offset of one mask bit on one face, as [dx, dy, dz]. */
+function offsetFor(face, bitName) {
+  const basis = FACE_BASIS[face] || FACE_BASIS.north;
+  const step = PICTURE_STEPS[bitName];
+  if (!step) return null;
+  return [
+    step[0] * basis.u[0] + step[1] * basis.v[0],
+    step[0] * basis.u[1] + step[1] * basis.v[1],
+    step[0] * basis.u[2] + step[1] * basis.v[2]
+  ];
+}
+
+/**
+ * The mask for one face.
+ *
+ * `same(dx, dy, dz)` answers "does the neighbour that far away connect to this block", and that
+ * question is the pack's to ask: `connect=block` compares block names, `connect=tile` compares the
+ * textures they are drawn with, `connect=state` compares the full block state. This does not guess
+ * which one was meant — it is handed a function that already knows.
+ */
+function maskFor(face, same) {
+  let mask = 0;
+  Object.keys(PICTURE_STEPS).forEach(bit => {
+    const offset = offsetFor(face, bit);
+    let connects = false;
+    try {
+      connects = !!same(offset[0], offset[1], offset[2]);
+    } catch (e) {
+      connects = false;
+    }
+    if (connects) mask |= BITS[bit];
+  });
+  return mask;
 }
 
 /**
@@ -173,16 +245,17 @@ function compileRule(file, text, opts) {
   const tileNames = {};
 
   const base = file.replace(/[^/]*$/, '');
-  if (entries.length) {
-    entries.forEach((entry, index) => {
-      const numeric = /^\d+$/.test(entry);
-      /* `tiles=0-46` names pictures by number; `tiles=stone dirt` names them by file, and then
-       * the position in the list is the picture's index */
-      const maskKey = numeric ? parseInt(entry, 10) : index;
-      if (maskKey > 255) return;
-      tileNames[maskKey] = numeric ? (base + entry + '.png') : (base + entry.replace(/\.png$/i, '') + '.png');
-    });
-  }
+  entries.forEach((entry, index) => {
+    /* The index is the *position* in the expanded list, whatever the entry is called: the docs
+     * give `tiles=1 2 3 0 name 30-35` as indices 0..11, not as the numbers written. `<skip>` and
+     * `<default>` keep their position and mean "this case has no picture of its own". */
+    if (index > 255) return;
+    const lower = entry.toLowerCase();
+    if (lower === '<skip>' || lower === '<default>') { tileNames[index] = lower; return; }
+    tileNames[index] = /\.png$/i.test(entry) && entry.indexOf('/') >= 0
+      ? entry                                   /* a full path is used as written */
+      : base + entry.replace(/\.png$/i, '') + '.png';
+  });
 
   return {
     file,
@@ -196,8 +269,17 @@ function compileRule(file, text, opts) {
     connect: properties.connect === undefined ? null : String(properties.connect).trim(),
     metadata: properties.metadata === undefined ? null : String(properties.metadata),
     weight: properties.weight ? parseInt(properties.weight, 10) || 0 : 0,
-    /* methods that do not look at neighbours at all */
-    single: /^(horizontal|vertical|overlay|repeat|fixed)$/.test(method),
+    /* methods that do not look at neighbours at all, and the two that look at one axis */
+    single: /^(overlay|overlay_ctm|overlay_random|overlay_repeat|overlay_fixed|repeat|random|fixed)$/.test(method),
+    axis: method === 'horizontal' ? 'horizontal'
+      : method === 'vertical' ? 'vertical'
+        : method === 'top' ? 'top'
+          : method === 'horizontal+vertical' ? 'horizontal+vertical'
+            : method === 'vertical+horizontal' ? 'vertical+horizontal'
+              : null,
+    /* `connect` decides what "the same" means; the caller does the comparing, this only says
+     * which comparison the file asked for */
+    connect: (properties.connect || null) && String(properties.connect).trim().toLowerCase(),
     note: opts && opts.note ? opts.note : null
   };
 }
@@ -240,14 +322,45 @@ function createCtm(opts) {
     return rule;
   }
 
+  /**
+   * The comparison the file asked for. `block` is the default for a block rule and `tile` for one
+   * that matched by texture, which is what the format specifies.
+   */
+  function connectKind(rule) {
+    if (!rule) return 'block';
+    if (rule.connect) return rule.connect;
+    return rule.matchTiles && !rule.matchBlocks ? 'tile' : 'block';
+  }
+
+  /**
+   * Only the neighbours the method looks at: a horizontal rule connects left and right and must
+   * not be given a mask with a top edge in it, or it would ask for a picture that does not exist.
+   */
+  function narrow(rule, mask) {
+    if (!rule || !rule.axis) return mask;
+    const keep = rule.axis === 'horizontal' ? (BITS.east | BITS.west)
+      : rule.axis === 'vertical' ? (BITS.north | BITS.south)
+        : rule.axis === 'top' ? BITS.north
+          : 0xFF;
+    return rule.axis === 'horizontal+vertical' || rule.axis === 'vertical+horizontal'
+      ? mask : (mask & keep);
+  }
+
   /** Every rule that matches this block and this texture, in the order the pack listed them. */
-  function rulesFor(blockName, meta, textureName) {
+  function rulesFor(blockName, meta, textureName, blockId) {
     const matched = [];
     if (blockName) {
       const direct = byBlock.get(String(blockName));
       if (direct) direct.forEach(rule => {
-        if (matchBlockSpec(rule.matchBlocks, blockName, meta)) matched.push(rule);
+        if (matchBlockSpec(rule.matchBlocks, blockName, meta, blockId)) matched.push(rule);
       });
+      /* a rule that names the block by its number is filed under that number */
+      if (blockId !== undefined && blockId !== null) {
+        const numeric = byBlock.get(String(blockId | 0));
+        if (numeric) numeric.forEach(rule => {
+          if (matchBlockSpec(rule.matchBlocks, blockName, meta, blockId) && matched.indexOf(rule) < 0) matched.push(rule);
+        });
+      }
       const everything = byBlock.get('*');
       if (everything) everything.forEach(rule => { if (matched.indexOf(rule) < 0) matched.push(rule); });
     }
@@ -267,12 +380,22 @@ function createCtm(opts) {
    */
   function tileFor(rule, mask) {
     if (!rule) return null;
+    if (rule.method === 'ctm_compact' || /^overlay/.test(rule.method)) {
+      /* the compact and overlay layouts number their pictures by a table this does not carry yet;
+       * answering with the wrong one is worse than answering nothing, so the block keeps its own
+       * texture and the summary says why */
+      return null;
+    }
     if (rule.single) {
-      const first = Object.keys(rule.tiles).sort((a, b) => a - b)[0];
+      const first = Object.keys(rule.tiles).map(Number).sort((a, b) => a - b)[0];
       return first === undefined ? null : rule.tiles[first];
     }
-    const which = resolve(rule.tiles, mask < 0 ? 0 : mask);
-    return which === null ? null : (rule.tiles[which] || null);
+    const which = resolve(rule.tiles, narrow(rule, mask < 0 ? 0 : mask));
+    if (which === null) return null;
+    const tile = rule.tiles[which];
+    /* `<skip>` says this case has no picture, `<default>` says use the block's own */
+    if (!tile || /^</.test(tile)) return null;
+    return tile;
   }
 
   function summary() {
@@ -294,8 +417,64 @@ function createCtm(opts) {
   };
 }
 
+/**
+ * Move one quad from the picture it was baked against to another picture in the same atlas.
+ *
+ * The client bakes a quad's texture coordinates into its vertex data: each vertex carries two
+ * floats, the atlas position of the corner, not a place within the picture. That is why swapping
+ * the sprite alone changes nothing on screen — the coordinates still point at the old picture.
+ *
+ * So the corners are read back into picture space (0..16, which is what a quad's face UVs are),
+ * and written out through the new picture's own atlas box. Both pictures are in the same atlas, so
+ * this is arithmetic on the numbers already there; nothing is re-uv-mapped from the model.
+ *
+ * `layout` is where the two texture floats live in the vertex: the block format is 8 floats — three
+ * for the corner, four for the colour and light — read as an Int32Array by the buffer. Each vertex
+ * is `stride` floats, the texture pair is at `offset`.
+ */
+function rebakeQuad(vertexData, from, to, layout) {
+  const where = layout || { stride: 8, offset: 4 };
+  if (!vertexData || !from || !to) return false;
+  const data = vertexData.data || vertexData;
+  if (!data || typeof data.length !== 'number') return false;
+  const fromU = from.minU, fromV = from.minV;
+  const fromWidth = from.maxU - from.minU;
+  const fromHeight = from.maxV - from.minV;
+  const toWidth = to.maxU - to.minU;
+  const toHeight = to.maxV - to.minV;
+  if (!(fromWidth > 0) || !(fromHeight > 0)) return false;
+
+  /* the ints are the floats' bits: one view, no copy */
+  const floats = (data.buffer && data.buffer.byteLength)
+    ? new Float32Array(data.buffer, data.byteOffset || 0, data.length)
+    : null;
+  if (!floats) return false;
+  const vertices = Math.floor(data.length / where.stride);
+  for (let i = 0; i < vertices; i++) {
+    const at = i * where.stride + where.offset;
+    if (at + 1 >= floats.length) break;
+    const u = floats[at];
+    const v = floats[at + 1];
+    floats[at] = to.minU + (u - fromU) * toWidth / fromWidth;
+    floats[at + 1] = to.minV + (v - fromV) * toHeight / fromHeight;
+  }
+  return true;
+}
+
+/** The atlas box of a sprite, as the four numbers the re-bake needs. */
+function boxOf(sprite) {
+  if (!sprite) return null;
+  const out = {
+    minU: sprite.$minU, minV: sprite.$minV,
+    maxU: sprite.$maxU, maxV: sprite.$maxV
+  };
+  if (typeof out.minU !== 'number' || typeof out.maxU !== 'number') return null;
+  if (!(out.maxU > out.minU) || !(out.maxV > out.minV)) return null;
+  return out;
+}
+
 module.exports = {
-  BITS, DIAGONALS, SIDES, OPPOSITE,
+  BITS, DIAGONALS, SIDES, OPPOSITE, FACE_BASIS, PICTURE_STEPS, ALL_FACES,
   parseProperties, parseTiles, parseFaces, matchBlockSpec, matchTileSpec,
-  resolve, compileRule, createCtm
+  offsetFor, maskFor, resolve, compileRule, createCtm, rebakeQuad, boxOf
 };
