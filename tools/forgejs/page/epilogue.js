@@ -1251,7 +1251,7 @@
         var out = original.apply(this, arguments);
         var busy = false;
         try { busy = typeof $rt_suspending === 'function' && $rt_suspending(); } catch (e) { busy = true; }
-        if (!busy && (screens.pending || ctmState.reloadAsked)) {
+        if (!busy && (screens.pending || ctmState.reloadAsked || ctmState.worldAsked)) {
           try { flushScreen(); } catch (e2) { fail('screen queue', e2); }
           try { ctmFlushReload(); } catch (e3) { fail('ctm reload', e3); }
         }
@@ -1263,39 +1263,100 @@
 
   /* ---------- connected textures ----------
    *
-   * The rules, the mask and the re-bake live on the page (forge/ctm.js), where they are tested
-   * against the format. What can only happen here is the three things the client owns: asking the
-   * world what is next to a block, putting the pack's pictures into the block atlas, and handing
-   * the renderer a quad that points at one of them.
+   * The format, the mask and the re-bake are the page's (forge/ctm.js), and they are tested
+   * against the format. What only the client can do is the three things below: put the pack's
+   * pictures somewhere the atlas knows about, answer "which picture for this face", and hand the
+   * renderer a quad that points at it.
    *
-   * The pack's pictures are under mcpatcher/ctm, not textures, so the client never stitches
-   * them — an atlas only knows the folders it is told about. They are stitched from here instead:
-   * the page decodes them into pixels, and every stitch gets them added before the layout is
-   * computed, so the client places and uploads them exactly like its own.
+   * The pictures are under mcpatcher/ctm, outside textures/, so nothing stitches them. But the
+   * client's atlas loader does not walk folders either: it walks the sprites it has been told to
+   * register, and loads each one from the resource manager by its own name. So all that is needed
+   * is to name them — the client reads the file, reads the image, gives it a place, gives it a
+   * texture box, uploads it and files it under its name. Registering after the atlas is built
+   * would get a name and no place; registering before it is built is the whole job.
    */
   var ctmState = C.ctm = {
-    pixels: null,          /* name -> { width, height, pixels }, decoded by the page */
-    sprites: {},           /* name -> the client's own sprite object */
-    waiting: false,        /* decoded pictures that are not in an atlas yet */
-    added: 0, quads: 0, faces: 0, atlases: 0,
-    hooked: null, error: null, missed: 0
+    names: null,          /* the atlas names the page wants */
+    registered: 0,        /* how many were named to the client */
+    inAtlas: 0,           /* how many came back with a place and a picture */
+    missing: 0,           /* how many the client could not read — the pack is not loaded */
+    quads: 0,             /* quads re-pointed at a connected picture */
+    blocks: 0,            /* blocks whose quads were asked about */
+    atlas: 'idle',        /* idle -> waiting -> live | missing */
+    error: null, hooked: null, reloadAsked: false, reloads: 0
   };
 
-  function ctmName(path) {
-    /* assets/minecraft/mcpatcher/ctm/glass/5.png -> minecraft:mcpatcher/ctm/glass/5.png */
-    var text = String(path || '');
-    if (text.indexOf('assets/') === 0) text = text.slice(7);
-    var cut = text.indexOf('/');
-    if (cut < 0) return text;
-    return text.slice(0, cut) + ':' + text.slice(cut + 1);
+  function ctmBlocksMap() {
+    var m = mc();
+    return (m && m.$textureMapBlocks) || null;
   }
 
-  /** The page's decision: which picture for this face, with these neighbours. */
-  function ctmResolve(blockId, texture, face, same) {
-    var resolve = window.__potatoCtmResolve;
-    if (typeof resolve !== 'function') return null;
-    try { return resolve(blockId, texture, face, same); } catch (e) { ctmState.error = 'resolve: ' + (e && e.message ? e.message : e); return null; }
+  function ctmLocation(name) {
+    var location = new nmu_ResourceLocation();
+    nmu_ResourceLocation__init_(location, $rt_str(String(name)));
+    return location;
   }
+
+  function ctmBox(sprite) {
+    if (!sprite) return null;
+    var box = { minU: sprite.$minU, minV: sprite.$minV, maxU: sprite.$maxU, maxV: sprite.$maxV };
+    if (!(box.maxU > box.minU) || !(box.maxV > box.minV)) return null;
+    return box;
+  }
+
+  /** Name every picture to the client, before it builds the atlas. */
+  /**
+   * Which atlas this is. The blocks atlas is the one the client keeps in its own field; the
+   * same build runs for the item atlas, and a glass tile in there would be a wasted place. Before
+   * the client object exists the path it was built with is all there is to go on.
+   */
+  function ctmIsBlocksAtlas(map) {
+    var blocks = ctmBlocksMap();
+    if (blocks) return blocks === map;
+    try { return String(map.$basePath) === 'textures/atlas/blocks.png'; } catch (e) { return false; }
+  }
+
+  function ctmRegister(map) {
+    var names = ctmState.names;
+    if (!names || !names.length) return;
+    var named = 0;
+    for (var i = 0; i < names.length; i++) {
+      try {
+        nmcrt_TextureMap_registerSprite(map, ctmLocation(names[i]));
+        named++;
+      } catch (e) {
+        if (!ctmState.error) ctmState.error = 'register ' + names[i] + ': ' + (e && e.message ? e.message : e);
+      }
+    }
+    ctmState.registered = named;
+  }
+
+  /** After the atlas is built: which of those names actually got a picture. */
+  function ctmVerify(map) {
+    var names = ctmState.names;
+    if (!names || !names.length || !map || !map.$mapUploadedSprites) return;
+    var uploaded = map.$mapUploadedSprites;
+    var size = 0;
+    try { size = ju_HashMap_size(uploaded); } catch (e) { size = 0; }
+    /* a whole blocks atlas holds hundreds of sprites; anything smaller is a build in progress */
+    if (size < 64) return;
+    var live = 0, absent = 0;
+    for (var i = 0; i < names.length; i++) {
+      var sprite = null;
+      try { sprite = ju_HashMap_get(uploaded, $rt_str(names[i])); } catch (e) { sprite = null; }
+      if (sprite && sprite !== map.$missingImage && ctmBox(sprite)) live++;
+      else absent++;
+    }
+    ctmState.inAtlas = live;
+    ctmState.missing = absent;
+    ctmState.atlas = live ? 'live' : 'missing';
+    /* the pictures are in the atlas, but every chunk in the world was built from the model's own
+     * coordinates and is still cached that way. Loaded chunks are re-meshed where the client owns
+     * that: loadRenderers, on the game's thread, once. */
+    if (live && !ctmState.worldRebuilt) ctmState.worldAsked = true;
+  }
+
+  /* ---------- the neighbour test and the re-bake ---------- */
 
   function ctmFace(face) {
     try {
@@ -1309,81 +1370,97 @@
     return null;
   }
 
-  /** Does the block dx,dy,dz away connect? Same block, which is what connect=block means. */
+  /** The same question the format means by connect=block: is that neighbour the same block. */
   function ctmSame(access, pos, blockId) {
     return function (dx, dy, dz) {
-      if (!access || !pos || blockId === null) return false;
+      if (!access || !pos) return false;
       var at = new nmum_BlockPos();
       nmum_BlockPos__init_1(at, (pos.$x0 | 0) + dx, (pos.$y0 | 0) + dy, (pos.$z0 | 0) + dz);
       var state = access.$getBlockState(at);
       if (!state || !state.$block) return false;
-      var other = nmb_Block_getIdFromBlock(state.$block);
-      return (other | 0) === (blockId | 0);
+      var other = null;
+      try { other = nmb_Block_getIdFromBlock(state.$block) | 0; } catch (e) { return false; }
+      return other === (blockId | 0);
     };
   }
 
-  function ctmBox(sprite) {
-    if (!sprite) return null;
-    var box = { minU: sprite.$minU, minV: sprite.$minV, maxU: sprite.$maxU, maxV: sprite.$maxV };
-    if (!(box.maxU > box.minU) || !(box.maxV > box.minV)) return null;
-    return box;
+  /** Which picture for this face, with these neighbours. The page owns the rules. */
+  function ctmResolve(blockId, texture, face, same) {
+    var resolve = window.__potatoCtmResolve;
+    if (typeof resolve !== 'function') return null;
+    try { return resolve(blockId, texture, face, same); }
+    catch (e) {
+      if (!ctmState.error) ctmState.error = 'resolve: ' + (e && e.message ? e.message : e);
+      return null;
+    }
   }
 
   /**
-   * A quad whose texture coordinates have moved to another picture in the same atlas, and a copy
-   * rather than the model's own: a BakedQuad is shared by every block that uses that model, so
-   * editing one in place would move the texture of every glass block in the world.
+   * Move a quad's texture coordinates from its own picture to another in the same atlas, on a copy.
+   * A BakedQuad is shared by every block that uses that model: editing it in place would move the
+   * texture of every glass block in the world at once.
    */
-  function ctmQuad(quad, to) {
-    var from = ctmBox(quad.$sprite);
-    if (!from) return null;
+  /* VertexFormat.BLOCK, in floats: position 3, colour 1, texture 2, normal 1 — seven per vertex,
+   * so the texture pair sits at 4 and every step is 7. */
+  var CTM_STRIDE = 7;
+  var CTM_UV = 4;
+
+  function ctmVertexData(quad) {
     var data = quad.$vertexData;
-    if (!data || !data.data) return null;
-    var copy = Object.create(Object.getPrototypeOf(data));
-    Object.keys(data).forEach(function (key) { copy[key] = data[key]; });
-    copy.data = new Int32Array(data.data);
-    var clone = Object.create(Object.getPrototypeOf(quad));
-    Object.keys(quad).forEach(function (key) { clone[key] = quad[key]; });
-    clone.$vertexData = copy;
-    if (!ctmRebake(copy, from, to)) return null;
-    clone.$sprite = to.sprite;
-    return clone;
+    if (!data) return null;
+    if (data.data && data.data.buffer) return data.data;         /* the port's int[] object */
+    if (data.buffer && typeof data.length === 'number') return data; /* a plain typed array */
+    return null;
   }
 
-  /* the re-bake and the mask are one function each on the page; this is the same arithmetic, kept
-   * here so a quad can be moved without a round trip through the page for every face */
-  function ctmRebake(vertexData, from, to) {
-    var data = vertexData.data;
-    var floats = null;
-    try { floats = new Float32Array(data.buffer, data.byteOffset || 0, data.length); } catch (e) { return false; }
+  function ctmMove(quad, from, to) {
+    var original = ctmVertexData(quad);
+    if (!original) return null;
     var fromWidth = from.maxU - from.minU;
     var fromHeight = from.maxV - from.minV;
-    if (!(fromWidth > 0) || !(fromHeight > 0)) return false;
+    if (!(fromWidth > 0) || !(fromHeight > 0)) return null;
+    /* the coordinates are read and written through the copy, so the model's own quad keeps the
+     * texture every other block on that model is using */
+    var moved = new Int32Array(original);
+    var floats = null;
+    try { floats = new Float32Array(moved.buffer, 0, moved.length); } catch (e) { return null; }
+
     var toWidth = to.maxU - to.minU;
     var toHeight = to.maxV - to.minV;
-    for (var at = 4; at + 1 < floats.length; at += 8) {
-      floats[at] = to.minU + (floats[at] - from.minU) * toWidth / fromWidth;
-      floats[at + 1] = to.minV + (floats[at + 1] - from.minV) * toHeight / fromHeight;
+    var count = 0;
+    for (var at = CTM_UV; at + 1 < floats.length; at += CTM_STRIDE) {
+      var u = (floats[at] - from.minU) / fromWidth;
+      var v = (floats[at + 1] - from.minV) / fromHeight;
+      floats[at] = to.minU + u * toWidth;
+      floats[at + 1] = to.minV + v * toHeight;
+      count++;
     }
-    return true;
+    if (!count) return null;
+
+    var copyData = Object.create(Object.getPrototypeOf(quad.$vertexData));
+    Object.keys(quad.$vertexData).forEach(function (key) { copyData[key] = quad.$vertexData[key]; });
+    copyData.data = moved;
+    var copy = Object.create(Object.getPrototypeOf(quad));
+    Object.keys(quad).forEach(function (key) { copy[key] = quad[key]; });
+    copy.$vertexData = quad.$vertexData.data ? copyData : moved;
+    return copy;
   }
 
-  /** A list the client can read: it only ever asks for its size and its index. */
+  /**
+   * A list the renderer can read when the quads changed: it only ever asks for its size and its
+   * index, so a plain array behind those two answers is a list as far as it is concerned.
+   */
   function ctmList(items) {
     return {
-      $items: items,
       $size: function () { return items.length; },
       $get2: function (i) { return items[i]; },
       $isEmpty: function () { return items.length === 0; }
     };
   }
 
-  /**
-   * The quads for one block, with the faces the pack has a picture for pointed at it.
-   * Answers null when nothing changed, so the caller can pass the model's own list straight on.
-   */
+  /** The quads for one block, with the faces the pack has a picture for pointed at it. */
   function ctmSwap(state, pos, access, list) {
-    if (!ctmState.added || !list || !state || !pos) return null;
+    if (!ctmState.inAtlas || !list || !state || !pos) return null;
     var block = state.$block;
     if (!block) return null;
     var blockId = null;
@@ -1391,6 +1468,8 @@
     var size = 0;
     try { size = list.$size() | 0; } catch (e) { return null; }
     if (!size) return null;
+    var map = ctmBlocksMap();
+    if (!map) return null;
 
     var items = null;
     for (var i = 0; i < size; i++) {
@@ -1402,13 +1481,16 @@
       try { texture = $rt_ustr(quad.$sprite.$iconName); } catch (e) { texture = null; }
       var chosen = ctmResolve(blockId, texture, face, ctmSame(access, pos, blockId));
       if (!chosen || !chosen.tile) continue;
-      var sprite = ctmState.sprites[chosen.tile];
-      if (!sprite) { ctmState.missed++; continue; }
-      var box = ctmBox(sprite);
-      if (!box) continue;
-      box.sprite = sprite;
-      var swapped = ctmQuad(quad, box);
+      var sprite = null;
+      try { sprite = nmcrt_TextureMap_getAtlasSprite(map, $rt_str(chosen.tile)); } catch (e) { sprite = null; }
+      if (!sprite || sprite === map.$missingImage) continue;
+      var to = ctmBox(sprite);
+      if (!to) continue;
+      var from = ctmBox(quad.$sprite);
+      if (!from) continue;
+      var swapped = ctmMove(quad, from, to);
       if (!swapped) continue;
+      swapped.$sprite = sprite;
       if (!items) {
         items = new Array(size);
         for (var k = 0; k < size; k++) items[k] = list.$get2(k);
@@ -1416,74 +1498,33 @@
       items[i] = swapped;
       ctmState.quads++;
     }
-    ctmState.faces++;
+    ctmState.blocks++;
     return items ? ctmList(items) : null;
   }
 
-  /* ---------- the pictures, into the atlas ----------
-   *
-   * A stitch is the one moment the atlas layout can still change: the client adds its sprites,
-   * asks for the stitch, and only then does everything get a place and a texture box. So the
-   * pack's pictures go in just before that call, and the client does the rest — the place, the
-   * box, the upload and the registration under their names.
-   */
-  function ctmMakeSprite(name, image) {
-    var sprite = new nmcrt_TextureAtlasSprite();
-    sprite.$iconName = $rt_str(name);
-    sprite.$width9 = image.width | 0;
-    sprite.$height12 = image.height | 0;
-    var frames = new iudfo_ObjectArrayList();
-    iudfo_ObjectArrayList__init_(frames);
-    iudfo_ObjectArrayList_add(frames, $rt_createIntArrayFromData(image.pixels));
-    sprite.$framesTextureData = frames;
-    try { nmcrt_TextureAtlasSprite_generateMipmaps(sprite, ctmState.mipLevels | 0); } catch (e) { /* level 0 is enough to draw */ }
-    return sprite;
-  }
-
-  function ctmAddSprites(stitcher) {
-    if (!ctmState.pixels || !ctmState.waiting) return;
-    var names = Object.keys(ctmState.pixels);
-    for (var i = 0; i < names.length; i++) {
-      var name = names[i];
-      if (ctmState.sprites[name]) continue;
-      var image = ctmState.pixels[name];
-      if (!image || !image.pixels || !(image.width > 0)) continue;
-      var sprite = ctmMakeSprite(name, image);
-      ctmState.sprites[name] = sprite;
-      try {
-        nmcrt_Stitcher_addSprite(stitcher, sprite);
-        ctmState.added++;
-      } catch (e) {
-        delete ctmState.sprites[name];
-        ctmState.error = 'stitch: ' + (e && e.message ? e.message : e);
-      }
-    }
-    if (ctmState.added) {
-      ctmState.waiting = false;
-      ctmState.atlases++;
-    }
-  }
+  /* ---------- what the page hands over ---------- */
 
   /**
-   * The page hands over decoded pictures. They cannot be stitched where they are handed over —
-   * the atlas is built on the game's own thread and there is no atlas to add to at that moment —
-   * so they wait for the next stitch, and the page asks the client to rebuild the atlas when it
-   * has something waiting.
+   * The atlas names the pack's rules want, e.g. minecraft:mcpatcher/ctm/glass/5.png.
+   *
+   * Nothing is stitched here: they are named, and the next atlas build picks them up. The page
+   * asks for that build with ctmRequestReload.
    */
-  C.ctmFeed = function (pixels, mipLevels) {
-    if (!pixels) return false;
-    ctmState.pixels = pixels;
-    ctmState.waiting = true;
-    ctmState.mipLevels = mipLevels | 0;
+  C.ctmFeed = function (names) {
+    if (!names || !names.length) return false;
+    ctmState.names = names.slice();
+    ctmState.atlas = 'waiting';
+    ctmState.inAtlas = 0;
+    ctmState.missing = 0;
+    ctmState.registered = 0;
     return true;
   };
 
   /**
    * Ask for the atlas to be rebuilt, on the game's thread.
    *
-   * The pictures only get stitched when the client rebuilds its textures, and that is a resumable
-   * client method: calling it from a page callback can strand it half way. So it is flagged here
-   * and run at the end of the next frame, from the same place the screen queue is answered.
+   * A rebuild is a resumable client method, so it is flagged here and run at the end of the next
+   * frame from the same place the screen queue is answered, never called from a callback.
    */
   C.ctmRequestReload = function () {
     ctmState.reloadAsked = true;
@@ -1491,58 +1532,66 @@
   };
 
   function ctmFlushReload() {
-    if (!ctmState.reloadAsked) return;
-    ctmState.reloadAsked = false;
     var m = mc();
-    if (!m) { ctmState.error = 'no client instance to reload textures for'; return; }
-    try {
-      if (typeof nmc_Minecraft_refreshResources === 'function') {
+    if (ctmState.reloadAsked) {
+      ctmState.reloadAsked = false;
+      if (!m) { ctmState.error = 'no client instance to reload textures for'; return; }
+      try {
         nmc_Minecraft_refreshResources(m);
-        ctmState.reloaded = (ctmState.reloaded | 0) + 1;
+        ctmState.reloads = (ctmState.reloads | 0) + 1;
+      } catch (e) {
+        ctmState.error = 'reload: ' + (e && e.message ? e.message : e);
       }
-    } catch (e) {
-      ctmState.error = 'reload: ' + (e && e.message ? e.message : e);
+      return;
+    }
+    if (ctmState.worldAsked) {
+      ctmState.worldAsked = false;
+      ctmState.worldRebuilt = (ctmState.worldRebuilt | 0) + 1;
+      if (!m || !m.$renderGlobal || !m.$world) return;
+      try {
+        nmcr_RenderGlobal_loadRenderers(m.$renderGlobal);
+      } catch (e) {
+        ctmState.error = 'world: ' + (e && e.message ? e.message : e);
+      }
     }
   }
 
   C.ctmSummary = function () {
     return {
-      pictures: ctmState.pixels ? Object.keys(ctmState.pixels).length : 0,
-      inAtlas: ctmState.added, atlases: ctmState.atlases,
-      quads: ctmState.quads, blocks: ctmState.faces,
-      missed: ctmState.missed, error: ctmState.error
+      named: ctmState.names ? ctmState.names.length : 0,
+      registered: ctmState.registered, inAtlas: ctmState.inAtlas,
+      missing: ctmState.missing, atlas: ctmState.atlas,
+      quads: ctmState.quads, blocks: ctmState.blocks,
+      reloads: ctmState.reloads, worldRebuilt: ctmState.worldRebuilt | 0,
+      error: ctmState.error
     };
   };
 
+  /** The mover, exposed so a test can check the arithmetic without an atlas. */
+  C.ctmMoveQuad = function (quad, from, to) { return ctmMove(quad, from, to); };
+
+  /** Put one picture in front of the client and say whether it can read it at all. */
+  C.ctmProbe = function (name) {
+    var map = ctmBlocksMap();
+    if (!map) return { ok: false, why: 'no blocks atlas' };
+    var sprite = null;
+    try { sprite = nmcrt_TextureMap_getAtlasSprite(map, $rt_str(String(name))); } catch (e) { sprite = null; }
+    var box = ctmBox(sprite);
+    return { ok: !!(box && sprite !== map.$missingImage), box: box, named: String(name) };
+  };
+
+  /* ---------- the hooks ---------- */
+
   function installCtm() {
-    /* only the atlas that has block textures in it gets the pack's pictures: the same stitch runs
-     * for the item atlas, and a glass tile in there is a wasted place */
-    var looksLikeBlocks = function (names) {
-      for (var i = 0; i < names.length; i++) {
-        if (/blocks\//.test(names[i])) return true;
-      }
-      return false;
-    };
-    var seen = [];
-    var current = null;
-    C.wrap('nmcrt_Stitcher_addSprite', function (original) {
-      return function (stitcher, sprite) {
-        try {
-          var name = sprite && sprite.$iconName ? $rt_ustr(sprite.$iconName) : null;
-          if (name) {
-            if (!stitcher.__potatoNames) stitcher.__potatoNames = [];
-            stitcher.__potatoNames.push(name);
-          }
-        } catch (e) { /* a name is not worth a failed stitch */ }
-        return original.apply(this, arguments);
-      };
-    });
-    C.wrap('nmcrt_Stitcher_doStitch', function (original) {
-      return function () {
-        try {
-          if (this && looksLikeBlocks(this.__potatoNames || [])) ctmAddSprites(this);
-        } catch (e) { ctmState.error = 'atlas: ' + (e && e.message ? e.message : e); }
-        return original.apply(this, arguments);
+    /* the atlas build is where the pictures can still be given a place */
+    var atlas = C.wrap('nmcrt_TextureMap_loadTextureAtlas', function (original) {
+      return function (map) {
+        var blocks = false;
+        try { blocks = !!map && ctmIsBlocksAtlas(map); } catch (e) { blocks = false; }
+        if (blocks) { try { ctmRegister(map); } catch (e2) { ctmState.error = 'atlas: ' + (e2 && e2.message ? e2.message : e2); } }
+        var out = original.apply(this, arguments);
+        if (blocks) { try { ctmVerify(map); } catch (e3) { /* a report is not worth a failed atlas */ } }
+        return out;
       };
     });
 
@@ -1551,7 +1600,8 @@
       'smooth: ' + C.wrap('nmcr_BlockModelRenderer_renderQuadsSmooth', function (original) {
         return function ($this, $access, $state, $pos, $buffer, $list) {
           var swapped = null;
-          try { swapped = ctmSwap($state, $pos, $access, $list); } catch (e) { ctmState.error = 'smooth: ' + (e && e.message ? e.message : e); }
+          try { swapped = ctmSwap($state, $pos, $access, $list); }
+          catch (e) { if (!ctmState.error) ctmState.error = 'smooth: ' + (e && e.message ? e.message : e); }
           if (!swapped) return original.apply(this, arguments);
           var args = Array.prototype.slice.call(arguments);
           args[5] = swapped;
@@ -1561,13 +1611,15 @@
       'flat: ' + C.wrap('nmcr_BlockModelRenderer_renderQuadsFlat', function (original) {
         return function ($this, $access, $state, $pos, $brightness, $own, $buffer, $list) {
           var swapped = null;
-          try { swapped = ctmSwap($state, $pos, $access, $list); } catch (e) { ctmState.error = 'flat: ' + (e && e.message ? e.message : e); }
+          try { swapped = ctmSwap($state, $pos, $access, $list); }
+          catch (e) { if (!ctmState.error) ctmState.error = 'flat: ' + (e && e.message ? e.message : e); }
           if (!swapped) return original.apply(this, arguments);
           var args = Array.prototype.slice.call(arguments);
           args[7] = swapped;
           return original.apply(this, args);
         };
-      })
+      }),
+      'atlas: ' + atlas
     ].join(', ');
     if (window.console) window.console.log('[forgejs] connected textures: ' + ctmState.hooked);
   }

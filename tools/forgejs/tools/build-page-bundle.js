@@ -38,6 +38,8 @@ const ENTRIES = [
    * client's own resource manager asks it */
   'tools/forgejs/forge/packs.js',
   'tools/forgejs/forge/customsky.js',
+  /* the connected-texture format, and the mask and re-bake the renderer hook asks it for */
+  'tools/forgejs/forge/ctm.js',
   'tools/forgejs/forge/packsource.js',
   'tools/forgejs/forge/clientpacks.js',
   'tools/forgejs/forge/gl.js',

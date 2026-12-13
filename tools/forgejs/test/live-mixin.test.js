@@ -327,9 +327,31 @@ const waitFor = async (predicate, ms) => {
         String(ctm.hooked));
     check('and the atlas seam is in place for when the page hands over pictures',
         typeof sb.forgejsClient.ctmFeed === 'function'
-        && typeof sb.forgejsClient.ctmRequestReload === 'function');
+        && typeof sb.forgejsClient.ctmRequestReload === 'function'
+        && /atlas: wrapped/.test(String(ctm.hooked)), String(ctm.hooked));
+    /* the mover: a quad the shape the client builds them in, four vertices of seven floats */
+    const quadData = new Int32Array(4 * 7);
+    const quadFloats = new Float32Array(quadData.buffer);
+    for (let v = 0; v < 4; v++) {
+      quadFloats[v * 7 + 4] = v & 1 ? 0.5 : 0.25;
+      quadFloats[v * 7 + 5] = v & 2 ? 0.5 : 0.25;
+    }
+    const from = { minU: 0.25, minV: 0.25, maxU: 0.5, maxV: 0.5 };
+    const to = { minU: 0.75, minV: 0.5, maxU: 1, maxV: 0.75 };
+    const moved = sb.forgejsClient.ctmMoveQuad({ $vertexData: quadData }, from, to);
+    const movedFloats = new Float32Array(moved.$vertexData.buffer);
+    check('a quad moves into the other picture, corner for corner',
+        Math.abs(movedFloats[4] - 0.75) < 1e-6 && Math.abs(movedFloats[5] - 0.5) < 1e-6
+        && Math.abs(movedFloats[1 * 7 + 4] - 1) < 1e-6 && Math.abs(movedFloats[1 * 7 + 5] - 0.5) < 1e-6,
+        [movedFloats[4], movedFloats[5], movedFloats[11], movedFloats[12]].join(','));
+    check('and the model\'s own quad keeps its own texture',
+        quadFloats[4] === 0.25 && quadFloats[5] === 0.25);
+    check('a picture with no area is refused rather than dividing by nothing',
+        sb.forgejsClient.ctmMoveQuad({ $vertexData: quadData }, { minU: 0.5, minV: 0.5, maxU: 0.5, maxV: 0.5 }, to) === null);
+
     const ctmSummary = sb.forgejsClient.ctmSummary();
-    check('the report starts empty rather than pretending', ctmSummary.pictures === 0 && ctmSummary.inAtlas === 0,
+    check('the report starts empty rather than pretending',
+        ctmSummary.named === 0 && ctmSummary.inAtlas === 0 && ctmSummary.atlas === 'idle',
         JSON.stringify(ctmSummary));
 
     /* The button used to be appended by a 150 ms poll, which can only see a screen after it has
