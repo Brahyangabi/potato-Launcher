@@ -1252,6 +1252,186 @@
         note: note
       });
       run.textures = textures;
+      /* ---------- connected textures ----------
+       *
+       * The format, the mask and the re-bake are `forge/ctm.js`'s, and they are tested against the
+       * format rather than against this client. What this does is the three things only the page
+       * can: ask the packs which `ctm` rules exist, decode the pictures they name with the
+       * browser's own PNG decoder, and answer the renderer's question about a face.
+       *
+       * The pictures cannot simply be handed over: they live under `mcpatcher/ctm/`, which the
+       * client's atlas never reads, so the client has to be told to stitch them, and an atlas is
+       * only stitched when the client rebuilds it. So they are decoded first, then the client is
+       * asked to reload its textures once — the same thing F3+T does — and the stitch after that
+       * carries them.
+       */
+      function installCtm() {
+        var ctmModule = null;
+        try { ctmModule = window.ForgeJS.require('tools/forgejs/forge/ctm.js'); } catch (e) { ctmModule = null; }
+        var bridge = window.forgejsClient || null;
+        if (!ctmModule || !bridge || typeof bridge.ctmFeed !== 'function') {
+          note('ctm', 'no connected-texture seam in this build');
+          return;
+        }
+        var ctm = ctmModule.createCtm({ note: note });
+        var state = run.ctm = {
+          enabled: window.__potatoCtm !== false,
+          rules: 0, pictures: 0, decoded: 0, reloaded: false,
+          error: null, summary: null, blocks: 0
+        };
+
+        /** every rule file the packs ship, in the two folder layouts the format allows */
+        function ruleFiles() {
+          var packs = run.packs;
+          if (!packs) return [];
+          var list = packs.packs ? packs.packs() : [packs];
+          var out = [];
+          list.forEach(function (pack) {
+            var names = [];
+            try { names = pack.listResources('assets') || []; } catch (e) { names = []; }
+            names.forEach(function (name) {
+              if (!/\.properties$/i.test(name)) return;
+              if (!/(mcpatcher|optifine)\/ctm\//i.test(name)) return;
+              out.push({ path: name, pack: pack });
+            });
+          });
+          return out;
+        }
+
+        function readBytes(entry) {
+          try { return entry.pack.getResource(entry.path, 'assets'); } catch (e) { return null; }
+        }
+
+        function readText(entry) {
+          var bytes = readBytes(entry);
+          if (!bytes) return null;
+          try {
+            if (typeof bytes === 'string') return bytes;
+            return new TextDecoder('utf-8', { ignoreBOM: false }).decode(bytes);
+          } catch (e) { return null; }
+        }
+
+        /** `assets/minecraft/mcpatcher/ctm/glass/5.png` -> `minecraft:mcpatcher/ctm/glass/5.png` */
+        function spriteName(path) {
+          var text = String(path || '').replace(/^assets\//, '');
+          var cut = text.indexOf('/');
+          return cut < 0 ? text : text.slice(0, cut) + ':' + text.slice(cut + 1);
+        }
+
+        function decode(bytes) {
+          return new Promise(function (resolve, reject) {
+            try {
+              var blob = new Blob([bytes], { type: 'image/png' });
+              var url = URL.createObjectURL(blob);
+              var image = new Image();
+              image.onload = function () {
+                try {
+                  var canvas = document.createElement('canvas');
+                  canvas.width = image.width;
+                  canvas.height = image.height;
+                  var ctx = canvas.getContext('2d');
+                  ctx.drawImage(image, 0, 0);
+                  var data = ctx.getImageData(0, 0, image.width, image.height).data;
+                  var pixels = new Int32Array(image.width * image.height);
+                  for (var i = 0, at = 0; i < pixels.length; i++, at += 4) {
+                    pixels[i] = ((data[at + 3] << 24) | (data[at] << 16) | (data[at + 1] << 8) | data[at + 2]) | 0;
+                  }
+                  URL.revokeObjectURL(url);
+                  resolve({ width: image.width, height: image.height, pixels: pixels });
+                } catch (e) { URL.revokeObjectURL(url); reject(e); }
+              };
+              image.onerror = function () { URL.revokeObjectURL(url); reject(new Error('not a PNG')); };
+              image.src = url;
+            } catch (e) { reject(e); }
+          });
+        }
+
+        /** Read every rule, then every picture those rules name. */
+        function scan() {
+          var files = ruleFiles();
+          files.forEach(function (entry) {
+            var text = readText(entry);
+            if (text) ctm.add(entry.path, text);
+          });
+          state.rules = ctm.rules().length;
+          state.summary = ctm.summary();
+          if (!state.rules) { note('ctm', 'the packs ship no connected-texture rules'); return Promise.resolve(0); }
+
+          var wanted = {};
+          ctm.rules().forEach(function (rule) {
+            Object.keys(rule.tiles).forEach(function (mask) {
+              var path = rule.tiles[mask];
+              if (!path || /^</.test(path)) return;
+              wanted[path] = true;
+            });
+          });
+          var paths = Object.keys(wanted);
+          state.pictures = paths.length;
+
+          var owners = {};
+          files.forEach(function (entry) { owners[entry.path.replace(/\/[^/]*$/, '')] = entry.pack; });
+          var pixels = {};
+          return paths.reduce(function (chain, path) {
+            return chain.then(function () {
+              var folder = path.replace(/\/[^/]*$/, '');
+              var pack = owners[folder];
+              var bytes = null;
+              if (pack) { try { bytes = pack.getResource(path, 'assets'); } catch (e) { bytes = null; } }
+              if (!bytes) return null;
+              return decode(bytes).then(function (image) {
+                pixels[spriteName(path)] = image;
+              }, function (error) {
+                if (!state.error) state.error = path + ': ' + (error && error.message ? error.message : error);
+                return null;
+              });
+            });
+          }, Promise.resolve()).then(function () {
+            state.decoded = Object.keys(pixels).length;
+            if (!state.decoded) { note('ctm', 'the rules name no picture that could be read'); return 0; }
+            var mipmaps = 0;
+            try { if (run.mc && run.mc.$gameSettings) mipmaps = run.mc.$gameSettings.$mipmapLevels | 0; } catch (e) { mipmaps = 0; }
+            bridge.ctmFeed(pixels, mipmaps);
+            if (typeof bridge.ctmRequestReload === 'function') bridge.ctmRequestReload();
+            note('ctm', state.rules + ' rule(s), ' + state.decoded + ' picture(s) decoded for '
+              + (state.summary || 'the packs'));
+            return state.decoded;
+          });
+        }
+
+        /**
+         * The question the renderer asks, once per face: which picture, if any.
+         * `same` is the client's neighbour test, handed in rather than reached for.
+         */
+        window.__potatoCtmResolve = function (blockId, texture, face, same) {
+          if (!state.enabled || !state.decoded) return null;
+          var rules = ctm.rulesFor(null, 0, texture, blockId);
+          if (!rules.length) return null;
+          for (var i = 0; i < rules.length; i++) {
+            var rule = rules[i];
+            if (rule.faces && rule.faces.indexOf(face) < 0) continue;
+            var mask = ctmModule.maskFor(face, same);
+            var tile = ctm.tileFor(rule, mask);
+            if (!tile) continue;
+            state.blocks++;
+            return { tile: spriteName(tile), mask: mask, rule: rule.file };
+          }
+          return null;
+        };
+
+        run.ctmScan = function () {
+          return scan().catch(function (error) {
+            state.error = String(error && error.message || error);
+            note('ctm', 'the rules could not be read: ' + state.error);
+            return 0;
+          });
+        };
+        run.ctm = state;
+        note('ctm', 'reading connected-texture rules from the packs');
+        /* the packs that ship a sky are read after the jars; the same is true here, so the
+         * player's own packs are in the list by the time this runs a second later */
+        setTimeout(function () { run.ctmScan(); }, 1200);
+      }
+
       /* ---------- the packs, as the client searches them ----------
        *
        * Custom sky is read out of a resource pack, so it has to be asked the same
@@ -1287,6 +1467,9 @@
       } catch (skyError) {
         run.sky = null;
         note('sky', 'no sky reader: ' + String(skyError && skyError.message || skyError));
+      }
+      try { installCtm(); } catch (ctmError) {
+        note('ctm', 'no connected textures: ' + String(ctmError && ctmError.message || ctmError));
       }
       /* LWJGL's GL functions, over the client's own GPU state: a mod that reads a
        * texture back (`glGetTexImage`) gets the pixels the client uploaded, because

@@ -111,7 +111,7 @@ function matchBlockSpec(spec, blockName, meta, blockId) {
       if (tail === '*') { wantedMeta = '*'; entry = entry.slice(0, colon); }
       else if (/^\d+$/.test(tail)) { wantedMeta = parseInt(tail, 10); entry = entry.slice(0, colon); }
     }
-    if (entry !== blockName) continue;
+    if (!blockName || entry !== blockName) continue;
     if (wantedMeta === null || wantedMeta === '*') return true;
     if (meta === undefined || meta === null) continue;
     if ((meta & 15) === wantedMeta) return true;
@@ -354,13 +354,16 @@ function createCtm(opts) {
       if (direct) direct.forEach(rule => {
         if (matchBlockSpec(rule.matchBlocks, blockName, meta, blockId)) matched.push(rule);
       });
-      /* a rule that names the block by its number is filed under that number */
-      if (blockId !== undefined && blockId !== null) {
-        const numeric = byBlock.get(String(blockId | 0));
-        if (numeric) numeric.forEach(rule => {
-          if (matchBlockSpec(rule.matchBlocks, blockName, meta, blockId) && matched.indexOf(rule) < 0) matched.push(rule);
-        });
-      }
+    }
+    /* a rule that names the block by its number is filed under that number, and the renderer
+     * often has the number and not the name */
+    if (blockId !== undefined && blockId !== null) {
+      const numeric = byBlock.get(String(blockId | 0));
+      if (numeric) numeric.forEach(rule => {
+        if (matchBlockSpec(rule.matchBlocks, blockName, meta, blockId) && matched.indexOf(rule) < 0) matched.push(rule);
+      });
+    }
+    if (blockName || blockId !== undefined) {
       const everything = byBlock.get('*');
       if (everything) everything.forEach(rule => { if (matched.indexOf(rule) < 0) matched.push(rule); });
     }

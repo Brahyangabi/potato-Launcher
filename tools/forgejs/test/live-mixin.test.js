@@ -319,6 +319,19 @@ const waitFor = async (predicate, ms) => {
         && !!sb.forgejsClient.wrapped['nmcr_EntityRenderer_updateCameraAndRender'],
         JSON.stringify(sb.forgejsClient.screens.queue));
 
+    /* Connected textures: the two paths that turn a block's quads into vertices are the seam,
+     * and the names have to exist in this build or the wrap is a no-op that reports nothing. */
+    const ctm = sb.forgejsClient.ctm || {};
+    check('connected textures hook both quad paths in the real client',
+        /smooth: wrapped/.test(String(ctm.hooked)) && /flat: wrapped/.test(String(ctm.hooked)),
+        String(ctm.hooked));
+    check('and the atlas seam is in place for when the page hands over pictures',
+        typeof sb.forgejsClient.ctmFeed === 'function'
+        && typeof sb.forgejsClient.ctmRequestReload === 'function');
+    const ctmSummary = sb.forgejsClient.ctmSummary();
+    check('the report starts empty rather than pretending', ctmSummary.pictures === 0 && ctmSummary.inAtlas === 0,
+        JSON.stringify(ctmSummary));
+
     /* The button used to be appended by a 150 ms poll, which can only see a screen after it has
      * been drawn: the pause menu painted without it, then grew one. It is now added from inside
      * the screen's own initGui, so the first frame that contains the menu contains the button.

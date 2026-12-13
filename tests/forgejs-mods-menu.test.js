@@ -310,20 +310,33 @@ check('the filter keeps only what matches',
 [...mdoc.querySelectorAll('.pot-tab')].find(t => t.getAttribute('data-tab') === 'tweaks')
     .dispatchEvent(new mw.MouseEvent('click', { bubbles: true }));
 const tweakRows = [...mdoc.querySelectorAll('.pot-tw')];
-check('the Tweaks tab lists the client\'s own switch',
-    tweakRows.length >= 1 && /potato Custom Skies/.test(tweakRows[0].textContent), String(tweakRows.length));
-check('with the sentence that explains what it does',
-    /OptiFine/.test(mdoc.querySelector('.pot-tw-desc').textContent)
-    && /custom sky/i.test(mdoc.querySelector('.pot-tw-desc').textContent));
-check('and it starts on, because the client draws that sky by default',
-    mdoc.querySelector('.pot-sw').classList.contains('on') && mw.__potatoCustomSky === true);
+check('the Tweaks tab lists the client\'s own switches',
+    tweakRows.length >= 2
+    && /potato Custom Skies/.test(tweakRows.map(r => r.textContent).join(' '))
+    && /potato Connected Textures/.test(tweakRows.map(r => r.textContent).join(' ')),
+    String(tweakRows.length));
+const skyRow = tweakRows.find(row => /potato Custom Skies/.test(row.textContent));
+const ctmRow = tweakRows.find(row => /potato Connected Textures/.test(row.textContent));
+check('each one carries the sentence that explains what it does to the game',
+    /OptiFine/.test(skyRow.querySelector('.pot-tw-desc').textContent)
+    && /47 pictures/.test(ctmRow.querySelector('.pot-tw-desc').textContent));
+check('and both start on, because the client does both by default',
+    skyRow.querySelector('.pot-sw').classList.contains('on')
+    && ctmRow.querySelector('.pot-sw').classList.contains('on')
+    && mw.__potatoCustomSky === true && mw.__potatoCtm === true);
 
-mdoc.querySelector('.pot-sw').dispatchEvent(new mw.MouseEvent('click', { bubbles: true }));
-check('turning it off reaches the client, not just the picture',
+skyRow.querySelector('.pot-sw').dispatchEvent(new mw.MouseEvent('click', { bubbles: true }));
+check('turning the sky off reaches the client, not just the picture',
     mw.__potatoCustomSky === false && mw.__potatoTweakState.customSky === false
-    && !mdoc.querySelector('.pot-sw').classList.contains('on'));
-mdoc.querySelector('.pot-sw').dispatchEvent(new mw.MouseEvent('click', { bubbles: true }));
+    && !skyRow.querySelector('.pot-sw').classList.contains('on'));
+skyRow.querySelector('.pot-sw').dispatchEvent(new mw.MouseEvent('click', { bubbles: true }));
 check('and back on again', mw.__potatoCustomSky === true);
+
+ctmRow.querySelector('.pot-sw').dispatchEvent(new mw.MouseEvent('click', { bubbles: true }));
+check('the connected-texture switch reaches the renderer',
+    mw.__potatoCtm === false && mw.__potatoTweakState.connectedTextures === false);
+ctmRow.querySelector('.pot-sw').dispatchEvent(new mw.MouseEvent('click', { bubbles: true }));
+check('and back on again', mw.__potatoCtm === true);
 
 /* the key, and what happens to the game's keys while the window is up */
 

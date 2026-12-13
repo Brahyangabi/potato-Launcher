@@ -79,7 +79,7 @@
       bridgeLine = 'menu: Mods button in (' + b.state.where + (b.state.how ? ' via ' + b.state.how : '') + ')';
     } else bridgeLine = 'bridge: live, waiting for the pause menu';
     lines.textContent =
-      'ForgeJS · ' + state.instance + '\n'
+      'potatoClient · ' + state.instance + '\n'
       + 'client ' + state.version + ' · ' + bridgeLine + '\n'
       + (b && b.state ? 'tries ' + b.state.tries + ' · clicks ' + b.state.clicks + '\n' : '')
       + (state.clientScript ? 'client script ' + Math.round(state.clientScript.size / 1024) + ' KB\n' : '')
@@ -960,16 +960,18 @@
    * over something the client really does. Nothing here is a fresh feature hiding behind a
    * switch: each one changes behaviour that already exists.
    */
-  var tweakState = { customSky: true };
+  var tweakState = { customSky: true, connectedTextures: true };
   try {
     var savedTweaks = global.localStorage && global.localStorage.getItem('potato.tweaks');
     if (savedTweaks) {
       var parsedTweaks = JSON.parse(savedTweaks);
       if (typeof parsedTweaks.customSky === 'boolean') tweakState.customSky = parsedTweaks.customSky;
+      if (typeof parsedTweaks.connectedTextures === 'boolean') tweakState.connectedTextures = parsedTweaks.connectedTextures;
     }
   } catch (e) { /* a blocked localStorage is a forgotten preference, not a broken menu */ }
   global.__potatoTweakState = tweakState;
   global.__potatoCustomSky = tweakState.customSky;
+  global.__potatoCtm = tweakState.connectedTextures;
 
   function saveTweaks() {
     try {
@@ -983,6 +985,27 @@
   }
 
   var TWEAKS = [
+    {
+      id: 'connectedTextures',
+      name: 'potato Connected Textures',
+      blurb: 'Glass that joins up, straight from the pack',
+      desc: 'Reads the connected-texture rules a resource pack ships (mcpatcher/ctm and'
+        + ' optifine/ctm): which pictures belong to a block, and which of its eight neighbours have'
+        + ' to match for each one. A pack with 47 pictures for glass gives glass that joins up'
+        + ' instead of a grid of squares. Off leaves every block with the single texture its pack'
+        + ' gives it.',
+      get: function () { return tweakState.connectedTextures !== false; },
+      set: function (value) {
+        tweakState.connectedTextures = !!value;
+        global.__potatoCtm = !!value;
+        var run = global.__forgejsRun || null;
+        if (run && run.ctm) run.ctm.enabled = !!value;
+        /* the switch changes what the renderer is allowed to do, not the atlas: the pictures are
+         * stitched once, and turning this off only stops them being used */
+        saveTweaks();
+        return tweakState.connectedTextures;
+      }
+    },
     {
       id: 'customSky',
       name: 'potato Custom Skies',
@@ -1159,7 +1182,7 @@
     var win = el('div', 'pot-win');
 
     var top = el('div', 'pot-top');
-    top.appendChild(el('div', 'pot-brand', 'POTATO'));
+    top.appendChild(el('div', 'pot-brand', 'potatoClient'));
     top.appendChild(el('div', 'pot-crumb', state.instance || ''));
     var search = doc.createElement('input');
     search.className = 'pot-search';
@@ -1273,7 +1296,7 @@
       var done = el('button', 'fj-done', 'Done');
       done.addEventListener('click', function () { api.closeMods(); });
       foot.appendChild(done);
-      var note = 'ForgeJS · ' + MODS.length + (MODS.length === 1 ? ' mod' : ' mods')
+      var note = 'potatoClient · ' + MODS.length + (MODS.length === 1 ? ' mod' : ' mods')
         + ' listed from their jars · nothing is executed yet';
       if (MOD_NOTES.length) note += ' · ' + MOD_NOTES.join(' · ');
       foot.appendChild(el('div', 'fj-note', note));
@@ -1417,7 +1440,7 @@
   watchBridge();
   if (global.setInterval) global.setInterval(watchBridge, 400);
 
-  text('patched into ' + state.instance + ' (client ' + state.version + ')');
+  text('potatoClient patched into ' + state.instance + ' (client ' + state.version + ')');
   state.bus = global.forgejs.bus;
   if (doc) {
     if (doc.body) ensurePanel();
