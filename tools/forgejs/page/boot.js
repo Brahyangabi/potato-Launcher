@@ -210,6 +210,20 @@
     }
     var wrap = el('div');
     wrap.appendChild(row);
+    /* One sentence, because the question is not "what are these numbers" but "is
+     * the picture whole": a read that came back with only its top rows filled leaves
+     * every region below them empty, and a mod that extrudes regions then draws the
+     * hat and nothing else — which is exactly what a broken mod looks like. */
+    var shape = read.shape;
+    if (shape) {
+      var words = shape.lastRow < 0
+        ? 'the picture it read is empty — not one pixel came back'
+        : shape.lastRow === shape.rows - 1
+          ? 'the picture it read is complete: its last row is painted'
+          : 'the picture it read stops at row ' + (shape.lastRow + 1) + ' of ' + shape.rows
+            + ' — every row below that came back empty, and no 3D layer can be built from them';
+      wrap.appendChild(el('div', 'fj-skin-note', words));
+    }
     var order = ['hat', 'jacket', 'right sleeve', 'left sleeve', 'right trouser', 'left trouser'];
     var line = function (label, counts) {
       return label + order.map(function (name) { return name + ' ' + counts[name]; }).join(' · ');

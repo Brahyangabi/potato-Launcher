@@ -87,6 +87,31 @@ function skinRegionCounts(bytes, width, height) {
   return counts;
 }
 
+/**
+ * How much of a picture actually arrived: the last row that has a pixel, and how
+ * many pixels are painted at all.
+ *
+ * A read that returns half an image is the failure that looks like a mod bug —
+ * "it draws the hat and nothing else" — because a mod that extrudes regions reads
+ * whatever rows its regions fall on, and an empty bottom half leaves every part
+ * below the hat with nothing to build. Whether the picture is whole is a property
+ * of the read, so the read says it.
+ */
+function pictureShape(bytes, width, height) {
+  if (!bytes || !width || !height) return null;
+  let painted = 0;
+  let lastRow = -1;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (bytes[(x + y * width) * 4 + 3]) {
+        painted += 1;
+        if (y > lastRow) lastRow = y;
+      }
+    }
+  }
+  return { painted: painted, pixels: width * height, lastRow: lastRow, rows: height };
+}
+
 function createGl(options) {
   const opts = options || {};
   const bridge = opts.bridge || null;
@@ -294,7 +319,8 @@ function createGl(options) {
          * part has anything to extrude, and the pair also says which way the read
          * put the picture */
         regions: skinRegionCounts(pixelsOut, width, height),
-        mirrorRegions: skinRegionCounts(mirrored(pixelsOut, width, height), width, height)
+        mirrorRegions: skinRegionCounts(mirrored(pixelsOut, width, height), width, height),
+        shape: pictureShape(pixelsOut, width, height)
       };
       copyInto(pixelsOut, storage, format | 0);
       return undefined;
@@ -367,6 +393,7 @@ function createGl(options) {
     readTexture,
     mirrored,
     skinRegionCounts,
+    pictureShape,
     textureOf,
     rawTextureOf,
     boundTexture,
@@ -375,4 +402,4 @@ function createGl(options) {
   };
 }
 
-module.exports = { createGl, mirrored, skinRegionCounts, GL_TEXTURE_2D, GL_RGBA, GL_RGB, GL_BGRA, GL_UNSIGNED_BYTE };
+module.exports = { createGl, mirrored, skinRegionCounts, pictureShape, GL_TEXTURE_2D, GL_RGBA, GL_RGB, GL_BGRA, GL_UNSIGNED_BYTE };

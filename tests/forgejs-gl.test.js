@@ -222,7 +222,7 @@ fakeContext.checkFramebufferStatus = () => 0x8cd5;
  * the arms are not" can be the player's own skin — no sleeve pixels, nothing to
  * extrude — or a port that read the picture the wrong way up. The panel shows the
  * picture; these two functions are what it shows and counts. */
-const { mirrored, skinRegionCounts } = require('../tools/forgejs/forge/gl');
+const { mirrored, skinRegionCounts, pictureShape } = require('../tools/forgejs/forge/gl');
 
 const skin = new Uint8Array(64 * 64 * 4);
 for (let y = 0; y < 16; y++) {
@@ -243,6 +243,22 @@ check('mirroring a picture moves its top-left pixel to the bottom-left',
     'top ' + upsideDown[3] + ', bottom ' + upsideDown[(0 + 63 * 64) * 4 + 3]);
 check('mirroring twice is the picture it started as',
     Buffer.compare(Buffer.from(mirrored(upsideDown, 64, 64)), Buffer.from(corner)) === 0);
+
+/* A read that comes back with only its top rows filled is what makes a 3D layer mod
+ * draw the hat and nothing else: every region below the last painted row is empty.
+ * "Is the picture whole" is a property of the read, so the read reports it. */
+const halfSkin = new Uint8Array(64 * 64 * 4);
+for (let y = 0; y < 32; y++) for (let x = 0; x < 64; x++) halfSkin[(x + y * 64) * 4 + 3] = 255;
+const half = pictureShape(halfSkin, 64, 64);
+check('a picture that stops halfway says which row it stopped at',
+    half.lastRow === 31 && half.painted === 32 * 64 && half.rows === 64, JSON.stringify(half));
+const full = new Uint8Array(64 * 64 * 4).fill(255);
+const whole = pictureShape(full, 64, 64);
+check('a whole picture says its last row is painted', whole.lastRow === 63 && whole.painted === 64 * 64,
+    JSON.stringify(whole));
+const blank = pictureShape(new Uint8Array(64 * 64 * 4), 64, 64);
+check('an empty read is named empty, not "complete"', blank.lastRow === -1 && blank.painted === 0,
+    JSON.stringify(blank));
 
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));
