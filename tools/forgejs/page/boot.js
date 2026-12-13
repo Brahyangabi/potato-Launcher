@@ -658,6 +658,23 @@
           + run.packSource.databases.length + ' pack storage(s): '
           + (run.packSource.folders || []).join(', '));
       }
+      /* The frame, in the client's own numbers and in ours: a single FPS figure
+       * cannot say whether the frame is the client's or ours, and that has been the
+       * whole argument. `client` is the game's `debugFPS`; `ours` is the milliseconds
+       * inside ForgeJS's own handlers. */
+      if (run.frameStats) {
+        var frame = run.frameStats();
+        if (frame.samples) {
+          var line2 = Math.round(frame.fps) + ' fps by frame interval ('
+            + frame.ms.toFixed(1) + ' ms, worst ' + frame.worst.toFixed(0) + ' ms)'
+            + (frame.client === null ? ', the client\'s counter is not readable'
+              : ', the client says ' + frame.client)
+            + '; our handlers ' + frame.ourMs.toFixed(2) + ' ms'
+            + (frame.renderScale ? '; render scale ' + frame.renderScale : '')
+            + (frame.heap === null ? '' : '; heap ' + frame.heap + ' MB');
+          add('Frame', line2);
+        }
+      }
       if (run.packSource && run.packSource.problems && run.packSource.problems.length) {
         add('Packs', run.packSource.problems.slice(0, 2).join(' · '));
       }

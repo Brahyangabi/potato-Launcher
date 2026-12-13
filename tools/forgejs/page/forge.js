@@ -3031,6 +3031,107 @@
     return state;
   }
 
+  /** A monotonic clock, or the wall one on a browser without `performance`. */
+  function nowMs() {
+    return (window.performance && typeof performance.now === 'function')
+      ? performance.now() : Date.now();
+  }
+
+  /**
+   * What the frame actually costs, kept where the panel can read it.
+   *
+   * The client has its own counter (`Minecraft.debugFPS`) and the launcher shows it,
+   * but a single number cannot tell "the game is slow" from "something we do is
+   * slow" — and every round of this so far has been an argument about which. So both
+   * are measured here: the interval between frames, and the milliseconds inside our
+   * own handlers. If the client's number and the interval agree while our cost is
+   * small, the frame is the client's; if our cost is large, it is ours.
+   */
+  function noteFrame(phase, cost) {
+    var now = nowMs();
+    if (phase === 'pre') {
+      var last = run.lastFrameAt || 0;
+      run.lastFrameAt = now;
+      run.frames = (run.frames || 0) + 1;
+      if (last) {
+        var dt = now - last;
+        if (dt > 0 && dt < 2000) {
+          run.frameSamples.push(dt);
+          if (run.frameSamples.length > 240) run.frameSamples.shift();
+        }
+      }
+    }
+    if (typeof cost === 'number' && cost >= 0) {
+      run.hookCost = (run.hookCost || 0) + cost;
+      run.hookCosts = (run.hookCosts || 0) + 1;
+    }
+  }
+
+  /**
+   * The frame, described: the client's own FPS, ours, the spread, our own share.
+   *
+   * `client` is `null` on a build whose counter is not a scope variable, and the
+   * panel says so rather than showing our number as if it were the client's.
+   */
+  function frameStats() {
+    var client = null;
+    try {
+      var name = ((run.classTable && run.classTable['net.minecraft.client.Minecraft'])
+        || 'nmc_Minecraft') + '_debugFPS';
+      var value = window.forgejsClient && window.forgejsClient.lookup
+        ? window.forgejsClient.lookup(name) : null;
+      if (typeof value === 'number') client = value;
+    } catch (e) { client = null; }
+    var heap = null;
+    try {
+      if (window.performance && performance.memory) {
+        heap = Math.round(performance.memory.usedJSHeapSize / 1048576);
+      }
+    } catch (e) { heap = null; }
+    var samples = run.frameSamples || [];
+    var out = { client: client, heap: heap, frames: run.frames || 0, samples: samples.length,
+      ourMs: run.hookCosts ? run.hookCost / run.hookCosts : 0,
+      renderScale: run.renderScale || null };
+    if (!samples.length) return out;
+    var sum = 0;
+    var worst = 0;
+    for (var i = 0; i < samples.length; i++) {
+      sum += samples[i];
+      if (samples[i] > worst) worst = samples[i];
+    }
+    out.ms = sum / samples.length;
+    out.fps = out.ms > 0 ? 1000 / out.ms : 0;
+    out.worst = worst;
+    return out;
+  }
+
+  /**
+   * Render at a fraction of the display's pixel ratio.
+   *
+   * The client sizes its canvas from `window.devicePixelRatio` every frame
+   * (`PlatformInput.update0`), so this is the one rendering knob that can be turned
+   * without touching the client: it is read again on the next frame, and the CSS size
+   * is left alone, so the picture is scaled rather than cropped. 1 is native; below 1
+   * trades sharpness for fragments. `null` gives the browser's real value back.
+   */
+  function setRenderScale(scale) {
+    if (scale === null || scale === undefined) {
+      try { delete window.devicePixelRatio; } catch (e) { /* not ours to remove */ }
+      run.renderScale = null;
+      return null;
+    }
+    var value = Number(scale);
+    if (!isFinite(value) || value <= 0) return run.renderScale || null;
+    value = Math.max(0.25, Math.min(4, value));
+    try {
+      Object.defineProperty(window, 'devicePixelRatio', {
+        configurable: true, enumerable: true, get: function () { return value; }
+      });
+    } catch (e) { return run.renderScale || null; }
+    run.renderScale = value;
+    return value;
+  }
+
   function installFrameHook(runtime) {
     var bridge = window.forgejsClient || null;
     if (!bridge || typeof bridge.hookFrame !== 'function') {
@@ -3043,6 +3144,11 @@
       return null;
     }
     run.frameHookClass = jsClass;
+    run.frameSamples = run.frameSamples || [];
+    run.frameStats = frameStats;
+    run.setRenderScale = setRenderScale;
+    /* the launcher may have decided this before the client booted */
+    if (typeof window.__forgejsRenderScale === 'number') setRenderScale(window.__forgejsRenderScale);
 
     /**
      * One half of Forge's food event: `Pre` before the client draws the row,
@@ -3069,6 +3175,7 @@
 
     window.forgejsRenderHalf = function (phase, resolution, partialTicks) {
       if (run.frameFailures >= 3) return;
+      var startedAt = nowMs();
       try {
         var tracing = bridge && typeof bridge.startTrace === 'function';
         if (tracing) bridge.startTrace();
@@ -3084,6 +3191,10 @@
         if (run.frameFailures === 1) note('render', 'the ' + phase + ' half stopped: ' + run.halfError);
         run.wanted = runtime.client.wanted();
         run.unbound = runtime.unbound();
+      } finally {
+        /* the `pre` half is the frame's own clock: it runs once per frame, before
+         * the client has drawn anything. `post` only adds to the cost total. */
+        noteFrame(phase, nowMs() - startedAt);
       }
     };
 
