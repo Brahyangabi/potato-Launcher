@@ -95,14 +95,20 @@ function createPackSource(opts = {}) {
          * the folder is what both sides key on. */
         const wanted = enabled.map(e => e.toLowerCase());
         const onList = haveList ? wanted : null;
-        let folders = onList
+        /* A list that is present but *empty* is not the same as "everything is off":
+         * a build can store its selection somewhere else (or write the line before
+         * the packs land), and reading nothing on that basis is a sky that never
+         * loads for a player who has a pack equipped. Only a list that names packs
+         * filters; an empty one falls through to "read what is there". */
+        let folders = onList && onList.length
           ? onList.map(w => every.find(f => f.toLowerCase() === w)).filter(f => !!f)
           : every.slice().sort();
+        if (onList && !onList.length) out.listEmpty = true;
         /* A list that names nothing that is installed is a list for some other
          * build, or one written before the packs landed: honouring it would mean an
          * empty sky for a player who has packs, so it is not honoured — and the
          * answer says the list was not the one used rather than pretending. */
-        let honoured = onList !== null;
+        let honoured = !!(onList && onList.length);
         if (onList && onList.length && !folders.length && every.length) {
           folders = every.slice().sort();
           honoured = false;
@@ -149,9 +155,8 @@ function createPackSource(opts = {}) {
               note('packs', out.packs.length + ' resource pack' + (out.packs.length === 1 ? '' : 's')
                 + (fromList ? ' switched on in this build' : ' read from storage')
                 + ' (' + out.folders.join(', ') + ')'
-                + (out.ignored.length ? '; ' + out.ignored.length + ' switched off' : ''));
-            } else if (onList && !onList.length) {
-              note('packs', 'every resource pack is switched off in this build, so no pack is read');
+                + (out.ignored.length ? '; ' + out.ignored.length + ' switched off' : '')
+                + (out.listEmpty ? '; the build\'s own pack list was empty, so every pack found was read' : ''));
             } else if (out.ignored.length) {
               note('packs', 'the pack list names no pack that is installed, so all '
                 + out.ignored.length + ' found are offered instead');

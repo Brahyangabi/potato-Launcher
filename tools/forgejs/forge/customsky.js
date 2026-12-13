@@ -1005,6 +1005,36 @@ function createCustomSky(opts = {}) {
      * between "the sky is wrong" and "the sky is not the pack you think it is":
      * a second sky pack in storage, or one a jar ships, is invisible otherwise.
      */
+    /** every pack the reader was given, by name — so "no sky here" lists what was read */
+    packNames() {
+      const out = [];
+      packList().forEach(pack => {
+        if (!pack) return;
+        const name = pack.name || pack.modid || null;
+        if (name && out.indexOf(name) < 0) out.push(name);
+      });
+      return out;
+    },
+    /**
+     * What the loaded packs have whose name looks like a sky, when the sky folder
+     * itself was not found.
+     *
+     * A pack that ships `world0/sky1.properties` somewhere the reader does not look
+     * — a different namespace, a nested archive, a different folder spelling — says
+     * "no sky" exactly like a pack with no sky at all. Printing the paths that do
+     * mention a sky turns that into a fact about the pack instead of a silent miss.
+     */
+    skyNamed() {
+      const out = [];
+      packList().forEach(pack => {
+        let names = [];
+        try { names = pack && pack.listResources ? (pack.listResources('assets') || []) : []; } catch (e) { names = []; }
+        names.forEach(name => {
+          if (out.length < 3 && /sky/i.test(name) && out.indexOf(name) < 0) out.push(name);
+        });
+      });
+      return out;
+    },
     packName() {
       let name = null;
       entries().forEach(entry => {
@@ -1017,7 +1047,13 @@ function createCustomSky(opts = {}) {
     summary() {
       if (!enabled) return 'off (the pack is not asked)';
       const found = this.folders();
-      if (!found.length) return 'no pack ships optifine/sky or mcpatcher/sky';
+      if (!found.length) {
+        const read = this.packNames();
+        const odd = this.skyNamed();
+        return 'no pack ships optifine/sky or mcpatcher/sky'
+          + (read.length ? ' (packs read: ' + read.join(', ') + ')' : ' (no pack is loaded at all)')
+          + (odd.length ? ' — but these paths mention a sky: ' + odd.join(', ') : '');
+      }
       const overworld = plan(0);
       const which = family();
       const parts = [found.join(', ') + (which ? ' (' + which + '/sky)' : '')];
