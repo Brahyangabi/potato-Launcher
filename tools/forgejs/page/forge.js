@@ -1417,22 +1417,46 @@
          * describe what is on screen. A pack the client does not have on cannot be the
          * reason a face looks bare.
          */
+        var ctmMounts = null;
+        var ctmMountStamp = null;
+        var ctmMountChecked = 0;
+        var ctmPackScan = null;
+        function refreshCtmMounts() {
+          var now = Date.now();
+          if (ctmMountChecked && now - ctmMountChecked < 1500) return false;
+          ctmMountChecked = now;
+          var reader = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
+          var fresh = reader.readMounts(null, bridge, run.classTable);
+          ctmMounts = fresh && (fresh.source === 'selected' || fresh.source === 'settings') ? fresh : null;
+          var stamp = JSON.stringify(ctmMounts);
+          if (stamp === ctmMountStamp) return false;
+          ctmMountStamp = stamp;
+          return true;
+        }
+
         function ruleFiles() {
           var out = [];
           var packs = run.packs;
           if (!packs) return out;
           var list = packs.packs ? packs.packs() : [packs];
           var users = packs.userPacks || [];
-          var mounts = run.gameMounts;
           var selected = new Set();
-          if (mounts && (mounts.source === 'selected' || mounts.source === 'settings')) {
-            window.ForgeJS.require('tools/forgejs/forge/clientpacks.js').folderNames(mounts)
-              .forEach(function (name) { selected.add(name.toLowerCase()); });
-          }
-          list.forEach(function (pack) {
-            if (users.indexOf(pack) >= 0 && !selected.has(String(ctmPackName(pack)).toLowerCase())) return;
-            out = out.concat(filesOf(pack));
+          var rows = [];
+          var reader = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
+          (ctmMounts || []).forEach(function (entry) {
+            var aliases = reader.folderNames([{ file: entry.file }, { name: entry.name }]);
+            aliases.forEach(function (name) { selected.add(name.toLowerCase()); });
           });
+          list.forEach(function (pack) {
+            var name = ctmPackName(pack);
+            var user = users.indexOf(pack) >= 0;
+            var eligible = !user || selected.has(String(name).toLowerCase());
+            var files = eligible ? filesOf(pack) : [];
+            rows.push({ pack: name, user: user, eligible: eligible, ruleFiles: eligible ? files.length : null });
+            out = out.concat(files);
+          });
+          ctmPackScan = { source: ctmMounts && ctmMounts.source, field: ctmMounts && ctmMounts.at,
+            entries: ctmMounts, aliases: Array.from(selected), openedPacks: rows };
           return out;
         }
 
@@ -1588,6 +1612,7 @@
         var pictureInventory = [];
 
         function scan() {
+          refreshCtmMounts();
           var files = ruleFiles();
           // Replace, rather than append to, the active rules when the game changes packs.
           ctm = ctmModule.createCtm({ note: note });
@@ -1626,19 +1651,12 @@
          * rule file in any of them.
          */
         function whyNothing(seen) {
-          var installed = 0;
-          try { installed = (run.packs && run.packs.userPacks) ? run.packs.userPacks.length : 0; } catch (e) { installed = 0; }
-          if (!installed) {
-            /* no pack has been opened yet: that is the answer, and the pack line above
-             * says which list was asked and what it said */
-            return 'no installed pack has been read yet';
-          }
-          if (!seen) {
-            return installed + ' pack' + (installed === 1 ? '' : 's') + ' read · none carries a '
-              + 'mcpatcher/ctm or optifine/ctm rule file';
-          }
-          return installed + ' pack' + (installed === 1 ? '' : 's') + ' read · '
-            + seen + ' rule file' + (seen === 1 ? '' : 's') + ' found but none could be read';
+          if (seen) return seen + ' CTM rule file(s) found but none indexed';
+          if (!ctmPackScan || !ctmPackScan.source) return 'no confirmed live pack selection';
+          var opened = ctmPackScan.openedPacks.filter(function (row) { return row.user && row.eligible; });
+          if (!opened.length) return 'none of the selected pack names matched an opened user pack';
+          return 'no CTM rule files in the matched user packs: '
+            + opened.map(function (row) { return row.pack; }).join(', ');
         }
 
         /** the pictures the rules name, read out of the pack that named them */
@@ -1757,12 +1775,12 @@
         };
 
         run.ctmDiagnostics = function () {
+          if (refreshCtmMounts()) scan();
           report();
           var snapshot = typeof bridge.ctmPictureTrace === 'function' ? bridge.ctmPictureTrace() : null;
           return {
             source: 'Running game selected packs and loaded mod resources',
-            mountSource: run.gameMounts && run.gameMounts.source,
-            selectedPacks: run.gameMounts && window.ForgeJS.require('tools/forgejs/forge/clientpacks.js').folderNames(run.gameMounts),
+            packSelection: ctmPackScan,
             status: state.status, error: state.error, packReport: packReport(),
             renderer: state.summary, selection: selection, examples: examples,
             discoveredFiles: ruleInventory,
@@ -1778,7 +1796,7 @@
         run.ctmStatus = function () {
           /* asked now rather than remembered: the write pass finishes after the scan, and
            * a panel that showed the numbers from the scan would never say it happened */
-          try { report(); } catch (e) { /* the panel still has something to show */ }
+          try { if (refreshCtmMounts()) scan(); report(); } catch (e) { /* the panel still has something to show */ }
           var parts = [];
           parts.push(state.rules + ' rule' + (state.rules === 1 ? '' : 's'));
           parts.push(state.pictures + ' picture' + (state.pictures === 1 ? '' : 's'));
@@ -1831,10 +1849,11 @@
          */
         run.ctmRefresh = function () {
           if (!state.enabled) return;
+          var mountsChanged = refreshCtmMounts();
           var files = [];
           try { files = ruleFiles(); } catch (e) { files = []; }
           var stamp = signature(files);
-          if (state.rules && state.signature === stamp) return;
+          if (!mountsChanged && state.signature === stamp) return;
           noteDetail('ctm', 'the packs changed (' + files.length + ' rule file(s)), reading again');
           try { scan(); } catch (e) { state.error = String(e && e.message || e); }
         };
