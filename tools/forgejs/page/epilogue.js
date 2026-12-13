@@ -1889,6 +1889,99 @@
     return ctmState.hooked;
   }
 
+  /**
+   * The packs the game itself has, in the game's own words.
+   *
+   * Not the page's opinion of them, and not a storage scan: this walks the client's
+   * own repository — the entries it is drawing with, the settings list they are built
+   * from, and everything it has installed — and prints each pack's name beside the
+   * file it came from. Whatever the page thinks it read, this is what the game has,
+   * and if the two disagree the file paths say why.
+   */
+  C.packDump = function () {
+    var out = [];
+    function keysOf(o) {
+      try { return (o && (typeof o === 'object' || typeof o === 'function')) ? Object.keys(o) : []; }
+      catch (e) { return []; }
+    }
+    function get(o, name) {
+      if (!o || (typeof o !== 'object' && typeof o !== 'function')) return undefined;
+      var spellings = ['$' + name, name, '_' + name];
+      for (var i = 0; i < spellings.length; i++) {
+        try { if (o[spellings[i]] !== undefined) return o[spellings[i]]; } catch (e) { /* next */ }
+      }
+      return undefined;
+    }
+    function asText(value) {
+      if (value === null || value === undefined) return null;
+      if (typeof value === 'string') return value;
+      var native = get(value, 'nativeString');
+      if (typeof native === 'string') return native;
+      try {
+        var text = String(value);
+        return text === '[object Object]' ? null : text;
+      } catch (e) { return null; }
+    }
+    function textLike(o, pattern) {
+      var keys = keysOf(o);
+      for (var i = 0; i < keys.length; i++) {
+        if (!pattern.test(keys[i])) continue;
+        var value;
+        try { value = o[keys[i]]; } catch (e) { continue; }
+        var text = asText(value);
+        if (text) return text;
+      }
+      return null;
+    }
+    function listOf(list) {
+      if (!list) return null;
+      if (Array.isArray(list)) return list;
+      var holder = get(list, 'array1') || get(list, 'array');
+      var data = holder && holder.data;
+      if (!Array.isArray(data)) return null;
+      var size = get(list, 'size0');
+      return (typeof size === 'number' && size < data.length) ? data.slice(0, size) : data;
+    }
+    var game = null;
+    try {
+      var table = (window.__forgejsRun && window.__forgejsRun.classTable) || null;
+      var name = (table && table['net.minecraft.client.Minecraft']) || 'nmc_Minecraft';
+      game = C.lookup(name + '_theMinecraft');
+      out.push('minecraft: ' + name + (game ? ' (instance)' : ' (NO INSTANCE)'));
+    } catch (e) { out.push('minecraft: cannot be asked (' + (e && e.message ? e.message : e) + ')'); }
+    if (!game) return out.join('\n');
+    var selected = null, installed = null, settings = null;
+    var outer = keysOf(game);
+    for (var i = 0; i < outer.length; i++) {
+      var holder;
+      try { holder = game[outer[i]]; } catch (e) { continue; }
+      if (!holder || typeof holder !== 'object') continue;
+      var inner = keysOf(holder);
+      for (var j = 0; j < inner.length; j++) {
+        if (/allentries|entriesall|all$/i.test(inner[j])) { if (!installed) installed = listOf(holder[inner[j]]); continue; }
+        if (/repositoryentries/i.test(inner[j])) { if (!selected) selected = listOf(holder[inner[j]]); continue; }
+        if (/resourcepacks?$/i.test(inner[j]) && !/incompatible/i.test(inner[j])) {
+          if (!settings) settings = listOf(holder[inner[j]]);
+        }
+      }
+    }
+    function dump(label, list) {
+      if (!list) { out.push(label + ': not found'); return; }
+      out.push(label + ': ' + list.length);
+      list.slice(0, 80).forEach(function (item, at) {
+        if (typeof item === 'string') { out.push('  ' + (at + 1) + '. ' + item); return; }
+        var pack = get(item, 'reResourcePack') || get(item, 'resourcePack') || item;
+        var shown = textLike(pack, /displayname|packname|^name$/i) || '?';
+        var file = textLike(pack, /resourcepack.*file|^file$/i) || '?';
+        out.push('  ' + (at + 1) + '. ' + shown + '  <-  ' + file);
+      });
+    }
+    dump('mounted (the entries it draws with)', selected);
+    dump('settings.resourcePacks', settings);
+    dump('installed (everything it has)', installed);
+    return out.join('\n');
+  };
+
   /** the page's way in: called once the client is up, and once only */
   C.ctmInstall = function () {
     try { return installCtm(); } catch (e) { return 'failed: ' + (e && e.message ? e.message : e); }
