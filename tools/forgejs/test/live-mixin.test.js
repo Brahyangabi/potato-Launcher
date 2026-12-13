@@ -1277,7 +1277,7 @@ const waitFor = async (predicate, ms) => {
             sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
             const noAsks = sb.forgejsClient.ctmSummary();
             check('with a world up and nothing asked yet, the pass waits for the mesher',
-                /waiting for the first chunk faces/.test(String(noAsks.pixelState))
+                /waiting for a face to select its first CTM tile/.test(String(noAsks.pixelState))
                     && noAsks.wantTotal === 0,
                 JSON.stringify({ state: noAsks.pixelState, want: noAsks.wantTotal }));
             /* and once a face asks, it stops waiting and writes */

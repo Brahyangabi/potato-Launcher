@@ -127,6 +127,14 @@ check('a texture finds its rule', woodRules.length === 1 && woodRules[0].matchTi
         && numeric.rulesFor('minecraft:glass', 0, null, 20).length === 0
         && numeric.rulesFor('minecraft:stone', 2, null, 1).length === 0);
 }
+{
+    const glass = ctm.createCtm();
+    glass.add('assets/minecraft/mcpatcher/ctm/glass/glass.properties',
+        'method=ctm\nmatchBlocks=glass\ntiles=0-46');
+    check('an unqualified glass selector matches vanilla registry names only',
+        glass.rulesFor('minecraft:glass', 0, 'unrelated', 20).length === 1
+        && glass.rulesFor('mod:glass', 0, 'unrelated', 900).length === 0);
+}
 check('a block with nothing said about it matches nothing', set.rulesFor('minecraft:sand', 0, 'sand').length === 0);
 
 check('a mask is turned into the picture to draw',
