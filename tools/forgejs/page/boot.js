@@ -660,7 +660,7 @@
       }
       /* The frame, in the client's own numbers and in ours: a single FPS figure
        * cannot say whether the frame is the client's or ours, and that has been the
-       * whole argument. `client` is the game's `debugFPS`; `ours` is the milliseconds
+       * whole argument. client is the game's debugFPS; ours is the milliseconds
        * inside ForgeJS's own handlers. */
       if (run.frameStats) {
         var frame = run.frameStats();
@@ -670,6 +670,7 @@
             + (frame.client === null ? ', the client\'s counter is not readable'
               : ', the client says ' + frame.client)
             + '; our handlers ' + frame.ourMs.toFixed(2) + ' ms'
+            + (typeof frame.busyMs === 'number' ? '; JS busy ' + frame.busyMs.toFixed(1) + ' ms' : '')
             + (frame.renderScale ? '; render scale ' + frame.renderScale : '')
             + (frame.heap === null ? '' : '; heap ' + frame.heap + ' MB');
           add('Frame', line2);
