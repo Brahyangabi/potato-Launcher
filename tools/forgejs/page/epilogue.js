@@ -30,11 +30,28 @@
    * on a client method, and a wrapper is the only way code in here can stop a launch.
    * One launch with the word off says yes or no, and says it without a new build. */
   try {
-    if (new URLSearchParams(window.location.search).get('forgejs') === '0') {
-      if (window.console) window.console.log('[forgejs] ?forgejs=0 — none of the page layer is running');
+    var off = null;
+    try {
+      var params = new URLSearchParams(window.location.search);
+      if (params.get('forgejs') === '0') off = '?forgejs=0';
+    } catch (e1) { /* no URLSearchParams */ }
+    /* ...and from storage, because the game does not run at an address you can edit:
+     * the launcher evaluates it inside this document from a blob: URL, and a query
+     * string appended to one of those is a file that does not exist. The origin is
+     * still the site's, so one line in the launcher's console reaches every launch:
+     *   localStorage.setItem('potato.forgejs', '0')   -> none of this runs
+     *   localStorage.removeItem('potato.forgejs')     -> back to normal
+     */
+    if (!off) {
+      try {
+        if (window.localStorage && window.localStorage.getItem('potato.forgejs') === '0') off = 'potato.forgejs=0';
+      } catch (e2) { /* a blocked storage: the URL word still works */ }
+    }
+    if (off) {
+      if (window.console) window.console.log('[forgejs] ' + off + ' — none of the page layer is running');
       return;
     }
-  } catch (e0) { /* no URLSearchParams: run normally */ }
+  } catch (e0) { /* nothing to decide: run normally */ }
 
   /* This text is spliced into the client's own script, at the end of its
    * function body: an exception here would propagate out of the client's
