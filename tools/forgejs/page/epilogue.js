@@ -2331,10 +2331,12 @@
   }
 
   /** Which picture for this face, with these neighbours. The page owns the rules. */
-  function ctmResolve(blockId, texture, face, same) {
+  var ctmBlockNames = Object.create(null);
+
+  function ctmResolve(blockId, texture, face, same, name, meta) {
     var resolve = window.__potatoCtmResolve;
     if (typeof resolve !== 'function') return null;
-    try { return resolve(blockId, texture, face, same); }
+    try { return resolve(blockId, texture, face, same, name, meta); }
     catch (e) {
       if (!ctmState.error) ctmState.error = 'resolve: ' + (e && e.message ? e.message : e);
       return null;
@@ -2422,6 +2424,15 @@
     var map = ctmBlocksMap();
     if (!map) return null;
 
+    var name = ctmBlockNames[blockId];
+    if (name === undefined) {
+      try {
+        var key = nmur_RegistryNamespacedDefaultedByKey_getNameForObject(nmb_Block_REGISTRY, block);
+        if (key) name = ctmBlockNames[blockId] = $rt_ustr(nmu_ResourceLocation_toString(key));
+      } catch (e) { /* numeric and sprite matches still work */ }
+    }
+    var meta = null;
+    try { meta = block.$getMetaFromState(state); } catch (e) { /* state has no metadata */ }
     var items = null;
     for (var i = 0; i < size; i++) {
       var quad = list.$get2(i);
@@ -2430,7 +2441,7 @@
       if (!face) continue;
       var texture = null;
       try { texture = $rt_ustr(quad.$sprite.$iconName); } catch (e) { texture = null; }
-      var chosen = ctmResolve(blockId, texture, face, ctmSame(access, pos, blockId));
+      var chosen = ctmResolve(blockId, texture, face, ctmSame(access, pos, blockId), name, meta);
       if (!chosen || !chosen.tile) continue;
       ctmWant(chosen.tile);
       if (!live) continue;

@@ -109,6 +109,15 @@ const stoneRules = set.rulesFor('minecraft:stone', 0, 'stone');
 check('a block finds its rule', stoneRules.length === 1 && stoneRules[0].matchBlocks === 'minecraft:stone');
 const woodRules = set.rulesFor('minecraft:planks', 0, 'blocks/oak_planks');
 check('a texture finds its rule', woodRules.length === 1 && woodRules[0].matchTiles === 'oak_planks', JSON.stringify(woodRules.map(r => r.file)));
+{
+    const named = ctm.createCtm();
+    named.add('assets/minecraft/mcpatcher/ctm/glass.properties',
+        'method=fixed\nmatchBlocks=minecraft:glass:2\ntiles=0');
+    check('named metadata rules need the registry name and actual state metadata',
+        named.rulesFor(null, 2, 'unrelated_sprite', 20).length === 0
+        && named.rulesFor('minecraft:glass', 0, 'unrelated_sprite', 20).length === 0
+        && named.rulesFor('minecraft:glass', 2, 'unrelated_sprite', 20).length === 1);
+}
 check('a block with nothing said about it matches nothing', set.rulesFor('minecraft:sand', 0, 'sand').length === 0);
 
 check('a mask is turned into the picture to draw',
