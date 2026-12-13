@@ -582,6 +582,7 @@
           if (state.faded) why.push(state.faded + ' faded out');
           if (state.undrawable) why.push(state.undrawable + ' undrawable');
           if (state.blendSkipped) why.push(state.blendSkipped + ' with a blend mode this port cannot do');
+          if (state.stopped) why.push(state.stopped + ' stopped part way by a client call that suspended');
           line += ' — nothing to draw this frame (' + (why.join(', ') || 'no layers') + ')';
         }
       } else {

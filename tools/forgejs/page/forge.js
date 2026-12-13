@@ -2361,16 +2361,13 @@
         return out;
       }
       if (verdict === 'stopped') {
+        /* A suspending client call is a frame that ran out of time, not a sky that
+         * cannot be drawn: the client resumes it and the next frame tries again. It is
+         * counted and reported — and it is *not* a reason to turn the feature off. A
+         * sky that switched itself off because the client was busy would look exactly
+         * like a sky that never worked, which is the one thing this must not do. */
         state.failures += 1;
-        /* a suspending client call is a frame that ran out of time, not a sky that
-         * cannot be drawn: the client resumes it and the next frame tries again. Only
-         * a whole second of them is worth turning the feature off for. */
-        if (state.failures >= 30) {
-          state.error = 'a client call suspended ' + state.failures + ' frames running';
-          run.sky.setEnabled(false);
-          note('sky', 'turned the custom sky off: ' + state.error);
-          return out;
-        }
+        state.stopped = (state.stopped || 0) + 1;
         out.stopped = true;
         return out;
       }
