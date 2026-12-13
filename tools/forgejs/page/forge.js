@@ -2096,6 +2096,16 @@
    * reading them is a property read — the methods over them (`isRaining`,
    * `getWorldTime`) are resumable calls this page must not make from a frame.
    */
+  /** the world the client is in, or null — the sky only exists once there is one */
+  function skyWorldObject() {
+    try {
+      var mc = window.forgejsClient.lookup('nmc_Minecraft_theMinecraft');
+      return (mc && mc.$world) || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   function skyWorld() {
     try {
       var mc = window.forgejsClient.lookup('nmc_Minecraft_theMinecraft');
@@ -2252,6 +2262,14 @@
     var state = run.skyState;
     if (!state || !run.sky || !run.sky.isEnabled()) return out;
     if (!run.textures) return out;
+    /* `RenderGlobal` builds its sky geometry in its constructor, so `renderSky` runs
+     * during `startGame`, before there is a world, a player or a camera. Drawing then
+     * is drawing into the title screen's frame at best; the honest answer is that
+     * there is no sky yet. */
+    if (!skyWorldObject()) {
+      state.waiting = 'no world yet';
+      return out;
+    }
     var plan;
     try {
       plan = run.sky.plan(skyDimension(), skyWorld());
@@ -2499,13 +2517,29 @@
     /* One frame of sky, whichever binding reaches it: the layers draw first, and the
      * client's own sky is skipped when they did. A `replace` layer cannot be under the
      * client's dome — the dome paints over it — and drawing first also means a frame
-     * the client suspends cannot swallow a sky that was already drawn. */
-    function frame(original, self, partialTicks, pass) {
-      if (!suspended() && (pass === undefined || (pass | 0) === 0)) {
+     * the client suspends cannot swallow a sky that was already drawn.
+     *
+     * The arguments are forwarded *exactly as they arrived*. Two Java overloads share
+     * this name — `renderSky(float, int)` and `renderSky(WorldRenderer, float,
+     * boolean)` — and a wrapper that names the parameters it expects hands a
+     * `WorldRenderer` to whatever wanted an int the first time the other overload
+     * calls it. That is not theoretical: the display-list builder calls it from
+     * `RenderGlobal.<init>`, so a dropped argument is a crash at start-up, before
+     * there is a world to draw over. `apply` with the original arguments cannot
+     * misplace one, and the pass is read positionally instead.
+     */
+    function frame(original, self, args, passAt, arity) {
+      var pass = args[passAt];
+      /* the shape has to be the per-frame one — `(float, int)` on an instance — before
+       * anything is drawn. A call with a different number of arguments is the other
+       * overload (the display-list builder, from `RenderGlobal.<init>`), and it wants
+       * a WorldRenderer, not a sky. */
+      var isSkyPass = args.length === arity && (typeof pass === 'number' ? (pass | 0) === 0 : pass === undefined);
+      if (isSkyPass && !suspended()) {
         state.passes += 1;
         var drew = null;
         try {
-          drew = drawCustomSky(partialTicks);
+          drew = drawCustomSky(args[passAt - 1]);
         } catch (error) {
           /* a throwing sky is turned off, not retried every frame */
           state.error = 'sky: ' + (error && error.message ? error.message : error);
@@ -2518,12 +2552,13 @@
           return undefined;
         }
       }
-      return original.call(self, partialTicks, pass);
+      return original.apply(self, args);
     }
 
     var verdict = bridge.wrap(name, function (original) {
-      return function ($this, partialTicks, pass) {
-        return frame(original, $this, partialTicks, pass);
+      return function () {
+        /* ($this, partialTicks, pass) — pass is the third argument */
+        return frame(original, null, Array.prototype.slice.call(arguments), 2, 3);
       };
     });
     if (verdict !== 'wrapped') {
@@ -2536,8 +2571,9 @@
         var keys = ['$renderSky', 'renderSky'];
         for (var k = 0; k < keys.length && viaPrototype !== 'wrapped'; k++) {
           viaPrototype = bridge.wrapMethod('nmcr_RenderGlobal', keys[k], function (original) {
-            return function (partialTicks, pass) {
-              return frame(original, this, partialTicks, pass);
+            return function () {
+              /* (partialTicks, pass) on an instance — pass is the second argument */
+              return frame(original, this, Array.prototype.slice.call(arguments), 1, 2);
             };
           });
           if (viaPrototype === 'wrapped') state.hook = 'nmcr_RenderGlobal.prototype.' + keys[k];
