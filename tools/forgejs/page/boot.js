@@ -563,15 +563,17 @@
         } else if (state.waiting && line.indexOf(state.waiting) < 0) {
           line += ' — ' + state.waiting;
         } else if (!state.asked) {
-          /* the hook is installed and has not run: that is not the same as running
-           * and finding nothing to draw, and the two have very different causes */
+          /* the hook runs and nothing asks it to draw: there is no layer to draw, so
+           * what is installed and what got called is the only useful thing to say.
+           * Saying "has not run yet" next to a call count read like a contradiction —
+           * it *had* run 186 times, and the reason it drew nothing was upstream. */
           /* which bindings exist and which one the client actually calls: three
            * names reach one method in this build, and a wrapper on the wrong one
            * reports "wrapped" and never runs */
           var hits = state.hits || {};
           var called = Object.keys(hits).filter(function (k) { return hits[k]; })
             .map(function (k) { return k + ' ' + hits[k]; });
-          line += ' — the hook has not run yet: installed on '
+          line += ' — the hook ran but never asked for a layer: installed on '
             + ((state.installed || []).join(', ') || 'nothing')
             + ', called ' + (called.join(', ') || 'none')
             + ' · ' + (state.passes || 0) + ' frame pass' + ((state.passes || 0) === 1 ? '' : 'es')
@@ -594,6 +596,15 @@
       }
       /* The picture the sky is made of, verified in its own right: the Texture row
        * shows whichever texture uploaded last, which is usually a mod's. */
+      /* The game's own answer to "which packs are on", read from its objects one
+       * frame in. Printed even when nothing else works: a pack the player is
+       * wearing that does not appear here is not loaded by the client at all, and
+       * that is a different problem from a sky this port cannot draw. */
+      if (state && state.mounts && state.mounts.length) {
+        line += ' — the game has '
+          + state.mounts.map(function (m) { return m.name || m.file || '?'; }).join(', ')
+          + ' on';
+      }
       if (state && run.skyTextureCheck) line += ' — its picture: ' + run.skyTextureCheck;
       /* Did the draw reach the screen? The pixel at the top of the frame, before and
        * after the first layer draw with a picture in it. */
@@ -616,6 +627,11 @@
         line += ' — no world clock (' + state.clockWhy + '), so the pack\'s times of day do not apply';
       }
       add('Sky', line);
+      if (run.packSource && run.packSource.databases && run.packSource.databases.length > 2) {
+        add('Packs', (run.packSource.folders || []).length + ' pack(s) from '
+          + run.packSource.databases.length + ' pack storage(s): '
+          + (run.packSource.folders || []).join(', '));
+      }
       if (run.packSource && run.packSource.problems && run.packSource.problems.length) {
         add('Packs', run.packSource.problems.slice(0, 2).join(' · '));
       }

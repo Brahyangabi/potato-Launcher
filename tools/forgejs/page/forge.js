@@ -747,17 +747,26 @@
    *
    * The client keeps them in its own IndexedDB filesystem — the launcher writes
    * there, the client reads there, so the page reads there too rather than
-   * inventing a second home for packs. Only `resourcepacks/*.zip` rows are pulled:
-   * the launcher also writes an exploded copy of every pack, and loading both would
-   * cost twice the memory for the same bytes.
+   * inventing a second home for packs. Which database that is depends on the build
+   * (see `readPackRows`), so they all are read and the first copy of a path wins.
    *
    * Nothing about this is fatal. A browser that has never run this build has no
    * database, a locked database is a browser with two tabs open, and neither is a
    * reason for a launch to fail — the sky then simply has the jars to look at.
    */
-  function readPacks(packsModule, packList) {
+  function readPacks(packsModule, packList, fromGame) {
     var sourceModule = window.ForgeJS.require('tools/forgejs/forge/packsource.js');
-    readEnabledPacks().then(function (enabled) {
+    /*
+     * The game's own mounted pack list, when the sky hook has seen it, beats every
+     * guess made from storage or settings: it is the list the client is actually
+     * drawing with. It arrives one frame after the packs were first read — the page
+     * has no client object before then — so this function can be called again with
+     * it, once, and only when it says something the first read did not.
+     */
+    var listed = Array.isArray(fromGame) && fromGame.length
+      ? Promise.resolve(fromGame)
+      : readEnabledPacks();
+    listed.then(function (enabled) {
       return sourceModule.createPackSource({
         rows: readPackRows,
         unzip: unzip,
@@ -767,15 +776,41 @@
       }).read();
     }).then(function (found) {
       run.packSource = { folders: found.folders, problems: found.problems,
-        filtered: found.filtered, ignored: found.ignored || [] };
-      if (!found.packs.length) return;
-      found.packs.forEach(function (pack) { packList.userPacks.push(pack); });
-      /* the reader answered once before these packs existed; ask it again */
+        filtered: found.filtered, ignored: found.ignored || [],
+        databases: readPackRows.databases || [], fromGame: !!fromGame };
+      /* a re-read replaces the packs the first read added rather than stacking them */
+      packList.userPacks = found.packs.slice();
+      /* the reader may have answered before these packs existed, or with the
+       * previous set: ask it again either way */
       if (run.sky && typeof run.sky.refresh === 'function') run.sky.refresh();
+      if (!found.packs.length) return;
       noteDetail('sky', run.sky ? run.sky.summary() : 'no sky reader');
     }).catch(function (error) {
       run.packSource = { problems: [String(error && error.message || error)] };
     });
+
+    /*
+     * ...and the game's own list, once the sky hook has seen it.
+     *
+     * This is the point of the whole exercise: the page can guess at a build's
+     * storage and at which options blob is its, and the game knows. When the two
+     * disagree the game wins, and the packs are read again against its list — once,
+     * which is why the re-read passes `fromGame` and cannot re-enter here.
+     */
+    if (!fromGame) {
+      run.onMounts = function (mounts) {
+        var clientPacks = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
+        var names = clientPacks.folderNames(mounts);
+        if (!names.length) return;
+        var have = (run.packSource && run.packSource.folders) || [];
+        var same = have.length === names.length && names.every(function (name) {
+          return have.some(function (folder) { return folder.toLowerCase() === name.toLowerCase(); });
+        });
+        if (same) return;
+        noteDetail('packs', 'the game has ' + names.join(', ') + ' on, so that is what is read');
+        readPacks(packsModule, packList, names);
+      };
+    }
   }
 
   /**
@@ -883,41 +918,96 @@
   }
 
   /** the `resourcepacks/*.zip` rows of the client's filesystem, or an empty list */
+  /* The client's pack storage: every database a client of this family keeps its
+   * resource packs in.
+   *
+   * The launcher does not put packs in one place. `packs.js` writes into
+   * `…_PlatformFilesystem_<platform>_resourcePacks`, and the platform comes from
+   * the *build*, so a 1.8.8 build and a 1.12.2 build have one each and a custom
+   * client keeps a third under its own prefix. Reading one hard-coded name is how
+   * a player's own pack stayed invisible while an unrelated leftover on the other
+   * platform was the only thing the reader ever saw — and the report then named a
+   * pack the player had not installed on that build at all.
+   *
+   * So: every `*_resourcePacks` database the browser has, plus the two this
+   * package makes. Rows say which database they came from; the first copy of a
+   * path wins, because the client itself reads exactly one of them.
+   */
   function readPackRows() {
-    return new Promise(function (resolve, reject) {
-      var idb = window.indexedDB;
-      if (!idb) { reject(new Error('this browser has no IndexedDB')); return; }
-      /* 1.12.2 opens its own store — the launcher writes to both, and this is the
-       * one this build reads */
-      var name = '_net_lax1dude_eaglercraft_v1_8_internal_PlatformFilesystem_1_12_2_resourcePacks';
-      var request;
-      try { request = idb.open(name); } catch (e) { reject(e); return; }
-      request.onupgradeneeded = function () { /* never ran the build here: no packs */ };
-      request.onblocked = function () { reject(new Error('pack storage is locked')); };
-      request.onerror = function () { reject(request.error || new Error('could not open pack storage')); };
-      request.onsuccess = function () {
-        var db = request.result;
-        if (!db.objectStoreNames.contains('filesystem')) {
-          db.close();
-          reject(new Error('no filesystem store'));
-          return;
+    var DEFAULTS = [
+      '_net_lax1dude_eaglercraft_v1_8_internal_PlatformFilesystem_1_12_2_resourcePacks',
+      '_net_lax1dude_eaglercraft_v1_8_internal_PlatformFilesystem_1_8_8_resourcePacks'
+    ];
+    var idb = window.indexedDB;
+    if (!idb) return Promise.reject(new Error('this browser has no IndexedDB'));
+
+    /** one database's `resourcepacks/…` rows, or [] when it cannot be opened */
+    function rowsOf(name) {
+      return new Promise(function (resolve) {
+        var request;
+        try { request = idb.open(name); } catch (e) { resolve([]); return; }
+        request.onupgradeneeded = function () { /* never ran a client here: no packs */ };
+        request.onblocked = function () { resolve([]); };
+        request.onerror = function () { resolve([]); };
+        request.onsuccess = function () {
+          var db = request.result;
+          if (!db.objectStoreNames.contains('filesystem')) { db.close(); resolve([]); return; }
+          var rows = [];
+          var tx = db.transaction('filesystem', 'readonly');
+          var cursor = tx.objectStore('filesystem').openCursor();
+          cursor.onsuccess = function () {
+            var current = cursor.result;
+            if (!current) { db.close(); resolve(rows); return; }
+            var record = current.value || {};
+            var path = typeof record.path === 'string' ? record.path
+              : (current.key && current.key[0]) || '';
+            /* zips *and* exploded files: the launcher keeps either, and a pack
+             * stored as a folder was as invisible as one on another platform */
+            if (path.indexOf('resourcepacks/') === 0) {
+              rows.push({ path: path, data: record.data, db: name });
+            }
+            current.continue();
+          };
+          cursor.onerror = function () { db.close(); resolve(rows); };
+        };
+      });
+    }
+
+    var names = DEFAULTS.slice();
+    var listed = Promise.resolve([]);
+    try {
+      if (typeof idb.databases === 'function') {
+        listed = idb.databases().then(function (all) {
+          return (all || []).map(function (d) { return (d && d.name) || ''; });
+        });
+      }
+    } catch (e) { listed = Promise.resolve([]); }
+
+    return listed.catch(function () { return []; }).then(function (all) {
+      all.forEach(function (name) {
+        if (typeof name === 'string' && /_resourcepacks$/i.test(name) && names.indexOf(name) < 0) {
+          names.push(name);
         }
-        var rows = [];
-        var tx = db.transaction('filesystem', 'readonly');
-        var cursor = tx.objectStore('filesystem').openCursor();
-        cursor.onsuccess = function () {
-          var current = cursor.result;
-          if (!current) { db.close(); resolve(rows); return; }
-          var record = current.value || {};
-          var path = typeof record.path === 'string' ? record.path : (current.key && current.key[0]) || '';
-          if (/^resourcepacks\/[^/]+\.zip$/i.test(path)) rows.push({ path: path, data: record.data });
-          current.continue();
-        };
-        cursor.onerror = function () {
-          db.close();
-          reject(cursor.error || new Error('could not read pack storage'));
-        };
+      });
+      var out = [];
+      var seen = Object.create(null);
+      var used = Object.create(null);
+      var next = function (at) {
+        if (at >= names.length) {
+          readPackRows.databases = Object.keys(used);
+          return Promise.resolve(out);
+        }
+        return rowsOf(names[at]).then(function (rows) {
+          rows.forEach(function (row) {
+            if (seen[row.path]) return;      /* the client reads one of them */
+            seen[row.path] = true;
+            used[names[at]] = true;
+            out.push(row);
+          });
+          return next(at + 1);
+        });
       };
+      return next(0);
     });
   }
 
@@ -2708,6 +2798,7 @@
       return null;
     }
     var name = have[0];
+    var gamePacks = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
     var state = { hooked: name, hook: 'wrapped', installed: [], hits: {}, asked: 0,
       layersDrawn: 0, framesDrawn: 0, pending: false, failures: 0, error: null,
       waiting: null, noClock: false, missing: null, probes: 0, lastProbe: null, passes: 0,
@@ -2767,6 +2858,15 @@
      */
     function frame(original, self, args, where) {
       state.hits[where] = (state.hits[where] || 0) + 1;
+      if (!state.mounts) {
+        var mounts = gamePacks.readMounts(self);
+        if (mounts) {
+          state.mounts = mounts;
+          if (typeof run.onMounts === 'function') {
+            try { run.onMounts(mounts); } catch (e) { /* never break a frame over a report */ }
+          }
+        }
+      }
       var pass = args[args.length - 1];
       var ticks = args[args.length - 2];
       state.lastPass = pass;
