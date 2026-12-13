@@ -90,6 +90,11 @@ function parseFaces(value) {
 }
 
 /** `matchBlocks`: bare names, `name:meta`, `name:*`, and `*`/`all` for everything. */
+function blockKey(name) {
+  return name === '*' || name === 'all' || /^\d+$/.test(name) || name.indexOf(':') >= 0
+    ? name : 'minecraft:' + name;
+}
+
 function matchBlockSpec(spec, blockName, meta, blockId) {
   const entries = String(spec || '').split(/[\s,]+/).filter(Boolean);
   if (!entries.length) return false;
@@ -113,7 +118,7 @@ function matchBlockSpec(spec, blockName, meta, blockId) {
     }
     if (/^\d+$/.test(entry)) {
       if (blockId == null || (blockId | 0) !== Number(entry)) continue;
-    } else if (!blockName || entry !== blockName) continue;
+    } else if (!blockName || blockKey(entry) !== blockKey(String(blockName))) continue;
     if (wantedMeta === null || wantedMeta === '*') return true;
     if (meta === undefined || meta === null) continue;
     if ((meta & 15) === wantedMeta) return true;
@@ -357,7 +362,7 @@ function createCtm(opts) {
   function index(rule) {
     if (rule.matchBlocks) {
       String(rule.matchBlocks).split(/[\s,]+/).filter(Boolean).forEach(name => {
-        const bare = name.replace(/:\*$/, '').replace(/:\d+$/, '');
+        const bare = blockKey(name.replace(/:\*$/, '').replace(/:\d+$/, ''));
         if (!byBlock.has(bare)) byBlock.set(bare, []);
         byBlock.get(bare).push(rule);
       });
@@ -411,7 +416,7 @@ function createCtm(opts) {
   function rulesFor(blockName, meta, textureName, blockId) {
     const matched = [];
     if (blockName) {
-      const direct = byBlock.get(String(blockName));
+      const direct = byBlock.get(blockKey(String(blockName)));
       if (direct) direct.forEach(rule => {
         if (matchBlockSpec(rule.matchBlocks, blockName, meta, blockId)) matched.push(rule);
       });
