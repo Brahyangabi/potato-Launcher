@@ -1696,7 +1696,11 @@
    */
 
   var CTM_BLIT_LIMIT = 96;      /* pictures per atlas: a budget, and it is reported */
-  var CTM_BLIT_PER_FRAME = 6;   /* uploads per frame -- a frame is not a place to be slow */
+  /* Uploads per frame. The window that matters is the join: a picture written after a chunk
+   * has been meshed cannot appear until that chunk is meshed again, so the pictures want to
+   * be in before the chunks are. Thirty-two small writes is a few milliseconds and closes
+   * most of that window; the pass only ever runs while it has work. */
+  var CTM_BLIT_PER_FRAME = 32;
 
   /** the page's own handle on the client's GPU, for reading and writing its textures */
   function ctmGl() {
@@ -2625,6 +2629,8 @@
         } catch (e) { return null; }
       })(),
       joining: (function () { try { return ctmJoinScreen(mc()) || null; } catch (e) { return null; } })(),
+      hooked: ctmState.hooked || null,
+      installed: !!ctmState.installed,
       error: ctmState.error
     };
   };
@@ -2871,10 +2877,16 @@
    * Gated by the bisect: a bundle that is not this launch's is not installed at all. */
   if (C.only('menu')) installScreenHooks();
   if (C.only('screen')) { installStartupSkip(); installScreenQueue(); }
-  /* the connected-texture seam has its own switch and its own moment: normally it is
-   * installed by the page once the client is up, and inside the bisect it is installed
-   * here so that a launch can be asked about it alone */
-  if (C.only('ctm') && group === 'ctm') { try { installCtm(); } catch (e4) { /* reported below */ } }
+  /* The connected-texture seam is installed here, at the end of the client's own body,
+   * and not once the page decides the client is "up".
+   *
+   * That gate was the whole feature going quiet: the install waited for the client's title
+   * screen, and a launch that goes straight into a world -- or a server -- never draws one,
+   * so the two wrappers were never placed. Everything else still ran: the packs were read,
+   * the pictures were written into the atlas, and not one face was ever asked about,
+   * because the code that asks them was not there. A wrapper is a page-level assignment;
+   * there is nothing here that needs the client to have started. */
+  if (C.only('ctm')) { try { installCtm(); } catch (e4) { /* reported below */ } }
 
   if (window.console) window.console.log('[forgejs] epilogue live inside the client');
   } catch (e) {
