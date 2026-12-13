@@ -533,19 +533,42 @@ function createCustomSky(opts = {}) {
     if (cache) return cache;
     const found = new Map();
     const packs2 = packList().filter(pack => pack && typeof pack.listResources === 'function');
-    ROOTS.forEach(root => {
-      const prefix = 'assets/' + CLIENT_NS + '/' + root;
-      packs2.forEach(pack => {
-        let names = [];
-        try { names = pack.listResources('assets') || []; } catch (e) { names = []; }
+    /* ONE pack owns the sky — the first in the client's own search order that ships
+     * a sky folder at all.
+     *
+     * A sky is a whole picture, not a set of patches: its layers are numbered from
+     * one and each says which hours it covers, so two packs' layers are not a stack
+     * of anything, they are two skies interleaved. Reading every pack in storage and
+     * merging their `world0/` folders meant a *second* sky pack — an old one, one
+     * the player had switched off, one a mod jar ships — contributed `sky4`…`sky9`
+     * beside the player's `sky1`…`sky3`, and those later layers, drawn last over the
+     * player's picture, were what ended up on screen. Which is why the sky did not
+     * change when the pack it was supposed to come from was turned off. */
+    let names = [];
+    let owner = null;
+    for (let i = 0; i < packs2.length && !owner; i++) {
+      let list = [];
+      try { list = packs2[i].listResources('assets') || []; } catch (e) { list = []; }
+      const sky = list.filter(name => {
+        for (let r = 0; r < ROOTS.length; r++) {
+          const prefix = 'assets/' + CLIENT_NS + '/' + ROOTS[r];
+          if (name.indexOf(prefix) === 0 && name.slice(prefix.length).indexOf('/') >= 0) return true;
+        }
+        return false;
+      });
+      if (sky.length) { owner = packs2[i]; names = list; }
+    }
+    if (owner) {
+      ROOTS.forEach(root => {
+        const prefix = 'assets/' + CLIENT_NS + '/' + root;
         names.forEach(name => {
           if (name.indexOf(prefix) !== 0) return;
           const rest = name.slice(prefix.length);
-          if (rest.indexOf('/') < 0) return;              /* no world folder */
-          if (!found.has(rest)) found.set(rest, { path: rest, pack, root });
+          if (rest.indexOf('/') < 0) return;            /* no world folder */
+          if (!found.has(rest)) found.set(rest, { path: rest, pack: owner, root });
         });
       });
-    });
+    }
     /* Only a hit is worth remembering: the sky is asked for a summary the moment the
      * reader exists, which is before the player's own packs have been read out of the
      * browser's filesystem (that read is async). Caching that empty answer is why a
@@ -567,9 +590,22 @@ function createCustomSky(opts = {}) {
     try { return entry.pack.getResource(entry.root + String(relative), 'assets'); } catch (e) { return null; }
   }
 
-  /** a full path in any loaded pack, e.g. the cloud image, first pack wins */
+  /**
+   * A full path in a loaded pack, e.g. the cloud image.
+   *
+   * The pack that owns the sky is asked first, so a pack's cloud picture is read
+   * from the pack its sky came from — otherwise a second pack's `clouds.png` could
+   * decide whether the *first* pack's clouds are hidden.
+   */
   function packHas(path) {
     const packs2 = packList().filter(pack => pack && typeof pack.listResources === 'function');
+    let owner = null;
+    entries().forEach(entry => { if (!owner && entry.pack) owner = entry.pack; });
+    if (owner) {
+      let own = [];
+      try { own = owner.listResources('assets') || []; } catch (e) { own = []; }
+      if (own.indexOf(path) >= 0) return { path, pack: owner };
+    }
     for (let i = 0; i < packs2.length; i++) {
       let names = [];
       try { names = packs2[i].listResources('assets') || []; } catch (e) { names = []; }
@@ -962,6 +998,20 @@ function createCustomSky(opts = {}) {
     },
     /** the six quads of one dimension's sky box, at `radius` */
     cube(radius) { return cube(radius); },
+    /**
+     * Which pack the sky is coming from, by name.
+     *
+     * It is one pack (see `entries()`), and saying which one is the difference
+     * between "the sky is wrong" and "the sky is not the pack you think it is":
+     * a second sky pack in storage, or one a jar ships, is invisible otherwise.
+     */
+    packName() {
+      let name = null;
+      entries().forEach(entry => {
+        if (name === null && entry.pack) name = entry.pack.name || entry.pack.modid || 'unnamed pack';
+      });
+      return name;
+    },
     atlas,
     FACES,
     summary() {
@@ -971,6 +1021,8 @@ function createCustomSky(opts = {}) {
       const overworld = plan(0);
       const which = family();
       const parts = [found.join(', ') + (which ? ' (' + which + '/sky)' : '')];
+      const owner = this.packName();
+      if (owner) parts.push('from pack "' + owner + '"');
       if (overworld.layers.length) {
         /* a pack can ship the properties without the pictures — the properties name
          * the texture, the folder has no such file, and drawing six faces of nothing

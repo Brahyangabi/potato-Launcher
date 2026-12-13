@@ -18,8 +18,12 @@
  *     launcher keeps, and the one the 26.x generation discovers — or the exploded
  *     files under `resourcepacks/<folder>/`;
  *   * a zip that will not open is a named problem, not an empty pack;
- *   * "which packs are *enabled*" is the client's options file, not this: every
- *     pack found is offered, and the caller is told that list was not filtered.
+ *   * "which packs are *enabled*" is the client's own list, which the page hands
+ *     over as `enabled`. When it is there, only those packs are opened, in the
+ *     client's order — a pack the player switched off must not paint their sky —
+ *     aimed at the case where a second sky pack in storage silently took the sky
+ *     over. When it is not there every pack found is offered and `filtered` says
+ *     the list was not filtered.
  */
 
 /**
@@ -28,6 +32,8 @@
  *        filesystem rows, as the page read them out of the client's storage
  * @param {(bytes: any) => Map<string, any>} [opts.unzip] a zip reader
  * @param {(spec: object) => object} [opts.pack] `packs.openPack`
+ * @param {string[]} [opts.enabled] the folders the client has switched on, in its
+ *        own priority order (first is on top); absent or empty means "no list"
  * @param {(stage: string, detail: string) => void} [opts.note]
  */
 function createPackSource(opts = {}) {
@@ -35,6 +41,10 @@ function createPackSource(opts = {}) {
   const unzip = typeof opts.unzip === 'function' ? opts.unzip : null;
   const openPack = typeof opts.pack === 'function' ? opts.pack : null;
   const note = typeof opts.note === 'function' ? opts.note : () => {};
+  /* `null` means "no list was found"; an array — including an empty one — is the
+   * client's answer, and an empty answer means every pack is switched off */
+  const haveList = Array.isArray(opts.enabled);
+  const enabled = haveList ? opts.enabled.filter(x => typeof x === 'string') : [];
 
   /** `resourcepacks/<folder>.zip` -> folder; `resourcepacks/<folder>/<path>` -> folder */
   function foldersIn(list) {
@@ -69,7 +79,7 @@ function createPackSource(opts = {}) {
      *                    filtered: boolean}>}
      */
     read() {
-      const out = { packs: [], folders: [], problems: [], filtered: false };
+      const out = { packs: [], folders: [], problems: [], filtered: false, ignored: [] };
       if (!rows || !unzip || !openPack) {
         out.problems.push('no resource-pack storage to read');
         return Promise.resolve(out);
@@ -78,7 +88,28 @@ function createPackSource(opts = {}) {
       try { started = rows(); } catch (error) { started = Promise.reject(error); }
       return Promise.resolve(started).then(list => {
         const found = foldersIn(Array.isArray(list) ? list : []);
-        const folders = [...new Set([...found.zips.keys(), ...found.loose.keys()])].sort();
+        const every = [...new Set([...found.zips.keys(), ...found.loose.keys()])].map(f => String(f));
+        /* The client's list is the order, and it is the filter: a pack at the front
+         * of that list is the pack on top, and a pack that is not in it is a pack the
+         * player turned off. Matching is by folder name, case-insensitively, because
+         * the folder is what both sides key on. */
+        const wanted = enabled.map(e => e.toLowerCase());
+        const onList = haveList ? wanted : null;
+        let folders = onList
+          ? onList.map(w => every.find(f => f.toLowerCase() === w)).filter(f => !!f)
+          : every.slice().sort();
+        /* A list that names nothing that is installed is a list for some other
+         * build, or one written before the packs landed: honouring it would mean an
+         * empty sky for a player who has packs, so it is not honoured — and the
+         * answer says the list was not the one used rather than pretending. */
+        let honoured = onList !== null;
+        if (onList && onList.length && !folders.length && every.length) {
+          folders = every.slice().sort();
+          honoured = false;
+        }
+        if (onList && honoured) {
+          every.forEach(f => { if (folders.indexOf(f) < 0) out.ignored.push(f); });
+        }
         /* one folder at a time, in name order: a pack's zip opens asynchronously
          * in the page (the reader is a promise there), so the layout cannot
          * assume the bytes are already a Map */
@@ -110,10 +141,20 @@ function createPackSource(opts = {}) {
             /* "every pack found is applied" is a real difference from the client,
              * which filters by its own enabled list — say so rather than let a pack
              * the player switched off change their sky */
-            out.filtered = out.packs.length > 0;
+            /* `filtered` means "this list is NOT the client's": either there was no
+             * list to read, or the list named nothing that is actually installed */
+            const fromList = honoured && out.packs.length > 0;
+            out.filtered = !fromList && out.packs.length > 0;
             if (out.packs.length) {
               note('packs', out.packs.length + ' resource pack' + (out.packs.length === 1 ? '' : 's')
-                + ' read from the client\'s storage (' + out.folders.join(', ') + ')');
+                + (fromList ? ' switched on in this build' : ' read from storage')
+                + ' (' + out.folders.join(', ') + ')'
+                + (out.ignored.length ? '; ' + out.ignored.length + ' switched off' : ''));
+            } else if (onList && !onList.length) {
+              note('packs', 'every resource pack is switched off in this build, so no pack is read');
+            } else if (out.ignored.length) {
+              note('packs', 'the pack list names no pack that is installed, so all '
+                + out.ignored.length + ' found are offered instead');
             }
             return out;
           });
