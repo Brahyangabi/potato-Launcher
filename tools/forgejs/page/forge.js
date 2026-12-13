@@ -1673,14 +1673,14 @@
          * The question the renderer asks, once per face: which picture, if any.
          * `same` is the client's neighbour test, handed in rather than reached for.
          */
-        window.__potatoCtmResolve = function (blockId, texture, face, same) {
+        window.__potatoCtmResolve = function (blockId, texture, face, same, name, meta) {
           if (!state.enabled) return null;
           /* Answered whatever the atlas holds right now, and deliberately: the caller is the
            * renderer, one face at a time, and its answer is the only list of which pictures
            * this world actually uses. Whether a face can be pointed at one is the seam's
            * business, not this function's -- gating here meant no face ever asked while the
            * atlas was still being filled, which is every face a chunk is meshed from. */
-          var rules = ctm.rulesFor(null, 0, texture, blockId);
+          var rules = ctm.rulesFor(name, meta, texture, blockId);
           if (!rules.length) return null;
           for (var i = 0; i < rules.length; i++) {
             var rule = rules[i];
