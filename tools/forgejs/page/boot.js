@@ -386,13 +386,23 @@
      * metadata echo, and this launcher has no server: without them the whole 2D
      * overlay is hidden and any renderer that asks the same question draws nothing,
      * which looks like "the mod only did the hair". */
-    if (run.modelParts && run.modelParts.done) {
-      var parts = run.modelParts;
-      add('Skin parts', (parts.was === null ? 'unknown' : parts.was + ' of 7')
-        + ' when the game started'
-        + (parts.was !== null && parts.now !== null && parts.now > parts.was
-          ? ' — the port seeded ' + parts.mask + ' from the client\'s own settings, now ' + parts.now + ' of 7'
-          : (parts.why ? ' — ' + parts.why : '')));
+    if (run.skinParts) {
+      var skin = run.skinParts;
+      var parts = skin.parts.length ? skin.parts.join(', ') : 'every part';
+      var line;
+      if (skin.why) line = skin.why;
+      else if (skin.patched) {
+        line = parts + ' on — the client had no server to tell it, so the port wrote '
+          + skin.mask + ' into its model byte'
+          + (skin.answered ? ' (' + skin.answered + ' "not worn" answers taken over since)' : '');
+      } else if (skin.mask) {
+        line = parts + ' enabled, but the byte is still 0'
+          + (skin.patchWhy ? ' — ' + skin.patchWhy : ' — waiting for a player to write it on');
+      } else {
+        line = 'the game\'s own skin settings could not be read, so the client\'s answer stands ('
+          + skin.asked + ' asked, ' + skin.already + ' yes)';
+      }
+      add('Skin parts', line);
     }
 
     if (run.textureCheck) add('Texture', run.textureCheck);
