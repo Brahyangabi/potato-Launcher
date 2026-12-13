@@ -2250,7 +2250,7 @@
     var asked = ctmState.wantTotal | 0;
     var waited = (now - (blit.firstSeen | 0)) | 0;
     if (!blit.prepared && !asked && waited < 20000) {
-      blit.why = 'waiting for the first chunk faces to be meshed (' + Math.round(waited / 1000) + ' s)';
+      blit.why = 'waiting for a face to select its first CTM tile (' + Math.round(waited / 1000) + ' s)';
       return 0;
     }
     blit.why = null;
@@ -2407,6 +2407,13 @@
   }
 
   /** The quads for one block, with the faces the pack has a picture for pointed at it. */
+  C.ctmPictureTrace = function () {
+    return {
+      wanted: Object.assign({}, ctmState.wanted),
+      written: Object.keys(ctmState.pixels || {})
+    };
+  };
+
   var ctmTrace = Object.create(null);
   function ctmCount(stage) {
     ctmTrace[stage] = (ctmTrace[stage] || 0) + 1;
