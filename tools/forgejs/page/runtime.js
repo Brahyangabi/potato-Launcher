@@ -2921,14 +2921,12 @@
         }
         const out = new Uint8Array(width * height * 4);
         gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, out);
-        /* WebGL's origin is the bottom-left, so `readPixels` hands back the bottom row
-         * first; a texture's pixels, the way every mod means them (`v = 0` is the top
-         * of a skin), run from the top. Passing the raw rows on turns the image upside
-         * down, and a mod that samples *regions* of it then reads empty pixels where
-         * the picture is: 3dSkinLayers reads a skin's leg strip at v = 48, which a
-         * flipped image puts in the (usually transparent) top rows, so those parts are
-         * built with no cubes at all while the head, sampled near v = 0, still is. */
-        flipRows(out, width, height);
+        /* No flip. `readPixels` starts at the framebuffer's bottom-left, and the row
+         * that sits there is texel row 0 — the first row the client uploaded, which is
+         * the top row of the image. So the bytes come out in the order the texture
+         * holds them, which is the order `glGetTexImage` gives a mod: row for row the
+         * same picture, `v = 0` first. Flipping here would hand 3dSkinLayers its own
+         * skin upside down and move every region it extrudes into another one. */
         return out;
       } finally {
         gl.bindFramebuffer(gl.FRAMEBUFFER, previous || null);

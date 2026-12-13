@@ -113,16 +113,17 @@ check('and the client\'s own framebuffer is put back afterwards',
  * on the same 32 bits, not on a different number */
 const word = (buffer, at) => runtime.invoke({ kind: 'invokevirtual', owner: 'java.nio.ByteBuffer',
     name: 'getInt', desc: '(I)I', args: [at], receiver: buffer }) >>> 0;
-/* The GL context answers bottom row first, and a texture's pixels run from the
- * top: `v = 0` is the first row of a skin. A mod that samples regions reads a
- * picture, not a mirrored one — 3dSkinLayers reads a leg strip at v = 48, which a
- * flipped image puts in the transparent top rows of a skin. */
-check('the first pixel handed to the mod is the top-left of the image',
-    word(pixels, 0) === 0x0000ffff, word(pixels, 0).toString(16));
-check('and the row order is reversed, not kept bottom-up',
-    word(pixels, 12) === 0x00ff00ff && word(pixels, 4) === 0xffffffff,
+/* The rows are not turned over. `readPixels` starts at the framebuffer's
+ * bottom-left, and what sits there is texel row 0 — the first row the client
+ * uploaded, which is the top row of the image. So the bytes reach the mod row for
+ * row in the order the texture holds them, which is the order `glGetTexImage`
+ * gives a mod, and `v = 0` is the first row of a skin. */
+check('the first row handed to the mod is the first row of the image, not the last',
+    word(pixels, 0) === 0xff0000ff, word(pixels, 0).toString(16));
+check('and the rows keep the order the context answered them in',
+    word(pixels, 4) === 0x00ff00ff && word(pixels, 12) === 0xffffffff,
     [word(pixels, 4), word(pixels, 8), word(pixels, 12)].map(v => v.toString(16)).join(','));
-check('every pixel survives the flip, none is dropped or duplicated',
+check('every pixel survives the read, none is dropped or duplicated',
     [word(pixels, 0), word(pixels, 4), word(pixels, 8), word(pixels, 12)].sort().join(',')
     === [0xff0000ff, 0x00ff00ff, 0x0000ffff, 0xffffffff].sort().join(','),
     [word(pixels, 0), word(pixels, 4), word(pixels, 8), word(pixels, 12)].map(v => v.toString(16)).join(','));
@@ -134,8 +135,8 @@ readBack(rgb, 0x1907);
 const byte = (buffer, at) => runtime.invoke({ kind: 'invokevirtual', owner: 'java.nio.ByteBuffer',
     name: 'get', desc: '(I)B', args: [at], receiver: buffer }) & 0xff;
 check('reading RGB drops the alpha rather than shifting every pixel',
-    byte(rgb, 0) === 0 && byte(rgb, 1) === 0 && byte(rgb, 2) === 255
-    && byte(rgb, 3) === 255 && byte(rgb, 4) === 255,
+    byte(rgb, 0) === 255 && byte(rgb, 1) === 0 && byte(rgb, 2) === 0
+    && byte(rgb, 3) === 0 && byte(rgb, 4) === 255,
     [byte(rgb, 0), byte(rgb, 1), byte(rgb, 2), byte(rgb, 3), byte(rgb, 4)].join(','));
 
 /* ---------- the refusals, which are the useful half ---------- */
@@ -158,7 +159,7 @@ check('a texture the client has, but with no GPU handle, says which of the two i
     !!noHandle && /has no GPU handle/.test(noHandle), String(noHandle));
 state.bound.data[0] = 33;
 check('the texture id the shipped launcher died on (33) is read through the client\'s own map',
-    (() => { const again = alloc(16); readBack(again); return word(again, 0) === 0x0000ffff; })(),
+    (() => { const again = alloc(16); readBack(again); return word(again, 0) === 0xff0000ff; })(),
     gl.textureOf(33) ? 'found' : 'not found');
 check('textureOf reads the map the way the client\'s own getter does (1-based)',
     gl.textureOf(7) === textures[7] && gl.textureOf(0) === null && gl.textureOf(41) === null,
@@ -180,7 +181,7 @@ check('and a read still produces tightly packed pixels, as java expects',
     (() => {
         const again = alloc(16);
         readBack(again);
-        return word(again, 0) === 0x0000ffff;
+        return word(again, 0) === 0xff0000ff;
     })());
 
 /* ---------- "what is bound right now" as a fact the report can print ---------- */
@@ -192,9 +193,9 @@ state.bound.data[0] = 7;
 const described = gl.describeTexture(gl.boundTexture());
 check('describeTexture names the bound texture, its size and its first pixel',
     described.found && described.width === 2 && described.height === 2
-    /* the first pixel is the image's top-left, so blue — the bottom row is the
-     * red one the GL context answered first */
-    && JSON.stringify(described.sample) === JSON.stringify([0, 0, 255, 255]),
+    /* the first pixel is the one at the top-left of the picture: the first row
+     * the context answered, which is the first row of the image */
+    && JSON.stringify(described.sample) === JSON.stringify([255, 0, 0, 255]),
     JSON.stringify(described));
 
 const missing = gl.describeTexture(41);
