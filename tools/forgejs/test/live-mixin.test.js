@@ -211,7 +211,8 @@ try {
      * part of `Minecraft.<init>` and nothing else. */
     const rig = '\n;window.__rig = { setMinecraft: function (m) {'
         + ' nmc_Minecraft_theMinecraft = m; return true; },'
-        + ' setKeyDown: function (fn) { nlei_PlatformInput_keyboardIsKeyDown = fn; return true; } };\n';
+        + ' setKeyDown: function (fn) { nlei_PlatformInput_keyboardIsKeyDown = fn; return true; },'
+        + ' screen: function (name) { return eval("new " + name); } };\n';
     vm.runInContext(client.slice(0, at) + '\n' + epilogue + rig + '\n' + client.slice(at), sb, { timeout: 180000 });
     vm.runInContext(jarMeta, sb, { timeout: 60000 });
     vm.runInContext(runtime, sb, { timeout: 60000 });
@@ -293,6 +294,31 @@ const waitFor = async (predicate, ms) => {
      * logs), which needs the game's own startup to have initialised its timezone
      * table; this harness loads the client without starting it, so the construction
      * stops there. That is a harness limit, not the mod's. */
+    /* Screens are addressable from the page: the class is resolved by name and the client's own
+     * displayGuiScreen does the rest. The constructors differ, so what is checkable here is that
+     * the names resolve and the arguments the client's own init asks for can be supplied. */
+    check('the Options screen can be opened from the page',
+        sb.forgejsClient.canOpen('options') === true, JSON.stringify(sb.forgejsClient.screens));
+    check('and so can the profile editor it no longer shows at startup',
+        sb.forgejsClient.canOpen('profile') === true);
+    /* startGame wraps the title screen in the profile editor; the skip hands displayGuiScreen the
+     * parent instead, which is what the editor's own Done button does. */
+    check('the startup profile screen is intercepted, not shown and dismissed',
+        sb.forgejsClient.screens.hooked === 'wrapped'
+        && !!sb.forgejsClient.wrapped['nmc_Minecraft_displayGuiScreen'],
+        JSON.stringify([sb.forgejsClient.screens.hooked, Object.keys(sb.forgejsClient.wrapped)]));
+    /* the identity test, run against the client's own objects rather than a name string */
+    check('the profile editor is recognised, and the title screen is not',
+        sb.forgejsClient.isProfileScreen(sb.__rig.screen('nlep_GuiScreenEditProfile')) === true
+        && sb.forgejsClient.isProfileScreen(sb.__rig.screen('nmcg_GuiMainMenu')) === false,
+        JSON.stringify([sb.forgejsClient.isProfileScreen(sb.__rig.screen('nlep_GuiScreenEditProfile')),
+            sb.forgejsClient.isProfileScreen(sb.__rig.screen('nmcg_GuiMainMenu'))]));
+
+    check('the screen queue is answered on the frame the client draws',
+        sb.forgejsClient.screens.queue === 'wrapped'
+        && !!sb.forgejsClient.wrapped['nmcr_EntityRenderer_updateCameraAndRender'],
+        JSON.stringify(sb.forgejsClient.screens.queue));
+
     /* The button used to be appended by a 150 ms poll, which can only see a screen after it has
      * been drawn: the pause menu painted without it, then grew one. It is now added from inside
      * the screen's own initGui, so the first frame that contains the menu contains the button.
