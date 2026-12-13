@@ -54,6 +54,19 @@ function makeClient(opts) {
   return { $mcResourcePackRepository: repository };
 }
 
+function gameWith(options) {
+  /* the real shape: the repository holds both lists, the settings hold the ids the
+   * entries were built from */
+  const opts = options || {};
+  return {
+    $mcResourcePackRepository: {
+      $repositoryEntries: teaList(opts.selected || []),
+      $repositoryEntriesAll: teaList(opts.all || [])
+    },
+    $gameSettings: { $resourcePacks: teaList(opts.ids || []), $incompatibleResourcePacks: teaList([]) }
+  };
+}
+
 function sandbox(client, table) {
   const Klass = function nmo_Minecraft() {};
   Klass.$meta = { name: 'nmc_Minecraft' };
@@ -105,16 +118,14 @@ function run(sb, index) {
 {
   const { sb } = sandbox(makeClient({}));
   const report = run(sb, 1);
-  check('snippet 1 reports the class table and the name Minecraft has',
-    /class table: 2 classes; Minecraft is nmo_Minecraft/.test(report), report);
-  check('it finds the game object as a scope variable named after its class',
-    /nmo_Minecraft_theMinecraft {2}-> object\{/.test(report), report);
-  check('and the pack list under it, by shape',
-    /at \$mcResourcePackRepository, field \$repositoryEntries, 1 entries/.test(report), report);
-  check('it lists the selected packs with their own file names',
-    /Rem Anime Sky Overlay/.test(report) && /resourcepacks\/Rem Anime Sky Overlay\.zip/.test(report), report);
+  check('snippet 1 reports the class table, the class name and that it found the game',
+    /class table: 2 classes; Minecraft is nmo_Minecraft \(instance found\)/.test(report), report);
+  check('it lists the selected entries with their own file names',
+    /repository selected entries: 1/.test(report) && /resourcepacks\/Rem Anime Sky Overlay\.zip/.test(report), report);
   check('and their display names, on the same line',
     /1\. Rem Anime Sky Overlay {2}<- {2}resourcepacks/.test(report), report);
+  check('and says when a list was not found rather than leaving it out',
+    /settings\.resourcePacks: not found/.test(report), report);
 }
 
 /* a client whose fields have no `$` prefix, and a Java string for the name */
@@ -132,10 +143,10 @@ function run(sb, index) {
 {
   const { sb } = sandbox({ $nothing: true });
   const report = run(sb, 1);
-  check('with nothing holding a pack list it says so',
-    /packs found:\n {2}\(root has fields|packs found:\n {2}none/.test(report), report);
-  check('and names the class object fields it did see',
-    /no static found|fields/.test(report), report);
+  check('an instance with no pack lists says so for each list',
+    /repository selected entries: not found/.test(report)
+    && /settings\.resourcePacks: not found/.test(report)
+    && /everything installed: not found/.test(report), report);
 }
 
 /* the wrong frame is named as the wrong frame */
@@ -156,6 +167,21 @@ function run(sb, index) {
   check('the page\'s own class table is used when it exists',
     /class table: 1 classes; Minecraft is nmo_Minecraft/.test(report), report);
   check('and the packs are still found', /Rem Anime Sky Overlay/.test(report), report);
+}
+
+/* the case the live report hit: the selected entries are empty, but the settings
+ * list that built them is not — that is where "which packs are on" lives */
+{
+  const { sb } = sandbox(gameWith({ selected: [], all: [entry('resourcepacks/Rem.zip', 'Rem')],
+    ids: ['file/Rem.zip', 'Vibrant Colormap'] }));
+  const report = run(sb, 1);
+  check('empty selected entries are reported as empty, not as "nothing installed"',
+    /repository selected entries: not found|repository selected entries: 0/.test(report), report);
+  check('the settings list is printed with the client\'s own ids',
+    /settings\.resourcePacks: 2/.test(report) && /file\/Rem\.zip/.test(report)
+    && /Vibrant Colormap/.test(report), report);
+  check('and everything installed is printed separately',
+    /everything installed: 1/.test(report), report);
 }
 
 /* ---------- 2. the Minecraft class ---------- */

@@ -16,120 +16,56 @@
 /* ---------- 1. FIND-PACKS ---------- */
 (() => {
   const B = window.forgejsClient;
-  if (!B || typeof B.lookup !== 'function') {
-    return 'NOT THE GAME FRAME — window.forgejsClient is missing here (' + location.href + ')';
-  }
-  const out = [];
+  if (!B || typeof B.lookup !== 'function') return 'NOT THE GAME FRAME';
   const keysOf = o => { try { return (o && (typeof o === 'object' || typeof o === 'function')) ? Object.keys(o) : []; } catch (e) { return []; } };
-  const get = (o, n) => {
-    if (!o || (typeof o !== 'object' && typeof o !== 'function')) return undefined;
-    for (const k of ['$' + n, n, '_' + n]) { try { if (o[k] !== undefined) return o[k]; } catch (e) {} }
-    return undefined;
-  };
-  const asText = v => {
-    if (v === null || v === undefined) return null;
-    if (typeof v === 'string') return v;
-    const s = get(v, 'nativeString');
-    if (typeof s === 'string') return s;
-    try { const t = String(v); return t === '[object Object]' ? null : t; } catch (e) { return null; }
-  };
-  const textLike = (o, re) => {
-    for (const k of keysOf(o)) {
-      if (!re.test(k)) continue;
-      let v; try { v = o[k]; } catch (e) { continue; }
-      const t = asText(v); if (t) return t;
-    }
-    return null;
-  };
-  const listOf = l => {
-    if (!l) return null;
-    if (Array.isArray(l)) return l;
-    const holder = get(l, 'array1') || get(l, 'array');
-    const data = holder && holder.data;
-    if (!Array.isArray(data)) return null;
-    const size = get(l, 'size0');
-    return (typeof size === 'number' && size < data.length) ? data.slice(0, size) : data;
-  };
-  /* a repository is "a field holding a list whose elements mention a resource pack" */
-  const packEntriesOf = o => {
-    for (const k of keysOf(o)) {
-      if (/allentries|entriesall|all$/i.test(k)) continue;
-      let v; try { v = o[k]; } catch (e) { continue; }
-      const list = listOf(v);
-      if (!list || !list.length) continue;
-      const first = list[0];
-      if (!first || typeof first !== 'object') continue;
-      const packs = [first, get(first, 'reResourcePack'), get(first, 'resourcePack')];
-      if (packs.some(p => p && typeof p === 'object' && keysOf(p).some(x => /resourcepack/i.test(x)))) {
-        return { key: k, entries: list };
-      }
-    }
-    return null;
-  };
-  const entriesUnder = root => {
-    const direct = packEntriesOf(root);
-    if (direct) return Object.assign({ at: '<root>' }, direct);
-    for (const k of keysOf(root)) {
-      let v; try { v = root[k]; } catch (e) { continue; }
-      if (!v || typeof v !== 'object') continue;
-      const hit = packEntriesOf(v);
-      if (hit) return Object.assign({ at: k }, hit);
-      for (const j of keysOf(v).slice(0, 24)) {
-        let w; try { w = v[j]; } catch (e) { continue; }
-        if (!w || typeof w !== 'object') continue;
-        const deep = packEntriesOf(w);
-        if (deep) return Object.assign({ at: k + '.' + j }, deep);
-      }
-    }
-    return null;
-  };
+  const get = (o, n) => { if (!o || (typeof o !== 'object' && typeof o !== 'function')) return undefined;
+    for (const k of ['$' + n, n, '_' + n]) { try { if (o[k] !== undefined) return o[k]; } catch (e) {} } return undefined; };
+  const asText = v => { if (v == null) return null; if (typeof v === 'string') return v;
+    const s = get(v, 'nativeString'); if (typeof s === 'string') return s;
+    try { const t = String(v); return t === '[object Object]' ? null : t; } catch (e) { return null; } };
+  const textLike = (o, re) => { for (const k of keysOf(o)) { if (!re.test(k)) continue;
+    let v; try { v = o[k]; } catch (e) { continue; } const t = asText(v); if (t) return t; } return null; };
+  const listOf = l => { if (!l) return null; if (Array.isArray(l)) return l;
+    const h = get(l, 'array1') || get(l, 'array'); const d = h && h.data; if (!Array.isArray(d)) return null;
+    const n = get(l, 'size0'); return (typeof n === 'number' && n < d.length) ? d.slice(0, n) : d; };
 
-  /* the class table the page already built tells us what the build calls Minecraft */
-  const pairs = [];
-  const known = window.__forgejsRun && window.__forgejsRun.classTable;
+  const pairs = []; const known = window.__forgejsRun && window.__forgejsRun.classTable;
   if (known) Object.keys(known).forEach(java => pairs.push([known[java], java]));
-  else {
-    const meta = window.ForgeJS.require('tools/forgejs/symbols/metadata.js');
-    meta.classesFromDeobf(B.deobf()).classes.forEach((java, js) => pairs.push([js, java]));
-  }
-  const minecraftJs = (pairs.find(p => p[1] === 'net.minecraft.client.Minecraft') || [])[0] || 'nmc_Minecraft';
-  out.push('class table: ' + pairs.length + ' classes; Minecraft is ' + minecraftJs);
+  else { const meta = window.ForgeJS.require('tools/forgejs/symbols/metadata.js');
+    meta.classesFromDeobf(B.deobf()).classes.forEach((java, js) => pairs.push([js, java])); }
+  const mc = (pairs.find(p => p[1] === 'net.minecraft.client.Minecraft') || [])[0] || 'nmc_Minecraft';
+  const game = B.lookup(mc + '_theMinecraft');
+  const out = ['class table: ' + pairs.length + ' classes; Minecraft is ' + mc
+    + (game ? ' (instance found)' : ' (NO INSTANCE)')];
+  if (!game) return out.join('\n');
 
-  /* the game's own object, as a bare scope variable named after its class */
-  const names = [];
-  for (let i = 0; i < 4; i++) names.push(minecraftJs + '_theMinecraft' + (i ? i : ''));
-  for (let i = 0; i < 4; i++) names.push(minecraftJs + '.$theMinecraft' + (i ? i : ''));
-  names.push('Minecraft_theMinecraft');
-  const roots = [];
-  names.forEach(name => {
-    let v; try { v = B.lookup(name); } catch (e) { return; }
-    if (!v || typeof v !== 'object') return;
-    out.push('  ' + name + '  -> object{' + keysOf(v).slice(0, 10).join(',') + '}');
-    if (roots.indexOf(v) < 0) roots.push(v);
-  });
-  if (!roots.length) {
-    out.push('  no static found. The class object itself has: '
-      + keysOf(B.lookup(minecraftJs)).join(', '));
-    out.push('  (this build keeps statics as scope variables; if none of the names above answered, '
-      + 'paste this line and send the output: window.forgejsClient.lookup("' + minecraftJs + '_theMinecraft"))');
-  }
-
-  out.push('');
-  out.push('packs found:');
-  let printed = 0;
-  roots.forEach(root => {
-    const hit = entriesUnder(root);
-    if (!hit) { out.push('  (root has fields ' + keysOf(root).slice(0, 12).join(', ') + ' — nothing holding a pack list)'); return; }
-    out.push('  at ' + hit.at + ', field ' + hit.key + ', ' + hit.entries.length + ' entries');
-    hit.entries.slice(0, 80).forEach((entry, i) => {
-      const pack = get(entry, 'reResourcePack') || get(entry, 'resourcePack') || entry;
-      out.push('    ' + (i + 1) + '. ' + (textLike(pack, /displayname|packname|^name$/i) || '?')
+  /* every list in the game that looks like packs, whichever object holds it */
+  const dump = (label, list) => {
+    if (!list) { out.push(label + ': not found'); return 0; }
+    out.push(label + ': ' + list.length);
+    list.slice(0, 80).forEach((item, i) => {
+      if (typeof item === 'string') { out.push('  ' + (i + 1) + '. ' + item); return; }
+      const pack = get(item, 'reResourcePack') || get(item, 'resourcePack') || item;
+      out.push('  ' + (i + 1) + '. ' + (textLike(pack, /displayname|packname|^name$/i) || '?')
         + '  <-  ' + (textLike(pack, /resourcepack.*file|^file$/i) || '?'));
-      printed += 1;
     });
-  });
-  if (!printed) out.push('  none');
+    return list.length;
+  };
 
+  let selected = null, installed = null, settings = null;
+  for (const key of keysOf(game)) {
+    let v; try { v = game[key]; } catch (e) { continue; }
+    if (!v || typeof v !== 'object') continue;
+    for (const k of keysOf(v)) {
+      if (/allentries|entriesall|all$/i.test(k)) { if (!installed) installed = listOf((v[k] && v[k])) || listOf(v[k]); continue; }
+      if (/repositoryentries/i.test(k)) { if (!selected) selected = listOf(v[k]); continue; }
+      if (/resourcepacks?$/i.test(k) && !/incompatible/i.test(k)) { if (!settings) settings = listOf(v[k]); }
+    }
+  }
+  out.push('');
+  dump('repository selected entries', selected);
+  dump('settings.resourcePacks', settings);
+  dump('everything installed', installed);
   const report = out.join('\n');
   console.log(report);
   try { copy(report); console.log('(copied)'); } catch (e) {}

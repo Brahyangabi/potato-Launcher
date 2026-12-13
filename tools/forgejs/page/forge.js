@@ -770,8 +770,13 @@
      */
     var early = Array.isArray(fromGame) && fromGame.length ? fromGame : null;
     if (!early && run.gameMounts) {
-      var named = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js').folderNames(run.gameMounts);
-      if (named.length) early = named;
+      /* "everything installed" is a list of packs, not a list of packs that are on:
+       * filtering by it would read exactly what reading nothing reads */
+      var source = run.gameMounts.source;
+      if (source === 'selected' || source === 'settings') {
+        var named = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js').folderNames(run.gameMounts);
+        if (named.length) early = named;
+      }
     }
     var listed = early ? Promise.resolve(early) : Promise.resolve(undefined);
     listed.then(function (enabled) {
@@ -790,7 +795,8 @@
     }).then(function (found) {
       run.packSource = { folders: found.folders, problems: found.problems,
         filtered: found.filtered, ignored: found.ignored || [],
-        databases: readPackRows.databases || [], fromGame: !!early };
+        databases: readPackRows.databases || [], fromGame: !!early,
+        mountSource: (run.gameMounts && run.gameMounts.source) || null };
       /* a re-read replaces the packs the first read added rather than stacking them.
        * `fromGame` says whether the client's own list named this pack: without that,
        * two packs shipping a sky is ambiguous and the reader refuses to pick. */
@@ -817,6 +823,11 @@
      */
     if (!fromGame) {
       run.onMounts = function (mounts) {
+        if (!mounts || (mounts.source !== 'selected' && mounts.source !== 'settings')) {
+          noteDetail('packs', 'the client lists ' + ((mounts && mounts.length) || 0)
+            + ' pack(s) and none of the lists says which are switched on');
+          return;
+        }
         var clientPacks = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
         var names = clientPacks.folderNames(mounts);
         if (!names.length) return;
