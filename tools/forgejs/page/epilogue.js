@@ -1451,7 +1451,18 @@
    * rebuilt at the title screen, and a launch cannot be made to wait on this code.
    */
   function ctmInGame() {
-    if (!ctmCanFlush()) return false;
+    /* A world, and nothing else.
+     *
+     * This used to require ctmCanFlush() too, which is m.$loadingScreen being null.
+     * On this build that field is never cleared: the loading screen is built once in
+     * the constructor and stays. So the answer was "still loading" forever -- the
+     * atlas build was asked for on every frame and refused on every frame, the report
+     * sat at "waiting for the client to finish loading", and a pack full of connected
+     * textures drew none of them.
+     *
+     * The loading screen matters while the client is loading, and loading is what a
+     * missing world means. Once there is a world, a rebuild is the thing the client
+     * does when a pack changes, and it can be asked for. */
     var m = mc();
     if (!m) return false;
     try { return !!m.$world; } catch (e) { return false; }
@@ -1488,9 +1499,10 @@
   function ctmServe(location) {
     var files = ctmState.files;
     if (!files || !location) return null;
-    /* the startup reload is the client's own; a resource built from here while it runs
-     * is one more object being made inside a call that is yielding */
-    if (!ctmCanFlush()) return null;
+    /* The same rule as the rest of this seam: a world, and nothing else. Requiring the
+     * loading screen to be gone meant this answered null on every build that keeps the
+     * field set, and the atlas then had no pictures to stitch. */
+    if (!ctmInGame()) return null;
     var requested = ctmName(location);
     if (!requested) return null;
     var bytes = files[requested];
@@ -1511,10 +1523,10 @@
   function ctmRegister(map) {
     var names = ctmState.names;
     if (!names || !names.length) return;
-    /* the startup atlas is the client's own build; every name is registered again by the
-     * rebuild this seam asks for once the loading screen is gone, so nothing is lost by
-     * leaving the first build alone */
-    if (!ctmCanFlush()) return;
+    /* A world, and only then: the startup atlas is the client's own build, and every
+     * name is registered again by the rebuild this seam asks for when a world loads.
+     * Gating on the loading screen instead was a seam that never registered anything. */
+    if (!ctmInGame()) return;
     /* A pack set can name more pictures than this machine can stitch: the read that
      * produced a thousand of them had every pack in storage in it, and registering all
      * of them turned one texture reload into a screen that never draws. The cap is a
@@ -1538,8 +1550,8 @@
   function ctmVerify(map) {
     var names = ctmState.names;
     if (!names || !names.length || !map || !map.$mapUploadedSprites) return;
-    /* an atlas built during the client's own load has none of these names in it yet */
-    if (!ctmCanFlush()) return;
+    /* an atlas built before a world has none of these names in it yet */
+    if (!ctmInGame()) return;
     var uploaded = map.$mapUploadedSprites;
     var size = 0;
     try { size = ju_HashMap_size(uploaded); } catch (e) { size = 0; }
@@ -1779,6 +1791,11 @@
       reloads: ctmState.reloads, worldRebuilt: ctmState.worldRebuilt | 0,
       reloadAsked: !!ctmState.reloadAsked, worldAsked: !!ctmState.worldAsked,
       ready: ctmCanFlush(), inGame: ctmInGame(),
+      /* the world itself, without the loading-screen question: they are two different
+       * facts, and one of them is not usable on every build */
+      world: (function () {
+        try { var m2 = mc(); return !!(m2 && m2.$world); } catch (e) { return false; }
+      })(),
       error: ctmState.error
     };
   };
