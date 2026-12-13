@@ -513,7 +513,7 @@ group('a panel is added to the document, outside the game canvas', () => {
   const panel = dom.bodyChildren.find(n => n.attrs && n.attrs.id === 'forgejs-panel');
   check('panel exists', !!panel);
   check('panel is fixed-position DOM', panel && /position:fixed/.test(panel.style.cssText || ''));
-  check('panel names the build', panel && panel.children[0] && /ForgeJS/.test(panel.children[0].textContent));
+  check('panel names the build', panel && panel.children[0] && /potatoClient/.test(panel.children[0].textContent));
 });
 
 group('createObjectURL is watched, and the big client script is noticed', () => {

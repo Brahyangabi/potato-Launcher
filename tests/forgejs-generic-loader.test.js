@@ -65,18 +65,32 @@ const FORMAT_READERS = new Set([
  * Held to the same rule as the format reader: the name may be written, never branched on. */
 const COPY_WRITERS = new Set(['page/boot.js']);
 
+/* The other name is a *folder*: connected textures live under mcpatcher/ctm or optifine/ctm,
+ * and the page has to look in both. That is a path being read, the same allowance the sky
+ * reader gets — and the check below holds it to that. */
+const FOLDER_READERS = new Set(['page/forge.js']);
+
 const offenders = [];
 sources.forEach(file => {
     const relative = path.relative(ENGINE, file).split(path.sep).join('/');
     const text = fs.readFileSync(file, 'utf8').toLowerCase();
     FORBIDDEN.forEach(name => {
         if (text.indexOf(name) < 0) return;
-        if (name === 'optifine' && (FORMAT_READERS.has(relative) || COPY_WRITERS.has(relative))) return;
+        if (name === 'optifine' && (FORMAT_READERS.has(relative) || COPY_WRITERS.has(relative)
+            || FOLDER_READERS.has(relative))) return;
         offenders.push(path.relative(ROOT, file) + ' mentions ' + name);
     });
 });
 
 check('no engine file names a mod', offenders.length === 0, offenders.join('; '));
+
+/* and the allowance for a folder is for a folder: every occurrence has to be the folder pair */
+const folderReader = fs.readFileSync(path.join(ENGINE, 'page', 'forge.js'), 'utf8');
+const folderHits = [...folderReader.matchAll(/optifine/gi)].map(match => match.index);
+check('the page names that folder only where it is looking in it',
+    folderHits.length > 0 && folderHits.every(at =>
+        /mcpatcher\|optifine|optifine\\\/ctm/i.test(folderReader.slice(Math.max(0, at - 30), at + 30))),
+    folderHits.length + ' mention(s)');
 
 /* the allowance for copy is for a sentence, not for a branch */
 const copyWriter = fs.readFileSync(path.join(ENGINE, 'page', 'boot.js'), 'utf8');
