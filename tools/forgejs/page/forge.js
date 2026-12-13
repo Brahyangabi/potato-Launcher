@@ -996,6 +996,13 @@
           ? ' (scaled ' + fitted.scaled.from + ' to ' + fitted.scaled.to
             + ', because this GPU stops at ' + fitted.scaled.limit + ')'
           : '');
+      /* The Texture row shows the *last* upload, and a mod's own texture usually
+       * comes later — so the one picture the sky depends on was being verified and
+       * then thrown away. A sky layer's picture is kept, and shown on the sky row. */
+      try {
+        var skyModule = window.ForgeJS.require('tools/forgejs/forge/customsky.js');
+        if (skyModule.isSkyPicture(shown)) run.skyTextureCheck = run.textureCheck;
+      } catch (e) { /* no sky reader: nothing to keep */ }
       note('texture', run.textureCheck);
       return handle;
     });
@@ -1873,6 +1880,7 @@
      * only to say what is missing while no frame has arrived yet */
     installFrameHook(runtime);
     installSkyHook();
+    installCloudHook();
     installDrawCapture();
     installTooltipHook(runtime);
     installTitleLine(runtime);
@@ -2008,6 +2016,46 @@
     }
     run.skyGl = gl;
     return gl;
+  }
+
+  /** the page's own handle on the GL context the client draws with */
+  function skyRawGl() {
+    if (run.skyRawGl !== undefined) return run.skyRawGl;
+    var gl = null;
+    try { gl = window.forgejsClient.lookup('nlei_PlatformRuntime_webgl'); } catch (e) { gl = null; }
+    run.skyRawGl = (gl && typeof gl.readPixels === 'function') ? gl : null;
+    return run.skyRawGl;
+  }
+
+  /**
+   * One pixel near the top of the frame, as `#rrggbbaa`.
+   *
+   * The question this answers is the one no counter can: did the layer's draw
+   * change the picture? Everything above could be perfect — the pack read, the
+   * layer planned, the texture bound, the quads submitted — and the sky still be
+   * white, either because the draw does not land (state, or geometry somewhere else)
+   * or because something paints over it afterwards. Reading the same pixel before
+   * and after the draw tells those two apart in one line.
+   */
+  function skyPixel(gl) {
+    try {
+      var w = gl.drawingBufferWidth || 0;
+      var h = gl.drawingBufferHeight || 0;
+      if (!w || !h) return null;
+      var hex = function (n) { var t = n.toString(16); return t.length < 2 ? '0' + t : t; };
+      var px = new Uint8Array(4);
+      var out = [];
+      /* three points down the middle of the frame, above the horizon — a player
+       * looking at the ground would make one point say nothing changed even though
+       * the sky did */
+      [0.95, 0.85, 0.75].forEach(function (where) {
+        gl.readPixels(Math.floor(w / 2), Math.floor(h * where), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        out.push('#' + hex(px[0]) + hex(px[1]) + hex(px[2]) + hex(px[3]));
+      });
+      return out.join(' ');
+    } catch (e) {
+      return null;
+    }
   }
 
   /** the dimension the player is standing in, read as fields, never as calls */
@@ -2159,7 +2207,19 @@
         gl.endVertex(buffer);
       }
     }
+    var raw = state.probes < 5 ? skyRawGl() : null;
+    var before = raw ? skyPixel(raw) : null;
     gl.draw(tessellator);
+    if (raw) {
+      var after = skyPixel(raw);
+      if (before && after) {
+        state.probes = (state.probes || 0) + 1;
+        /* the first draw with a picture is the interesting one; later ones repeat it */
+        if (!state.lastProbe) {
+          state.lastProbe = { source: layer.source, blend: layer.blend, before: before, after: after };
+        }
+      }
+    }
     restoreSkyState(gl);
     return suspended() ? 'stopped' : 'drawn';
   }
@@ -2271,6 +2331,45 @@
    * pipeline — "can this port see the geometry, and how much of it is there" —
    * with numbers instead of an opinion.
    */
+  /**
+   * The pack's empty cloud picture, applied.
+   *
+   * 1.12.2 draws its clouds from `textures/environment/clouds.png`, and this build
+   * does the same: `RenderGlobal.renderClouds` binds `locationCloudsPng` before it
+   * draws them. A pack that ships a 1x1 transparent picture of that name is asking
+   * for no vanilla clouds, which is what a custom sky covering the whole sky needs.
+   *
+   * What the port cannot do here is swap the *pixels*: the client's texture was
+   * uploaded from its own asset bundle, and re-uploading into its GL object from
+   * outside a TeaVM frame is the kind of surgery that corrupts state quietly. What
+   * it can do is not draw the clouds, which is the visible result the picture asks
+   * for and the only difference between a pack with the file and one without. So a
+   * pack with an empty cloud picture gets a sky with no clouds, and the report says
+   * that is what happened rather than leaving a missing cloud layer to be guessed at.
+   */
+  function installCloudHook() {
+    var bridge = window.forgejsClient;
+    if (!bridge || typeof bridge.wrap !== 'function' || !run.sky || !run.sky.hidesClouds) return null;
+    var state = { hooked: [], skipped: 0, why: null };
+    ['nmcr_RenderGlobal_renderClouds', 'nmcr_RenderGlobal_renderCloudsFancy'].forEach(function (name) {
+      if (typeof bridge.lookup(name) !== 'function') return;
+      var verdict = bridge.wrap(name, function (original) {
+        return function () {
+          try {
+            if (run.sky.hidesClouds()) {
+              state.skipped += 1;
+              return undefined;
+            }
+          } catch (e) { /* a plan that cannot be read is not a reason to stop drawing clouds */ }
+          return original.apply(null, arguments);
+        };
+      });
+      if (verdict === 'wrapped') state.hooked.push(name);
+    });
+    run.cloudHook = state;
+    return state;
+  }
+
   function installDrawCapture() {
     var bridge = window.forgejsClient;
     if (!bridge || typeof bridge.wrap !== 'function') return null;
@@ -2360,7 +2459,8 @@
       return null;
     }
     var state = { hooked: name, asked: 0, layersDrawn: 0, framesDrawn: 0, pending: false,
-      failures: 0, error: null, waiting: null, noClock: false, missing: null };
+      failures: 0, error: null, waiting: null, noClock: false, missing: null,
+      probes: 0, lastProbe: null };
     run.skyState = state;
     var verdict = bridge.wrap(name, function (original) {
       return function ($this, partialTicks, pass) {
