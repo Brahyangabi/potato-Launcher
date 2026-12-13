@@ -2441,10 +2441,22 @@
    * Hook the client's own overworld sky.
    *
    * `RenderGlobal.renderSky(float partialTicks, int pass)` is where 1.12.2 draws
-   * the sky, and this build has it as `nmcr_RenderGlobal_renderSky0`. It is a
+   * the sky, and this build keeps it as `nmcr_RenderGlobal_renderSky`. It is a
    * resumable TeaVM function, so it is called first and unchanged, and the sky is
    * drawn only if it came back without suspending — the same bracket the HUD hook
    * uses, for the same reason.
+   *
+   * `nmcr_RenderGlobal_renderSky0` is a different method with a similar name, and
+   * hooking it was wrong: its signature is `(WorldRenderer, float, boolean)` — the
+   * *display-list builder* that compiles the sky dome into `glSkyList`, exactly
+   * `RenderGlobal.renderSky(WorldRenderer, float, boolean)` in vanilla — so the
+   * layers were being emitted while a list was built, not into the frame. That is a
+   * sky that reports draws and never appears, which is indistinguishable on screen
+   * from a pack with no sky. The per-frame method is the one with `(float, int)`.
+   *
+   * `pass` 0 is the dome and `pass` 1 is the sun and moon, so the layers are drawn
+   * once, after the dome — where the format's own implementation draws them, and the
+   * only place they are over the sky instead of under it.
    */
   function installSkyHook() {
     var bridge = window.forgejsClient;
@@ -2453,19 +2465,20 @@
       note('sky', 'no client bridge, so the sky cannot be drawn');
       return null;
     }
-    var name = 'nmcr_RenderGlobal_renderSky0';
+    var name = 'nmcr_RenderGlobal_renderSky';
     if (typeof bridge.lookup(name) !== 'function') {
-      note('sky', 'this build has no ' + name + ' to draw the sky from');
+      note('sky', 'this build has no ' + name + ' (renderSky(float, int)) to draw the sky from');
       return null;
     }
     var state = { hooked: name, asked: 0, layersDrawn: 0, framesDrawn: 0, pending: false,
       failures: 0, error: null, waiting: null, noClock: false, missing: null,
-      probes: 0, lastProbe: null };
+      probes: 0, lastProbe: null, passes: 0 };
     run.skyState = state;
     var verdict = bridge.wrap(name, function (original) {
       return function ($this, partialTicks, pass) {
         var out = original($this, partialTicks, pass);
-        if (!suspended()) {
+        if (!suspended() && (pass === undefined || (pass | 0) === 0)) {
+          state.passes += 1;
           try {
             drawCustomSky(partialTicks);
           } catch (error) {
