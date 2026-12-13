@@ -962,24 +962,41 @@
         request.onerror = function () { resolve([]); };
         request.onsuccess = function () {
           var db = request.result;
-          if (!db.objectStoreNames.contains('filesystem')) { db.close(); resolve([]); return; }
+          /* Every store the database has, not the one this page expected to find.
+           * A client's filesystem is a store of path -> bytes, and the builds do not
+           * all call that store `filesystem`: requiring the name meant a database
+           * full of packs read as an empty one, with no error to look at, which is
+           * how the two packs the game had on came back as none. */
+          var stores = [];
+          try {
+            for (var s = 0; s < db.objectStoreNames.length; s++) stores.push(db.objectStoreNames.item(s));
+          } catch (e) { stores = []; }
+          if (!stores.length) { db.close(); resolve([]); return; }
           var rows = [];
-          var tx = db.transaction('filesystem', 'readonly');
-          var cursor = tx.objectStore('filesystem').openCursor();
-          cursor.onsuccess = function () {
-            var current = cursor.result;
-            if (!current) { db.close(); resolve(rows); return; }
-            var record = current.value || {};
-            var path = typeof record.path === 'string' ? record.path
-              : (current.key && current.key[0]) || '';
-            /* zips *and* exploded files: the launcher keeps either, and a pack
-             * stored as a folder was as invisible as one on another platform */
-            if (path.indexOf('resourcepacks/') === 0) {
-              rows.push({ path: path, data: record.data, db: name });
-            }
-            current.continue();
+          var at = 0;
+          var nextStore = function () {
+            if (at >= stores.length) { db.close(); resolve(rows); return; }
+            var cursor;
+            try { cursor = db.transaction(stores[at], 'readonly').objectStore(stores[at]).openCursor(); }
+            catch (e) { at++; nextStore(); return; }
+            cursor.onsuccess = function () {
+              var current = cursor.result;
+              if (!current) { at++; nextStore(); return; }
+              var record = current.value || {};
+              var key = current.key;
+              /* zips *and* exploded files: the launcher keeps either, and a pack
+               * stored as a folder was as invisible as one on another platform */
+              var path = typeof record.path === 'string' ? record.path
+                : typeof key === 'string' ? key
+                : (key && typeof key[0] === 'string') ? key[0] : '';
+              if (path.indexOf('resourcepacks/') === 0) {
+                rows.push({ path: path, data: record.data, db: name, store: stores[at] });
+              }
+              current.continue();
+            };
+            cursor.onerror = function () { at++; nextStore(); };
           };
-          cursor.onerror = function () { db.close(); resolve(rows); };
+          nextStore();
         };
       });
     }
@@ -1535,8 +1552,19 @@
             state.status += ', ' + (names.length - state.held) + ' unreadable in the pack';
           }
           state.status += '; rebuilding the atlas';
-          note('ctm', state.rules + ' rule(s) from ' + files.length + ' file(s), '
-            + names.length + ' picture(s) named, ' + state.held + ' read out of the pack');
+          /* name the packs the rules came out of: the same list the custom sky reads,
+           * which is the client's own pack list plus the jars, so a report that says
+           * "the rules came out of these" can be checked against the sky's line */
+          var from = [];
+          files.forEach(function (file) {
+            var pack = file.pack || {};
+            var name = pack.folder || pack.name || pack.modid || null;
+            if (name && from.indexOf(name) < 0) from.push(name);
+          });
+          note('ctm', state.rules + ' rule(s) from ' + files.length + ' file(s) in '
+            + (from.length ? from.slice(0, 3).join(', ') + (from.length > 3 ? ' +' + (from.length - 3) + ' more' : '')
+              : 'no pack')
+            + ', ' + names.length + ' picture(s) named, ' + state.held + ' read out of the pack');
           watch(0);
           return names.length;
         }
@@ -1611,7 +1639,10 @@
          * is a zip read and an inflate per pack, so the list is not complete on the first frame.
          * Looking once would report an empty pack list for a launch that is simply still reading;
          * looking again until something turns up does not. */
-        var ATTEMPTS = [1200, 3000, 6000, 9000];
+        /* Late on purpose: the pack read itself now waits for the client's loading
+         * screen to go, so a scan before that has nothing to scan and only costs the
+         * launch. These are the fallback for a client that never says it is up. */
+        var ATTEMPTS = [30000, 45000];
         function attempt(index) {
           try { scan(); } catch (e) { state.error = String(e && e.message || e); }
           if (state.rules) return;
@@ -1649,11 +1680,49 @@
          * custom skies off must not draw one for the frames before anyone opens the menu */
         if (window.__potatoCustomSky === false && run.sky) run.sky.setEnabled(false);
         note('sky', run.sky.summary());
-        /* and then the player's own packs, out of the client's filesystem. This is
-         * async (a zip is read and inflated), so it lands after the launch and
-         * re-logs the sky it found: a pack that ships a sky is worth waiting a few
-         * milliseconds for, and the first frames simply draw nothing. */
-        readPacks(packsModule, packList);
+        /* and then the player's own packs, out of the client's filesystem.
+         *
+         * Not yet, though. This read is the most expensive thing the page does — a
+         * cursor over every pack the browser has, a zip inflate per pack, and then a
+         * scan of every connected-texture rule and every picture in them — and it used
+         * to run in the same seconds as the client's own `Reloading ResourceManager`,
+         * on the same thread. A launch that does all of that beside the client arrives
+         * at the title screen late, and on a slow machine it does not arrive at all.
+         *
+         * None of it is needed to draw the title screen, so none of it runs until the
+         * title screen is there: `ctmCanFlush()` is the client saying its loading
+         * screen is gone. The read then happens with nothing above it, and the packs,
+         * the sky and the connected-texture rules all report a second later.
+         *
+         * ...and if the client never says so (a build with no such field, a seam this
+         * page did not find), the read happens anyway after a while: the panel must
+         * not be able to stay empty because a readiness check guessed wrong. */
+        function readPacksWhenClientIsUp(tries) {
+          var up = false;
+          try {
+            var bridge = window.forgejsClient;
+            up = !!(bridge && typeof bridge.ctmCanFlush === 'function' && bridge.ctmCanFlush());
+          } catch (e) { up = false; }
+          if (!up) {
+            /* the second answer, for a build whose loading-screen field does not go
+             * away: a screen on display is the client saying it is past its startup —
+             * during that startup it has none, and draws the splash itself */
+            try {
+              var here = clientInstance();
+              up = !!(here && here.$currentScreen);
+            } catch (e2) { up = false; }
+          }
+          if (up || (tries | 0) <= 0) {
+            note('packs', up ? 'the client is up: reading the packs now'
+              : 'the client never said it was up: reading the packs anyway');
+            readPacks(packsModule, packList);
+            return;
+          }
+          if ((tries | 0) === 60) note('packs', 'the client is still loading: the packs are read '
+            + 'when its loading screen is gone, so the launch is not waiting on them');
+          setTimeout(function () { readPacksWhenClientIsUp((tries | 0) - 1); }, 500);
+        }
+        readPacksWhenClientIsUp(60);             /* half a minute of trying, then read anyway */
       } catch (skyError) {
         run.sky = null;
         note('sky', 'no sky reader: ' + String(skyError && skyError.message || skyError));
