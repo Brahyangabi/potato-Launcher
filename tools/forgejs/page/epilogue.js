@@ -1336,6 +1336,7 @@
         if (ctmWantsFrame()) {
           try { ctmBlitStep(); } catch (pixelsError) { fail('ctm pixels', pixelsError); }
         }
+        if (!busy) ctmRetryOneChunk();
         return out;
       };
     });
@@ -2438,6 +2439,32 @@
     return true;
   }
 
+  var ctmMeshingChunk = null;
+  var ctmWaitingChunks = new Map();
+  function ctmRememberChunk() {
+    var chunk = ctmMeshingChunk;
+    var pos = chunk && chunk.$position19;
+    if (!pos || (ctmState.blit && ctmState.blit.done)
+        || ctmWaitingChunks.has(chunk) || ctmWaitingChunks.size >= 64) return;
+    ctmWaitingChunks.set(chunk, { x: pos.$x0, y: pos.$y0, z: pos.$z0 });
+    ctmCount('chunk sections waiting for tiles');
+  }
+  function ctmRetryOneChunk() {
+    if (!ctmWaitingChunks.size || !ctmState.blit || !ctmState.blit.done) return;
+    if (!ctmState.pixelCount || window.__potatoCtm === false) { ctmWaitingChunks.clear(); return; }
+    var game = mc();
+    if (!game || !game.$world || ctmJoinScreen(game)) return;
+    var entry = ctmWaitingChunks.entries().next().value;
+    var chunk = entry[0], saved = entry[1], pos = chunk.$position19;
+    ctmWaitingChunks.delete(chunk);
+    if (chunk.$world9 === game.$world && pos
+        && pos.$x0 === saved.x && pos.$y0 === saved.y && pos.$z0 === saved.z) {
+      // This client method only sets dirty flags. Its normal scheduler does the mesh.
+      nmcrc_RenderChunk_setNeedsUpdate(chunk, 0);
+      ctmCount('chunk sections queued after upload');
+    }
+  }
+
   function ctmSwap(state, pos, access, list) {
     if (!ctmState.names || !ctmState.names.length || window.__potatoCtm === false) return null;
     if (!list || !state || !pos) { ctmCount('missing inputs'); return null; }
@@ -2488,7 +2515,7 @@
       var chosen = ctmResolve(blockId, texture, face, ctmSame(access, pos, blockId), name, meta);
       if (!chosen || !chosen.tile) { ctmCount('no tile selected'); continue; }
       ctmWant(chosen.tile);
-      if (!live) { ctmCount('atlas not live'); continue; }
+      if (!live) { ctmCount('atlas not live'); ctmRememberChunk(); continue; }
       var from = ctmBox(quad.$sprite);
       if (!from) { ctmCount('source UV missing'); continue; }
       /* a picture this page wrote into the atlas needs no sprite: the UVs are already in
@@ -2549,6 +2576,7 @@
     ctmState.blocks = 0;
     ctmTrace = Object.create(null);
     ctmBlockCandidates = new WeakMap();
+    ctmWaitingChunks.clear();
     ctmState.atlas = 'waiting';
     ctmState.inAtlas = 0;
     ctmState.missing = 0;
@@ -2656,6 +2684,7 @@
       wantTotal: ctmState.wantTotal | 0,
       asked: ctmState.blocks | 0,
       trace: Object.assign({}, ctmTrace),
+      chunksWaitingForTiles: ctmWaitingChunks.size,
       pixelState: (function () {
         var asked = (ctmState.blocks | 0) + ' block(s) asked, ' + (ctmState.wantTotal | 0)
           + ' face(s) wanted a picture';
@@ -2909,6 +2938,15 @@
         var out = original.apply(this, arguments);
         if (blocks) { try { ctmVerify(map); } catch (e3) { /* a report is not worth a failed atlas */ } }
         return out;
+      };
+    });
+
+    C.wrap('nmcrc_RenderChunk_rebuildChunk', function (original) {
+      return function (chunk) {
+        var previous = ctmMeshingChunk;
+        ctmMeshingChunk = chunk;
+        try { return original.apply(this, arguments); }
+        finally { ctmMeshingChunk = previous; }
       };
     });
 
