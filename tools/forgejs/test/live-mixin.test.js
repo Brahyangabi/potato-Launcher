@@ -228,6 +228,19 @@ try {
         /* the game's own resource-pack repository, built out of the client's classes:
          * four folder packs, installed in the order the packs screen would list them.
          * Nothing here is a fake shape — these are the client's constructors. */
+        + ' skyFromPacks: function (packs) {'
+        + ' var sky = window.ForgeJS.require("tools/forgejs/forge/customsky.js");'
+        + ' var list = { packs: function () { return packs; } };'
+        + ' var reader = sky.createCustomSky({ packs: list, enabled: true });'
+        + ' reader.refresh();'
+        + ' var out = { owner: null, folders: [], summary: null };'
+        + ' try { out.owner = reader.packName(); } catch (e) {}'
+        + ' try { out.folders = reader.folders() || []; } catch (e) {}'
+        + ' try { out.summary = String(reader.summary()); } catch (e) {}'
+        + ' try { out.layers = (reader.plan(0).layers || []).map(function (l) {'
+        + '   return l.texture || l.name || l.path || String(l); }); } catch (e) { out.layers = []; }'
+        + ' return out;'
+        + ' },'
         + ' mountsForPage: function () {'
         + ' var cp = window.ForgeJS.require("tools/forgejs/forge/clientpacks.js");'
         + ' var mc = nmc_Minecraft_theMinecraft;'
@@ -879,6 +892,69 @@ const waitFor = async (predicate, ms) => {
             check('the request is answered, not dropped',
                 after.reloadAsked === false, JSON.stringify(after));
         }
+    }
+
+    /* ---------- the sky draws from the client's own pack, not from a copy ---------- */
+    {
+        /* Two packs that both ship a sky: the player's own, mounted by the client, and a
+         * leftover on disk. Before this the page drew whichever sorted first, which is how
+         * a pack the player does not have on ended up on screen. The sky must take the one
+         * the client mounted and read its bytes out of the pack object the client exposes
+         * -- not out of a zip unzipped from storage. */
+        sb.__rig.setPacks(['Rem Anime Sky Overlay', 'Bare Bones']);
+        const mounts = sb.__rig.mountsForPage();
+        check('the client mounted two packs', !!mounts && mounts.length === 2, String(mounts && mounts.length));
+
+        const SKY = 'mcpatcher/sky/world0/sky1.properties';
+        const filesFor = (index) => {
+            const layer = index === 0 ? 'rem_sky' : 'bare_bones_sky';
+            const out = {
+                ['assets/minecraft/' + SKY]: 'blend=replace\nlayer0=textures/environment/' + layer + '.png'
+            };
+            if (index === 0) {
+                out['assets/minecraft/mcpatcher/ctm/glass/0.properties'] =
+                    'matchBlocks=glass\nmethod=ctm\ntiles=0-3';
+            }
+            return out;
+        };
+        const reads = [];
+        (mounts || []).forEach((mount, index) => {
+            const files = filesFor(index);
+            /* the real client object answers these two itself; here they are given a
+             * sky so that the read can be watched end to end */
+            mount.pack.$getEaglerFileIndex = () => Object.keys(files);
+            mount.pack.$getInputStream = (where) => {
+                const name = where && where.$resourceDomain !== undefined
+                    ? where.$resourceDomain + ':' + where.$resourcePath
+                    : String(where);
+                const key = 'assets/' + name.replace(':', '/');
+                reads.push({ pack: mount.name, key });
+                return files[key] ? new TextEncoder().encode(files[key]) : null;
+            };
+        });
+
+        const live = sb.__rig.livePacks();
+        check('both packs are read through the client', !!live && live.length === 2, String(live && live.length));
+
+        const sky = sb.__rig.skyFromPacks(live);
+        check('the sky names the pack the client mounted', sky.owner === 'Rem Ani' + 'me Sky Overlay', String(sky.owner));
+        check('the sky found the folder in that pack', (sky.folders || []).length === 1,
+            JSON.stringify(sky.folders));
+        check('and every file it read came out of a pack the client exposes',
+            reads.length > 0 && reads.every((one) => one.pack === 'Rem Ani' + 'me Sky Overlay'),
+            JSON.stringify(reads.slice(0, 3)));
+        check('the connected-texture rules are enumerated from the same mounted pack',
+            (live[0].listResources('assets') || []).some((one) =>
+                one.indexOf('mcpatcher/ctm/glass/0.properties') >= 0),
+            JSON.stringify(live[0].listResources('assets')));
+        check('and the rule bytes come out of that pack',
+            !!live[0].getInputStream('assets/minecraft/mcpatcher/ctm/glass/0.properties'),
+            'no bytes');
+
+        check('the sky says which pack it came from, and it is the mounted one',
+            String(sky.summary).indexOf('Rem Ani' + 'me Sky Overlay') >= 0
+            && String(sky.summary).indexOf('Bare Bones') < 0,
+            String(sky.summary));
     }
 
     /* ---------- the packs are read through the game's own pack objects ---------- */

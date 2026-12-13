@@ -7073,8 +7073,18 @@
         if (!read) return null;
         const text2 = String(loc || '');
         const colon = text2.indexOf(':');
-        const domain = colon < 0 ? (type === 'assets' ? 'minecraft' : 'minecraft') : text2.slice(0, colon);
-        const path = colon < 0 ? text2 : text2.slice(colon + 1);
+        /* `domain:path` is what the pack API takes; `domain/path` is what a zip entry
+         * looks like once the `assets/` prefix is off it, and both arrive here */
+        let domain;
+        let path;
+        if (colon >= 0) {
+          domain = text2.slice(0, colon);
+          path = text2.slice(colon + 1);
+        } else {
+          const slash = text2.indexOf('/');
+          domain = slash < 0 ? 'minecraft' : text2.slice(0, slash);
+          path = slash < 0 ? text2 : text2.slice(slash + 1);
+        }
         let bytes = null;
         try { bytes = read.call(pack, at(domain + ':' + path)); } catch (e) { return null; }
         return bytes && bytes.length ? bytes : null;
