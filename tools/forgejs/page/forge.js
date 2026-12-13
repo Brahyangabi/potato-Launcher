@@ -3102,6 +3102,12 @@
     out.ms = sum / samples.length;
     out.fps = out.ms > 0 ? 1000 / out.ms : 0;
     out.worst = worst;
+    var busy = run.busySamples || [];
+    if (busy.length) {
+      var busySum = 0;
+      for (var b = 0; b < busy.length; b++) busySum += busy[b];
+      out.busyMs = busySum / busy.length;
+    }
     return out;
   }
 
@@ -3132,6 +3138,35 @@
     return value;
   }
 
+  /**
+   * How much of each frame the browser spends running JavaScript before our callback.
+   *
+   * A frame that is slow because of JavaScript and a frame that is slow because it is
+   * waiting for the GPU look identical from FPS alone, and that is the difference
+   * between a patch and a dead end. `requestAnimationFrame` hands its callback the
+   * frame's start time, so `now - timestamp` at the top of a callback registered after
+   * the client's own is the JavaScript time already spent in that frame — the game's
+   * work plus whatever the browser did before it. If that is a few milliseconds while
+   * the frame interval is 50, the main thread is not the cost: the wait is downstream.
+   */
+  function watchBusy() {
+    if (run.busyWatching) return;
+    if (typeof requestAnimationFrame !== 'function') return;
+    run.busyWatching = true;
+    run.busySamples = run.busySamples || [];
+    var step = function (stamp) {
+      try {
+        var spent = nowMs() - stamp;
+        if (spent >= 0 && spent < 2000) {
+          run.busySamples.push(spent);
+          if (run.busySamples.length > 240) run.busySamples.shift();
+        }
+      } catch (e) { /* a clock that cannot be read is not a frame */ }
+      try { requestAnimationFrame(step); } catch (e) { run.busyWatching = false; }
+    };
+    requestAnimationFrame(step);
+  }
+
   function installFrameHook(runtime) {
     var bridge = window.forgejsClient || null;
     if (!bridge || typeof bridge.hookFrame !== 'function') {
@@ -3147,6 +3182,7 @@
     run.frameSamples = run.frameSamples || [];
     run.frameStats = frameStats;
     run.setRenderScale = setRenderScale;
+    watchBusy();
     /* the launcher may have decided this before the client booted */
     if (typeof window.__forgejsRenderScale === 'number') setRenderScale(window.__forgejsRenderScale);
 

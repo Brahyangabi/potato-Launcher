@@ -502,18 +502,18 @@
     }
   };
   /**
-   * Run `fn` with the client's "resuming" state out of the way.
+   * Run fn with the client's "resuming" state out of the way.
    *
-   * TeaVM's resumable functions check `$rt_resuming()` on entry and, when it answers
+   * TeaVM's resumable functions check $rt_resuming() on entry and, when it answers
    * true, pop the arguments back off the current native thread's stack instead of
    * reading the ones they were called with. That is correct for the call the
    * scheduler resumed, and wrong for anything *else* that runs in the same tick: a
    * mixin handler runs inside one of those functions and calls client methods, and
    * each of those pops a slot belonging to the outer chain. TeaVM answers
-   * `Invalid recorded state`, the frame is lost, and the client is left mid-state —
+   * Invalid recorded state, the frame is lost, and the client is left mid-state —
    * which is a freeze, not a log line.
    *
-   * So the mark is cleared for the duration (`status` is what `isResuming` reads) and
+   * So the mark is cleared for the duration (status is what isResuming reads) and
    * put back afterwards. A handler that suspended inside leaves the thread in its
    * suspended state, and that is not overwritten: the suspension owns the thread.
    */
