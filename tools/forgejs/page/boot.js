@@ -135,6 +135,10 @@
       '.fj-line{font-size:12px;line-height:1.7;color:#e6e6e6;white-space:pre-wrap}',
       '.fj-k{color:#a8a8a8}',
       '.fj-run{margin-top:8px;padding-top:6px;border-top:1px solid #2a2a2a;color:#a0a0a0;font-size:12px;line-height:1.5;word-break:break-word}',
+      '.fj-skin-row{display:flex;gap:14px;margin:6px 0 4px}',
+      '.fj-skin-cell{display:flex;flex-direction:column;gap:3px;align-items:center}',
+      '.fj-skin-canvas{width:128px;height:128px;image-rendering:pixelated;border:1px solid #000;background:#3a3a3a}',
+      '.fj-skin-note{color:#8d8d8d;font-size:11px;line-height:1.4}',
       '.fj-desc{margin-top:8px;font-size:12px;line-height:1.6;color:#d6d6d6;white-space:pre-wrap}',
       '.fj-empty{color:#9a9a9a;font-size:13px;line-height:1.6}',
       '.fj-foot{margin-top:10px;display:flex;flex-direction:column;gap:7px}',
@@ -178,6 +182,78 @@
    * Rows, not one sentence: the facts have different owners (the launch, this mod's
    * own drawing, this mod's mixins, the launch's mixins) and joining them with dots
    * made a paragraph that read as one claim. */
+  /**
+   * The picture a mod read out of the GPU, drawn twice: the way the port handed it
+   * over, and the same picture upside down.
+   *
+   * A 3D layer mod extrudes the overlay regions of a skin and leaves every region
+   * that has no opaque pixels flat, so "the head is 3D and the arms are not" is
+   * either the player's own skin or a port that read the image the wrong way up —
+   * and the two look identical in every counter. Showing the bytes is the only
+   * thing that tells them apart, so the panel shows them.
+   */
+  function describeSkinRead(read) {
+    if (!read || !read.pixels || !read.width || !read.height) return null;
+    if (!doc || typeof doc.createElement !== 'function') return null;
+    var sides = [
+      ['as the mod read it', read.pixels],
+      ['the same picture upside down', read.mirror]
+    ];
+    var row = el('div', 'fj-skin-row');
+    for (var i = 0; i < sides.length; i++) {
+      var shot = skinCanvas(sides[i][1], read.width, read.height);
+      if (!shot) return null;
+      var cell = el('div', 'fj-skin-cell');
+      cell.appendChild(shot);
+      cell.appendChild(el('div', 'fj-skin-note', sides[i][0]));
+      row.appendChild(cell);
+    }
+    var wrap = el('div');
+    wrap.appendChild(row);
+    /* One sentence, because the question is not "what are these numbers" but "is
+     * the picture whole": a read that came back with only its top rows filled leaves
+     * every region below them empty, and a mod that extrudes regions then draws the
+     * hat and nothing else — which is exactly what a broken mod looks like. */
+    var shape = read.shape;
+    if (shape) {
+      var words = shape.lastRow < 0
+        ? 'the picture it read is empty — not one pixel came back'
+        : shape.lastRow === shape.rows - 1
+          ? 'the picture it read is complete: its last row is painted'
+          : 'the picture it read stops at row ' + (shape.lastRow + 1) + ' of ' + shape.rows
+            + ' — every row below that came back empty, and no 3D layer can be built from them';
+      wrap.appendChild(el('div', 'fj-skin-note', words));
+    }
+    var order = ['hat', 'jacket', 'right sleeve', 'left sleeve', 'right trouser', 'left trouser'];
+    var line = function (label, counts) {
+      return label + order.map(function (name) { return name + ' ' + counts[name]; }).join(' · ');
+    };
+    if (read.regions) {
+      wrap.appendChild(el('div', 'fj-skin-note', line('opaque pixels, as the mod read it — ', read.regions)));
+      if (read.mirrorRegions && line('', read.mirrorRegions) !== line('', read.regions)) {
+        wrap.appendChild(el('div', 'fj-skin-note', line('the same picture upside down — ', read.mirrorRegions)));
+      }
+      wrap.appendChild(el('div', 'fj-skin-note',
+        'a region with no opaque pixels has nothing to extrude, so that part stays flat — on Forge too'));
+    }
+    return wrap;
+  }
+
+  /** one RGBA image as a canvas, nearest-neighbour, no smoothing */
+  function skinCanvas(bytes, width, height) {
+    if (!bytes || !bytes.length) return null;
+    var canvas = doc.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    canvas.className = 'fj-skin-canvas';
+    var context = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (!context || typeof context.createImageData !== 'function') return null;
+    var image = context.createImageData(width, height);
+    image.data.set(bytes.subarray ? bytes.subarray(0, width * height * 4) : bytes);
+    context.putImageData(image, 0, 0);
+    return canvas;
+  }
+
   function describeRun(mod) {
     var run = global.__forgejsRun;
     if (!run || !run.stage) return null;
@@ -431,6 +507,11 @@
           + ', first pixel #' + sample.map(function (v) {
             return ('0' + Number(v || 0).toString(16)).slice(-2);
           }).join(''));
+        /* A 3D layer mod extrudes the six overlay regions of a skin. The picture it
+         * read, and what is in each of those regions, says whether the geometry it
+         * built is everything the picture had or a port losing the rest. */
+        var picture = describeSkinRead(reads.last);
+        if (picture) rows.push({ key: 'Skin it read', node: picture });
       }
     }
 
@@ -540,7 +621,9 @@
       for (var r = 0; r < rows.length; r++) {
         var status = el('div', 'fj-run');
         status.appendChild(el('span', 'fj-k', rows[r].key + ': '));
-        status.appendChild(el('span', null, rows[r].text));
+        /* a row can be a picture rather than a sentence: which way up a skin comes
+         * back is something the picture says better than any number */
+        status.appendChild(rows[r].node || el('span', null, rows[r].text));
         box.appendChild(status);
       }
     }

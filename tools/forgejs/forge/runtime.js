@@ -1318,6 +1318,24 @@ function createRuntime(opts = {}) {
       throw miss(owner, attempt.name, spec.desc, 'client method (' + spec.name + ')');
     }
 
+    /* An interface a *mixin* merged into a client class. The jar calls
+     * `((ModelAccessor) model).hasThinArms()` — the interface is the mod's own, so
+     * its name is in neither the client's class table nor the JDK, but the object
+     * on the stack is the client's and the method was added to it. Answering it from
+     * the receiver is what a JVM does, and the alternative is not neutral: a 3D
+     * layer mod asks this in its body renderer's *constructor*, before it builds
+     * any layer, so an unanswered call leaves a renderer that exists, runs, and
+     * iterates an empty list on every frame. */
+    if (spec.kind !== 'invokestatic' && receiver && jarModule
+        && typeof jarModule.mixinInterfaceTarget === 'function') {
+      const target = jarModule.mixinInterfaceTarget(owner);
+      if (target) {
+        const attempt = client.call(target, spec.name, args, receiver, spec.desc);
+        if (attempt.called) return attempt.value;
+        throw miss(owner, attempt.name || spec.name, spec.desc, 'mixin interface method');
+      }
+    }
+
     /* A method call on `null` is a NullPointerException, and a jar around one has a
      * `catch (RuntimeException)` that expects to handle it. Reporting a missing
      * symbol instead would make the mod's own recovery look like a port defect. */

@@ -113,16 +113,17 @@ check('and the client\'s own framebuffer is put back afterwards',
  * on the same 32 bits, not on a different number */
 const word = (buffer, at) => runtime.invoke({ kind: 'invokevirtual', owner: 'java.nio.ByteBuffer',
     name: 'getInt', desc: '(I)I', args: [at], receiver: buffer }) >>> 0;
-/* The GL context answers bottom row first, and a texture's pixels run from the
- * top: `v = 0` is the first row of a skin. A mod that samples regions reads a
- * picture, not a mirrored one — 3dSkinLayers reads a leg strip at v = 48, which a
- * flipped image puts in the transparent top rows of a skin. */
-check('the first pixel handed to the mod is the top-left of the image',
-    word(pixels, 0) === 0x0000ffff, word(pixels, 0).toString(16));
-check('and the row order is reversed, not kept bottom-up',
-    word(pixels, 12) === 0x00ff00ff && word(pixels, 4) === 0xffffffff,
+/* The rows are not turned over. `readPixels` starts at the framebuffer's
+ * bottom-left, and what sits there is texel row 0 — the first row the client
+ * uploaded, which is the top row of the image. So the bytes reach the mod row for
+ * row in the order the texture holds them, which is the order `glGetTexImage`
+ * gives a mod, and `v = 0` is the first row of a skin. */
+check('the first row handed to the mod is the first row of the image, not the last',
+    word(pixels, 0) === 0xff0000ff, word(pixels, 0).toString(16));
+check('and the rows keep the order the context answered them in',
+    word(pixels, 4) === 0x00ff00ff && word(pixels, 12) === 0xffffffff,
     [word(pixels, 4), word(pixels, 8), word(pixels, 12)].map(v => v.toString(16)).join(','));
-check('every pixel survives the flip, none is dropped or duplicated',
+check('every pixel survives the read, none is dropped or duplicated',
     [word(pixels, 0), word(pixels, 4), word(pixels, 8), word(pixels, 12)].sort().join(',')
     === [0xff0000ff, 0x00ff00ff, 0x0000ffff, 0xffffffff].sort().join(','),
     [word(pixels, 0), word(pixels, 4), word(pixels, 8), word(pixels, 12)].map(v => v.toString(16)).join(','));
@@ -134,8 +135,8 @@ readBack(rgb, 0x1907);
 const byte = (buffer, at) => runtime.invoke({ kind: 'invokevirtual', owner: 'java.nio.ByteBuffer',
     name: 'get', desc: '(I)B', args: [at], receiver: buffer }) & 0xff;
 check('reading RGB drops the alpha rather than shifting every pixel',
-    byte(rgb, 0) === 0 && byte(rgb, 1) === 0 && byte(rgb, 2) === 255
-    && byte(rgb, 3) === 255 && byte(rgb, 4) === 255,
+    byte(rgb, 0) === 255 && byte(rgb, 1) === 0 && byte(rgb, 2) === 0
+    && byte(rgb, 3) === 0 && byte(rgb, 4) === 255,
     [byte(rgb, 0), byte(rgb, 1), byte(rgb, 2), byte(rgb, 3), byte(rgb, 4)].join(','));
 
 /* ---------- the refusals, which are the useful half ---------- */
@@ -158,7 +159,7 @@ check('a texture the client has, but with no GPU handle, says which of the two i
     !!noHandle && /has no GPU handle/.test(noHandle), String(noHandle));
 state.bound.data[0] = 33;
 check('the texture id the shipped launcher died on (33) is read through the client\'s own map',
-    (() => { const again = alloc(16); readBack(again); return word(again, 0) === 0x0000ffff; })(),
+    (() => { const again = alloc(16); readBack(again); return word(again, 0) === 0xff0000ff; })(),
     gl.textureOf(33) ? 'found' : 'not found');
 check('textureOf reads the map the way the client\'s own getter does (1-based)',
     gl.textureOf(7) === textures[7] && gl.textureOf(0) === null && gl.textureOf(41) === null,
@@ -180,7 +181,7 @@ check('and a read still produces tightly packed pixels, as java expects',
     (() => {
         const again = alloc(16);
         readBack(again);
-        return word(again, 0) === 0x0000ffff;
+        return word(again, 0) === 0xff0000ff;
     })());
 
 /* ---------- "what is bound right now" as a fact the report can print ---------- */
@@ -192,9 +193,9 @@ state.bound.data[0] = 7;
 const described = gl.describeTexture(gl.boundTexture());
 check('describeTexture names the bound texture, its size and its first pixel',
     described.found && described.width === 2 && described.height === 2
-    /* the first pixel is the image's top-left, so blue — the bottom row is the
-     * red one the GL context answered first */
-    && JSON.stringify(described.sample) === JSON.stringify([0, 0, 255, 255]),
+    /* the first pixel is the one at the top-left of the picture: the first row
+     * the context answered, which is the first row of the image */
+    && JSON.stringify(described.sample) === JSON.stringify([255, 0, 0, 255]),
     JSON.stringify(described));
 
 const missing = gl.describeTexture(41);
@@ -216,6 +217,48 @@ check('a texture the GPU will not part with reports why, and still names its siz
     unreadable.found && unreadable.width === 2 && unreadable.sample === null
     && /framebuffer status/.test(String(unreadable.why)), JSON.stringify(unreadable));
 fakeContext.checkFramebufferStatus = () => 0x8cd5;
+
+/* A 3D layer mod extrudes the six overlay regions of a skin, so "the head is 3D and
+ * the arms are not" can be the player's own skin — no sleeve pixels, nothing to
+ * extrude — or a port that read the picture the wrong way up. The panel shows the
+ * picture; these two functions are what it shows and counts. */
+const { mirrored, skinRegionCounts, pictureShape } = require('../tools/forgejs/forge/gl');
+
+const skin = new Uint8Array(64 * 64 * 4);
+for (let y = 0; y < 16; y++) {
+    for (let x = 32; x < 64; x++) skin[(x + y * 64) * 4 + 3] = 255;   /* the hat only */
+}
+const counts = skinRegionCounts(skin, 64, 64);
+check('the six overlay regions are counted: a skin with a hat and nothing else',
+    counts.hat === 512 && counts.jacket === 0 && counts['right sleeve'] === 0
+    && counts['left sleeve'] === 0 && counts['right trouser'] === 0 && counts['left trouser'] === 0,
+    JSON.stringify(counts));
+check('a picture that is not a skin is not counted as one', skinRegionCounts(skin, 2, 2) === null);
+
+const corner = new Uint8Array(64 * 64 * 4);
+corner[3] = 255;                                                        /* (0,0), the top-left */
+const upsideDown = mirrored(corner, 64, 64);
+check('mirroring a picture moves its top-left pixel to the bottom-left',
+    upsideDown[(0 + 63 * 64) * 4 + 3] === 255 && upsideDown[3] === 0,
+    'top ' + upsideDown[3] + ', bottom ' + upsideDown[(0 + 63 * 64) * 4 + 3]);
+check('mirroring twice is the picture it started as',
+    Buffer.compare(Buffer.from(mirrored(upsideDown, 64, 64)), Buffer.from(corner)) === 0);
+
+/* A read that comes back with only its top rows filled is what makes a 3D layer mod
+ * draw the hat and nothing else: every region below the last painted row is empty.
+ * "Is the picture whole" is a property of the read, so the read reports it. */
+const halfSkin = new Uint8Array(64 * 64 * 4);
+for (let y = 0; y < 32; y++) for (let x = 0; x < 64; x++) halfSkin[(x + y * 64) * 4 + 3] = 255;
+const half = pictureShape(halfSkin, 64, 64);
+check('a picture that stops halfway says which row it stopped at',
+    half.lastRow === 31 && half.painted === 32 * 64 && half.rows === 64, JSON.stringify(half));
+const full = new Uint8Array(64 * 64 * 4).fill(255);
+const whole = pictureShape(full, 64, 64);
+check('a whole picture says its last row is painted', whole.lastRow === 63 && whole.painted === 64 * 64,
+    JSON.stringify(whole));
+const blank = pictureShape(new Uint8Array(64 * 64 * 4), 64, 64);
+check('an empty read is named empty, not "complete"', blank.lastRow === -1 && blank.painted === 0,
+    JSON.stringify(blank));
 
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

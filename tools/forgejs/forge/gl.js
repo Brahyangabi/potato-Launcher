@@ -33,6 +33,85 @@ const GL_UNPACK_ALIGNMENT = 0x0cf5;
 const GL_PACK_ROW_LENGTH = 0x0d02;
 const GL_UNPACK_ROW_LENGTH = 0x0cf2;
 
+/** put a tightly packed RGBA image the right way up, in place */
+function flipRows(bytes, width, height) {
+  const stride = width * 4;
+  const row = new Uint8Array(stride);
+  for (let top = 0, bottom = height - 1; top < bottom; top += 1, bottom -= 1) {
+    const a = top * stride;
+    const b = bottom * stride;
+    row.set(bytes.subarray(a, a + stride));
+    bytes.copyWithin(a, b, b + stride);
+    bytes.set(row, b);
+  }
+}
+
+/** a copy of the image turned upside down */
+function mirrored(bytes, width, height) {
+  const out = Uint8Array.from(bytes);
+  flipRows(out, width, height);
+  return out;
+}
+
+/**
+ * The six places on a 64x64 skin that a 3D layer mod builds geometry from — the
+ * hat, the jacket, the two sleeves, the two trouser legs — and how many opaque
+ * pixels each of them holds.
+ *
+ * A part with no opaque pixels has nothing to extrude, so a mod that draws a 3D
+ * head and flat arms out of a picture whose sleeve regions are empty is behaving
+ * correctly: the geometry it built is everything the picture had. Counting the
+ * pixels is the difference between that and a port that lost them.
+ */
+const SKIN_REGIONS = [
+  ['hat', 32, 0, 32, 16],
+  ['jacket', 16, 32, 24, 16],
+  ['right sleeve', 40, 32, 16, 16],
+  ['left sleeve', 48, 48, 16, 16],
+  ['right trouser', 0, 32, 16, 16],
+  ['left trouser', 0, 48, 16, 16]
+];
+
+function skinRegionCounts(bytes, width, height) {
+  if (!bytes || width < 64 || height < 64) return null;
+  const counts = {};
+  for (const [name, x0, y0, w, h] of SKIN_REGIONS) {
+    let opaque = 0;
+    for (let y = y0; y < y0 + h; y += 1) {
+      for (let x = x0; x < x0 + w; x += 1) {
+        if (bytes[(x + y * width) * 4 + 3]) opaque += 1;
+      }
+    }
+    counts[name] = opaque;
+  }
+  return counts;
+}
+
+/**
+ * How much of a picture actually arrived: the last row that has a pixel, and how
+ * many pixels are painted at all.
+ *
+ * A read that returns half an image is the failure that looks like a mod bug —
+ * "it draws the hat and nothing else" — because a mod that extrudes regions reads
+ * whatever rows its regions fall on, and an empty bottom half leaves every part
+ * below the hat with nothing to build. Whether the picture is whole is a property
+ * of the read, so the read says it.
+ */
+function pictureShape(bytes, width, height) {
+  if (!bytes || !width || !height) return null;
+  let painted = 0;
+  let lastRow = -1;
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (bytes[(x + y * width) * 4 + 3]) {
+        painted += 1;
+        if (y > lastRow) lastRow = y;
+      }
+    }
+  }
+  return { painted: painted, pixels: width * height, lastRow: lastRow, rows: height };
+}
+
 function createGl(options) {
   const opts = options || {};
   const bridge = opts.bridge || null;
@@ -124,31 +203,16 @@ function createGl(options) {
       }
       const out = new Uint8Array(width * height * 4);
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, out);
-      /* WebGL's origin is the bottom-left, so `readPixels` hands back the bottom row
-       * first; a texture's pixels, the way every mod means them (`v = 0` is the top
-       * of a skin), run from the top. Passing the raw rows on turns the image upside
-       * down, and a mod that samples *regions* of it then reads empty pixels where
-       * the picture is: 3dSkinLayers reads a skin's leg strip at v = 48, which a
-       * flipped image puts in the (usually transparent) top rows, so those parts are
-       * built with no cubes at all while the head, sampled near v = 0, still is. */
-      flipRows(out, width, height);
+      /* No flip. `readPixels` starts at the framebuffer's bottom-left, and the row
+       * that sits there is texel row 0 — the first row the client uploaded, which is
+       * the top row of the image. So the bytes come out in the order the texture
+       * holds them, which is the order `glGetTexImage` gives a mod: row for row the
+       * same picture, `v = 0` first. Flipping here would hand 3dSkinLayers its own
+       * skin upside down and move every region it extrudes into another one. */
       return out;
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, previous || null);
       gl.deleteFramebuffer(framebuffer);
-    }
-  }
-
-  /** put a tightly packed RGBA image the right way up, in place */
-  function flipRows(bytes, width, height) {
-    const stride = width * 4;
-    const row = new Uint8Array(stride);
-    for (let top = 0, bottom = height - 1; top < bottom; top += 1, bottom -= 1) {
-      const a = top * stride;
-      const b = bottom * stride;
-      row.set(bytes.subarray(a, a + stride));
-      bytes.copyWithin(a, b, b + stride);
-      bytes.set(row, b);
     }
   }
 
@@ -246,7 +310,17 @@ function createGl(options) {
         width: width,
         height: height,
         /* the first opaque pixel, so the report can say what the picture is */
-        sample: [pixelsOut[0], pixelsOut[1], pixelsOut[2], pixelsOut[3]]
+        sample: [pixelsOut[0], pixelsOut[1], pixelsOut[2], pixelsOut[3]],
+        /* the picture itself: which way up a skin comes back is a question only the
+         * picture answers, so the report can show it instead of describing it */
+        pixels: pixelsOut,
+        mirror: mirrored(pixelsOut, width, height),
+        /* counted both ways up: which regions hold pixels is what decides whether a
+         * part has anything to extrude, and the pair also says which way the read
+         * put the picture */
+        regions: skinRegionCounts(pixelsOut, width, height),
+        mirrorRegions: skinRegionCounts(mirrored(pixelsOut, width, height), width, height),
+        shape: pictureShape(pixelsOut, width, height)
       };
       copyInto(pixelsOut, storage, format | 0);
       return undefined;
@@ -317,6 +391,9 @@ function createGl(options) {
     pack,
     unpack,
     readTexture,
+    mirrored,
+    skinRegionCounts,
+    pictureShape,
     textureOf,
     rawTextureOf,
     boundTexture,
@@ -325,4 +402,4 @@ function createGl(options) {
   };
 }
 
-module.exports = { createGl, GL_TEXTURE_2D, GL_RGBA, GL_RGB, GL_BGRA, GL_UNSIGNED_BYTE };
+module.exports = { createGl, mirrored, skinRegionCounts, pictureShape, GL_TEXTURE_2D, GL_RGBA, GL_RGB, GL_BGRA, GL_UNSIGNED_BYTE };
