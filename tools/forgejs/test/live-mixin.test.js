@@ -212,7 +212,30 @@ try {
     const rig = '\n;window.__rig = { setMinecraft: function (m) {'
         + ' nmc_Minecraft_theMinecraft = m; return true; },'
         + ' setKeyDown: function (fn) { nlei_PlatformInput_keyboardIsKeyDown = fn; return true; },'
-        + ' screen: function (name) { return eval("new " + name); } };\n';
+        + ' screen: function (name) { return eval("new " + name); },'
+        /* the game's own resource-pack repository, built out of the client's classes:
+         * four folder packs, installed in the order the packs screen would list them.
+         * Nothing here is a fake shape — these are the client's constructors. */
+        + ' setPacks: function (names) {'
+        + ' var repo = new nmcr_ResourcePackRepository();'
+        + ' var list = new ju_ArrayList();'
+        + ' var data = [];'
+        + ' for (var i = 0; i < names.length; i++) {'
+        + ' var entry = new nmcr_ResourcePackRepository$Entry();'
+        + ' var pack = new nlem_EaglerFolderResourcePack();'
+        + ' pack.$resourcePackFile = "resourcepacks/" + names[i] + ".zip";'
+        + ' pack.$displayName = names[i];'
+        + ' entry.$reResourcePack = pack;'
+        + ' data.push(entry);'
+        + ' }'
+        + ' list.$array1 = { data: data };'
+        + ' list.$size0 = data.length;'
+        + ' repo.$repositoryEntries = list;'
+        + ' var mc = new nmc_Minecraft();'
+        + ' mc.$mcResourcePackRepository = repo;'
+        + ' nmc_Minecraft_theMinecraft = mc;'
+        + ' return data.length;'
+        + ' } };\n';
     vm.runInContext(client.slice(0, at) + '\n' + epilogue + rig + '\n' + client.slice(at), sb, { timeout: 180000 });
     vm.runInContext(jarMeta, sb, { timeout: 60000 });
     vm.runInContext(runtime, sb, { timeout: 60000 });
@@ -762,6 +785,39 @@ const waitFor = async (predicate, ms) => {
                 sb.__testThread = null;
             }
         }
+    }
+
+    /* ---------- the packs the client has on, read from its own repository ---------- */
+    {
+        /* This is the answer the connected-texture reader uses, and the one the custom
+         * sky has always used: `clientpacks.readMounts` asks the client, it does not
+         * scan a disk. What is built here is the client's own `ResourcePackRepository`
+         * with four `EaglerFolderResourcePack`s in it — the objects a launch with four
+         * packs equipped has — and the read is the shipping reader. */
+        let mounted = null;
+        try { mounted = sb.__rig.setPacks(['Glass', 'RemSky', 'BetterLeaves', 'FancyUI']); } catch (e) {
+            check('the client\'s repository can be built in this harness', false,
+                String(e && e.message));
+        }
+        check('four packs are on the client\'s own list', mounted === 4, String(mounted));
+
+        let mounts = null;
+        try {
+            mounts = sb.ForgeJS.require('tools/forgejs/forge/clientpacks.js')
+                .readMounts(null, bridge, R.classTable);
+        } catch (e) { mounts = null; }
+        check('the reader finds that list in the running client', !!mounts,
+            JSON.stringify(mounts && { source: mounts.source, length: mounts.length }));
+        check('and it reads it as the packs that are on, not as everything installed',
+            mounts && mounts.source === 'selected', mounts && String(mounts.source));
+        check('with all four of them', mounts && mounts.length === 4,
+            JSON.stringify(mounts && mounts.map(m => m.file)));
+        let folders = [];
+        try {
+            folders = sb.ForgeJS.require('tools/forgejs/forge/clientpacks.js').folderNames(mounts);
+        } catch (e) { folders = []; }
+        check('and their folder names are the names the packs are stored under',
+            folders.join(',') === 'Glass,RemSky,BetterLeaves,FancyUI', folders.join(','));
     }
 
     if (failures.length) {

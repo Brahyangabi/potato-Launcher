@@ -808,6 +808,11 @@
        * previous set: ask it again either way */
       if (run.sky && typeof run.sky.refresh === 'function') run.sky.refresh();
       noteDetail('sky', run.sky ? run.sky.summary() : 'no sky reader');
+      /* the connected-texture rules come out of these packs, so the same news has to
+       * reach that reader: it is a scan, not a subscription */
+      if (typeof run.ctmRefresh === 'function') {
+        try { run.ctmRefresh(); } catch (e) { noteDetail('ctm', 're-read failed: ' + String(e && e.message || e)); }
+      }
       if (!found.packs.length) return;
     }).catch(function (error) {
       run.packSource = { problems: [String(error && error.message || error)] };
@@ -1280,6 +1285,49 @@
           atlas: 'idle', inAtlas: 0, quads: 0, error: null, summary: null
         };
 
+        /**
+         * Where the packs came from, in one line.
+         *
+         * This is the same read the custom sky uses, in the same order: the client is
+         * asked which pack folders it has on (`forge/clientpacks.js`, a field read of its
+         * own repository), and those folders are read out of the client's storage by
+         * `forge/packsource.js`. `run.packSource` is what that read left behind, so the
+         * line names the list, the folders, and the first problem if there was one —
+         * instead of a pack count that could be counting the mod jar.
+         */
+        function packReport() {
+          var source = run.packSource || null;
+          var jars = 0;
+          try { jars = run.packs && run.packs.packs ? run.packs.packs().length : 0; } catch (e) { jars = 0; }
+          var installed = 0;
+          try { installed = (run.packs && run.packs.userPacks) ? run.packs.userPacks.length : 0; } catch (e) { installed = 0; }
+          if (!source) {
+            return 'the client has not said which packs it has on yet ('
+              + jars + ' mod jar' + (jars === 1 ? '' : 's') + ' read)';
+          }
+          var folders = source.folders || [];
+          var parts = [];
+          parts.push((source.fromGame ? 'the client\'s own list: ' : 'its storage: ')
+            + (folders.length ? folders.join(', ') : 'no pack folder'));
+          if (!installed) {
+            /* the difference that matters: the client knows what is on, and none of it
+             * was opened. Saying so is what makes the next report answerable. */
+            var mounted = 0;
+            try {
+              mounted = run.gameMounts
+                ? window.ForgeJS.require('tools/forgejs/forge/clientpacks.js')
+                  .folderNames(run.gameMounts).length
+                : 0;
+            } catch (e) { mounted = 0; }
+            parts.push(mounted
+              ? 'the client lists ' + mounted + ' pack' + (mounted === 1 ? '' : 's')
+                + ' on, none of them read'
+              : 'no pack opened');
+          }
+          if (source.problems && source.problems.length) parts.push(source.problems[0]);
+          return parts.join(' · ');
+        }
+
         /** the rule files one pack carries, in the two folder layouts the format allows */
         function filesOf(pack) {
           var out = [];
@@ -1384,6 +1432,8 @@
           var files = ruleFiles();
           state.sources = files.length;
           state.files = files.length;
+          state.signature = signature(files);
+          state.where = packReport();
           files.forEach(function (entry) {
             var text = readText(entry);
             if (text) ctm.add(entry.path, text);
@@ -1406,20 +1456,18 @@
          * rule file in any of them.
          */
         function whyNothing(seen) {
-          var clientPacks = 0;
-          try {
-            clientPacks = run.packs && run.packs.packs ? run.packs.packs().length : 0;
-          } catch (e) { clientPacks = 0; }
-          if (!clientPacks) {
-            return run.packSource
-              ? 'the client has no pack on'
-              : 'the client has not finished reading its packs';
+          var installed = 0;
+          try { installed = (run.packs && run.packs.userPacks) ? run.packs.userPacks.length : 0; } catch (e) { installed = 0; }
+          if (!installed) {
+            /* no pack has been opened yet: that is the answer, and the pack line above
+             * says which list was asked and what it said */
+            return 'no installed pack has been read yet';
           }
           if (!seen) {
-            return clientPacks + ' pack' + (clientPacks === 1 ? '' : 's') + ' on · none carries a '
+            return installed + ' pack' + (installed === 1 ? '' : 's') + ' read · none carries a '
               + 'mcpatcher/ctm or optifine/ctm rule file';
           }
-          return clientPacks + ' pack' + (clientPacks === 1 ? '' : 's') + ' on · '
+          return installed + ' pack' + (installed === 1 ? '' : 's') + ' read · '
             + seen + ' rule file' + (seen === 1 ? '' : 's') + ' found but none could be read';
         }
 
@@ -1482,6 +1530,12 @@
           var parts = [];
           parts.push(state.rules + ' rule' + (state.rules === 1 ? '' : 's'));
           parts.push(state.pictures + ' picture' + (state.pictures === 1 ? '' : 's'));
+          /* asked now, not remembered: the panel is opened later than the scan, and the
+           * packs it is about may have landed in between */
+          var where = null;
+          try { where = packReport(); } catch (e) { where = null; }
+          if (where && where !== state.where) state.where = where;
+          if (state.where) parts.push(state.where);
           parts.push(state.status);
           if (state.held) parts.push(state.held + ' file' + (state.held === 1 ? '' : 's') + ' held');
           if (state.quads) parts.push(state.quads + ' quad' + (state.quads === 1 ? '' : 's') + ' connected');
@@ -1491,6 +1545,29 @@
           }
           if (state.error) parts.push('error: ' + state.error);
           return parts.join(' · ');
+        };
+
+        /** what a scan read, so a re-read that finds the same thing is not repeated */
+        function signature(files) {
+          return files.map(function (entry) { return entry.path; }).sort().join('|');
+        }
+
+        /**
+         * Read the rules again, because the packs changed.
+         *
+         * The player's packs are read after the launch (a zip per pack, out of the client's
+         * own storage), and the client's own list arrives after that. A scan that ran
+         * before they landed would otherwise keep its answer for the rest of the session —
+         * which is exactly how a launch with four packs on reported the one mod jar.
+         */
+        run.ctmRefresh = function () {
+          if (!state.enabled) return;
+          var files = [];
+          try { files = ruleFiles(); } catch (e) { files = []; }
+          var stamp = signature(files);
+          if (state.rules && state.signature === stamp) return;
+          noteDetail('ctm', 'the packs changed (' + files.length + ' rule file(s)), reading again');
+          try { scan(); } catch (e) { state.error = String(e && e.message || e); }
         };
 
         run.ctmScan = function () { return scan(); };
