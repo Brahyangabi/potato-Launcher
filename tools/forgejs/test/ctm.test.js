@@ -135,6 +135,17 @@ check('a texture finds its rule', woodRules.length === 1 && woodRules[0].matchTi
         glass.rulesFor('minecraft:glass', 0, 'unrelated', 20).length === 1
         && glass.rulesFor('mod:glass', 0, 'unrelated', 900).length === 0);
 }
+{
+    const backport = ctm.createCtm();
+    backport.add('assets/minecraft/mcpatcher/ctm/glass/glass.properties',
+        'matchBlocks=20\nmethod=ctm\ntiles=0-46\nconnect=block');
+    check('numeric glass rule excludes stone before charging the mesh budget',
+        backport.mayMatchBlock('minecraft:glass', 20) && !backport.mayMatchBlock('minecraft:stone', 1));
+    backport.add('assets/minecraft/mcpatcher/ctm/stone/stone.properties',
+        'matchTiles=stone\nmethod=fixed\ntiles=0');
+    check('sprite selectors cannot be rejected from just the block identity',
+        backport.mayMatchBlock('minecraft:stone', 1));
+}
 check('a block with nothing said about it matches nothing', set.rulesFor('minecraft:sand', 0, 'sand').length === 0);
 
 check('a mask is turned into the picture to draw',

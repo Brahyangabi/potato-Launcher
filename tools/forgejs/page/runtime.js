@@ -2638,6 +2638,13 @@
         ? mask : (mask & keep);
     }
 
+    // A conservative prefilter: sprite selectors cannot be decided until a face
+    // supplies its texture. Metadata and face restrictions are resolved later.
+    function mayMatchBlock(name, id) {
+      return byTile.size > 0 || byBlock.has('*') || byBlock.has(String(id))
+        || (name != null && byBlock.has(blockKey(String(name))));
+    }
+
     /** Every rule that matches this block and this texture, in the order the pack listed them. */
     function rulesFor(blockName, meta, textureName, blockId) {
       const matched = [];
@@ -2704,6 +2711,7 @@
       add,
       rules: () => rules,
       rulesFor,
+      mayMatchBlock,
       tileFor,
       summary,
       /* for the report, and for the renderer's own cache key */

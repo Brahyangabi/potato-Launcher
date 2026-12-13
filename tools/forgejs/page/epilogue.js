@@ -2329,7 +2329,7 @@
   }
 
   /** Which picture for this face, with these neighbours. The page owns the rules. */
-  var ctmBlockNames = Object.create(null);
+  var ctmBlockCandidates = new WeakMap();
 
   function ctmResolve(blockId, texture, face, same, name, meta) {
     var resolve = window.__potatoCtmResolve;
@@ -2440,7 +2440,6 @@
 
   function ctmSwap(state, pos, access, list) {
     if (!ctmState.names || !ctmState.names.length || window.__potatoCtm === false) return null;
-    if (!ctmSpendMesh()) { ctmCount('mesh budget skipped list'); return null; }
     if (!list || !state || !pos) { ctmCount('missing inputs'); return null; }
     /* Not gated on the pictures being in yet. The faces are baked into a chunk's own
      * buffer the moment they are meshed, so the ask has to be recorded on the way past even
@@ -2449,21 +2448,29 @@
     var live = (ctmState.inAtlas | 0) > 0;
     var block = state.$block;
     if (!block) { ctmCount('missing block'); return null; }
-    var blockId = null;
-    try { blockId = nmb_Block_getIdFromBlock(block) | 0; } catch (e) { ctmCount('block ID error'); return null; }
+    var identity = ctmBlockCandidates.get(block);
+    if (!identity) {
+      var id, blockName = null;
+      try { id = nmb_Block_getIdFromBlock(block) | 0; }
+      catch (e) { ctmCount('block ID error'); return null; }
+      try {
+        var key = nmur_RegistryNamespacedDefaultedByKey_getNameForObject(nmb_Block_REGISTRY, block);
+        if (key) blockName = $rt_ustr(nmu_ResourceLocation_toString(key));
+      } catch (e) { /* numeric and sprite matches still work */ }
+      var mayMatch = window.__potatoCtmMayMatchBlock;
+      identity = { id: id, name: blockName,
+        candidate: typeof mayMatch !== 'function' || mayMatch(blockName, id) };
+      ctmBlockCandidates.set(block, identity);
+    }
+    if (!identity.candidate) { ctmCount('block excluded before mesh budget'); return null; }
+    if (!ctmSpendMesh()) { ctmCount('mesh budget skipped candidate list'); return null; }
+    var blockId = identity.id;
+    var name = identity.name;
     var size = 0;
     try { size = list.$size() | 0; } catch (e) { ctmCount('list size error'); return null; }
     if (!size) { ctmCount('empty list'); return null; }
     var map = ctmBlocksMap();
     if (!map) { ctmCount('atlas unavailable'); return null; }
-
-    var name = ctmBlockNames[blockId];
-    if (name === undefined) {
-      try {
-        var key = nmur_RegistryNamespacedDefaultedByKey_getNameForObject(nmb_Block_REGISTRY, block);
-        if (key) name = ctmBlockNames[blockId] = $rt_ustr(nmu_ResourceLocation_toString(key));
-      } catch (e) { /* numeric and sprite matches still work */ }
-    }
     if (name == null) ctmCount('block name missing');
     var meta = null;
     try { meta = block.$getMetaFromState(state); } catch (e) { ctmCount('metadata error'); }
@@ -2541,6 +2548,7 @@
     ctmState.wantTotal = 0;
     ctmState.blocks = 0;
     ctmTrace = Object.create(null);
+    ctmBlockCandidates = new WeakMap();
     ctmState.atlas = 'waiting';
     ctmState.inAtlas = 0;
     ctmState.missing = 0;
