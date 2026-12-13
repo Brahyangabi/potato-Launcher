@@ -546,7 +546,11 @@ function createCustomSky(opts = {}) {
      * change when the pack it was supposed to come from was turned off. */
     let names = [];
     let owner = null;
-    for (let i = 0; i < packs2.length && !owner; i++) {
+    /* every pack that ships a sky at all, and whether any of them is known to be one
+     * the client has on */
+    const carriers = [];
+    let anyVerified = false;
+    for (let i = 0; i < packs2.length; i++) {
       let list = [];
       try { list = packs2[i].listResources('assets') || []; } catch (e) { list = []; }
       const sky = list.filter(name => {
@@ -556,7 +560,20 @@ function createCustomSky(opts = {}) {
         }
         return false;
       });
-      if (sky.length) { owner = packs2[i]; names = list; }
+      if (!sky.length) continue;
+      carriers.push(packs2[i]);
+      if (packs2[i].fromGame === true) anyVerified = true;
+      if (!owner) { owner = packs2[i]; names = list; }
+    }
+    /* Two packs ship a sky and nothing says which one the player has on: drawing the
+     * first is how a pack from another version ends up on screen. Refusing is a sky
+     * that does not appear, and a line that says why — which is a bug report, not a
+     * mystery. One carrier is unambiguous and is used. */
+    if (carriers.length > 1 && !anyVerified) {
+      cache = [];
+      cache.waiting = carriers.length + ' packs in storage ship a sky and the game\'s own '
+        + 'pack list could not be read, so none of them is drawn';
+      return cache;
     }
     if (owner) {
       ROOTS.forEach(root => {
@@ -1047,6 +1064,10 @@ function createCustomSky(opts = {}) {
     summary() {
       if (!enabled) return 'off (the pack is not asked)';
       const found = this.folders();
+      /* "no pack ships a sky" and "several do and none is known to be yours" are
+       * different answers, and the second one has to name itself */
+      const why = entries().waiting;
+      if (why) return why;
       if (!found.length) {
         const read = this.packNames();
         const odd = this.skyNamed();

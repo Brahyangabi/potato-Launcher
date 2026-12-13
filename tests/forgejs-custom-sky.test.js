@@ -547,8 +547,14 @@ const twoPacks = () => {
         return packs.openPack({ modid: 'pack:' + name, name, files });
     };
     const list = new packs.ClientResourcePacks();
-    list.userPacks.push(mk('RemSky', 3, 'replace'));
-    list.userPacks.push(mk('OtherSky', 6, 'screen'));
+    /* both of these are packs the client's own list named, which is the only case in
+     * which an owner can be chosen among several carriers */
+    const rem = mk('RemSky', 3, 'replace');
+    const other = mk('OtherSky', 6, 'screen');
+    rem.fromGame = true;
+    other.fromGame = true;
+    list.userPacks.push(rem);
+    list.userPacks.push(other);
     return list;
 };
 const pair = skyModule.createCustomSky({ packs: twoPacks() });
@@ -562,6 +568,41 @@ check('and the report names that pack, so a sky from elsewhere cannot hide',
 check('layers keep the blend of the pack that owns them',
     pairPlan.layers.every(layer => layer.blend === 'replace'),
     pairPlan.layers.map(layer => layer.blend).join(','));
+
+/* Two packs ship a sky and *nothing* says which one the player has on: the honest
+ * answer is neither. Taking the first is how a sky from a pack belonging to another
+ * version ends up on screen — which is exactly the report this rule exists for. */
+const unclaimed = (() => {
+    const files = (blend) => {
+        const map = new Map();
+        map.set('assets/minecraft/mcpatcher/sky/world0/sky1.properties',
+            enc('blend=' + blend + '\nsource=./c1.png\n'));
+        map.set('assets/minecraft/mcpatcher/sky/world0/c1.png', png());
+        return map;
+    };
+    const list = new packs.ClientResourcePacks();
+    list.userPacks.push(packs.openPack({ modid: 'pack:Unknown', name: 'Unknown', files: files('replace') }));
+    list.userPacks.push(packs.openPack({ modid: 'pack:Stranger', name: 'Stranger', files: files('screen') }));
+    return skyModule.createCustomSky({ packs: list });
+})();
+check('with two carriers and no client list, neither pack draws a sky',
+    unclaimed.plan(0).layers.length === 0, String(unclaimed.plan(0).layers.length));
+check('and the report says why, in terms of both numbers',
+    /2 packs in storage ship a sky/.test(unclaimed.summary())
+    && /pack list could not be read/.test(unclaimed.summary()), unclaimed.summary());
+
+/* one carrier is unambiguous: no list needed to know which pack it would be */
+const lone = (() => {
+    const files = new Map();
+    files.set('assets/minecraft/mcpatcher/sky/world0/sky1.properties',
+        enc('blend=replace\nsource=./c1.png\n'));
+    files.set('assets/minecraft/mcpatcher/sky/world0/c1.png', png());
+    const list = new packs.ClientResourcePacks();
+    list.userPacks.push(packs.openPack({ modid: 'pack:Solo', name: 'Solo', files }));
+    return skyModule.createCustomSky({ packs: list });
+})();
+check('a single carrier is used even without a client list',
+    lone.plan(0).layers.length === 1, String(lone.plan(0).layers.length));
 
 /* ---------- one blend table, and a picture the GPU can take ---------- */
 /* The module decides what `blend=` means; the page draws with the pair. Two tables
