@@ -2421,21 +2421,20 @@
   // Never let the optional seam monopolize a chunk-meshing burst. Exhausted
   // batches keep vanilla quads until a later normal mesh, never force a rebuild.
   var ctmMeshLeft = 0;
-  var ctmMeshMillis = 0;
+  var ctmMeshDeadline = 0;
   function ctmMeshNow() {
     return window.performance && typeof window.performance.now === 'function'
       ? window.performance.now() : Date.now();
   }
   function ctmResetMeshBudget() {
     ctmMeshLeft = 128;
-    ctmMeshMillis = 0;
+    ctmMeshDeadline = 0;
   }
-  function ctmSpendMesh(started) {
-    if (!ctmMeshLeft) { ctmCount('mesh count cap'); return false; }
-    if (ctmMeshMillis + ctmMeshNow() - started >= 2) {
-      ctmCount('mesh time cap');
-      return false;
-    }
+  function ctmSpendMesh() {
+    if (!ctmMeshLeft) return false;
+    var now = ctmMeshNow();
+    if (!ctmMeshDeadline) ctmMeshDeadline = now + 2;
+    if (now >= ctmMeshDeadline) { ctmMeshLeft = 0; return false; }
     ctmMeshLeft--;
     return true;
   }
@@ -2504,13 +2503,7 @@
       ctmBlockCandidates.set(block, identity);
     }
     if (!identity.candidate) { ctmCount('block excluded before mesh budget'); return null; }
-    var started = ctmMeshNow();
-    if (!ctmSpendMesh(started)) { ctmCount('mesh budget skipped candidate list'); ctmRememberChunk(true); return null; }
-    try { return ctmSwapCandidate(state, pos, access, list, identity, live, started); }
-    finally { ctmMeshMillis += ctmMeshNow() - started; }
-  }
-
-  function ctmSwapCandidate(state, pos, access, list, identity, live, started) {
+    if (!ctmSpendMesh()) { ctmCount('mesh budget skipped candidate list'); ctmRememberChunk(true); return null; }
     var blockId = identity.id;
     var name = identity.name;
     var size = 0;
@@ -2524,7 +2517,7 @@
     ctmCount('usable lists');
     var items = null;
     for (var i = 0; i < size; i++) {
-      if (i && !ctmSpendMesh(started)) { ctmCount('mesh budget cut list short'); ctmRememberChunk(true); break; }
+      if (i && !ctmSpendMesh()) { ctmCount('mesh budget cut list short'); ctmRememberChunk(true); break; }
       var quad = list.$get2(i);
       if (!quad || !quad.$sprite) { ctmCount('no sprite'); continue; }
       var face = ctmFace(quad.$face);
