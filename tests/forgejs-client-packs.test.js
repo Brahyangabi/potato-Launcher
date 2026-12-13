@@ -113,23 +113,39 @@ check('the static wins when both routes answer', (() => {
 
 /* ---------- the class table, which does not care what the build calls things ---------- */
 
-const mk = function nmc_Minecraft() {};
-mk.$theMinecraft = { $mcResourcePackRepository: { $repositoryEntries: teaList([entry('resourcepacks/RemSky.zip', 'Rem')]) } };
+/* the game's own object, as a bare scope variable named after its class */
+const game = { $mcResourcePackRepository: { $repositoryEntries: teaList([entry('resourcepacks/RemSky.zip', 'Rem')]) } };
 const tableBridge = {
-  lookup: name => (name === 'nmo_Minecraft' ? mk : null),
+  lookup: name => (name === 'nmo_Minecraft_theMinecraft' ? game : null),
   deobf: () => null
 };
 check('the static is reached through the class table, not a hard-coded name',
-  (cp.readMounts(null, tableBridge, { 'net.minecraft.client.Minecraft': 'nmo_Minecraft' }) || []).length === 1);
+  (cp.readMounts(null, tableBridge, { 'net.minecraft.client.Minecraft': 'nmo_Minecraft' }) || []).length === 1,
+  JSON.stringify(cp.rootCandidates(tableBridge, { 'net.minecraft.client.Minecraft': 'nmo_Minecraft' }).names.slice(0, 3)));
+
+/* ...including when the build renamed the repository field itself */
+const renamed = {
+  $mcResourcePackRepository7: { $repositoryEntries3: teaList([
+    { $reResourcePack: { $resourcePackFile2: 'resourcepacks/Rem Anime Sky Overlay.zip', $displayName4: 'Rem Anime Sky Overlay' } }
+  ]) }
+};
+check('a renamed repository field is found by shape',
+  (cp.readMounts(renamed, { lookup: () => null }, {}) || []).length === 1,
+  JSON.stringify(cp.readMounts(renamed, { lookup: () => null }, {})));
+check('and a renamed pack file and display name are read by shape',
+  (() => {
+    const got = cp.readMounts(renamed, { lookup: () => null }, {}) || [];
+    return got[0] && got[0].file === 'resourcepacks/Rem Anime Sky Overlay.zip' && got[0].name === 'Rem Anime Sky Overlay';
+  })(), JSON.stringify(cp.readMounts(renamed, { lookup: () => null }, {})));
 
 /* ---------- when it cannot be read, say why ---------- */
 
 check('a readable client has no diagnosis', cp.diagnose(null, bridge, {}) === null);
 const why = cp.diagnose({ $chunksToUpdate: {}, $mc6: {} }, { lookup: () => null },
   { 'net.minecraft.client.Minecraft': 'nmo_Minecraft' });
-check('an unreadable client is explained: the statics, the class name and the fields seen',
-  /static lookup answered nothing/.test(why)
-  && /class table calls it nmo_Minecraft/.test(why)
+check('an unreadable client is explained: the statics tried, their fields, and the ones it saw',
+  /statics tried: nmo_Minecraft_theMinecraft/.test(why)
+  && /\(0 objects\)/.test(why)
   && /the sky call was handed \$chunksToUpdate, \$mc6/.test(why), why);
 check('and a sky call with no arguments at all says exactly that',
   /no receiver and no object argument/.test(cp.diagnose(undefined, { lookup: () => null }, {})),

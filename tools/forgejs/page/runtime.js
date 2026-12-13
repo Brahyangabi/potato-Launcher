@@ -1101,6 +1101,14 @@
    *
    * Nothing here calls a client method. A TeaVM call may be a state machine that
    * yields, and this runs inside frames; reading fields cannot.
+   *
+   * Nor is any field name assumed. A build is free to rename a collided field
+   * (`$mcResourcePackRepository7`), and one did: the class object here carries nothing
+   * but TeaVM's own `$meta`/`$clinit`/`$array`, so the game's statics are bare scope
+   * variables and the instance's fields are whatever the compiler called them. The
+   * repository is therefore found by *shape*: an object with a field holding a list
+   * whose elements mention a resource pack. That is what a pack repository is, in any
+   * build that has one.
    */
 
   /** A field of a TeaVM object under any of the spellings this family uses. */
@@ -1150,7 +1158,78 @@
 
   /** Whether an object is the Minecraft instance: it is the one carrying a repository. */
   function isMinecraft(obj) {
-    return !!obj && typeof obj === 'object' && field(obj, 'mcResourcePackRepository') !== undefined;
+    if (!obj || typeof obj !== 'object') return false;
+    if (field(obj, 'mcResourcePackRepository') !== undefined) return true;
+    /* renamed fields: the repository is whatever holds the pack entries */
+    return !!packEntriesOf(obj);
+  }
+
+  /**
+   * The list of pack entries an object holds, under whatever name this build gave it.
+   *
+   * A repository is "the thing with a list of entries, each of which mentions a
+   * resource pack" — and that is true whether the field is `$repositoryEntries`,
+   * `repositoryEntries7` or something this port has never seen.
+   *
+   * @returns {{key: string, entries: any[]}|null}
+   */
+  function packEntriesOf(obj) {
+    if (!obj || typeof obj !== 'object') return null;
+    const keys = keysOf(obj);
+    for (let i = 0; i < keys.length; i++) {
+      let value;
+      try { value = obj[keys[i]]; } catch (e) { continue; }
+      const list = elements(value);
+      if (!list || !list.length) continue;
+      const first = list[0];
+      if (!first || typeof first !== 'object') continue;
+      const packs = [first, field(first, 'reResourcePack'), field(first, 'resourcePack')];
+      const looksLikeAPack = packs.some(candidate => candidate && typeof candidate === 'object'
+        && keysOf(candidate).some(key => /resourcepack/i.test(key)));
+      if (!looksLikeAPack) continue;
+      /* "the packs the player has on" and "every pack on disk" are two lists of the
+       * same shape, and only one of them is an answer: reading "everything installed"
+       * as "everything switched on" is exactly how a sky came from a pack the player
+       * did not equip. A build that only offers the second is a build this reader
+       * cannot ask, and says so. */
+      if (/allentries|entriesall|all$/i.test(keys[i])) continue;
+      return { key: keys[i], entries: list };
+    }
+    return null;
+  }
+
+  /** Own field names of an object, or [] — never throws on a hostile getter. */
+  function keysOf(obj) {
+    if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return [];
+    try { return Object.keys(obj); } catch (e) { return []; }
+  }
+
+  /**
+   * The pack entries of the game, found from a root object: the root itself, or a
+   * field of it (the repository), or a field of a field.
+   *
+   * @returns {{at: string, key: string, entries: any[]}|null}
+   */
+  function entriesUnder(root) {
+    const direct = packEntriesOf(root);
+    if (direct) return { at: '<root>', key: direct.key, entries: direct.entries };
+    const keys = keysOf(root);
+    for (let i = 0; i < keys.length; i++) {
+      let value;
+      try { value = root[keys[i]]; } catch (e) { continue; }
+      if (!value || typeof value !== 'object') continue;
+      const hit = packEntriesOf(value);
+      if (hit) return { at: keys[i], key: hit.key, entries: hit.entries };
+      const inner = keysOf(value);
+      for (let j = 0; j < inner.length && j < 24; j++) {
+        let deep;
+        try { deep = value[inner[j]]; } catch (e) { continue; }
+        if (!deep || typeof deep !== 'object') continue;
+        const deeper = packEntriesOf(deep);
+        if (deeper) return { at: keys[i] + '.' + inner[j], key: deeper.key, entries: deeper.entries };
+      }
+    }
+    return null;
   }
 
   /**
@@ -1185,60 +1264,69 @@
   }
 
   /**
-   * The Minecraft instance, from the client's own class table and static.
+   * Every name worth trying for the game's own object.
    *
-   * `deobf()` names every class this build has; the entry for `Minecraft` is the
-   * class object, and its static `theMinecraft` is the instance. This is the route
-   * that does not care how the build spells its symbols.
-   *
-   * @param {{lookup?: (name: string) => any, deobf?: () => any}} bridge
-   * @param {Record<string, string>} classTable java name -> js name
+   * A static in this build is a bare scope variable named `<class>_<field>`, and
+   * `lookup` is `eval` in the client's scope, so the name can be built from the class
+   * table instead of guessed: `nmc_Minecraft` + `_theMinecraft`. The numeric suffixes
+   * are tried too, because a name that collided gets one appended.
    */
-  function minecraftFromClassTable(bridge, classTable) {
-    try {
-      if (!bridge || typeof bridge.lookup !== 'function') return null;
-      const js = classTable && classTable['net.minecraft.client.Minecraft'];
-      const names = [];
-      if (js) names.push(js);
-      /* the plain spellings, for a build whose table is not reachable yet */
-      names.push('nmc_Minecraft', 'Minecraft');
-      for (let i = 0; i < names.length; i++) {
-        let klass;
-        try { klass = bridge.lookup(names[i]); } catch (e) { continue; }
-        if (!klass || (typeof klass !== 'function' && typeof klass !== 'object')) continue;
-        if (isMinecraft(klass)) return klass;
-        let keys = [];
-        try { keys = Object.keys(klass); } catch (e) { keys = []; }
-        for (let j = 0; j < keys.length; j++) {
-          let value;
-          try { value = klass[keys[j]]; } catch (e) { continue; }
-          if (isMinecraft(value)) return value;
-        }
-      }
-      return null;
-    } catch (e) {
-      return null;
+  function rootCandidates(bridge, classTable) {
+    const names = [];
+    const add = name => { if (name && names.indexOf(name) < 0) names.push(name); };
+    const minecraft = classTable && classTable['net.minecraft.client.Minecraft'];
+    if (minecraft) {
+      for (let i = 0; i < 4; i++) add(minecraft + '_theMinecraft' + (i ? i : ''));
+      for (let i = 0; i < 4; i++) add(minecraft + '.$theMinecraft' + (i ? i : ''));
     }
+    for (let i = 0; i < 4; i++) {
+      add('nmc_Minecraft_theMinecraft' + (i ? i : ''));
+      add('Minecraft_theMinecraft' + (i ? i : ''));
+    }
+    const roots = [];
+    if (!bridge || typeof bridge.lookup !== 'function') return { names, roots };
+    names.forEach(name => {
+      let value;
+      try { value = bridge.lookup(name); } catch (e) { return; }
+      if (!value || typeof value !== 'object') return;
+      if (roots.indexOf(value) < 0) roots.push(value);
+    });
+    return { names, roots };
+  }
+
+  /** The pack entries of a root, as `{ file, name }`, or null. */
+  function mountsOf(entries) {
+    const out = [];
+    for (let i = 0; i < entries.length && out.length < 128; i++) {
+      const entry = entries[i];
+      if (!entry || typeof entry !== 'object') continue;
+      const pack = field(entry, 'reResourcePack') || field(entry, 'resourcePack') || entry;
+      const file = textLike(pack, /resourcepack.*file|^file$/i);
+      const name = textLike(pack, /displayname|packname|^name$/i);
+      if (!file && !name) continue;
+      out.push({ file, name });
+    }
+    return out.length ? out : null;
   }
 
   /**
-   * The Minecraft instance, straight off a static name. Cheap, and the first thing
-   * worth trying when the build keeps `Minecraft.theMinecraft` in its scope.
+   * The first text field of an object whose key matches, or null.
+   *
+   * The pack's own file and its display name are named differently in different builds
+   * (`$resourcePackFile`, `resourcePackFile7`, `$displayName`…), so they are found by
+   * what they are rather than by what they are called.
    */
-  function minecraftFromClient(bridge) {
-    try {
-      if (!bridge || typeof bridge.lookup !== 'function') return null;
-      const names = ['nmc_Minecraft_theMinecraft', 'nmc_Minecraft_theMinecraft0',
-        'nmc_Minecraft_theMinecraft1', 'theMinecraft'];
-      for (let i = 0; i < names.length; i++) {
-        let value;
-        try { value = bridge.lookup(names[i]); } catch (e) { continue; }
-        if (isMinecraft(value)) return value;
-      }
-      return null;
-    } catch (e) {
-      return null;
+  function textLike(obj, pattern) {
+    if (!obj || typeof obj !== 'object') return null;
+    const keys = keysOf(obj);
+    for (let i = 0; i < keys.length; i++) {
+      if (!pattern.test(keys[i])) continue;
+      let value;
+      try { value = obj[keys[i]]; } catch (e) { continue; }
+      const text = asText(value);
+      if (text) return text;
     }
+    return null;
   }
 
   /**
@@ -1251,24 +1339,18 @@
    */
   function readMounts(renderer, bridge, classTable) {
     try {
-      const mc = minecraftFromClient(bridge)
-        || minecraftFromClassTable(bridge, classTable)
-        || minecraftOf(renderer);
-      const repository = mc && field(mc, 'mcResourcePackRepository');
-      const entries = elements(repository && field(repository, 'repositoryEntries'));
-      if (!entries) return null;
-      const out = [];
-      for (let i = 0; i < entries.length && out.length < 128; i++) {
-        const entry = entries[i];
-        if (!entry) continue;
-        const pack = field(entry, 'reResourcePack') || field(entry, 'resourcePack') || entry;
-        const file = asText(field(pack, 'resourcePackFile'));
-        const name = asText(field(pack, 'displayName'))
-          || asText(field(pack, 'resourcePackName'));
-        if (!file && !name) continue;
-        out.push({ file, name });
+      const roots = rootCandidates(bridge, classTable).roots.slice();
+      if (renderer && typeof renderer === 'object') roots.push(renderer);
+      const viaRenderer = minecraftOf(renderer);
+      if (viaRenderer) roots.push(viaRenderer);
+      for (let i = 0; i < roots.length; i++) {
+        const hit = entriesUnder(roots[i]);
+        if (hit) {
+          const mounts = mountsOf(hit.entries);
+          if (mounts) return mounts;
+        }
       }
-      return out.length ? out : null;
+      return null;
     } catch (e) {
       return null;
     }
@@ -1282,19 +1364,18 @@
    */
   function diagnose(renderer, bridge, classTable) {
     try {
-      if (minecraftFromClient(bridge)) return null;
-      const js = classTable && classTable['net.minecraft.client.Minecraft'];
-      const viaTable = minecraftFromClassTable(bridge, classTable);
-      if (viaTable) return null;
-      const viaRenderer = minecraftOf(renderer);
-      if (viaRenderer) return null;
+      if (readMounts(renderer, bridge, classTable)) return null;
+      const tried = rootCandidates(bridge, classTable);
       const parts = [];
-      parts.push('no Minecraft instance: static lookup '
-        + (typeof (bridge && bridge.lookup) === 'function' ? 'answered nothing' : 'unavailable'));
-      parts.push(js ? ('class table calls it ' + js) : 'class table has no Minecraft entry');
+      parts.push('statics tried: ' + (tried.names.slice(0, 3).join(', ') || 'none')
+        + ' (' + tried.roots.length + ' object' + (tried.roots.length === 1 ? '' : 's') + ')');
+      if (tried.roots.length) {
+        const keys = keysOf(tried.roots[0]);
+        const packish = keys.filter(key => /pack|resource/i.test(key));
+        parts.push('its pack-ish fields: ' + (packish.length ? packish.join(', ') : 'none of ' + keys.length));
+      }
       if (renderer && typeof renderer === 'object') {
-        let keys = [];
-        try { keys = Object.keys(renderer).slice(0, 8); } catch (e) { keys = []; }
+        const keys = keysOf(renderer).slice(0, 8);
         parts.push('the sky call was handed ' + (keys.length ? keys.join(', ') : 'an object with no fields'));
       } else {
         parts.push('the sky call had no receiver and no object argument');
@@ -1323,8 +1404,8 @@
   }
 
   module.exports = {
-    readMounts, folderNames, elements, asText, field, isMinecraft,
-    minecraftOf, minecraftFromClient, minecraftFromClassTable, diagnose
+    readMounts, folderNames, elements, asText, field, isMinecraft, keysOf,
+    minecraftOf, entriesUnder, packEntriesOf, mountsOf, rootCandidates, diagnose
   };
 
   });
