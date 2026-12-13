@@ -1277,30 +1277,125 @@
         var state = run.ctm = {
           enabled: window.__potatoCtm !== false,
           rules: 0, pictures: 0, held: 0, status: 'reading the packs',
-          atlas: 'idle', inAtlas: 0, quads: 0, error: null, summary: null
+          atlas: 'idle', inAtlas: 0, quads: 0, error: null, summary: null,
+          /* what the repository's own pack list answered, so an empty result can
+           * name which step came back empty instead of blaming the format */
+          repo: { manifest: 'not read', packs: 0, errors: [], url: null }
         };
 
-        /** every rule file the packs ship, in the two folder layouts the format allows */
-        function ruleFiles() {
-          var packs = run.packs;
-          if (!packs) return [];
-          var list = packs.packs ? packs.packs() : [packs];
+        /** the rule files one pack carries, in the two folder layouts the format allows */
+        function filesOf(pack) {
           var out = [];
-          list.forEach(function (pack) {
-            var names = [];
-            try { names = pack.listResources('assets') || []; } catch (e) { names = []; }
-            names.forEach(function (name) {
-              if (!/\.properties$/i.test(name)) return;
-              if (!/(mcpatcher|optifine)\/ctm\//i.test(name)) return;
-              out.push({ path: name, pack: pack });
-            });
+          var names = [];
+          try { names = pack.listResources('assets') || []; } catch (e) { names = []; }
+          names.forEach(function (name) {
+            if (!/\.properties$/i.test(name)) return;
+            if (!/(mcpatcher|optifine)\/ctm\//i.test(name)) return;
+            out.push({ path: name, pack: pack });
           });
           return out;
         }
 
-        function readText(entry) {
+        /**
+         * Every rule file the packs the client has on carry.
+         *
+         * Then the packs published next to the site: a zip in this repository is a pack the client
+         * is being offered, and one the player has not opened the packs screen to install yet is
+         * still a pack this port can read. They come second, so a pack the client has on wins.
+         */
+        function ruleFiles() {
+          var out = [];
+          var packs = run.packs;
+          if (packs) {
+            var list = packs.packs ? packs.packs() : [packs];
+            list.forEach(function (pack) { out = out.concat(filesOf(pack)); });
+          }
+          return repoPacks().then(function (extra) {
+            extra.forEach(function (pack) { out = out.concat(filesOf(pack)); });
+            state.sources = out.length;
+            return out;
+          });
+        }
+
+        /** The zips the repository publishes as packs, read the same way a stored pack is. */
+        function repoPacks() {
+          /* the launcher hands the absolute URL over: the client's document is one folder down,
+           * so a relative path in here would look for the list inside the build */
+          var manifest = (cfg && cfg.packsUrl) || 'tools/forgejs/packs.json';
+          state.repo.url = String(manifest);
+          var base = null;
+          try { base = new URL(manifest, window.location.href); } catch (e) {
+            state.repo.manifest = 'the pack list URL could not be read';
+            return Promise.resolve([]);
+          }
+          /* the manifest sits in tools/forgejs; the paths in it are relative to the site */
+          var rootUrl = base.href.replace(/[^/]*$/, '').replace(/tools\/forgejs\/$/, '');
+          return fetch(base.href, { cache: 'no-store' }).then(function (res) {
+            if (res && res.ok) return res.json();
+            state.repo.manifest = 'the pack list was not served (HTTP '
+              + ((res && res.status) || 'no answer') + ')';
+            return null;
+          }, function (error) {
+            state.repo.manifest = 'the pack list could not be fetched ('
+              + String(error && error.message || error) + ')';
+            return null;
+          }).then(function (doc) {
+            var rows = (doc && doc.packs) || [];
+            if (!rows.length) {
+              if (state.repo.manifest === 'not read') {
+                state.repo.manifest = 'the pack list names no packs';
+              }
+              return [];
+            }
+            var packsModule = window.ForgeJS.require('tools/forgejs/forge/packs.js');
+            return rows.reduce(function (chain, row) {
+              return chain.then(function (found) {
+                var url = null;
+                try { url = new URL(row.path, rootUrl).href; } catch (e) { return found; }
+                return fetch(url, { cache: 'no-store' }).then(function (res) {
+                  return res && res.ok ? res.arrayBuffer() : null;
+                }, function () { return null; }).then(function (buffer) {
+                  if (!buffer) return found;
+                  return unzip(new Uint8Array(buffer)).then(function (files) {
+                    found.push(packsModule.openPack({ modid: 'repo', name: row.name, files: files }));
+                    return found;
+                  }, function (error) {
+                    var why = String(error && error.message || error);
+                    state.repo.errors.push(row.name + ': ' + why);
+                    note('ctm', 'the published pack ' + row.name + ' could not be read: ' + why);
+                    return found;
+                  });
+                });
+              });
+            }, Promise.resolve([])).then(function (found) {
+              state.repo.packs = found.length;
+              if (state.repo.manifest === 'not read') state.repo.manifest = 'ok';
+              return found;
+            });
+          });
+        }
+
+        /* an entry name (`assets/minecraft/...`) is not a resource location (`minecraft:...`):
+         * the pack API takes the second, the zip lists the first */
+        function locationOf(path) {
+          var m = /^assets\/([^/]+)\/(.+)$/.exec(String(path));
+          return m ? (m[1] + ':' + m[2]) : String(path);
+        }
+
+        /** the bytes of one entry, by whichever of the pack's two readers has it */
+        function bytesOf(pack, path) {
           var bytes = null;
-          try { bytes = entry.pack.getResource(entry.path, 'assets'); } catch (e) { bytes = null; }
+          try {
+            if (pack && typeof pack.getInputStream === 'function') bytes = pack.getInputStream(path);
+          } catch (e) { bytes = null; }
+          if (!bytes) {
+            try { bytes = pack.getResource(locationOf(path), 'assets'); } catch (e) { bytes = null; }
+          }
+          return bytes && bytes.length ? bytes : null;
+        }
+
+        function readText(entry) {
+          var bytes = bytesOf(entry.pack, entry.path);
           if (!bytes) return null;
           try {
             if (typeof bytes === 'string') return bytes;
@@ -1351,18 +1446,49 @@
         }
 
         function scan() {
-          var files = ruleFiles();
-          files.forEach(function (entry) {
-            var text = readText(entry);
-            if (text) ctm.add(entry.path, text);
+          return ruleFiles().then(function (files) {
+            files.forEach(function (entry) {
+              var text = readText(entry);
+              if (text) ctm.add(entry.path, text);
+            });
+            state.rules = ctm.rules().length;
+            state.files = files.length;
+            if (!state.rules) {
+              state.status = whyNothing();
+              note('ctm', state.status);
+              return 0;
+            }
+            return prepare(files);
           });
-          state.rules = ctm.rules().length;
-          if (!state.rules) {
-            state.status = 'the packs ship no connected-texture rules';
-            note('ctm', state.status + ' (' + files.length + ' properties file(s) seen)');
-            return 0;
-          }
+        }
 
+        /**
+         * Why nothing was read, in the words of the step that came back empty.
+         *
+         * An empty page-side read is not the pack's verdict on itself: the packs the
+         * client has on, the repository's list, and each published zip are three
+         * separate reads, and the answer says which of them answered nothing.
+         */
+        function whyNothing() {
+          var parts = [];
+          var clientPacks = 0;
+          try {
+            clientPacks = run.packs && run.packs.packs ? run.packs.packs().length : 0;
+          } catch (e) { clientPacks = 0; }
+          parts.push(clientPacks
+            ? clientPacks + ' client pack' + (clientPacks === 1 ? '' : 's')
+            : 'the client has no pack on');
+          var repo = state.repo || {};
+          parts.push(repo.manifest === 'ok'
+            ? repo.packs + ' published pack' + (repo.packs === 1 ? '' : 's') + ' read'
+            : 'published packs: ' + repo.manifest);
+          if (repo.errors && repo.errors.length) parts.push(repo.errors[0]);
+          else if (repo.manifest === 'ok') parts.push('none of them carries a rule file');
+          return parts.join(' · ');
+        }
+
+        /** the pictures the rules name, read out of the pack that named them */
+        function prepare(files) {
           /* every picture the rules name, by the name the client knows it by */
           var names = ctmModule.atlasNames(ctm.rules());
           state.pictures = names.length;
@@ -1373,12 +1499,13 @@
 
           /* the bytes with the names: the client may not have this pack, the page does */
           var held = {};
-          var packs = run.packs;
           names.forEach(function (name) {
             var path = ctmModule.atlasPath(name);
             var bytes = null;
-            try { bytes = packs.getResource(path, 'assets'); } catch (e) { bytes = null; }
-            if (bytes && bytes.length) held[name] = bytes;
+            for (var i = 0; i < files.length && !bytes; i++) {
+              bytes = bytesOf(files[i].pack, path);
+            }
+            if (bytes) held[name] = bytes;
           });
           state.held = Object.keys(held).length;
 
@@ -1432,16 +1559,18 @@
          * is a zip read and an inflate per pack, so the list is not complete on the first frame.
          * Looking once would report an empty pack list for a launch that is simply still reading;
          * looking again until something turns up does not. */
-        var ATTEMPTS = [1500, 4000, 9000];
+        var ATTEMPTS = [1200, 3000, 6000, 9000];
         function attempt(index) {
-          try {
-            if (!state.rules) scan();
-          } catch (e) {
+          var started = null;
+          try { started = scan(); } catch (e) { state.error = String(e && e.message || e); }
+          Promise.resolve(started).then(function () {
+            if (state.rules) return;
+            if (index + 1 < ATTEMPTS.length) {
+              setTimeout(function () { attempt(index + 1); }, ATTEMPTS[index + 1] - ATTEMPTS[index]);
+            }
+          }, function (e) {
             state.error = String(e && e.message || e);
-          }
-          if (!state.rules && index + 1 < ATTEMPTS.length) {
-            setTimeout(function () { attempt(index + 1); }, ATTEMPTS[index + 1]);
-          }
+          });
         }
         setTimeout(function () { attempt(0); }, ATTEMPTS[0]);
       }
