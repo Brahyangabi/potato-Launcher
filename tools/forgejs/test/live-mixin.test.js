@@ -228,10 +228,11 @@ try {
         /* the game's own resource-pack repository, built out of the client's classes:
          * four folder packs, installed in the order the packs screen would list them.
          * Nothing here is a fake shape — these are the client's constructors. */
-        + ' setCtmReadiness: function () {'
+        + ' setCtmReadiness: function (opts) {'
         + ' var mc = nmc_Minecraft_theMinecraft;'
         + ' mc.$loadingScreen = { resetProgressAndMessage: function () {} };'
         + ' mc.$world = { };'
+        + ' mc.$currentScreen = opts && opts.screen ? { $javaName: "GuiDownloadTerrain" } : null;'
         + ' },'
         + ' mountsForPage: function () {'
         + ' var cp = window.ForgeJS.require("tools/forgejs/forge/clientpacks.js");'
@@ -850,10 +851,19 @@ const waitFor = async (predicate, ms) => {
             check('so a queued rebuild waits for one', idle.reloadAsked === true && idle.reloads === 0,
                 JSON.stringify(idle));
 
-            /* with a world up, the rebuild is that world's own reload — a normal frame */
+            /* A world appears the moment a join starts, so "a world is up" is not "a
+             * world is ready": the rebuild waits for the join to settle. */
             mc.$world = { $provider: {} };
             check('a running world is where a rebuild may happen',
                 sb.forgejsClient.ctmInGame() === true, String(sb.forgejsClient.ctmInGame()));
+            const joining = sb.forgejsClient.ctmFlush();
+            check('but a world that has just appeared is still joining, so a rebuild waits',
+                joining.reloadAsked === true && joining.reloads === 0, JSON.stringify(joining));
+
+            /* settled: the knob is what a slow machine would raise */
+            sb.__potatoCtmSettleMs = 0;
+            check('once the join has settled the seam may touch the client',
+                sb.forgejsClient.ctmCanFlush() === true, 'no');
             const after = sb.forgejsClient.ctmFlush();
             check('the request is answered, not dropped',
                 after.reloadAsked === false, JSON.stringify(after));
@@ -868,13 +878,22 @@ const waitFor = async (predicate, ms) => {
          * a picture, serve one, or ask for the atlas -- so all three were dead, and a
          * pack full of connected textures drew none of them while the report sat at
          * "waiting for the client to finish loading". */
-        sb.__rig.setCtmReadiness();
-        const summary = sb.forgejsClient.ctmSummary();
-        check('a client with a world counts as in game even with a loading screen set',
-            summary.inGame === true, JSON.stringify({ inGame: summary.inGame, world: summary.world }));
-        check('and the world itself is reported separately from the loading screen',
-            summary.world === true && summary.ready === false,
-            JSON.stringify({ world: summary.world, ready: summary.ready }));
+        /* joining: the world exists and the download-terrain screen is over it */
+        sb.__rig.setCtmReadiness({ screen: true });
+        const joining = sb.forgejsClient.ctmSummary();
+        check('a client still putting its world up is not in game',
+            joining.inGame === false, JSON.stringify({ inGame: joining.inGame, world: joining.world }));
+        check('and it says the world is there and a screen is over it',
+            joining.world === true && joining.screen === 'up',
+            JSON.stringify({ world: joining.world, screen: joining.screen }));
+
+        /* in game: the same world, nothing over it */
+        sb.__rig.setCtmReadiness({ screen: false });
+        const playing = sb.forgejsClient.ctmSummary();
+        check('a world with nothing over it is in game, loading screen or not',
+            playing.inGame === true, JSON.stringify({ inGame: playing.inGame, ready: playing.ready }));
+        check('and the loading-screen field is still refusing, which is why it is not the signal',
+            playing.ready === false, String(playing.ready));
     }
 
     /* ---------- the page never calls into the client's pack ---------- */

@@ -1477,26 +1477,14 @@
          */
         function watch(tries) {
           var summary = report();
-          /* The client runs its own resource load to get the game up, and this seam waits
-           * for it: a rebuild asked for in the middle of that load is a reload inside a
-           * reload, which stops the launch on the splash screen. That wait does not count
-           * against the tries, because it is the client's time, not a missing atlas. */
-          if (summary && summary.ready === false && summary.world !== true) {
-            state.status = 'waiting for the client to finish loading';
-            setTimeout(function () { watch(tries); }, 500);
-            return;
-          }
-          /* A world and a loading screen that is still there: on a build whose loading
-           * screen is never cleared those are the same moment, and the world is the one
-           * that matters. Saying so means the next report is answerable. */
-          if (summary && summary.ready === false && summary.world === true) {
-            state.status = 'a world is up; this build keeps its loading screen set, asking anyway';
-          }
-          /* No world yet: the atlas that matters is built when one loads, and that build
-           * already has the names. Asking for a rebuild here would be asking for nothing
-           * at the worst possible time, so this waits instead of counting tries. */
+          /* Not in a game yet: either there is no world, or the client is still putting
+           * this one up (the download-terrain screen is a screen). Either way the atlas
+           * build waits -- asking for a texture reload in the middle of a join is what
+           * freezes the join on that screen. */
           if (summary && summary.inGame === false) {
-            state.status = 'waiting for a world — the atlas is built when it loads';
+            state.status = summary.world
+              ? 'the client is still loading this world (a screen is over it); the atlas follows'
+              : 'waiting for a world — the atlas is built when it loads';
             setTimeout(function () { watch(tries); }, 1000);
             return;
           }
@@ -1509,6 +1497,15 @@
           if (summary && summary.atlas === 'missing') {
             state.status = 'the client cannot read those pictures — the pack is not loaded in the client';
             note('ctm', state.status);
+            return;
+          }
+          /* A rebuild is asked for and queued, but the client is still joining: the seam
+           * runs it once the world has settled, and waiting for that is the client's time,
+           * not a missing atlas. Counting tries here gave up after sixteen seconds and
+           * called a slow join a failure. */
+          if (summary && summary.reloadAsked === true) {
+            state.status = 'the atlas rebuild is queued; it runs once the join has settled';
+            setTimeout(function () { watch(tries); }, 1000);
             return;
           }
           if (tries > 40) {
