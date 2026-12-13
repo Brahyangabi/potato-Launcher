@@ -234,19 +234,37 @@ try {
         + ' mc.$world = { };'
         + ' mc.$currentScreen = opts && opts.screen ? { $javaName: opts.screen } : null;'
         + ' },'
-        + ' probeAtlas: function () {'
-        + ' var b = window.forgejsClient;'
-        + ' var out = {};'
-        + ' var names = ["nmcrt_TextureMap", "nmcs_TextureAtlasSprite", "nmcs_TextureUtil", "nmcrt_Stitcher"];'
-        + ' names.forEach(function (n) {'
-        + '   var k = null;'
-        + '   try { k = b.lookup(n); } catch (e) { k = null; }'
-        + '   if (!k) { out[n] = "absent"; return; }'
-        + '   var keys = [];'
-        + '   try { for (var key in k) keys.push(key); } catch (e) {}'
-        + '   out[n] = keys.slice(0, 40);'
-        + ' });'
-        + ' return out;'
+        /* A blocks atlas to write into. The texture map is a plain stand-in for
+         * `$textureMapBlocks` -- the seam reads four fields off it and calls nothing --
+         * but the sprites go into the client's own HashMap, because the read that has to
+         * work is the read of a client HashMap. */
+        + ' setAtlas: function (opts) {'
+        + ' var options = opts || {};'
+        + ' var mc = nmc_Minecraft_theMinecraft;'
+        + ' var size = options.size || 256;'
+        + ' var sprites = new ju_HashMap();'
+        + ' ju_HashMap__init_1(sprites);'
+        + ' var count = options.sprites === undefined ? 64 : options.sprites;'
+        + ' for (var i = 0; i < count; i++) {'
+        + '   var x = (i % (size / 16)) * 16;'
+        + '   var y = Math.floor(i / (size / 16)) * 16;'
+        + '   var sprite = { $minU: x / size, $minV: y / size,'
+        + '     $maxU: (x + 16) / size, $maxV: (y + 16) / size,'
+        + '     $iconWidth: 16, $iconHeight: 16 };'
+        + '   ju_HashMap_put(sprites, $rt_str("minecraft:blocks/s" + i), sprite);'
+        + ' }'
+        + ' var map = { $glTextureId: options.handle === undefined ? 1 : options.handle,'
+        + '   $width: size, $height: size, $missingImage: {}, $mapUploadedSprites: sprites };'
+        + ' mc.$textureMapBlocks = map;'
+        + ' var raw = { atlas: true };'
+        + ' nleo_EaglercraftGPU_mapTexturesGL ='
+        + '   { $values4: { data: [ { $ptr0: raw, $width5: size, $height6: size } ] }, $size6: 1 };'
+        + ' nlei_PlatformOpenGL_ctx = options.gl || null;'
+        + ' return map;'
+        + ' },'
+        + ' stubBind: function (record) {'
+        + ' nleo_GlStateManager_bindTexture = function (id) { record.push(id | 0); return undefined; };'
+        + ' return true;'
         + ' },'
         + ' mountsForPage: function () {'
         + ' var cp = window.ForgeJS.require("tools/forgejs/forge/clientpacks.js");'
@@ -890,10 +908,6 @@ const waitFor = async (predicate, ms) => {
         }
     }
 
-    {
-        console.log('ATLAS: ' + JSON.stringify(sb.__rig.probeAtlas()));
-    }
-
     /* ---------- the connected-texture seam does not wait for a loading screen that
      * never goes away ---------- */
     {
@@ -1004,6 +1018,147 @@ const waitFor = async (predicate, ms) => {
         check('a picture this seam does not hold is left to the client',
             sb.forgejsClient.ctmServeLocation(other).served === false,
             JSON.stringify(sb.forgejsClient.ctmServeLocation(other)));
+    }
+
+    /* ---------- the pictures go into the atlas as pixels, with no rebuild ---------- */
+    {
+        /* The path the user asked for. Registering a name and waiting for the client to
+         * build a new atlas means asking for a rebuild, and a rebuild stops a running
+         * world on this client. So the picture is written into the atlas texture the game
+         * is already drawing with, and a face is pointed at those texels.
+         *
+         * The atlas here is the client's own field and the client's own HashMap; the only
+         * stand-ins are the GPU (this harness has none) and the browser's decode. Every
+         * write is recorded, so "did it draw" and "did it write over a sprite" are two
+         * different answers, which is the whole reason this seam is careful. */
+        let mc = null;
+        try { mc = sb.__rig.screen('nmc_Minecraft'); } catch (e) { mc = null; }
+        check('the client can be built for the atlas', !!mc, String(!!mc));
+
+        const writes = [];
+        const binds = [];
+        const gl = {
+            TEXTURE_2D: 3553, RGBA: 6408, UNSIGNED_BYTE: 5121,
+            FRAMEBUFFER: 36160, COLOR_ATTACHMENT0: 36064,
+            FRAMEBUFFER_BINDING: 36006, TEXTURE_BINDING_2D: 32873, UNPACK_FLIP_Y_WEBGL: 37440,
+            getParameter: (name) => (name === 37440 ? false : null),
+            bindTexture: noop,
+            texSubImage2D: (target, level, x, y) => { writes.push({ level, x, y }); },
+            generateMipmap: noop,
+            pixelStorei: noop,
+            getError: () => 0,
+            createFramebuffer: () => ({}),
+            bindFramebuffer: noop,
+            framebufferTexture2D: noop,
+            deleteFramebuffer: noop,
+            readPixels: (x, y, w, h, f, t2, out) => {
+                out[0] = 255; out[1] = 255; out[2] = 255; out[3] = 255;
+            }
+        };
+
+        if (mc) {
+            sb.__rig.stubBind(binds);
+            sb.__rig.setMinecraft(mc);
+            mc.$loadingScreen = null;
+            mc.$world = {};
+            mc.$currentScreen = null;
+            sb.__potatoCtmSettleMs = 0;
+            /* the browser's decode, stood in for: what matters here is where the pixels
+             * land, and a 16 by 16 answer is what one of these pictures is */
+            sb.createImageBitmap = () => Promise.resolve({ width: 16, height: 16 });
+            let map = null;
+            try { map = sb.__rig.setAtlas({ size: 256, handle: 1, gl, sprites: 64 }); } catch (e) {
+                check('a blocks atlas can be built out of the client classes', false,
+                    String(e && e.message));
+            }
+
+            const png = [0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0];
+            const nameA = 'minecraft:mcpatcher/ctm/glass/0';
+            const nameB = 'minecraft:mcpatcher/ctm/glass/1';
+            sb.forgejsClient.ctmFeed([nameA, nameB], { [nameA]: png, [nameB]: png });
+
+            /* the pass: one step starts the decode, the next writes what the plan put in
+             * the atlas. Nothing here is called by the page -- it is called from the
+             * client's own frame -- so driving it by hand is driving the same code. */
+            try { sb.forgejsClient.ctmPixels(); } catch (e) {
+                check('the picture pass runs', false, String(e && e.message));
+            }
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            try { sb.forgejsClient.ctmPixels(); } catch (e) {
+                check('the picture pass writes', false, String(e && e.message));
+            }
+
+            const done = sb.forgejsClient.ctmSummary();
+            check('the pictures are in the atlas the game is using', done.pixels === 2,
+                JSON.stringify({ pixels: done.pixels, plan: done.pixelPlan }));
+            check('and nothing was rebuilt to put them there',
+                done.reloads === 0 && done.reloadAsked === false, JSON.stringify({
+                    reloads: done.reloads, reloadAsked: done.reloadAsked, reloadsDeferred: done.reloadDeferred
+                }));
+            check('two textures were written, into the client\'s atlas, at level 0',
+                writes.length === 2 && writes.every((w) => w.level === 0), JSON.stringify(writes));
+            check('the writes are below the sprites, not on top of them',
+                writes.length === 2 && writes.every((w) => w.y >= 64 && w.x + 16 <= 256),
+                JSON.stringify(writes));
+            check('the atlas was bound through the client, so its own cache agrees',
+                binds[0] === 1, JSON.stringify(binds));
+            check('the seam says the atlas is live and holds two pictures',
+                done.atlas === 'live' && done.inAtlas === 2,
+                JSON.stringify({ atlas: done.atlas, inAtlas: done.inAtlas }));
+
+            const box = sb.forgejsClient.ctmPixelBox(nameA);
+            check('a face pointed at a written picture is pointed at those texels',
+                !!box && Math.abs(box.minV - writes[0].y / 256) < 1e-9
+                    && Math.abs(box.maxU - (writes[0].x + 16) / 256) < 1e-9,
+                JSON.stringify({ box, write: writes[0] }));
+            check('and the texel came back with something in it',
+                Array.isArray(done.pixelPlan.readback) && done.pixelPlan.readback[3] > 0,
+                JSON.stringify(done.pixelPlan.readback));
+
+            /* The refusal that matters: a sprite list that cannot be read means no texel is
+             * known to be free, and writing anyway would put a picture on top of the game's
+             * own textures -- every block of that type drawn wrong, from one bad guess. */
+            writes.length = 0;
+            try { sb.__rig.setAtlas({ size: 256, handle: 1, gl, sprites: 0 }); } catch (e) { /* reported below */ }
+            sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+            sb.forgejsClient.ctmPixels();
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            sb.forgejsClient.ctmPixels();
+            const refused = sb.forgejsClient.ctmSummary();
+            check('with no readable sprite list, nothing is written', writes.length === 0,
+                JSON.stringify(writes));
+            check('and the seam says why instead of pretending', refused.pixels === 0
+                && /sprite list/.test(String(refused.pixelPlan && refused.pixelPlan.why)),
+                JSON.stringify(refused.pixelPlan));
+
+            /* an atlas the client never gave a texture is not a place to write either */
+            writes.length = 0;
+            try { sb.__rig.setAtlas({ size: 256, handle: 0, gl, sprites: 64 }); } catch (e) { /* reported below */ }
+            sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+            sb.forgejsClient.ctmPixels();
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            sb.forgejsClient.ctmPixels();
+            check('an atlas with no texture handle is not written into', writes.length === 0,
+                JSON.stringify(writes));
+
+            /* the switch, because this is the one thing here that writes into the texture
+             * the game draws with: a launch that says no must get no writes */
+            writes.length = 0;
+            sb.__potatoCtmPixels = false;
+            try { sb.__rig.setAtlas({ size: 256, handle: 1, gl, sprites: 64 }); } catch (e) { /* reported above */ }
+            sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+            sb.forgejsClient.ctmPixels();
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            sb.forgejsClient.ctmPixels();
+            const off = sb.forgejsClient.ctmSummary();
+            check('a launch that turns the picture pass off gets no writes',
+                writes.length === 0 && off.pixelsOff === true, JSON.stringify({
+                    writes: writes.length, off: off.pixelsOff, why: off.pixelPlan && off.pixelPlan.why
+                }));
+            sb.__potatoCtmPixels = undefined;
+
+            sb.createImageBitmap = undefined;
+        }
     }
 
     /* ---------- the packs the client has on, read from its own repository ---------- */

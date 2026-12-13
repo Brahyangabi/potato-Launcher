@@ -43,6 +43,7 @@ const ENTRIES = [
   'tools/forgejs/forge/packsource.js',
   'tools/forgejs/forge/clientpacks.js',
   'tools/forgejs/forge/atlasfree.js',
+  'tools/forgejs/forge/atlasplan.js',
   'tools/forgejs/forge/gl.js',
   'tools/forgejs/eventbus.js',
   'tools/forgejs/symbols/srg.js',
