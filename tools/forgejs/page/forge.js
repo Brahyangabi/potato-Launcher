@@ -1715,6 +1715,21 @@
           if (up || (tries | 0) <= 0) {
             note('packs', up ? 'the client is up: reading the packs now'
               : 'the client never said it was up: reading the packs anyway');
+            /* The seam's client-side wrappers are installed here, not at boot: the
+             * client's startup reload is the one place our code must not be — it asks
+             * `getResource` for every resource it loads and builds the splash atlas,
+             * and that is exactly where a launch hangs. Installed now, they are seen
+             * by the next reload or world load, which calls them anyway. */
+            if (run.ctm && run.ctm.enabled) {
+              var hooked = 'no seam';
+              try {
+                hooked = (bridge && typeof bridge.ctmInstall === 'function')
+                  ? String(bridge.ctmInstall()) : 'no ctmInstall';
+              } catch (e) { hooked = 'failed: ' + String(e && e.message || e); }
+              note('ctm', 'installed after the client was up: ' + hooked);
+            } else {
+              note('ctm', 'connected textures are off in the tweaks: nothing installed');
+            }
             readPacks(packsModule, packList);
             return;
           }

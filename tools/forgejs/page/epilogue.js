@@ -23,6 +23,19 @@
 (function () {
   'use strict';
 
+  /* ?forgejs=0 launches the client with none of this spliced code running.
+   *
+   * It exists for one question, the one a launch that stops on the splash screen
+   * cannot answer from inside: is the hang this file at all? Every wrapper below is
+   * on a client method, and a wrapper is the only way code in here can stop a launch.
+   * One launch with the word off says yes or no, and says it without a new build. */
+  try {
+    if (new URLSearchParams(window.location.search).get('forgejs') === '0') {
+      if (window.console) window.console.log('[forgejs] ?forgejs=0 — none of the page layer is running');
+      return;
+    }
+  } catch (e0) { /* no URLSearchParams: run normally */ }
+
   /* This text is spliced into the client's own script, at the end of its
    * function body: an exception here would propagate out of the client's
    * startup and take the launch with it. So the whole epilogue is a
@@ -1276,6 +1289,8 @@
    * would get a name and no place; registering before it is built is the whole job.
    */
   var ctmState = C.ctm = {
+    /* flipped by installCtm(); the page reads it to know whether the seam is live */
+    installed: false,
     names: null,          /* the atlas names the page wants */
     registered: 0,        /* how many were named to the client */
     inAtlas: 0,           /* how many came back with a place and a picture */
@@ -1719,7 +1734,22 @@
 
   /* ---------- the hooks ---------- */
 
+  /**
+   * The client-side wrappers the connected-texture seam needs.
+   *
+   * Installed only when the page asks for them, which is after the client's own loading
+   * screen is gone. Every one of these runs inside the client's startup: getResource on
+   * every resource the initial reload asks for, the atlas build on the one that draws the
+   * splash, the block renderers on every quad. A launch that hangs on the splash screen is
+   * a launch where something of ours is in that path, and the way to find out is to not be
+   * in it: the client comes up with none of this installed, and the seam is added
+   * afterwards, where a reload or a world load will call it anyway.
+   */
+  var ctmInstalled = false;
   function installCtm() {
+    if (ctmInstalled) return ctmState.hooked;
+    ctmInstalled = true;
+    ctmState.installed = true;
     /* the client asks its resource manager for the file behind a sprite's name; for the pictures
      * this seam holds, the answer is here rather than "not found" */
     ctmState.resourceHook = C.wrap('nmcr_SimpleReloadableResourceManager_getResource', function (original) {
@@ -1774,7 +1804,13 @@
       'resource: ' + ctmState.resourceHook
     ].join(', ');
     if (window.console) window.console.log('[forgejs] connected textures: ' + ctmState.hooked);
+    return ctmState.hooked;
   }
+
+  /** the page's way in: called once the client is up, and once only */
+  C.ctmInstall = function () {
+    try { return installCtm(); } catch (e) { return 'failed: ' + (e && e.message ? e.message : e); }
+  };
 
   C.v = 2;
 
@@ -1782,7 +1818,6 @@
   installScreenHooks();
   installStartupSkip();
   installScreenQueue();
-  installCtm();
 
   if (window.console) window.console.log('[forgejs] epilogue live inside the client');
   } catch (e) {
