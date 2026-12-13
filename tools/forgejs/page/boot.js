@@ -564,6 +564,12 @@
       } else {
         line += ' — not drawn: no RenderGlobal.renderSky in this build';
       }
+      if (state && state.clockWhy && line.indexOf('clock') < 0) {
+        /* the pack's fade times are only a schedule if there is a clock to read
+         * them against; without one the layers are drawn at every hour, and that
+         * is worth saying rather than leaving to look like the pack's fault */
+        line += ' — no world clock (' + state.clockWhy + '), so the pack\'s times of day do not apply';
+      }
       add('Sky', line);
       if (run.packSource && run.packSource.problems && run.packSource.problems.length) {
         add('Packs', run.packSource.problems.slice(0, 2).join(' · '));

@@ -838,6 +838,45 @@
     return files.has(entry) ? files.get(entry) : null;
   }
 
+  /**
+   * An image no larger than this GPU will take, scaled down if it has to be.
+   *
+   * A custom sky is usually six 2048px faces — 6144x4096 — and `MAX_TEXTURE_SIZE`
+   * is 4096 on a lot of hardware and 2048 on older phones. `texImage2D` with a
+   * bigger picture is a GL error and the texture keeps whatever it had, which
+   * samples white: the sky looks blank while every layer reports it drew. So the
+   * picture is scaled to fit, and the report says it happened rather than leaving
+   * the difference between "the pack is wrong" and "this GPU is smaller" unexplained.
+   */
+  function fitImage(image, gl) {
+    var limit = 0;
+    try { limit = gl.getParameter(gl.MAX_TEXTURE_SIZE) | 0; } catch (e) { limit = 0; }
+    var width = image && image.width | 0;
+    var height = image && image.height | 0;
+    if (!limit || !width || !height || (width <= limit && height <= limit)) {
+      return { image: image, scaled: null, limit: limit };
+    }
+    var sky = window.ForgeJS.require('tools/forgejs/forge/customsky.js');
+    var size = sky.fitTextureSize(width, height, limit);
+    var canvas = window.document.createElement('canvas');
+    canvas.width = size.width;
+    canvas.height = size.height;
+    var context = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (!context) return { image: image, scaled: null, limit: limit };
+    try {
+      context.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in context) context.imageSmoothingQuality = 'high';
+      context.drawImage(image, 0, 0, size.width, size.height);
+    } catch (e) {
+      return { image: image, scaled: null, limit: limit };
+    }
+    return {
+      image: canvas,
+      scaled: { from: size.from, to: size.width + 'x' + size.height, limit: limit },
+      limit: limit
+    };
+  }
+
   /** a PNG from the jar, decoded by the browser that is already running */
   function decodeImage(bytes) {
     var copy = new Uint8Array(bytes.length);
@@ -940,6 +979,8 @@
           run.bindingCheck.last = { wanted: handle, cached: cached, asset: shown };
         }
       }
+      var fitted = fitImage(image, gl);
+      image = fitted.image;
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -950,7 +991,11 @@
       run.textureCheck = shown + ': ' + (check.ok
         ? check.visible + ' of ' + check.sampled + ' sampled pixels have alpha'
         : 'could not be read back (' + (check.status || check.error) + ')')
-        + (error ? ', GL error ' + error : '');
+        + (error ? ', GL error ' + error : '')
+        + (fitted.scaled
+          ? ' (scaled ' + fitted.scaled.from + ' to ' + fitted.scaled.to
+            + ', because this GPU stops at ' + fitted.scaled.limit + ')'
+          : '');
       note('texture', run.textureCheck);
       return handle;
     });
@@ -1899,7 +1944,8 @@
    *
    * What it does not do is stated in the report rather than approximated: the sun
    * and moon are not replaced yet, and a layer whose blend mode needs fragment
-   * maths (screen, dodge, burn, subtract, overlay) is not drawn at all.
+   * maths (subtract, dodge, burn, overlay) is not drawn at all. `screen` is drawn —
+   * it is a blendFunc pair, not fragment maths.
    */
 
   function suspended() {
@@ -1970,7 +2016,10 @@
       var mc = window.forgejsClient.lookup('nmc_Minecraft_theMinecraft');
       var world = mc && mc.$world;
       var provider = world && world.$provider;
-      var id = provider && provider.$dimension;
+      /* the build's own name for `getDimensionId()`'s field; `$dimension` is what
+       * the first guess was, and it is on no world provider — which made every
+       * dimension look like the overworld */
+      var id = provider && (provider.$dimensionId !== undefined ? provider.$dimensionId : provider.$dimension);
       return typeof id === 'number' ? id : 0;
     } catch (e) {
       return 0;
@@ -1982,28 +2031,44 @@
    *
    * Vanilla's `getCelestialAngle` is `(time % 24000) / 24000 - 0.25`, wrapped into
    * `[-0.25, 0.75)`; it is a *method*, and a method here is a resumable call this
-   * page must not make. The clock under it is a field (`WorldInfo.totalTime`), so
-   * the same number is computed from that. A world with no clock answers null and
-   * the layer is drawn unrotated rather than not drawn at all.
+   * page must not make. The clock under it is a field (`WorldInfo.$worldTime0`,
+   * behind a `DerivedWorldInfo`), so the same number is computed from that — through
+   * `customsky.js`'s `worldClock`, because a `long` in this build is a BigInt or a
+   * `{lo, hi}` pair and a plain `typeof` check reads it as absent. A world with no
+   * clock answers null and the layer is drawn unrotated rather than not drawn at all.
    */
   /**
    * What the world is doing, as fields: the clock, the day and the weather.
    *
-   * `WorldInfo` keeps all three (`totalTime`, `raining`, `thundering`), and reading
-   * them is a property read — the methods over them (`isRaining`, `getWorldTime`)
-   * are resumable calls this page must not make from a frame.
+   * `WorldInfo` keeps all three (`$worldTime0`, `$raining`, `$thundering`), and
+   * reading them is a property read — the methods over them (`isRaining`,
+   * `getWorldTime`) are resumable calls this page must not make from a frame.
    */
   function skyWorld() {
     try {
       var mc = window.forgejsClient.lookup('nmc_Minecraft_theMinecraft');
       var world = mc && mc.$world;
       var info = world && world.$worldInfo;
-      if (!info || typeof info.$totalTime !== 'number') return null;
+      var clock = info && run.sky ? run.sky.worldClock(info) : null;
+      if (!clock) {
+        /* say which object had no clock in it: "the pack's times do nothing" and
+         * "the world has no clock" look the same on screen and are not the same
+         * bug. A `long` here is a BigInt or a `{lo, hi}` pair, never a JS number, so
+         * this is the shape the read has to accept. */
+        if (run.skyState) {
+          run.skyState.clockWhy = !world ? 'there is no world yet'
+            : !info ? 'the world has no $worldInfo'
+              : 'WorldInfo has no $worldTime0/$worldTime/$totalTime that reads as a number';
+        }
+        return null;
+      }
+      if (run.skyState) run.skyState.clockWhy = null;
       var weather = 'clear';
       if (info.$raining) weather = info.$thundering ? 'thunder' : 'rain';
+      var ticks = clock.ticks;
       return {
-        time: info.$totalTime,
-        day: Math.floor(info.$totalTime / 24000),
+        time: ticks,
+        day: Math.floor(ticks / 24000),
         weather: weather
       };
     } catch (e) {
@@ -2016,8 +2081,9 @@
       var mc = window.forgejsClient.lookup('nmc_Minecraft_theMinecraft');
       var world = mc && mc.$world;
       var info = world && world.$worldInfo;
-      var total = info && info.$totalTime;
-      if (typeof total !== 'number' || !isFinite(total)) return null;
+      var clock = info && run.sky ? run.sky.worldClock(info) : null;
+      if (!clock) return null;
+      var total = clock.ticks;
       var f = ((total + (Number(partialTicks) || 0)) % 24000) / 24000;
       var angle = f - 0.25;
       if (angle < 0) angle += 1;
@@ -2029,14 +2095,17 @@
     }
   }
 
-  var BLEND_FUNCS = {
-    /* GlStateManager.blendFunc(src, dst) — the GL enum values, which are the same
-     * numbers in this client's GL as anywhere else */
-    add: [770 /* SRC_ALPHA */, 1 /* ONE */],
-    alpha: [770, 771 /* ONE_MINUS_SRC_ALPHA */],
-    multiply: [774 /* DST_COLOR */, 0 /* ZERO */],
-    replace: [1, 0]
-  };
+  /* The blend pairs come from the sky module, so the layer that decides whether a
+   * pack's mode is drawable and the code that draws it read the same table. Screen
+   * is in there: the result is `src + dst - src*dst`, factorised as
+   * `src*(1-dst) + dst*1`, which is one blendFunc and no fragment maths. */
+  var BLEND_FUNCS = (function () {
+    try {
+      return window.ForgeJS.require('tools/forgejs/forge/customsky.js').BLEND_GL;
+    } catch (e) {
+      return { add: [770, 1], alpha: [770, 771], multiply: [774, 0], replace: [1, 0], screen: [773, 1] };
+    }
+  })();
 
   /**
    * One layer: its box, its texture, its blend mode.
@@ -2145,6 +2214,12 @@
        * case: packs in the wild have holes in them. */
       if (layer.canDraw === false) {
         state.undrawable = (state.undrawable || 0) + 1;
+        continue;
+      }
+      /* faded out: nothing to draw, and drawing it black would blank the sky the
+       * pack is fading away from */
+      if (layer.visible === false) {
+        state.faded = (state.faded || 0) + 1;
         continue;
       }
       var verdict = drawSkyLayer(plan.layers[i], state, angle);

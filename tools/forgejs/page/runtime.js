@@ -1468,9 +1468,10 @@
    * What this module decides, and what it refuses to decide, is the same split as
    * the rest of the port: everything above is data and is read exactly; the blend
    * modes this client's fixed-function GL can express are mapped, and the ones that
-   * need fragment maths (screen, dodge, burn, subtract, overlay) are named as
-   * unsupported rather than approximated, because a sky that is nearly right is a
-   * bug report that says "the sky looks wrong".
+   * need fragment maths (subtract, dodge, burn, overlay) are named as unsupported
+   * rather than approximated, because a sky that is nearly right is a bug report
+   * that says "the sky looks wrong". `screen` is *not* one of them: it factorises
+   * into a source/destination pair, so it is mapped like the rest.
    */
 
   const CLIENT_NS = 'minecraft';
@@ -1489,9 +1490,79 @@
     add: 'SRC_ALPHA, ONE',
     alpha: 'SRC_ALPHA, ONE_MINUS_SRC_ALPHA',
     multiply: 'DST_COLOR, ZERO',
-    replace: 'ONE, ZERO'
+    replace: 'ONE, ZERO',
+    /* Screen is `src + dst - src*dst`, which factorises into `src*(1-dst) + dst*1` —
+     * exactly `blendFunc(ONE_MINUS_DST_COLOR, ONE)`. It needs no fragment maths at
+     * all; the packs that use it are usually the ones carrying a whole sky picture
+     * (this repo's own pack asks for it on the layer that shows the night sky), so
+     * calling it undrawable leaves the sky empty for half the day. */
+    screen: 'ONE_MINUS_DST_COLOR, ONE'
   };
-  const BLENDS_NEED_SHADER = ['subtract', 'dodge', 'burn', 'screen', 'overlay'];
+  /* Left out on purpose: these are not expressible as a source/destination factor
+   * pair, so fixed-function blending cannot do them. */
+  const BLENDS_NEED_SHADER = ['subtract', 'dodge', 'burn', 'overlay'];
+
+  /**
+   * Each supported mode as the `blendFunc(src, dst)` pair the GPU wants, with GL's
+   * enum values — which are the same numbers in this client's WebGL as anywhere else.
+   *
+   * One table, not two: the page draws with it and this module decides what a pack's
+   * `blend=` means, and the two disagreeing is how a layer ends up reported as
+   * drawable while the page skips it (or the reverse). Every key of `BLENDS` has a
+   * pair here, and the sky test holds them together.
+   */
+  const BLEND_GL = {
+    add: [770 /* SRC_ALPHA */, 1 /* ONE */],
+    alpha: [770, 771 /* ONE_MINUS_SRC_ALPHA */],
+    multiply: [774 /* DST_COLOR */, 0 /* ZERO */],
+    replace: [1, 0],
+    screen: [773 /* ONE_MINUS_DST_COLOR */, 1 /* ONE */]
+  };
+
+  /**
+   * The size of a PNG, from its own header.
+   *
+   * A pack that replaces `textures/environment/clouds.png` with a 1x1 picture is not
+   * shipping a cloud, it is hiding the vanilla ones — that trick is why the file is
+   * 68 bytes — and reading the header is the difference between reporting "a cloud
+   * image that is not drawn" (which sounds broken) and "the pack hides vanilla
+   * clouds on purpose" (which is what it did).
+   */
+  function pngSize(bytes) {
+    if (!bytes || typeof bytes.length !== 'number' || bytes.length < 24) return null;
+    const at = i => (bytes[i] & 0xff) << 24 | (bytes[i + 1] & 0xff) << 16
+      | (bytes[i + 2] & 0xff) << 8 | (bytes[i + 3] & 0xff);
+    const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+    for (let i = 0; i < sig.length; i++) if ((bytes[i] & 0xff) !== sig[i]) return null;
+    const width = at(16);
+    const height = at(20);
+    if (!(width > 0 && height > 0)) return null;
+    return { width, height };
+  }
+
+  /**
+   * The size a picture has to be uploaded at, given what the GPU will take.
+   *
+   * A sky picture is usually six 2048px faces — 6144x4096 — and `MAX_TEXTURE_SIZE` is
+   * 4096 on a lot of hardware, 2048 on older phones. `texImage2D` with a bigger image
+   * is a GL error and the sampler keeps reading whatever was there, which is what a
+   * white sky is. So the picture is halved by scale until it fits, keeping its
+   * proportions, and the caller is told it happened.
+   */
+  function fitTextureSize(width, height, max) {
+    const w = Math.max(1, Math.floor(Number(width) || 0));
+    const h = Math.max(1, Math.floor(Number(height) || 0));
+    const limit = Math.floor(Number(max) || 0);
+    if (!limit || (w <= limit && h <= limit)) return { width: w, height: h, scaled: false, limit };
+    const scale = Math.min(limit / w, limit / h);
+    return {
+      width: Math.max(1, Math.floor(w * scale)),
+      height: Math.max(1, Math.floor(h * scale)),
+      scaled: true,
+      limit,
+      from: w + 'x' + h
+    };
+  }
 
   /** the six faces of the sky box, in the order the 3x2 atlas stores them */
   const FACES = ['bottom', 'top', 'east', 'south', 'west', 'north'];
@@ -1570,6 +1641,86 @@
     const ticks = Number(totalTime);
     if (!isFinite(ticks)) return null;
     return ((((ticks % 24000) + 24000) % 24000) / 1000 + 6) % 24;
+  }
+
+  /**
+   * A number out of one of the client's own fields.
+   *
+   * A `long` in this client is not a JavaScript number. The build compiles `long` to
+   * `$rt_globals.BigInt` where the browser has BigInt, and to a `{lo, hi}` pair where
+   * it does not; `java.lang.Long` over either is a box with one `$`-field inside.
+   * A day clock read as if it were a plain number is therefore `null` for ever, which
+   * is what made every OptiFine time of day in a pack apply at every hour: not a
+   * missing layer, a clock that could not be read at all.
+   *
+   * Anything that cannot be unwrapped answers `null` rather than a guess, so a caller
+   * can say "no clock" instead of drawing with zero.
+   */
+  function numberOf(value, seen) {
+    if (typeof value === 'number') return isFinite(value) ? value : null;
+    if (typeof value === 'bigint') return Number(value);
+    if (!value || typeof value !== 'object') return null;
+    const trail = seen || [];
+    if (trail.indexOf(value) >= 0) return null;          /* a wrapper pointing at itself */
+    trail.push(value);
+    /* the no-BigInt `Long`: two 32-bit halves, with the high word signed — the
+     * client's own `Long_toNumber` is `0x100000000*val.hi + (val.lo>>>0)` */
+    if (typeof value.lo === 'number' && typeof value.hi === 'number') {
+      return (value.hi | 0) * 4294967296 + (value.lo >>> 0);
+    }
+    if (typeof value.low === 'number' && typeof value.high === 'number') {
+      return (value.high | 0) * 4294967296 + (value.low >>> 0);
+    }
+    /* a box: `java.lang.Long` is one field holding the 64-bit value. The field's
+     * name is mangled per build, so it is found by shape, and an object with several
+     * numbers in it is not a box — that is how a whole `WorldInfo` would be misread */
+    const own = Object.keys(value).filter(name => name.charAt(0) === '$');
+    const numbers = own.filter(name => {
+      const inner = value[name];
+      return typeof inner === 'number' || typeof inner === 'bigint'
+        || (inner && typeof inner === 'object'
+          && (typeof inner.lo === 'number' || typeof inner.low === 'number'
+            || (Object.keys(inner).length > 0 && Object.keys(inner).every(k => k.charAt(0) === '$'))));
+    });
+    if (numbers.length === 1) {
+      const inner = numberOf(value[numbers[0]], trail);
+      if (inner !== null) return inner;
+    }
+    try {
+      const primitive = typeof value.valueOf === 'function' ? value.valueOf() : null;
+      if (typeof primitive === 'bigint') return Number(primitive);
+      if (typeof primitive === 'number' && isFinite(primitive)) return primitive;
+    } catch (e) { /* a wrapper that refuses to unwrap */ }
+    return null;
+  }
+
+  /* The fields a world's clock lives in, in the order the client itself reads them:
+   * `getWorldTime()` is the one the sky's angle and OptiFine's times are written
+   * against, and `getWorldTotalTime()` never wraps. The names carry the build's own
+   * collision suffix (`$worldTime0`), which is why more than one is tried. */
+  const CLOCK_FIELDS = ['$worldTime0', '$worldTime', '$totalTime', '$totalWorldTime'];
+
+  /**
+   * The world's clock, as ticks.
+   *
+   * `WorldInfo` keeps it; the client usually holds a `DerivedWorldInfo` in front of it
+   * (`world.$worldInfo`), which delegates every getter to `$theWorldInfo` — so the
+   * wrapper is followed, not just read. Answers `{ ticks, field }` naming the field
+   * that answered, or `null` when the object has none of them, which is the case a
+   * caller has to report rather than paper over.
+   */
+  function worldClock(info) {
+    let node = info;
+    for (let depth = 0; node && typeof node === 'object' && depth < 4; depth++) {
+      for (let i = 0; i < CLOCK_FIELDS.length; i++) {
+        const name = CLOCK_FIELDS[i];
+        if (!(name in node)) continue;
+        const ticks = numberOf(node[name]);
+        if (ticks !== null) return { ticks, field: name };
+      }
+      node = node.$theWorldInfo || null;
+    }
+    return null;
   }
 
   /**
@@ -1973,6 +2124,14 @@
       const environmentClouds = packHas('assets/' + CLIENT_NS + '/textures/environment/clouds.png');
       if (environmentClouds) {
         out.clouds.environment = { source: CLIENT_NS + ':textures/environment/clouds.png', from: environmentClouds.pack.modid || null };
+        /* the size says what the pack *meant*: a 1x1 picture is the standard way to
+         * take the vanilla clouds away so a custom sky can be the whole sky, and it is
+         * not a cloud anyone should expect to see drawn */
+        let size = null;
+        try { size = pngSize(environmentClouds.pack.getResource(CLIENT_NS + ':textures/environment/clouds.png', 'assets')); }
+        catch (e) { size = null; }
+        if (size) out.clouds.environment.size = size;
+        out.clouds.environment.hidesVanilla = !!size && size.width <= 1 && size.height <= 1;
       }
       for (let index = start; ; index++) {
         const relative = folder + '/sky' + index + '.properties';
@@ -2026,9 +2185,9 @@
         /* Whether this layer can be *drawn*, as opposed to whether the pack is right:
          * a layer with no picture, or one whose blend needs fragment maths, is skipped
          * on its own and must not read as "the pack does not work". The pack in the
-         * repo root is exactly that shape — one layer pointing at a file it does not
-         * ship, one asking for `screen` — and the layer in between has to draw. So the
-         * answer is per layer, and the report prints it. */
+         * repo root is exactly that shape — a layer pointing at a file the pack does
+         * not ship — and the layers around it have to draw. So the answer is per
+         * layer, and the report prints it. */
         layer.canDraw = true;
         layer.cannotDraw = null;
         if (!layer.source) {
@@ -2039,10 +2198,15 @@
           layer.cannotDraw = 'the pack does not ship ' + layer.source.replace(/^[^:]*:/, '');
         } else if (!layer.blend) {
           layer.canDraw = false;
-          layer.cannotDraw = typeof layer.blendName === 'string'
+          layer.cannotDraw = BLENDS_NEED_SHADER.indexOf(String(layer.blendName)) >= 0
             ? 'blend "' + layer.blendName + '" needs a shader'
-            : 'its blend mode is not one this client has';
+            : 'blend "' + layer.blendName + '" is not one this client has';
         }
+        /* A layer faded to nothing draws nothing — and "draws nothing" has to mean
+         * skipped, not drawn black. A `replace` layer at zero brightness would paint
+         * its picture black over the whole sky, which is not the pack fading out, it
+         * is the pack switching the stars off. */
+        layer.visible = layer.canDraw === true && layer.brightness !== 0;
         if (hour === null && layer.fade) out.worldUnknown = true;
         layer.problems.forEach(why => out.problems.push('sky' + layer.index + ': ' + why));
         layer.unsupported.forEach(why => out.unsupported.push('sky' + layer.index + ': ' + why));
@@ -2117,6 +2281,8 @@
       hasSky,
       plan,
       folders,
+      /** the world's clock out of the client's own `WorldInfo`, as ticks (or null) */
+      worldClock,
       /** the six quads of one dimension's sky box, at `radius` */
       cube(radius) { return cube(radius); },
       atlas,
@@ -2147,11 +2313,16 @@
 
         const clouds = overworld.clouds;
         const cloudOnly = (clouds && clouds.cloudOnly) || [];
-        if (clouds && (cloudOnly.length || clouds.environment)) {
+        if (clouds && clouds.environment && clouds.environment.hidesVanilla && !cloudOnly.length) {
+          /* the common case, and the one that has been reported as a fault twice: a
+           * 1x1 cloud image is the pack asking for no vanilla clouds at all */
+          parts.push('the pack replaces the cloud image with a 1x1 picture, so vanilla clouds are hidden on purpose');
+        } else if (clouds && (cloudOnly.length || clouds.environment)) {
           const names = []
             .concat(cloudOnly)
             .concat(clouds.environment ? ['textures/environment/clouds.png'] : []);
-          parts.push('a cloud image (' + names.join(', ') + ') that is not drawn');
+          parts.push('the pack replaces the cloud image (' + names.join(', ')
+            + ') — the client draws its clouds from its own texture, so those pictures are not used');
         } else if (overworld.unsupported.length) {
           parts.push(overworld.unsupported[0]);
         }
@@ -2162,7 +2333,8 @@
 
   module.exports = {
     createCustomSky, worldFolder, hasSky, layerIndex, parseProperties, parseDays, parseTime,
-    resolveSource, atlas, cube, FACES, BLENDS, BLENDS_NEED_SHADER,
+    resolveSource, atlas, cube, FACES, BLENDS, BLENDS_NEED_SHADER, BLEND_GL, pngSize, fitTextureSize,
+    numberOf, worldClock,
     /* the clock and the curve, so the page can draw a layer at the brightness its
      * fade times ask for without re-deriving the format's definition */
     dayHour, brightnessAt
