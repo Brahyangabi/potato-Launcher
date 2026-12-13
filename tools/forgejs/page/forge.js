@@ -1245,6 +1245,28 @@
     });
   }
 
+  /**
+   * The bisect bundle this launch is running (see the epilogue).
+   *
+   * The epilogue runs inside the client's own script and normally has the last word,
+   * but the page can be asked first: so the group is read here from the same key when
+   * the epilogue has not spoken yet, and the key is never advanced from here — only
+   * the epilogue advances it, once, so the two can never disagree about which bundle
+   * a launch is. An absent key is every bundle, which is a normal launch.
+   */
+  function pageGroupName() {
+    if (window.__forgejsGroup) return window.__forgejsGroup;
+    var groups = ['none', 'page', 'menu', 'screen', 'ctm', 'all'];
+    try {
+      var raw = window.localStorage && window.localStorage.getItem('potato.forgejs.bisect');
+      if (raw !== null && raw !== undefined && raw !== '') {
+        var at = parseInt(raw, 10);
+        if (!isNaN(at) && at >= 0 && at < groups.length) return groups[at];
+      }
+    } catch (e) { /* no storage: a normal launch */ }
+    return 'all';
+  }
+
   function begin(jarBytes, srg) {
     /* an array: every jar the launch handed over, merged into one file map the way a
      * classpath merges them */
@@ -1653,6 +1675,17 @@
         setTimeout(function () { attempt(0); }, ATTEMPTS[0]);
       }
 
+      /* Which bundles of the page layer this launch installs.
+       *
+       * Normally everything. Under the bisect (see the epilogue, potato.forgejs.bisect)
+       * one bundle at a time, so a launch that stops on the splash screen can say which
+       * part of the page layer it was. */
+      var GROUP = pageGroupName();
+      function inGroup(name) { return GROUP === 'all' || GROUP === name; }
+      var generalOn = inGroup('page');          /* hud, frames, tick, sky, title line */
+      var ctmOn = inGroup('ctm');               /* the connected-texture reader */
+      if (GROUP !== 'all') note('page', 'bisect: this launch installs "' + GROUP + '"');
+
       /* ---------- the packs, as the client searches them ----------
        *
        * Custom sky is read out of a resource pack, so it has to be asked the same
@@ -1675,11 +1708,11 @@
           packList.add(packsModule.openPack({ modid: modid, name: from.name || modid, files: one }));
         });
         run.packs = packList;
-        run.sky = skyModule.createCustomSky({ packs: packList, note: note });
+        if (generalOn) run.sky = skyModule.createCustomSky({ packs: packList, note: note });
         /* the client menu's switch is the truth, not the default: a launch that turned
          * custom skies off must not draw one for the frames before anyone opens the menu */
         if (window.__potatoCustomSky === false && run.sky) run.sky.setEnabled(false);
-        note('sky', run.sky.summary());
+        if (run.sky) note('sky', run.sky.summary());
         /* and then the player's own packs, out of the client's filesystem.
          *
          * Not yet, though. This read is the most expensive thing the page does — a
@@ -1737,13 +1770,15 @@
             + 'when its loading screen is gone, so the launch is not waiting on them');
           setTimeout(function () { readPacksWhenClientIsUp((tries | 0) - 1); }, 500);
         }
-        readPacksWhenClientIsUp(60);             /* half a minute of trying, then read anyway */
+        if (generalOn || ctmOn) readPacksWhenClientIsUp(60);   /* then read anyway */
       } catch (skyError) {
         run.sky = null;
         note('sky', 'no sky reader: ' + String(skyError && skyError.message || skyError));
       }
-      try { installCtm(); } catch (ctmError) {
-        note('ctm', 'no connected textures: ' + String(ctmError && ctmError.message || ctmError));
+      if (ctmOn) {
+        try { installCtm(); } catch (ctmError) {
+          note('ctm', 'no connected textures: ' + String(ctmError && ctmError.message || ctmError));
+        }
       }
       /* LWJGL's GL functions, over the client's own GPU state: a mod that reads a
        * texture back (`glGetTexImage`) gets the pixels the client uploaded, because
@@ -2583,6 +2618,9 @@
       else readGpu();
     }, 1000);
     if (gpuTimer && gpuTimer.unref) gpuTimer.unref();
+    var pageGroup = pageGroupName();
+    var pageOn = pageGroup === 'all' || pageGroup === 'page';
+    if (pageOn) {
     watchLongFrames();
     installPresentPath();
     installAlwaysRendering();
@@ -2614,6 +2652,7 @@
     installTitleLine(runtime);
     installTick(runtime);
     probeHud(runtime, 0);
+    }
     return run;
   }
 
