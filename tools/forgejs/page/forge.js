@@ -1992,6 +1992,10 @@
        * not lose the whole sky over it */
       resetColor: one('resetColor'),
       enableTexture: one('enableTexture2D'),
+      /* the sky is not fogged: vanilla's own sky turns fog off, and the layers draw
+       * where that would have happened. Fog on here would wash the whole sky to the
+       * fog colour, which is a flat pale sheet — the exact symptom this is for */
+      disableFog: one('disableFog'),
       enableBlend: one('enableBlend'), disableBlend: one('disableBlend'),
       blendFunc: one('blendFunc'),
       enableDepth: one('enableDepth'), disableDepth: one('disableDepth'),
@@ -2005,7 +2009,7 @@
       endVertex: get('nleo_WorldRenderer_endVertex'),
       format: get('nmcrv_DefaultVertexFormats_POSITION_TEX')
     };
-    var optional = { resetColor: true };
+    var optional = { resetColor: true, disableFog: true };
     var missing = Object.keys(gl).filter(function (key) {
       return !gl[key] && !optional[key];
     });
@@ -2182,6 +2186,7 @@
     }
     gl.disableDepth();
     gl.disableCull();
+    if (typeof gl.disableFog === 'function') gl.disableFog();
     gl.enableTexture();
     gl.enableBlend();
     gl.blendFunc(blend[0], blend[1]);
@@ -2243,29 +2248,33 @@
    * a sky is decoration, and a decoration that can take a frame down is a bug.
    */
   function drawCustomSky(partialTicks) {
+    var out = { drawn: 0, stopped: false };
     var state = run.skyState;
-    if (!state || !run.sky || !run.sky.isEnabled()) return;
-    if (!run.textures) return;
+    if (!state || !run.sky || !run.sky.isEnabled()) return out;
+    if (!run.textures) return out;
     var plan;
     try {
       plan = run.sky.plan(skyDimension(), skyWorld());
     } catch (error) {
       state.error = String(error && error.message || error);
-      return;
+      return out;
     }
     if (!plan.layers.length) {
       state.waiting = plan.problems[0] || 'no layers';
-      return;
+      return out;
     }
     var angle = skyAngle(partialTicks);
     if (angle === null) state.noClock = state.noClock !== false;
     state.asked += 1;
     state.worldUnknown = !!plan.worldUnknown;
     state.undrawable = 0;
+    state.faded = 0;
+    state.filteredCount = 0;
     for (var i = 0; i < plan.layers.length; i++) {
       var layer = plan.layers[i];
       if (layer.active === false) {
         state.filtered = layer.inactive;
+        state.filteredCount = (state.filteredCount || 0) + 1;
         continue;
       }
       /* a layer the pack shipped without a picture, or one whose blend needs a shader,
@@ -2283,13 +2292,13 @@
         continue;
       }
       var verdict = drawSkyLayer(plan.layers[i], state, angle);
-      if (verdict === 'pending') { state.pending = true; return; }
+      if (verdict === 'pending') { state.pending = true; return out; }
       if (verdict === 'no-gl') {
         /* the seam itself is absent, and no number of frames will bring it back */
         state.error = run.skyGlWhy || 'the GL seam the sky draws through is not there';
         run.sky.setEnabled(false);
         note('sky', 'custom sky cannot draw here: ' + state.error);
-        return;
+        return out;
       }
       if (verdict === 'stopped') {
         state.failures += 1;
@@ -2300,16 +2309,19 @@
           state.error = 'a client call suspended ' + state.failures + ' frames running';
           run.sky.setEnabled(false);
           note('sky', 'turned the custom sky off: ' + state.error);
-          return;
+          return out;
         }
-        return;
+        out.stopped = true;
+        return out;
       }
       if (verdict === 'drawn') {
         state.pending = false;
         state.layersDrawn += 1;
         state.framesDrawn = state.asked;
+        out.drawn += 1;
       }
     }
+    return out;
   }
 
   /* ============================================================
@@ -2455,8 +2467,17 @@
    * from a pack with no sky. The per-frame method is the one with `(float, int)`.
    *
    * `pass` 0 is the dome and `pass` 1 is the sun and moon, so the layers are drawn
-   * once, after the dome — where the format's own implementation draws them, and the
-   * only place they are over the sky instead of under it.
+   * once, in pass 0, *before* calling the client's own sky — and when a layer drew,
+   * the client's sky is not called at all.
+   *
+   * That is the order the format itself uses, and the reason is `blend=replace`: a
+   * layer that means "this picture is the sky" cannot be under the client's dome,
+   * because the dome would paint over it. Drawing before also means a frame the
+   * client suspends cannot swallow the sky after it has been drawn: if the call
+   * suspends, the client resumes its own sky and the layers simply wait for the next
+   * frame. When the layers draw nothing — no pack, out of its window, still decoding
+   * — the client's sky runs untouched, so a pack with nothing to say for this hour
+   * still gets a normal sky.
    */
   function installSkyHook() {
     var bridge = window.forgejsClient;
@@ -2470,29 +2491,65 @@
       note('sky', 'this build has no ' + name + ' (renderSky(float, int)) to draw the sky from');
       return null;
     }
-    var state = { hooked: name, asked: 0, layersDrawn: 0, framesDrawn: 0, pending: false,
-      failures: 0, error: null, waiting: null, noClock: false, missing: null,
+    var state = { hooked: name, hook: 'wrapped', asked: 0, layersDrawn: 0, framesDrawn: 0,
+      pending: false, failures: 0, error: null, waiting: null, noClock: false, missing: null,
       probes: 0, lastProbe: null, passes: 0 };
     run.skyState = state;
+
+    /* One frame of sky, whichever binding reaches it: the layers draw first, and the
+     * client's own sky is skipped when they did. A `replace` layer cannot be under the
+     * client's dome — the dome paints over it — and drawing first also means a frame
+     * the client suspends cannot swallow a sky that was already drawn. */
+    function frame(original, self, partialTicks, pass) {
+      if (!suspended() && (pass === undefined || (pass | 0) === 0)) {
+        state.passes += 1;
+        var drew = null;
+        try {
+          drew = drawCustomSky(partialTicks);
+        } catch (error) {
+          /* a throwing sky is turned off, not retried every frame */
+          state.error = 'sky: ' + (error && error.message ? error.message : error);
+          note('sky', state.error);
+          run.sky.setEnabled(false);
+        }
+        /* only a whole sky replaces the client's: a partial one is worse than it */
+        if (drew && drew.drawn > 0 && !drew.stopped) {
+          state.skippedVanilla = (state.skippedVanilla || 0) + 1;
+          return undefined;
+        }
+      }
+      return original.call(self, partialTicks, pass);
+    }
+
     var verdict = bridge.wrap(name, function (original) {
       return function ($this, partialTicks, pass) {
-        var out = original($this, partialTicks, pass);
-        if (!suspended() && (pass === undefined || (pass | 0) === 0)) {
-          state.passes += 1;
-          try {
-            drawCustomSky(partialTicks);
-          } catch (error) {
-            /* a throwing sky is turned off, not retried every frame */
-            state.error = 'sky: ' + (error && error.message ? error.message : error);
-            note('sky', state.error);
-            run.sky.setEnabled(false);
-          }
-        }
-        return out;
+        return frame(original, $this, partialTicks, pass);
       };
     });
-    if (verdict !== 'wrapped') note('sky', 'the sky hook was not installed: ' + verdict);
-    return verdict === 'wrapped' ? state : null;
+    if (verdict !== 'wrapped') {
+      /* A name the client reaches through its class metadata is not the binding a
+       * global reassignment reaches, and the prototype entry is what virtual
+       * dispatch reads. A prototype entry is spelled `$renderSky` in this build
+       * (`$` + method name), so that is tried before the plain spelling. */
+      var viaPrototype = 'no wrapMethod in this bridge';
+      if (typeof bridge.wrapMethod === 'function') {
+        var keys = ['$renderSky', 'renderSky'];
+        for (var k = 0; k < keys.length && viaPrototype !== 'wrapped'; k++) {
+          viaPrototype = bridge.wrapMethod('nmcr_RenderGlobal', keys[k], function (original) {
+            return function (partialTicks, pass) {
+              return frame(original, this, partialTicks, pass);
+            };
+          });
+          if (viaPrototype === 'wrapped') state.hook = 'nmcr_RenderGlobal.prototype.' + keys[k];
+        }
+      }
+      if (viaPrototype !== 'wrapped') {
+        state.hook = verdict + ' / ' + viaPrototype;
+        note('sky', 'the sky hook was not installed: ' + state.hook);
+        return null;
+      }
+    }
+    return state;
   }
 
   function installFrameHook(runtime) {

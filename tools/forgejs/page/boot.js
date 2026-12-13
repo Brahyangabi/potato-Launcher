@@ -558,8 +558,19 @@
           line += ' — texture still decoding';
         } else if (state.waiting && line.indexOf(state.waiting) < 0) {
           line += ' — ' + state.waiting;
+        } else if (!state.asked) {
+          /* the hook is installed and has not run: that is not the same as running
+           * and finding nothing to draw, and the two have very different causes */
+          line += ' — the hook has not run yet (it draws in renderSky pass 0'
+            + (state.hook && state.hook !== 'wrapped' ? ', installed as ' + state.hook : '') + ')';
         } else {
-          line += ' — waiting for the first sky frame';
+          /* it ran, and every layer was filtered out or faded: say which, because a
+           * pack whose hours do not cover this one is not a broken sky */
+          var why = [];
+          if (state.filteredCount) why.push(state.filteredCount + ' out of their window or weather');
+          if (state.faded) why.push(state.faded + ' faded out');
+          if (state.undrawable) why.push(state.undrawable + ' undrawable');
+          line += ' — nothing to draw this frame (' + (why.join(', ') || 'no layers') + ')';
         }
       } else {
         line += ' — not drawn: no RenderGlobal.renderSky in this build';
