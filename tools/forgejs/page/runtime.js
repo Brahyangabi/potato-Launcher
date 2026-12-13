@@ -7144,7 +7144,7 @@
               const rest = callArgs.slice(1);
               const info = makeCallbackInfo(injection);
               try {
-                seam.invoke(injection, instance, rest, info);
+                invokeHandler(seam, injection, instance, rest, info);
               } catch (error) {
                 recordHandlerError(report, seam, injection, error);
               }
@@ -7177,7 +7177,7 @@
               if (!instance || typeof instance !== 'object' || built.has(instance)) continue;
               built.add(instance);
               try {
-                seam.invoke(injection, instance, [], makeCallbackInfo(injection));
+                invokeHandler(seam, injection, instance, [], makeCallbackInfo(injection));
                 replayed++;
               } catch (error) {
                 recordHandlerError(report, seam, injection, error);
@@ -7225,6 +7225,12 @@
             const callArgs = Array.prototype.slice.call(arguments);
             const target = viaReceiver ? callArgs[0] : this;
             const args = viaReceiver ? callArgs.slice(1) : callArgs;
+            /* a handler this client cannot run is passed over, not retried: see
+             * `recordHandlerError` — the third failure switches it off */
+            if (injection.standDownUntil && Date.now() < injection.standDownUntil) {
+              if (typeof wrapped === 'function') return wrapped.apply(this, callArgs);
+              return address.call(target, args);
+            }
             /* fresh per call: a callback info that remembered the last frame's
              * `cancel()` would return early for ever after one cancelled frame */
             const info = makeCallbackInfo(injection);
@@ -7243,7 +7249,7 @@
              * rest of the frame — the world, the player — through it. */
             const matrix = typeof seam.matrixDepth === 'function' ? seam.matrixDepth() : null;
             try {
-              seam.invoke(injection, target, args, info);
+              invokeHandler(seam, injection, target, args, info);
             } catch (error) {
               if (matrix !== null && typeof seam.unwindMatrix === 'function') {
                 const undone = seam.unwindMatrix(matrix) || 0;
@@ -7284,6 +7290,25 @@
     const known = report.handlerErrors.find(item => item.handler === handler && item.why === why);
     if (known) {
       known.calls += 1;
+      /* A handler that throws every frame is not a mod with a bad frame, it is a mod
+       * that cannot run on this client — and on this runtime each throw leaves the
+       * client mid-state. Trying it again 60 times a second is how "the log says
+       * stopped" becomes "the game freezes".
+       *
+       * So it is stood down for a while rather than retried at frame rate: ten
+       * seconds off, then one more chance. A cause that fixes itself (the world is
+       * still loading, the texture has not been uploaded yet) gets that chance; a
+       * cause that does not (this client cannot run this handler at all) costs one
+       * attempt every ten seconds instead of sixty a second. */
+      if (known.calls >= 3) {
+        known.calls = 1;
+        known.cooldowns = (known.cooldowns || 0) + 1;
+        injection.standDownUntil = Date.now() + 10000;
+        if (seam && typeof seam.note === 'function') {
+          seam.note('mixin ' + handler + ' stood down for 10s after throwing 3 times ('
+            + why + '), so its injections are passed through for now');
+        }
+      }
       return;
     }
     report.handlerErrors.push({ handler, mixin: injection.mixin, target: injection.target,
@@ -7291,6 +7316,27 @@
     if (seam && typeof seam.note === 'function') {
       seam.note('mixin ' + handler + ' stopped: ' + why);
     }
+  }
+
+  /**
+   * Run one handler, with the client's frame budget out of the way.
+   *
+   * A mixin handler runs *inside* one of the client's resumable functions, and the
+   * client resumes those after yielding on its frame budget. Entered during a resume,
+   * every client method the handler calls still sees `isResuming()` and pops a state
+   * slot that belongs to the outer chain — TeaVM's answer to that is
+   * `Invalid recorded state`, the frame is lost, and the game stops drawing. The seam
+   * clears the thread's "resuming" mark for the duration of the handler and puts it
+   * back afterwards, unless the handler itself suspended (a suspension that happened
+   * inside belongs to the thread now, and overwriting it is the same bug again).
+   *
+   * A build with no such seam simply runs the handler the old way, so this cannot make
+   * a mod stop working on a client that does not need it.
+   */
+  function invokeHandler(seam, injection, target, args, info) {
+    const call = () => seam.invoke(injection, target, args, info);
+    if (typeof seam.withoutFrameBudget === 'function') return seam.withoutFrameBudget(call);
+    return call();
   }
 
   /** `CallbackInfo` / `CallbackInfoReturnable`, as the handler sees it */
@@ -7379,8 +7425,10 @@
      * only the handler's own work is missing. Name it here, with the symbol. */
     if (report.handlerErrors && report.handlerErrors.length) {
       const one = report.handlerErrors[0];
+      const off = report.handlerErrors.filter(item => item.cooldowns).length;
       parts.push(many(report.handlerErrors.length, 'handler', 'handlers')
-        + ' stopped (' + one.handler + ': ' + clip(one.why, 120) + ')');
+        + ' stopped (' + one.handler + ': ' + clip(one.why, 120) + ')'
+        + (off ? ', ' + off + ' stood down briefly after throwing again' : ''));
     }
     /* A handler that threw inside a transform leaves the client's matrix stack
      * deeper than it found it; those pushes are popped so the rest of the frame is

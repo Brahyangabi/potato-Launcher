@@ -1935,6 +1935,16 @@
           if (typeof restore === 'function') restore();
         }
       },
+      /* the client's "a function is resuming" mark, cleared while a handler runs:
+       * a handler that calls client methods during a resume pops another call's
+       * state and TeaVM answers "Invalid recorded state" (see the epilogue) */
+      withoutFrameBudget: function (fn) {
+        var clientBridge = window.forgejsClient;
+        if (clientBridge && typeof clientBridge.withoutFrameBudget === 'function') {
+          return clientBridge.withoutFrameBudget(fn);
+        }
+        return fn();
+      },
       invoke: function (injection, target, args, info) {
         /* the handler's own signature is `(the method's arguments..., CallbackInfo)`,
          * and what arrives here is whatever the client was called with: an array, a
