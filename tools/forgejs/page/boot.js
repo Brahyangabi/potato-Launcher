@@ -146,7 +146,74 @@
       '  box-shadow:0 0 0 2px #a0a0a0 inset;color:#fff;font-family:inherit;font-size:13px;cursor:pointer;',
       '  text-shadow:2px 2px 0 #3f3f3f}',
       '.fj-done:hover{background:#7f8ea8}',
-      '.fj-note{text-align:center;font-size:10px;color:#8d8d8d;line-height:1.4}'
+      '.fj-note{text-align:center;font-size:10px;color:#8d8d8d;line-height:1.4}',
+      /* ---------- the client menu (Right Shift) ----------
+       * Same stock as the menu above: the client's own font, black borders, an inset
+       * bevel instead of a shadow, and yellow for the thing that is selected. */
+      '.pot-back{position:fixed;inset:0;z-index:2147483200;background:rgba(0,0,0,.62);'
+        + 'display:flex;align-items:center;justify-content:center;'
+        + 'font-family:ForgeJS,\"Minecraft\",ui-monospace,monospace;color:#e6e6e6}',
+      '.pot-win{width:min(1080px,96vw);height:min(650px,92vh);box-sizing:border-box;background:#1b1b1b;'
+        + 'border:2px solid #000;box-shadow:0 0 0 2px #3a3a3a inset,0 18px 60px rgba(0,0,0,.7);'
+        + 'display:flex;flex-direction:column;overflow:hidden}',
+      '.pot-top{display:flex;align-items:center;gap:12px;padding:10px 12px;border-bottom:2px solid #000;'
+        + 'background:#151515;box-shadow:0 1px 0 #2f2f2f}',
+      '.pot-brand{font-size:18px;letter-spacing:2px;color:#ffff55;text-shadow:2px 2px 0 #3f3f3f}',
+      '.pot-crumb{color:#8d8d8d;font-size:12px}',
+      '.pot-search{flex:1;max-width:300px;margin-left:auto;height:24px;box-sizing:border-box;'
+        + 'background:#0d0d0d;border:2px solid #000;box-shadow:0 0 0 2px #2f2f2f inset;color:#e6e6e6;'
+        + 'font-family:inherit;font-size:12px;padding:0 6px;outline:none}',
+      '.pot-x{width:24px;height:24px;line-height:20px;text-align:center;background:#2a2a2a;'
+        + 'border:2px solid #000;box-shadow:0 0 0 2px #4a4a4a inset;color:#e6e6e6;cursor:pointer;font-size:13px}',
+      '.pot-x:hover{background:#8a3a3a}',
+      '.pot-main{flex:1;display:flex;min-height:0}',
+      '.pot-side{width:186px;flex:none;background:#121212;border-right:2px solid #000;padding:10px 8px;'
+        + 'display:flex;flex-direction:column;gap:4px;overflow-y:auto}',
+      '.pot-tab{padding:8px 10px;cursor:pointer;color:#c8c8c8;font-size:14px;border:1px solid transparent}',
+      '.pot-tab:hover{background:#222}',
+      '.pot-tab.sel{background:#2c2c2c;color:#ffff55;border-color:#000;box-shadow:0 0 0 1px #5a5a5a inset}',
+      '.pot-side-foot{margin-top:auto;padding-top:10px;color:#6f6f6f;font-size:10px;line-height:1.5}',
+      '.pot-content{flex:1;min-width:0;display:flex;flex-direction:column;padding:12px;gap:10px}',
+      '.pot-chips{display:flex;flex-wrap:wrap;gap:6px}',
+      '.pot-chip{padding:4px 9px;font-size:11px;color:#c0c0c0;background:#0f0f0f;border:1px solid #000;'
+        + 'box-shadow:0 0 0 1px #2b2b2b inset;cursor:pointer}',
+      '.pot-chip.sel{color:#ffff55;box-shadow:0 0 0 1px #6a6a6a inset;background:#242424}',
+      '.pot-split{flex:1;display:flex;gap:12px;min-height:0}',
+      '.pot-grid{flex:1;display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));'
+        + 'gap:12px;overflow-y:auto;align-content:start;padding-right:4px}',
+      '.pot-card{background:#0d0d0d;border:1px solid #000;box-shadow:0 0 0 1px #262626 inset;cursor:pointer;'
+        + 'display:flex;flex-direction:column}',
+      '.pot-card:hover{box-shadow:0 0 0 1px #4a4a4a inset}',
+      '.pot-card.sel{box-shadow:0 0 0 2px #ffff55 inset}',
+      '.pot-art{height:96px;display:flex;align-items:center;justify-content:center;background:#131313;'
+        + 'border-bottom:1px solid #000}',
+      '.pot-art img{width:64px;height:64px;image-rendering:pixelated}',
+      '.pot-mono{width:64px;height:64px;line-height:64px;text-align:center;font-size:24px;color:#bdbdbd;'
+        + 'background:#1e1e1e;border:1px solid #000;box-shadow:0 0 0 1px #333 inset}',
+      '.pot-card-name{padding:7px 8px 5px;font-size:13px;color:#e6e6e6;text-shadow:1px 1px 0 #000}',
+      '.pot-card.cat-sel .pot-card-name{color:#fff}',
+      '.pot-card-cat{padding:0 8px 7px;font-size:10px;color:#8d8d8d}',
+      '.pot-info{width:280px;flex:none;overflow-y:auto;background:#101010;border:1px solid #000;'
+        + 'box-shadow:0 0 0 1px #262626 inset;padding:12px}',
+      '.pot-info h3{margin:0 0 2px;font-size:17px;color:#ffff55;text-shadow:2px 2px 0 #3f3f3f;font-weight:normal}',
+      '.pot-meta{color:#8d8d8d;font-size:11px;margin-bottom:8px;line-height:1.6}',
+      '.pot-desc{font-size:12px;line-height:1.6;color:#d6d6d6;white-space:pre-wrap}',
+      '.pot-kv{font-size:11px;color:#b0b0b0;margin-top:8px;line-height:1.6;word-break:break-word}',
+      '.pot-kv b{color:#8d8d8d;font-weight:normal}',
+      '.pot-empty{color:#9a9a9a;font-size:12px;line-height:1.7;max-width:520px}',
+      '.pot-tweaks{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding-right:4px}',
+      '.pot-tw{display:flex;align-items:flex-start;gap:14px;background:#101010;border:1px solid #000;'
+        + 'box-shadow:0 0 0 1px #262626 inset;padding:12px}',
+      '.pot-tw-left{flex:1;min-width:0}',
+      '.pot-tw-name{font-size:15px;color:#e6e6e6;text-shadow:1px 1px 0 #000}',
+      '.pot-tw-blurb{font-size:11px;color:#ffff55;margin:2px 0 6px}',
+      '.pot-tw-desc{font-size:12px;line-height:1.65;color:#c6c6c6}',
+      '.pot-sw{flex:none;width:46px;height:22px;background:#0b0b0b;border:2px solid #000;'
+        + 'box-shadow:0 0 0 2px #2f2f2f inset;position:relative;cursor:pointer}',
+      '.pot-sw .pot-knob{position:absolute;top:2px;left:2px;width:18px;height:14px;background:#6f6f6f;'
+        + 'border:1px solid #000;transition:left .09s linear}',
+      '.pot-sw.on{box-shadow:0 0 0 2px #4f6a4f inset}',
+      '.pot-sw.on .pot-knob{left:22px;background:#8ac48a}',
     ].join('');
     (doc.head || doc.documentElement).appendChild(style);
     ui.style = style;
@@ -847,6 +914,325 @@
     try { request.call(target); return true; } catch (e) { return false; }
   }
 
+  /* ================== the client menu ==================
+   *
+   * Right Shift, anywhere in the game, opens this: a window in the client's own stock — its
+   * font, black borders, an inset bevel, yellow for what is selected — with the mods on one tab
+   * and the client's own switches on another.
+   *
+   * It is DOM for the reason the menu above is DOM: drawing inside the client means calling
+   * resumable TeaVM methods, and a DOM panel cannot corrupt the scheduler, scrolls for free,
+   * and can show a jar's logo.
+   *
+   * The tweaks are the client's behaviour, not decoration: each one is a switch over something
+   * the client actually does, with the sentence that explains what it does to the game.
+   */
+
+  /* What a mod is, guessed from its own metadata and never from its name: a loader that
+   * knows one mod by name is a loader that breaks when that mod is not there. The words are
+   * the ones mcmod.info descriptions are written in, and 'Other' catches the rest. */
+  var POT_CATEGORIES = [
+    { id: 'hud', name: 'HUD', test: /\bhud\b|overlay|status|stat bar|tooltip|potion|effect|keystroke|dot crosshair/i },
+    { id: 'visuals', name: 'Visuals', test: /skin layer|shader|zoom|brightness|particle|rain|sky|texture|shade|lighting|cape|animation/i },
+    { id: 'utility', name: 'Utility', test: /\bedit\b|\bworld\b|\bbuild\b|schematic|selection|\bauto|macro|fish|vein|recipe|waypoint|chat|command|screenshot/i },
+    { id: 'perf', name: 'Performance', test: /boost|optimis|performance|memory|garbage|\bfps\b/i },
+    { id: 'qol', name: 'Quality of Life', test: /sprint|toggle|respawn|music|sound|volume|reconnect|\bkey\b/i }
+  ];
+
+  function categoryOf(mod) {
+    var hay = [mod.id, mod.name, mod.description].join(' ');
+    for (var i = 0; i < POT_CATEGORIES.length; i++) {
+      if (POT_CATEGORIES[i].test.test(hay)) return POT_CATEGORIES[i];
+    }
+    return { id: 'other', name: 'Other' };
+  }
+
+  function monogram(mod) {
+    var name = String(mod.name || mod.id || mod.jar || '?').replace(/\.jar$/i, '');
+    return name.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .split(/[^A-Za-z0-9]+/).filter(Boolean).slice(0, 2)
+      .map(function (w) { return w.charAt(0).toUpperCase(); }).join('') || '?';
+  }
+
+  /* ---------- the client's switches ----------
+   *
+   * A tweak is a name, the sentence that says what it does to the game, and a getter/setter pair
+   * over something the client really does. Nothing here is a fresh feature hiding behind a
+   * switch: each one changes behaviour that already exists.
+   */
+  var tweakState = { customSky: true };
+  try {
+    var savedTweaks = global.localStorage && global.localStorage.getItem('potato.tweaks');
+    if (savedTweaks) {
+      var parsedTweaks = JSON.parse(savedTweaks);
+      if (typeof parsedTweaks.customSky === 'boolean') tweakState.customSky = parsedTweaks.customSky;
+    }
+  } catch (e) { /* a blocked localStorage is a forgotten preference, not a broken menu */ }
+  global.__potatoTweakState = tweakState;
+  global.__potatoCustomSky = tweakState.customSky;
+
+  function saveTweaks() {
+    try {
+      if (global.localStorage) global.localStorage.setItem('potato.tweaks', JSON.stringify(tweakState));
+    } catch (e) { /* private mode: the choice holds for this session */ }
+  }
+
+  function skyObject() {
+    var run = global.__forgejsRun || null;
+    return (run && run.sky && typeof run.sky.setEnabled === 'function') ? run.sky : null;
+  }
+
+  var TWEAKS = [
+    {
+      id: 'customSky',
+      name: 'potato Custom Skies',
+      blurb: 'OptiFine-style custom skies',
+      desc: 'A recreation of OptiFine\u2019s custom sky implementation: a resource pack ships'
+        + ' mcpatcher/sky pictures for the world, and for the hours it has a picture for, the'
+        + ' client\u2019s own sky, sun, moon and stars are skipped and the picture is drawn in their'
+        + ' place. Off puts the vanilla sky back exactly as the client draws it.',
+      get: function () { return tweakState.customSky !== false; },
+      set: function (value) {
+        tweakState.customSky = !!value;
+        global.__potatoCustomSky = !!value;
+        var sky = skyObject();
+        if (sky) {
+          try { sky.setEnabled(!!value); } catch (e) { /* a sky that refuses stays as it was */ }
+        }
+        saveTweaks();
+        return tweakState.customSky;
+      }
+    }
+  ];
+
+  var overlay = {
+    back: null, tab: 'mods', filter: '', category: 'all', selected: 0, keys: null, search: null, body: null
+  };
+
+  function modsByCategory() {
+    return MODS.map(function (mod) {
+      return { mod: mod, category: categoryOf(mod) };
+    });
+  }
+
+  function potInfo(mod, category) {
+    var box = el('div', 'pot-info');
+    if (!mod) {
+      box.appendChild(el('div', 'pot-empty', 'No mod in this instance.'));
+      return box;
+    }
+    box.appendChild(el('h3', null, mod.name || mod.id || mod.jar || 'unknown'));
+    box.appendChild(el('div', 'pot-meta',
+      (mod.version || 'no version') + '  \u00b7  ' + category.name
+      + (mod.mcversion ? '  \u00b7  MC ' + mod.mcversion : '')));
+    box.appendChild(el('div', 'pot-desc', mod.description || 'This mod ships no description in mcmod.info.'));
+    var rows = [
+      ['Mod Id', mod.id],
+      ['Authors', (mod.authors && mod.authors.length) ? mod.authors.join(', ') : null],
+      ['Credits', mod.credits],
+      ['File', mod.jar]
+    ];
+    for (var i = 0; i < rows.length; i++) {
+      if (!rows[i][1]) continue;
+      var line = el('div', 'pot-kv');
+      line.appendChild(el('b', null, rows[i][0] + ': '));
+      line.appendChild(el('span', null, rows[i][1]));
+      box.appendChild(line);
+    }
+    return box;
+  }
+
+  function renderMods(content) {
+    var pairs = modsByCategory();
+    var query = (overlay.filter || '').toLowerCase();
+    var categories = [{ id: 'all', name: 'All ' + pairs.length }];
+    pairs.forEach(function (pair) {
+      if (!categories.some(function (c) { return c.id === pair.category.id; })) {
+        categories.push({ id: pair.category.id, name: pair.category.name });
+      }
+    });
+
+    var chips = el('div', 'pot-chips');
+    categories.forEach(function (c) {
+      var chip = el('div', 'pot-chip' + (overlay.category === c.id ? ' sel' : ''), c.name);
+      chip.addEventListener('click', function () {
+        overlay.category = c.id;
+        overlay.selected = 0;
+        paint();
+      });
+      chips.appendChild(chip);
+    });
+    content.appendChild(chips);
+
+    var shown = pairs.filter(function (pair) {
+      if (overlay.category !== 'all' && pair.category.id !== overlay.category) return false;
+      if (!query) return true;
+      return ((pair.mod.name || '') + ' ' + (pair.mod.id || '') + ' ' + (pair.mod.description || ''))
+        .toLowerCase().indexOf(query) >= 0;
+    });
+
+    var split = el('div', 'pot-split');
+    var grid = el('div', 'pot-grid');
+    if (!shown.length) {
+      grid.appendChild(el('div', 'pot-empty', pairs.length
+        ? 'Nothing matches that filter.'
+        : 'No mods in this instance yet. Drop .jar files onto the launcher and they are read from'
+          + ' mcmod.info, then listed here.'));
+    }
+    shown.forEach(function (pair, i) {
+      var mod = pair.mod;
+      var card = el('div', 'pot-card' + (i === overlay.selected ? ' sel' : ''));
+      var art = el('div', 'pot-art');
+      if (mod.logo) {
+        var img = doc.createElement('img');
+        img.src = mod.logo;
+        img.alt = '';
+        art.appendChild(img);
+      } else {
+        art.appendChild(el('div', 'pot-mono', monogram(mod)));
+      }
+      card.appendChild(art);
+      card.appendChild(el('div', 'pot-card-name', mod.name || mod.id || mod.jar || 'unknown'));
+      card.appendChild(el('div', 'pot-card-cat', pair.category.name));
+      card.addEventListener('click', function () {
+        overlay.selected = i;
+        paint();
+      });
+      grid.appendChild(card);
+    });
+    split.appendChild(grid);
+    var pick = shown[overlay.selected] || shown[0] || null;
+    split.appendChild(potInfo(pick ? pick.mod : null, pick ? pick.category : { name: 'Other' }));
+    content.appendChild(split);
+  }
+
+  function renderTweaks(content) {
+    var wrap = el('div', 'pot-tweaks');
+    TWEAKS.forEach(function (tweak) {
+      var row = el('div', 'pot-tw');
+      var left = el('div', 'pot-tw-left');
+      left.appendChild(el('div', 'pot-tw-name', tweak.name));
+      left.appendChild(el('div', 'pot-tw-blurb', tweak.blurb));
+      left.appendChild(el('div', 'pot-tw-desc', tweak.desc));
+      row.appendChild(left);
+      var on = !!tweak.get();
+      var sw = el('div', 'pot-sw' + (on ? ' on' : ''));
+      sw.setAttribute('role', 'switch');
+      sw.setAttribute('aria-checked', on ? 'true' : 'false');
+      sw.appendChild(el('div', 'pot-knob'));
+      sw.addEventListener('click', function () {
+        var value = !tweak.get();
+        tweak.set(value);
+        sw.classList.toggle('on', value);
+        sw.setAttribute('aria-checked', value ? 'true' : 'false');
+        text(tweak.name + ': ' + (value ? 'on' : 'off'));
+      });
+      row.appendChild(sw);
+      wrap.appendChild(row);
+    });
+    content.appendChild(wrap);
+  }
+
+  function paint() {
+    if (!overlay.back || !overlay.body) return;
+    while (overlay.body.firstChild) overlay.body.removeChild(overlay.body.firstChild);
+    var tabs = overlay.back.querySelectorAll('.pot-tab');
+    for (var i = 0; i < tabs.length; i++) {
+      tabs[i].classList.toggle('sel', tabs[i].getAttribute('data-tab') === overlay.tab);
+    }
+    overlay.search.style.display = overlay.tab === 'mods' ? '' : 'none';
+    if (overlay.tab === 'tweaks') renderTweaks(overlay.body);
+    else renderMods(overlay.body);
+  }
+
+  function openOverlay(tab) {
+    if (!doc || !doc.createElement) return false;
+    if (overlay.back) api.closeOverlay();
+    leaveFullscreenForPanel();
+    css();
+    overlay.tab = (tab === 'tweaks') ? 'tweaks' : 'mods';
+    overlay.filter = '';
+    overlay.category = 'all';
+    overlay.selected = 0;
+
+    var back = el('div', 'pot-back');
+    var win = el('div', 'pot-win');
+
+    var top = el('div', 'pot-top');
+    top.appendChild(el('div', 'pot-brand', 'POTATO'));
+    top.appendChild(el('div', 'pot-crumb', state.instance || ''));
+    var search = doc.createElement('input');
+    search.className = 'pot-search';
+    search.type = 'search';
+    search.placeholder = 'Filter mods';
+    search.value = '';
+    search.addEventListener('input', function () {
+      overlay.filter = search.value || '';
+      overlay.selected = 0;
+      var body = overlay.body;
+      if (!body) return;
+      while (body.firstChild) body.removeChild(body.firstChild);
+      if (overlay.tab === 'mods') renderMods(body);
+    });
+    top.appendChild(search);
+    overlay.search = search;
+    var close = el('div', 'pot-x', '\u2715');
+    close.addEventListener('click', function () { api.closeOverlay(); });
+    top.appendChild(close);
+    win.appendChild(top);
+
+    var main = el('div', 'pot-main');
+    var side = el('div', 'pot-side');
+    [{ id: 'mods', name: 'Mods' }, { id: 'tweaks', name: 'Tweaks' }].forEach(function (entry) {
+      var tabEl = el('div', 'pot-tab', entry.name);
+      tabEl.setAttribute('data-tab', entry.id);
+      tabEl.addEventListener('click', function () {
+        overlay.tab = entry.id;
+        paint();
+      });
+      side.appendChild(tabEl);
+    });
+    side.appendChild(el('div', 'pot-side-foot', 'Right Shift opens this\nEsc closes it'));
+    main.appendChild(side);
+
+    var content = el('div', 'pot-content');
+    overlay.body = content;
+    main.appendChild(content);
+    win.appendChild(main);
+    back.appendChild(win);
+    (doc.body || doc.documentElement).appendChild(back);
+    overlay.back = back;
+    paint();
+    text('client menu open (' + overlay.tab + ')');
+    return true;
+  }
+
+  if (global.addEventListener) {
+    overlay.keys = function (e) {
+      var rightShift = (e.code === 'ShiftRight') || (e.keyCode === 16 && e.location === 2);
+      if (rightShift) {
+        if (e.preventDefault) e.preventDefault();
+        if (e.stopPropagation) e.stopPropagation();
+        if (!overlay.back) openOverlay('mods');
+        else api.closeOverlay();
+        return;
+      }
+      if (!overlay.back) return;
+      if ((e.key || '') === 'Escape') {
+        if (e.preventDefault) e.preventDefault();
+        if (e.stopPropagation) e.stopPropagation();
+        api.closeOverlay();
+        return;
+      }
+      /* the game must not act on keys typed at this window; the filter box is the one
+       * place a keystroke is meant to do something */
+      var target = e.target;
+      var inField = target && target.tagName && /^(INPUT|TEXTAREA|SELECT)$/i.test(target.tagName);
+      if (!inField && e.stopPropagation) e.stopPropagation();
+    };
+    global.addEventListener('keydown', overlay.keys, true);
+  }
+
   var api = {
     openMods: function () {
       if (!doc || !doc.createElement) return false;
@@ -922,7 +1308,24 @@
       return true;
     },
 
-    isOpen: function () { return !!ui.back; }
+    isOpen: function () { return !!ui.back; },
+
+    /* the client menu: Right Shift, and whatever the launcher asks for */
+    openOverlay: openOverlay,
+    closeOverlay: function () {
+      if (!overlay.back) return true;
+      if (overlay.back.parentNode) overlay.back.parentNode.removeChild(overlay.back);
+      overlay.back = null;
+      overlay.body = null;
+      overlay.search = null;
+      closeFullscreenForPanel();
+      return true;
+    },
+    toggleOverlay: function () {
+      return overlay.back ? api.closeOverlay() : openOverlay('mods');
+    },
+    isOverlayOpen: function () { return !!overlay.back; },
+    tweaks: TWEAKS
   };
 
   global.forgejsUI = api;
