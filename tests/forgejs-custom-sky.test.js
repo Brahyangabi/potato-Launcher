@@ -133,8 +133,15 @@ check('speed and axis are read', world.layers[0].speed === 0.5
     && world.layers[0].axis.join(' ') === '0 0 1', JSON.stringify([world.layers[0].speed, world.layers[0].axis]));
 check('a blend this client can do is mapped', world.layers[0].blend === 'add'
     && skyModule.BLENDS.alpha !== undefined);
+/* Screen is `src + dst - src*dst`, which is `blendFunc(ONE_MINUS_DST_COLOR, ONE)`
+ * in fixed-function GL — the packs that use it on a whole-sky picture are asking
+ * for the picture, not for a shader, so it is mapped like the rest. */
+check('screen is mapped, because it is a source/destination pair like the others',
+    skyModule.BLENDS.screen === 'ONE_MINUS_DST_COLOR, ONE'
+    && skyModule.BLENDS_NEED_SHADER.indexOf('screen') < 0,
+    String(skyModule.BLENDS.screen));
 check('a blend only a shader can do is named, not approximated',
-    skyModule.BLENDS_NEED_SHADER.indexOf('screen') >= 0 && skyModule.BLENDS.screen === undefined);
+    skyModule.BLENDS_NEED_SHADER.indexOf('dodge') >= 0 && skyModule.BLENDS.dodge === undefined);
 check('the sun\'s properties are read as its own file', !!world.sun && world.sun.blend === 'multiply',
     JSON.stringify(world.sun));
 check('the end layer is read from its own folder', sky.plan(1).layers.length === 1);
@@ -357,12 +364,16 @@ check('and the cloud complaint only names what is really a cloud image',
 check('a layer pointing at a picture the pack does not ship is still named',
     remPlan.layers[0].problems.some(p => /cloud2\.png is not in any pack/.test(p)),
     remPlan.layers[0].problems.join('; '));
-check('the middle layer can be drawn even though its neighbours cannot',
-    remPlan.layers.map(l => l.canDraw).join(',') === 'false,true,false',
+/* The pack in the repo root asks for `screen` on the layer that carries the night
+ * sky, so calling it undrawable left the sky empty from 18:30 to 05:25 — which is
+ * exactly what was reported as "a white sky with no Rem". Both pictures it does
+ * ship can be drawn now; only the one it does not ship cannot. */
+check('every layer whose picture the pack ships can be drawn, screen included',
+    remPlan.layers.map(l => l.canDraw).join(',') === 'false,true,true',
     JSON.stringify(remPlan.layers.map(l => [l.index, l.canDraw, l.cannotDraw])));
 check('and the reasons are the pack\'s own gaps, not a verdict on the pack',
-    /1 of 3 can be drawn/.test(rem.summary())
-    && /cloud2\.png/.test(rem.summary()) && /blend "screen" needs a shader/.test(rem.summary()),
+    /2 of 3 can be drawn/.test(rem.summary()) && /cloud2\.png/.test(rem.summary())
+    && !/needs a shader/.test(rem.summary()),
     rem.summary());
 check('the fade times of that pack give it brightness at the right hours',
     Math.round(remPlan.layers[1].brightness * 100) === 100   /* 06:00 - between endFadeIn and startFadeOut */
@@ -386,6 +397,108 @@ check('a pack with both folders is read once, and optifine/ wins the layer',
         bothPack.family()]));
 
 console.log('');
+/* A 1x1 greyscale+alpha PNG — what a pack ships to hide the vanilla clouds. */
+const stub = new Uint8Array(33);
+[137, 80, 78, 71, 13, 10, 26, 10].forEach((v, i) => { stub[i] = v; });
+stub[16] = 0; stub[17] = 0; stub[18] = 0; stub[19] = 1;
+stub[20] = 0; stub[21] = 0; stub[22] = 0; stub[23] = 1;
+
+/* ---------- a pack that hides the vanilla clouds on purpose ---------- */
+/* The 1x1 transparent `textures/environment/clouds.png` is the standard way to take
+ * the vanilla clouds away so a custom sky is the whole sky. Reporting it as "a cloud
+ * image that is not drawn" reads as a fault; it is the pack doing exactly what it
+ * meant to. */
+const hidingPack = new Map([
+    ['assets/minecraft/optifine/sky/world0/sky0.properties', enc('blend=replace\n')],
+    ['assets/minecraft/optifine/sky/world0/sky0.png', png()],
+    ['assets/minecraft/textures/environment/clouds.png', stub]
+]);
+const hiding = skyModule.createCustomSky({ packs: packs.openPack({ modid: 'rem', files: hidingPack }) });
+hiding.plan(0, { time: 0, day: 0, weather: 'clear' });
+check('a 1x1 cloud picture is read as the pack hiding vanilla clouds',
+    /hides vanilla clouds on purpose|hidden on purpose/.test(hiding.summary()),
+    hiding.summary());
+check('and it is not called a cloud image that is not drawn',
+    !/that is not drawn/.test(hiding.summary()), hiding.summary());
+
+/* ---------- the world's clock, read out of the client ---------- */
+/* This build compiles `long` to BigInt, or to `{lo, hi}` where the browser has no
+ * BigInt, and `java.lang.Long` is a box over either. A clock read with `typeof x
+ * === 'number'` is therefore never read at all, and every time of day in a pack
+ * applies at every hour. */
+check('a plain number is a number', skyModule.numberOf(6000) === 6000);
+check('a BigInt clock is a number', skyModule.numberOf(18000n) === 18000);
+check('the no-BigInt pair is read as one number',
+    skyModule.numberOf({ lo: 12000, hi: 0 }) === 12000,
+    String(skyModule.numberOf({ lo: 12000, hi: 0 })));
+check('and it is signed the way the client signs it',
+    skyModule.numberOf({ lo: 0xffffffff, hi: 0xffffffff }) === -1);
+check('a boxed Long unwraps to its value',
+    skyModule.numberOf({ $value6: { lo: 9000, hi: 0 } }) === 9000);
+check('something that is not a number is not guessed at',
+    skyModule.numberOf('6000') === null && skyModule.numberOf(null) === null
+    && skyModule.numberOf({}) === null);
+check('an object full of numbers is not mistaken for one number',
+    skyModule.numberOf({ $totalTime: 1, $worldTime0: 2 }) === null);
+
+check('the clock is found on WorldInfo',
+    JSON.stringify(skyModule.worldClock({ $worldTime0: 24000n, $raining: false }))
+      === JSON.stringify({ ticks: 24000, field: '$worldTime0' }));
+check('the clock is found behind the DerivedWorldInfo the client holds',
+    skyModule.worldClock({ $theWorldInfo: { $worldTime0: { lo: 6000, hi: 0 } } }).ticks === 6000);
+check('and the reader hands the clock out, which is how the page gets at it',
+    typeof skyModule.createCustomSky({}).worldClock === 'function');
+check('a world with no clock answers null, so the caller can say so',
+    skyModule.worldClock({ $raining: false }) === null && skyModule.worldClock(null) === null);
+
+/* and the clock is what makes a pack's times mean anything: the Rem pack's night
+ * layer is off at noon and on after dark */
+const timed = new Map([
+    ['assets/minecraft/mcpatcher/sky/world0/sky1.properties',
+        enc('source=./cloud1.png\nblend=screen\nstartFadeIn=18:30\nendFadeIn=18:45\nendFadeOut=5:25\n')],
+    ['assets/minecraft/mcpatcher/sky/world0/cloud1.png', png()]
+]);
+const timedSky = skyModule.createCustomSky({ packs: packs.openPack({ modid: 't', files: timed }) });
+check('with a clock, a night layer is dark at noon',
+    timedSky.plan(0, { time: 6000, day: 0, weather: 'clear' }).layers[0].brightness === 0,
+    String(timedSky.plan(0, { time: 6000, day: 0, weather: 'clear' }).layers[0].brightness));
+check('and full after dark',
+    timedSky.plan(0, { time: 14000, day: 0, weather: 'clear' }).layers[0].brightness === 1);
+check('a layer faded to nothing is not drawn at all, rather than drawn black',
+    timedSky.plan(0, { time: 6000, day: 0, weather: 'clear' }).layers[0].visible === false);
+check('and it is drawn once it has faded in',
+    timedSky.plan(0, { time: 14000, day: 0, weather: 'clear' }).layers[0].visible === true);
+
+/* ---------- one blend table, and a picture the GPU can take ---------- */
+/* The module decides what `blend=` means; the page draws with the pair. Two tables
+ * that disagree is a layer reported as drawable while the page skips it, so every
+ * named mode must have a pair, and the pair is the fixed-function one. */
+check('every blend the format names has a blendFunc pair, and only the shader ones do not',
+    Object.keys(skyModule.BLENDS).every(name => Array.isArray(skyModule.BLEND_GL[name]))
+    && skyModule.BLENDS_NEED_SHADER.every(name => !skyModule.BLEND_GL[name]),
+    Object.keys(skyModule.BLENDS).join(','));
+check('screen is the pair that computes src + dst - src*dst',
+    skyModule.BLEND_GL.screen.join(',') === '773,1', String(skyModule.BLEND_GL.screen));
+
+check('a PNG reports its own size, so a 1x1 cloud replacement can be told from a cloud',
+    JSON.stringify(skyModule.pngSize(stub)) === JSON.stringify({ width: 1, height: 1 }),
+    JSON.stringify(skyModule.pngSize(stub)));
+check('something that is not a PNG is not read as one',
+    skyModule.pngSize(new Uint8Array([1, 2, 3, 4])) === null && skyModule.pngSize(null) === null);
+
+/* Six 2048px faces are 6144x4096, and MAX_TEXTURE_SIZE is 4096 on a lot of GPUs. */
+const fitted = skyModule.fitTextureSize(6144, 4096, 4096);
+check('a sky bigger than the GPU allows is scaled to fit, keeping its proportions',
+    fitted.width === 4096 && fitted.height === 2730 && fitted.scaled === true
+    && fitted.from === '6144x4096', JSON.stringify(fitted));
+check('a picture that already fits is left exactly as it is',
+    (() => {
+        const same = skyModule.fitTextureSize(64, 64, 4096);
+        return same.width === 64 && same.height === 64 && same.scaled === false;
+    })());
+check('a GPU that does not answer a limit does not get a resized sky',
+    skyModule.fitTextureSize(6144, 4096, 0).scaled === false);
+
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));
     console.log('\ncustom sky: ' + pass + ' passed, ' + failures.length + ' failed');
