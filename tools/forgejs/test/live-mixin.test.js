@@ -234,6 +234,20 @@ try {
         + ' mc.$world = { };'
         + ' mc.$currentScreen = opts && opts.screen ? { $javaName: opts.screen } : null;'
         + ' },'
+        + ' probeAtlas: function () {'
+        + ' var b = window.forgejsClient;'
+        + ' var out = {};'
+        + ' var names = ["nmcrt_TextureMap", "nmcs_TextureAtlasSprite", "nmcs_TextureUtil", "nmcrt_Stitcher"];'
+        + ' names.forEach(function (n) {'
+        + '   var k = null;'
+        + '   try { k = b.lookup(n); } catch (e) { k = null; }'
+        + '   if (!k) { out[n] = "absent"; return; }'
+        + '   var keys = [];'
+        + '   try { for (var key in k) keys.push(key); } catch (e) {}'
+        + '   out[n] = keys.slice(0, 40);'
+        + ' });'
+        + ' return out;'
+        + ' },'
         + ' mountsForPage: function () {'
         + ' var cp = window.ForgeJS.require("tools/forgejs/forge/clientpacks.js");'
         + ' return cp.readMounts(null, window.forgejsClient, null);'
@@ -874,6 +888,10 @@ const waitFor = async (predicate, ms) => {
             check('the request is answered, not dropped',
                 after.reloadAsked === false, JSON.stringify(after));
         }
+    }
+
+    {
+        console.log('ATLAS: ' + JSON.stringify(sb.__rig.probeAtlas()));
     }
 
     /* ---------- the connected-texture seam does not wait for a loading screen that
