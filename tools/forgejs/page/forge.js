@@ -2993,15 +2993,14 @@
        * it has none, the call is passed straight through and the vanilla sky runs
        * as it always did. Nothing to latch, nothing to fall out of step. */
       state.passes += 1;
-      /* The client calls `renderSky` more than once in a frame (it has a pass argument for
-       * exactly that), and the sky is the same sky in both: same hour, same camera, same
-       * geometry. Drawing it again is a full set of full-screen blended quads — pure
-       * overdraw — so a call that repeats the one just served with the same clock is
-       * answered by skipping the client's sky again, without drawing anything.
-       *
-       * The guard is deliberately narrow: the same `partialTicks` and the same millisecond
-       * of wall clock. A genuine second frame has a different clock even when the game is
-       * paused and `partialTicks` is frozen. */
+      /* `renderSky` is called once per `renderWorldPass`, and this client runs exactly one
+       * pass per frame — `renderWorldPass(2, ...)` — unless anaglyph (the red/blue 3D
+       * setting) is on, which runs the world twice with a colour mask for each eye. The
+       * sky is identical in both of those passes, so drawing it twice is a full set of
+       * full-screen blended quads spent on nothing. A call that repeats the one just
+       * served with the same clock is answered by skipping the client's sky again without
+       * drawing; a real frame has a different clock even when `partialTicks` is frozen by
+       * a pause. */
       var skyNow = Date.now();
       if (state.drewTicks === ticks && state.drewAt && skyNow - state.drewAt < 4) {
         state.repeatedPasses = (state.repeatedPasses || 0) + 1;
