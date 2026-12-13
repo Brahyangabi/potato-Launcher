@@ -481,6 +481,17 @@
         text += ' · ' + run.layers.matrixRepairs + ' leftover transform'
           + (run.layers.matrixRepairs === 1 ? '' : 's') + ' popped back off the client\'s matrix stack';
       }
+      /* the body renderer's own parts: cubes per part, and whether each is visible.
+       * Zero cubes last row is the read's fault, "not visible" is the renderer's,
+       * and both look like a mod that decided to draw nothing. */
+      var parts = run.layers.parts;
+      if (parts && parts.length) {
+        var counts = parts.map(function (p) { return p.cubes < 0 ? '?' : String(p.cubes); });
+        var hidden = parts.filter(function (p) { return !p.visible; }).length;
+        text += ' · what it was handed: ' + parts.length + ' part' + (parts.length === 1 ? '' : 's')
+          + ' with ' + counts.join('/') + ' cubes'
+          + (hidden ? ' (' + hidden + ' of them marked not visible)' : '');
+      }
       add('Layers', text);
     }
 
