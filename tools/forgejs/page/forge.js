@@ -3311,6 +3311,16 @@
     out.longFrameClock = run.longFrameWatching || false;
     out.presentPath = run.presentPathWhy || null;
     out.hiddenPathBlocked = run.alwaysRenderingInstalled === true;
+    try {
+      var screens = (window.forgejsClient && window.forgejsClient.screens) || null;
+      out.screens = screens ? {
+        startupProfileSkipped: screens.skipped | 0,
+        skipInstalled: screens.hooked === 'wrapped',
+        opened: screens.opened | 0,
+        lastOpened: screens.hosted || null,
+        error: screens.error || null
+      } : null;
+    } catch (e) { out.screens = null; }
     if (run.presentCosts) out.presentMs = run.presentCost / run.presentCosts;
     if (run.sleeps) {
       out.sleepAskedMs = run.sleepAsked / run.sleeps;
@@ -3613,6 +3623,21 @@
     run.frameSamples = run.frameSamples || [];
     run.frameStats = frameStats;
     run.setRenderScale = setRenderScale;
+    /**
+     * Open one of the client's own screens by name, from the page.
+     *
+     * The client's menu classes are resolvable: GuiOptions, GuiVideoSettings, GuiControls,
+     * GuiLanguage, GuiCustomizeSkin, GuiMultiplayer, GuiMainMenu, and the profile editor it no
+     * longer shows at startup. The request is answered at the end of the next frame, on the
+     * game's own thread, because a screen's constructor is resumable and TeaVM only resumes work
+     * started there. Anything a click handler could open, this can open.
+     */
+    run.openScreen = function (name) {
+      if (!bridge || typeof bridge.openScreen !== 'function') return 'no client bridge';
+      var queued = bridge.openScreen(name);
+      if (!queued) note('screen', 'no screen named ' + name);
+      return queued ? 'queued ' + name : 'no screen named ' + name;
+    };
     watchBusy();
     /* the launcher may have decided this before the client booted */
     if (typeof window.__forgejsRenderScale === 'number') setRenderScale(window.__forgejsRenderScale);

@@ -1083,10 +1083,185 @@
     }
   };
 
+  /* ---------- screens, from the page ----------
+   *
+   * A screen is a class plus a button list, and the client's own displayGuiScreen does the rest:
+   * it closes the old screen, sizes the new one and calls its initGui. So the client's menus can
+   * be opened by name from outside, which is what a launcher needs to put "Options" somewhere
+   * other than the pause menu.
+   *
+   * The rule is *when*, not whether. A screen's constructor and initGui are resumable, and
+   * TeaVM's scheduler only resumes work that was started on the game's own thread: calling this
+   * from a click handler or a timer can leave a screen half built and the scheduler holding a
+   * pointer nobody will pop. So a request is queued, and answered at the end of the next frame —
+   * one frame later than asking, and on the thread that can actually finish it.
+   *
+   * The constructors differ (GuiOptions takes a parent and the settings, GuiMainMenu takes
+   * nothing, several classes have no constructor at all), so the arity of the class's own init
+   * decides the arguments rather than a table that would rot.
+   */
+  var SCREEN_ALIASES = {
+    mainmenu: 'nmcg_GuiMainMenu',
+    options: 'nmcg_GuiOptions',
+    video: 'nmcg_GuiVideoSettings',
+    controls: 'nmcg_GuiControls',
+    language: 'nmcg_GuiLanguage',
+    sounds: 'nmcg_GuiScreenOptionsSounds',
+    skins: 'nmcg_GuiCustomizeSkin',
+    resourcepacks: 'nmcg_GuiScreenResourcePacks',
+    multiplayer: 'nmcm_GuiMultiplayer',
+    profile: 'nlep_GuiScreenEditProfile',
+    achievements: 'nmcg_GuiAchievements'
+  };
+
+  var screens = C.screens = {
+    pending: null, opened: 0, hosted: null, error: null,
+    skipped: 0, skip: window.__forgejsSkipProfile !== false, hooked: null
+  };
+
+  function screenClass(name) {
+    var clsName = SCREEN_ALIASES[name] || name;
+    var cls = null;
+    try { cls = eval(clsName); } catch (e) { cls = null; }
+    return typeof cls === 'function' ? { name: clsName, cls: cls } : null;
+  }
+
+  /* what a class's constructor wants, read off the function it compiles to */
+  function initOf(clsName) {
+    var suffixes = ['__init_', '__init_0', '__init_1', '__init_2', '__init_3'];
+    var best = null;
+    for (var i = 0; i < suffixes.length; i++) {
+      var fn = C.lookup(clsName + suffixes[i]);
+      if (typeof fn !== 'function') continue;
+      var params = (fn.length | 0) - 1;      /* the receiver is the first parameter */
+      if (params < 0 || params > 2) continue;
+      if (!best || params < best.params) best = { fn: fn, params: params };
+    }
+    return best;
+  }
+
+  /** Can this screen be opened from here? A name that resolves and builds. */
+  C.canOpen = function (name) {
+    var found = screenClass(String(name || ''));
+    if (!found) return false;
+    var init = initOf(found.name);
+    return !init || init.params <= 2;
+  };
+
+  /** Queue a screen by alias or js class name. Answered at the end of the next frame. */
+  C.openScreen = function (name) {
+    var found = screenClass(String(name || ''));
+    if (!found) { screens.error = 'no screen named ' + name; return false; }
+    screens.pending = found;
+    return true;
+  };
+
+  function flushScreen() {
+    var want = screens.pending;
+    if (!want) return;
+    screens.pending = null;
+    if (typeof $rt_suspending === 'function' && $rt_suspending()) {
+      screens.error = 'the client was mid-resume; ask again';
+      return;
+    }
+    var m = mc();
+    if (!m) { screens.error = 'no client instance'; return; }
+    try {
+      var inst = new want.cls();
+      var init = initOf(want.name);
+      if (init) {
+        var args = [inst];
+        if (init.params >= 1) args.push(m.$currentScreen || null);
+        if (init.params >= 2) args.push(m.$gameSettings);
+        init.fn.apply(null, args);
+      }
+      /* the client's own path: closes the old screen, sizes the new one, calls initGui. The
+       * original, not the wrapper: this call is deliberate and must not be turned into the
+       * startup skip. */
+      var display = screens.display || nmc_Minecraft_displayGuiScreen;
+      display(m, inst);
+      screens.opened++;
+      screens.hosted = want.name;
+      screens.error = null;
+      if (window.console) {
+        window.console.log('[forgejs] opened ' + want.name.replace(/__.*$/, '') + ' from the page');
+      }
+    } catch (e) {
+      screens.error = 'open ' + want.name + ': ' + (e && e.message ? e.message : String(e));
+      if (window.console) window.console.warn('[forgejs] ' + screens.error);
+    }
+  }
+
+  /* ---------- straight to the title screen ----------
+   *
+   * startGame builds the title screen, then wraps it in the profile editor so a first launch
+   * lands on "edit your profile". That screen's parent is the title screen it hides, so the
+   * skip is not a hack around it: hand displayGuiScreen the parent instead, which is exactly
+   * what the editor's own Done button does, only without the detour.
+   *
+   * It is done at the one moment it can be — the first display, when nothing is on screen yet —
+   * so the editor is still there for anyone who opens it later (C.openScreen('profile')), and a
+   * page that wants the old behaviour sets window.__forgejsSkipProfile = false.
+   */
+  function isEditProfile(s) {
+    if (!s) return false;
+    try {
+      var Cls = eval('nlep_GuiScreenEditProfile');
+      if (typeof Cls === 'function' && s instanceof Cls) return true;
+    } catch (e) { /* fall through to the field check */ }
+    return ('$usernameField' in s) && ('$dropDownOptions' in s);
+  }
+
+  /* the decision, on its own: a screen that is the profile editor is the one to skip */
+  C.isProfileScreen = isEditProfile;
+
+  function installStartupSkip() {
+    if (!screens.skip) { screens.hooked = 'off'; return; }
+    var verdict = C.wrap('nmc_Minecraft_displayGuiScreen', function (original) {
+      screens.display = original;
+      return function ($this, $guiScreenIn) {
+        try {
+          if ($guiScreenIn && $this && !$this.$currentScreen && isEditProfile($guiScreenIn)) {
+            var parent = $guiScreenIn.$parent3;
+            if (parent) {
+              arguments[1] = parent;
+              screens.skipped++;
+            }
+          }
+        } catch (e) {
+          fail('startup skip', e);
+        }
+        return original.apply(this, arguments);
+      };
+    });
+    screens.hooked = verdict;
+    if (verdict !== 'wrapped' && window.console) {
+      window.console.warn('[forgejs] startup skip: ' + verdict);
+    }
+  }
+
+  /* the queue is answered on the game's thread: the client's own frame entry */
+  function installScreenQueue() {
+    var verdict = C.wrap('nmcr_EntityRenderer_updateCameraAndRender', function (original) {
+      return function () {
+        var out = original.apply(this, arguments);
+        var busy = false;
+        try { busy = typeof $rt_suspending === 'function' && $rt_suspending(); } catch (e) { busy = true; }
+        if (!busy && screens.pending) {
+          try { flushScreen(); } catch (e2) { fail('screen queue', e2); }
+        }
+        return out;
+      };
+    });
+    screens.queue = verdict;
+  }
+
   C.v = 2;
 
-  /* last, because the hook needs C.wrapMethod and the screen helpers above it */
+  /* last, because these need C.wrapMethod and C.wrap and the helpers above them */
   installScreenHooks();
+  installStartupSkip();
+  installScreenQueue();
 
   if (window.console) window.console.log('[forgejs] epilogue live inside the client');
   } catch (e) {
