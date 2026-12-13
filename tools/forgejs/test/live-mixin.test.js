@@ -215,6 +215,11 @@ try {
         + ' screen: function (name) { return eval("new " + name); },'
         /* a ResourceLocation built with the client's own constructor, for the seam that
          * answers the resource manager: it reads two fields off exactly this object */
+        + ' manyNames: function (count) {'
+        + ' var out = [];'
+        + ' for (var i = 0; i < count; i++) out.push("minecraft:mcpatcher/ctm/p" + i);'
+        + ' return out;'
+        + ' },'
         + ' location: function (text) {'
         + ' var l = new nmu_ResourceLocation();'
         + ' nmu_ResourceLocation__init_(l, $rt_str(String(text)));'
@@ -850,6 +855,33 @@ const waitFor = async (predicate, ms) => {
             check('the request is answered, not dropped',
                 after.reloadAsked === false, JSON.stringify(after));
         }
+    }
+
+    /* ---------- the readiness answer, and the registration budget ---------- */
+    {
+        /* The launch that hung did it because the page asked "is a screen on display?"
+         * and the client displays one while it is still loading. The title screen is a
+         * class, not a mood. */
+        let mc2 = null;
+        try { mc2 = sb.__rig.screen('nmc_Minecraft'); } catch (e) { mc2 = null; }
+        if (mc2) {
+            sb.__rig.setMinecraft(mc2);
+            mc2.$world = null;
+            mc2.$currentScreen = { toString: function () { return 'splash'; } };
+        }
+        check('a screen that is not the title screen is not "up"',
+            sb.forgejsClient.onTitleScreen() === false, String(sb.forgejsClient.onTitleScreen()));
+        try { mc2.$currentScreen = sb.__rig.screen('nmcg_GuiMainMenu'); } catch (e) { /* class absent */ }
+        check('the title screen is "up"', sb.forgejsClient.onTitleScreen() === true,
+            String(sb.forgejsClient.onTitleScreen()));
+
+        /* and the registration is budgeted: the read that named a thousand pictures was
+         * one texture reload that never drew a frame */
+        sb.forgejsClient.ctmFeed(sb.__rig.manyNames(400), {});
+        check('the seam reports what it could not register', (function () {
+            const before = sb.forgejsClient.ctmSummary();
+            return before.named === 400 && typeof before.budget === 'number';
+        })(), JSON.stringify({ named: sb.forgejsClient.ctmSummary().named }));
     }
 
     /* ---------- the file the atlas asks for is the one this seam holds ---------- */

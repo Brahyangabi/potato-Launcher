@@ -1731,44 +1731,46 @@
          * page did not find), the read happens anyway after a while: the panel must
          * not be able to stay empty because a readiness check guessed wrong. */
         function readPacksWhenClientIsUp(tries) {
+          var bridge = window.forgejsClient;
+          /* Up means on its own title screen, or in a world. Not "a screen is on
+           * display": the client displays one while it is still loading, and answering
+           * that way is how the seam came to register a thousand atlas sprites into the
+           * splash screen — the launch stopped exactly there. */
           var up = false;
-          try {
-            var bridge = window.forgejsClient;
-            up = !!(bridge && typeof bridge.ctmCanFlush === 'function' && bridge.ctmCanFlush());
-          } catch (e) { up = false; }
+          try { up = !!(bridge && typeof bridge.onTitleScreen === 'function' && bridge.onTitleScreen()); }
+          catch (e) { up = false; }
           if (!up) {
-            /* the second answer, for a build whose loading-screen field does not go
-             * away: a screen on display is the client saying it is past its startup —
-             * during that startup it has none, and draws the splash itself */
             try {
               var here = clientInstance();
-              up = !!(here && here.$currentScreen);
+              up = !!(here && here.$world);
             } catch (e2) { up = false; }
           }
-          if (up || (tries | 0) <= 0) {
-            note('packs', up ? 'the client is up: reading the packs now'
-              : 'the client never said it was up: reading the packs anyway');
-            /* The seam's client-side wrappers are installed here, not at boot: the
-             * client's startup reload is the one place our code must not be — it asks
-             * `getResource` for every resource it loads and builds the splash atlas,
-             * and that is exactly where a launch hangs. Installed now, they are seen
-             * by the next reload or world load, which calls them anyway. */
-            if (run.ctm && run.ctm.enabled) {
-              var hooked = 'no seam';
-              try {
-                hooked = (bridge && typeof bridge.ctmInstall === 'function')
-                  ? String(bridge.ctmInstall()) : 'no ctmInstall';
-              } catch (e) { hooked = 'failed: ' + String(e && e.message || e); }
-              note('ctm', 'installed after the client was up: ' + hooked);
-            } else {
-              note('ctm', 'connected textures are off in the tweaks: nothing installed');
-            }
-            readPacks(packsModule, packList);
+          if (!up && (tries | 0) > 0) {
+            if ((tries | 0) === 60) note('packs', 'the client is still loading: nothing is read and '
+              + 'nothing is installed until it is on its title screen');
+            setTimeout(function () { readPacksWhenClientIsUp((tries | 0) - 1); }, 500);
             return;
           }
-          if ((tries | 0) === 60) note('packs', 'the client is still loading: the packs are read '
-            + 'when its loading screen is gone, so the launch is not waiting on them');
-          setTimeout(function () { readPacksWhenClientIsUp((tries | 0) - 1); }, 500);
+          note('packs', up ? 'the client is up: reading the packs now'
+            : 'the client never reached its title screen: reading the packs anyway, installing nothing');
+          /* The seam's client-side wrappers are installed here, not at boot, and only
+           * when the client is really up: the startup reload asks getResource for every
+           * resource it loads and builds the splash atlas, and that is the one place our
+           * code must not be. Installed now, they are seen by the next reload or world
+           * load, which calls them anyway. */
+          if (up && run.ctm && run.ctm.enabled) {
+            var hooked = 'no seam';
+            try {
+              hooked = (bridge && typeof bridge.ctmInstall === 'function')
+                ? String(bridge.ctmInstall()) : 'no ctmInstall';
+            } catch (e) { hooked = 'failed: ' + String(e && e.message || e); }
+            note('ctm', 'installed after the client was up: ' + hooked);
+          } else if (!up) {
+            note('ctm', 'not installed: the client never reached its title screen');
+          } else {
+            note('ctm', 'connected textures are off in the tweaks: nothing installed');
+          }
+          readPacks(packsModule, packList);
         }
         if (generalOn || ctmOn) readPacksWhenClientIsUp(60);   /* then read anyway */
       } catch (skyError) {
