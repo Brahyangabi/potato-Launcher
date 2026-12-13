@@ -674,7 +674,9 @@
             + '; our handlers ' + frame.ourMs.toFixed(2) + ' ms'
             + (typeof frame.busyMs === 'number' ? '; JS busy ' + frame.busyMs.toFixed(1) + ' ms' : '')
             + (typeof frame.presentMs === 'number' ? '; present ' + frame.presentMs.toFixed(1) + ' ms' : '')
-            + (frame.fastSleep ? '; pacing on the frame clock (' + frame.fastSleeps + ')' : '')
+            + (frame.immediate
+              ? '; continuations on a message channel (' + Number(frame.continuations).toLocaleString() + ')'
+              : '')
             + (typeof frame.sleepAskedMs === 'number'
               ? '; pacer asks ' + frame.sleepAskedMs.toFixed(1) + ' ms, lands '
                 + (typeof frame.sleepLateMs === 'number' ? (+frame.sleepLateMs).toFixed(1) : '?')

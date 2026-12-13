@@ -2114,7 +2114,7 @@
       if (presentTimer && presentTimer.unref) presentTimer.unref();
     }
     watchBusy();
-    installFastSleep();
+    installContinuations();
     installSleepClock();
     installSkyHook();
     installCloudHook();
@@ -3117,8 +3117,8 @@
     out.ms = sum / samples.length;
     out.fps = out.ms > 0 ? 1000 / out.ms : 0;
     out.worst = worst;
-    out.fastSleep = run.fastSleepInstalled ? (run.fastSleep !== false) : false;
-    out.fastSleeps = run.fastSleeps || 0;
+    out.immediate = run.continuationScheduler ? (run.immediateContinuations !== false) : false;
+    out.continuations = run.continuations || 0;
     if (run.presentCosts) out.presentMs = run.presentCost / run.presentCosts;
     if (run.sleeps) {
       out.sleepAskedMs = run.sleepAsked / run.sleeps;
@@ -3285,20 +3285,49 @@
    * the client itself uses on the vsync path. Long sleeps (a real pause, a backoff) are
    * left exactly as the client wrote them.
    */
-  function installFastSleep() {
+  function makeImmediate() {
+    try {
+      return window.ForgeJS.require('tools/forgejs/forge/immediate.js').create(window);
+    } catch (e) {
+      return function (fn) { setTimeout(fn, 0); };
+    }
+  }
+
+  /**
+   * Schedule the client's continuations on a message channel instead of a timer.
+   *
+   * TeaVM compiles this client as resumable state machines: a frame's work is cut into
+   * continuations, and each is resumed from `otp_Platform_schedule` — a bare
+   * `setTimeout`. Chrome clamps a nested zero-delay timer to about 4 ms and coalesces
+   * timers across frames, so a dozen continuations per frame is tens to hundreds of
+   * milliseconds of dead time that no JavaScript profile can attribute, because the
+   * time is spent *between* the slices rather than inside them.
+   *
+   * A message channel is a real macrotask. The browser still paints and reads input
+   * between continuations, but there is no clamp and no coalescing, so one frame's
+   * slices run inside one animation frame. A delay above a millisecond is a real wait
+   * — a sleep, a backoff, the pacer's own delay — and is left to the timer.
+   *
+   * The page's own `setTimeout` is wrapped for the zero-delay case too, because parts of
+   * the client (`immediateContinue`, the singleplayer server thread) schedule their
+   * continuations inline rather than through the platform function.
+   */
+  function installContinuations() {
     var bridge = window.forgejsClient || null;
     if (!bridge || typeof bridge.wrap !== 'function') return false;
-    if (run.fastSleepInstalled) return true;
-    if (typeof requestAnimationFrame !== 'function') return false;
+    if (run.continuationScheduler) return true;
+    var immediate = makeImmediate();
     var verdict = 'not tried';
     try {
       verdict = bridge.wrap('otp_Platform_schedule', function (original) {
         return function (runnable, millis) {
           var delay = Number(millis);
           if (!isFinite(delay)) delay = 0;
-          if (run.fastSleep !== false && delay <= 32 && runnable && typeof runnable.$run === 'function') {
-            run.fastSleeps = (run.fastSleeps || 0) + 1;
-            return requestAnimationFrame(function () { runnable.$run(); });
+          if (run.immediateContinuations !== false && delay <= 1
+            && runnable && typeof runnable.$run === 'function') {
+            run.continuations = (run.continuations || 0) + 1;
+            immediate(function () { runnable.$run(); });
+            return -1;
           }
           return original.apply(this, arguments);
         };
@@ -3306,9 +3335,29 @@
     } catch (e) {
       verdict = 'threw: ' + (e && e.message ? e.message : e);
     }
-    run.fastSleepInstalled = verdict === 'wrapped';
-    run.fastSleepWhy = verdict;
-    return run.fastSleepInstalled;
+    run.continuationScheduler = verdict === 'wrapped';
+    run.continuationWhy = verdict;
+
+    /* the inline ones: the client holds the global `setTimeout` and calls it directly */
+    if (run.immediateContinuations !== false && !run.timerWrapped) {
+      try {
+        var realSetTimeout = window.setTimeout;
+        window.setTimeout = function (fn, delay) {
+          var wait = Number(delay);
+          if (!isFinite(wait)) wait = 0;
+          if (wait <= 0 && typeof fn === 'function') {
+            run.continuations = (run.continuations || 0) + 1;
+            immediate(fn);
+            return -1;
+          }
+          return realSetTimeout.apply(window, arguments);
+        };
+        run.timerWrapped = true;
+      } catch (e) {
+        run.timerWrapped = false;
+      }
+    }
+    return run.continuationScheduler;
   }
 
   function installFrameHook(runtime) {
