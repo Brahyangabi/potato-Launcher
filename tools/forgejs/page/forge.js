@@ -1645,6 +1645,8 @@
             note('ctm', state.status);
             return 0;
           }
+          selection = Object.create(null);
+          examples = Object.create(null);
           bridge.ctmFeed(names, held);
           bridge.ctmRequestReload();
           state.status = 'named ' + names.length + ' picture(s)';
@@ -1673,28 +1675,48 @@
          * The question the renderer asks, once per face: which picture, if any.
          * `same` is the client's neighbour test, handed in rather than reached for.
          */
-        var selection = { queries: 0, matched: 0, unsupported: 0 };
+        var selection = Object.create(null);
+        var examples = Object.create(null);
+        function record(stage, id, name, meta, texture, face, rule, mask, tile) {
+          selection[stage] = (selection[stage] || 0) + 1;
+          if (!examples[stage]) examples[stage] = {
+            id: id, name: name, meta: meta, texture: texture, face: face,
+            rule: rule && rule.file, method: rule && rule.method, mask: mask, tile: tile
+          };
+        }
         window.__potatoCtmResolve = function (blockId, texture, face, same, name, meta) {
-          selection.queries++;
-          if (!state.enabled) return null;
+          if (!state.enabled) {
+            record('disabled', blockId, name, meta, texture, face);
+            return null;
+          }
           /* Answered whatever the atlas holds right now, and deliberately: the caller is the
            * renderer, one face at a time, and its answer is the only list of which pictures
            * this world actually uses. Whether a face can be pointed at one is the seam's
            * business, not this function's -- gating here meant no face ever asked while the
            * atlas was still being filled, which is every face a chunk is meshed from. */
           var rules = ctm.rulesFor(name, meta, texture, blockId);
-          if (!rules.length) return null;
-          selection.matched++;
+          if (!rules.length) {
+            record('no rule', blockId, name, meta, texture, face);
+            return null;
+          }
+          record('matched face', blockId, name, meta, texture, face, rules[0]);
           for (var i = 0; i < rules.length; i++) {
             var rule = rules[i];
-            if (rule.faces && rule.faces.indexOf(face) < 0) continue;
+            if (rule.faces && rule.faces.indexOf(face) < 0) {
+              record('face filtered', blockId, name, meta, texture, face, rule);
+              continue;
+            }
             if (rule.method === 'ctm_compact' || /^overlay/.test(rule.method)) {
-              selection.unsupported++;
+              record('unsupported method', blockId, name, meta, texture, face, rule);
               continue;
             }
             var mask = rule.single ? 0 : ctmModule.maskFor(face, same);
             var tile = ctm.tileFor(rule, mask);
-            if (!tile) continue;
+            if (!tile) {
+              record('rule returned no tile', blockId, name, meta, texture, face, rule, mask);
+              continue;
+            }
+            record('tile chosen', blockId, name, meta, texture, face, rule, mask, tile);
             return { tile: spriteName(tile), mask: mask, rule: rule.file };
           }
           return null;
@@ -1722,9 +1744,11 @@
             parts.push(now.pixels + ' picture' + (now.pixels === 1 ? '' : 's') + ' written as pixels'
               + (now.pixelQuads ? ', ' + now.pixelQuads + ' quad' + (now.pixelQuads === 1 ? '' : 's') : ''));
           }
-          parts.push(selection.queries + ' face lookups, ' + selection.matched
-            + ' with matching rules, ' + selection.unsupported + ' unsupported rule hits');
           var summary = state.summary;
+          parts.push('CTM details: ' + JSON.stringify({
+            renderer: summary && summary.trace, selection: selection, examples: examples,
+            atlas: summary && summary.pixelPlan, error: summary && summary.error
+          }));
           if (summary && summary.registered && summary.atlas === 'live') {
             parts.push(summary.reloads + ' atlas rebuild' + (summary.reloads === 1 ? '' : 's'));
           }
