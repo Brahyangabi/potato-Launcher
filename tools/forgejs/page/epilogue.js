@@ -2418,20 +2418,21 @@
   // Never let the optional seam monopolize a chunk-meshing burst. Exhausted
   // batches keep vanilla quads until a later normal mesh, never force a rebuild.
   var ctmMeshLeft = 0;
-  var ctmMeshDeadline = 0;
+  var ctmMeshMillis = 0;
   function ctmMeshNow() {
     return window.performance && typeof window.performance.now === 'function'
       ? window.performance.now() : Date.now();
   }
   function ctmResetMeshBudget() {
     ctmMeshLeft = 128;
-    ctmMeshDeadline = 0;
+    ctmMeshMillis = 0;
   }
-  function ctmSpendMesh() {
-    if (!ctmMeshLeft) return false;
-    var now = ctmMeshNow();
-    if (!ctmMeshDeadline) ctmMeshDeadline = now + 2;
-    if (now >= ctmMeshDeadline) { ctmMeshLeft = 0; return false; }
+  function ctmSpendMesh(started) {
+    if (!ctmMeshLeft) { ctmCount('mesh count cap'); return false; }
+    if (ctmMeshMillis + ctmMeshNow() - started >= 2) {
+      ctmCount('mesh time cap');
+      return false;
+    }
     ctmMeshLeft--;
     return true;
   }
@@ -2500,7 +2501,13 @@
       ctmBlockCandidates.set(block, identity);
     }
     if (!identity.candidate) { ctmCount('block excluded before mesh budget'); return null; }
-    if (!ctmSpendMesh()) { ctmCount('mesh budget skipped candidate list'); ctmRememberChunk(true); return null; }
+    var started = ctmMeshNow();
+    if (!ctmSpendMesh(started)) { ctmCount('mesh budget skipped candidate list'); ctmRememberChunk(true); return null; }
+    try { return ctmSwapCandidate(state, pos, access, list, identity, live, started); }
+    finally { ctmMeshMillis += ctmMeshNow() - started; }
+  }
+
+  function ctmSwapCandidate(state, pos, access, list, identity, live, started) {
     var blockId = identity.id;
     var name = identity.name;
     var size = 0;
@@ -2510,11 +2517,11 @@
     if (!map) { ctmCount('atlas unavailable'); return null; }
     if (name == null) ctmCount('block name missing');
     var meta = null;
-    try { meta = block.$getMetaFromState(state); } catch (e) { ctmCount('metadata error'); }
+    try { meta = state.$block.$getMetaFromState(state); } catch (e) { ctmCount('metadata error'); }
     ctmCount('usable lists');
     var items = null;
     for (var i = 0; i < size; i++) {
-      if (i && !ctmSpendMesh()) { ctmCount('mesh budget cut list short'); ctmRememberChunk(true); break; }
+      if (i && !ctmSpendMesh(started)) { ctmCount('mesh budget cut list short'); ctmRememberChunk(true); break; }
       var quad = list.$get2(i);
       if (!quad || !quad.$sprite) { ctmCount('no sprite'); continue; }
       var face = ctmFace(quad.$face);
