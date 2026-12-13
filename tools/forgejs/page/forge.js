@@ -1802,7 +1802,6 @@
     /* from here on the loader rides the client's own HUD render; the probe stays
      * only to say what is missing while no frame has arrived yet */
     installFrameHook(runtime);
-    installSkinParts();
     installSkyHook();
     installDrawCapture();
     installTooltipHook(runtime);
@@ -2283,143 +2282,6 @@
     return verdict === 'wrapped' ? state : null;
   }
 
-  /**
-   * The player's skin parts, answered the way a server answers them.
-   *
-   * `EntityPlayer.isWearing(part)` does not read the player's settings: it reads a
-   * metadata byte — `PLAYER_MODEL_FLAG`, registered as `0` — that a *server* fills
-   * from the client's `CPacketClientSettings` and echoes back with the entity. This
-   * launcher has no server to do that round trip, so the byte stays 0 and every part
-   * answers "not worn": `RenderPlayer.setModelVisibilities` then hides the whole 2D
-   * overlay (hat, jacket, sleeves, pants), and every renderer that asks the same
-   * question draws nothing — which is why the 3D hair drew (its renderer never asks)
-   * while the body layers ran and drew nothing.
-   *
-   * So the port answers it, twice over, because the client asks twice: it writes the
-   * mask the metadata byte would have carried (which is what both the client's own
-   * call and the mod's virtual call read), and it answers `isWearing` itself for the
-   * local player when the byte is still empty. The mask is the client's own
-   * `GameSettings.setModelParts`, read as data — so a part the player turned off in
-   * Skin Customization stays off, and a build with a real server behind it is not
-   * overruled.
-   */
-  function installSkinParts() {
-    var bridge = window.forgejsClient;
-    var state = run.skinParts = {
-      mask: null, parts: [], why: null, patched: false, patchWhy: null,
-      asked: 0, already: 0, answered: 0, wrote: 0
-    };
-    if (!bridge || typeof bridge.wrap !== 'function') {
-      state.why = 'no client bridge, so the player keeps whatever its server said';
-      return state;
-    }
-
-    /* the bits the client's own settings have enabled */
-    function settingsMask() {
-      if (state.mask) return state.mask;
-      var mask = 0;
-      var names = [];
-      try {
-        var mc = clientInstance();
-        var set = mc && mc.$gameSettings && mc.$gameSettings.$setModelParts;
-        var table = set && set.$backingMap && set.$backingMap.$elementData && set.$backingMap.$elementData.data;
-        /* the table is buckets of singly linked entries, not a flat array: the keys
-         * are only all there if each bucket's chain is walked too */
-        for (var i = 0; table && i < table.length; i++) {
-          for (var entry = table[i], guard = 0; entry && guard < 32; guard += 1) {
-            var part = entry.$key;
-            if (part && typeof part.$partMask === 'number') {
-              mask |= part.$partMask;
-              if (typeof part.$name === 'string') names.push(String(part.$name).toLowerCase());
-            }
-            entry = entry.$next5;
-          }
-        }
-      } catch (e) { mask = 0; }
-      if (!mask && !names.length && state.mask === null) {
-        /* an unreadable table is not an empty one: vanilla's own default is every
-         * part on, so that is the assumption, and the report names it */
-        try {
-          var mc2 = clientInstance();
-          var set2 = mc2 && mc2.$gameSettings && mc2.$gameSettings.$setModelParts;
-          var read = !!(set2 && set2.$backingMap);
-          if (!read) { mask = 127; state.assumed = true; }
-        } catch (e2) { mask = 127; state.assumed = true; }
-      }
-      if (mask) { state.mask = mask; state.parts = names; }
-      return mask;
-    }
-
-    /* the player's own data entries, as data: `EntityDataManager.entries` is an
-     * int → DataEntry open hash map, and the model flag's entry holds the boxed byte
-     * that `isWearing` reads. Writing it is what a server's metadata packet does. */
-    state.tryPatch = function () {
-      if (state.patched || state.patchWhy) return state;
-      var mask = settingsMask();
-      if (!mask) return state;
-      var mc = null;
-      try { mc = clientInstance(); } catch (e) { mc = null; }
-      var player = mc && mc.$player;
-      if (!player) return state;
-      var id = 13;
-      try {
-        var flag = bridge.lookup('nmep_EntityPlayer_PLAYER_MODEL_FLAG');
-        if (flag && typeof flag.$id12 === 'number') id = flag.$id12;
-      } catch (e) { /* the byte was registered as 13, and stays 13 */ }
-      var map = player.$dataManager && player.$dataManager.$entries0;
-      var used = map && map.$used && map.$used.data;
-      var keys = map && map.$key1 && map.$key1.data;
-      var values = map && map.$value9 && map.$value9.data;
-      if (!used || !keys || !values) {
-        state.patchWhy = 'this build keeps a player\'s data entries somewhere else, so the byte stays 0';
-        return state;
-      }
-      for (var i = 0; i < used.length; i++) {
-        if (!used[i] || keys[i] !== id) continue;
-        var entry = values[i];
-        var boxed = entry && entry.$value16;
-        if (boxed && typeof boxed.$value11 === 'number') {
-          /* bits are only ever added: a part the player has on must never be turned
-           * off by a settings read this port got wrong, so the byte is ORed, not
-           * replaced — and if it was already right, nothing is written at all */
-          var merged = boxed.$value11 | mask;
-          if (merged !== boxed.$value11) { boxed.$value11 = merged; state.wrote += 1; }
-          state.patched = true;
-          note('parts', 'the player\'s skin parts are now ' + mask + ' ('
-            + (state.parts.length ? state.parts.join(', ') : 'every part on')
-            + '): the client had no server to tell it, so the port filled the byte in');
-          return state;
-        }
-        state.patchWhy = 'the model-flag entry holds no byte this port can write';
-        return state;
-      }
-      return state;
-    };
-
-    var verdict = bridge.wrap('nmep_EntityPlayer_isWearing', function (original) {
-      return function ($this, $part) {
-        var said = original.call(this, $this, $part);
-        if (suspended()) return said;
-        if (said) { state.asked += 1; state.already += 1; return said; }
-        /* the byte is 0 for every part: only now is the local player worth finding */
-        state.asked += 1;
-        var me = null;
-        try { var mc = clientInstance(); me = mc && mc.$player; } catch (e) { me = null; }
-        if (!me || $this !== me || !$part || typeof $part.$partMask !== 'number') return said;
-        var mask = settingsMask();
-        if (!mask) return said;
-        var worn = (mask & $part.$partMask) === $part.$partMask ? 1 : 0;
-        if (worn) state.answered += 1;
-        return worn;
-      };
-    });
-    if (verdict !== 'wrapped') {
-      state.why = verdict;
-      note('parts', 'the player\'s skin parts stay as the client has them: ' + verdict);
-    }
-    return state;
-  }
-
   function installFrameHook(runtime) {
     var bridge = window.forgejsClient || null;
     if (!bridge || typeof bridge.hookFrame !== 'function') {
@@ -2478,10 +2340,6 @@
 
     window.forgejsRenderFrame = function (gui, partialTicks) {
       if (run.frameFailures >= 3) return;
-      /* the player's skin parts, as soon as there is a player to write them on */
-      try {
-        if (run.skinParts && typeof run.skinParts.tryPatch === 'function') run.skinParts.tryPatch();
-      } catch (e) { /* its own state says what it could not do */ }
       /* the client ticks its own keybinds every frame; the mod's are ticked here,
        * so `isPressed()` is an edge and `isKeyDown()` is this frame's truth */
       tickKeybinds(runtime);

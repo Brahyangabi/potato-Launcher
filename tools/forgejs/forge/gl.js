@@ -124,10 +124,31 @@ function createGl(options) {
       }
       const out = new Uint8Array(width * height * 4);
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, out);
+      /* WebGL's origin is the bottom-left, so `readPixels` hands back the bottom row
+       * first; a texture's pixels, the way every mod means them (`v = 0` is the top
+       * of a skin), run from the top. Passing the raw rows on turns the image upside
+       * down, and a mod that samples *regions* of it then reads empty pixels where
+       * the picture is: 3dSkinLayers reads a skin's leg strip at v = 48, which a
+       * flipped image puts in the (usually transparent) top rows, so those parts are
+       * built with no cubes at all while the head, sampled near v = 0, still is. */
+      flipRows(out, width, height);
       return out;
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, previous || null);
       gl.deleteFramebuffer(framebuffer);
+    }
+  }
+
+  /** put a tightly packed RGBA image the right way up, in place */
+  function flipRows(bytes, width, height) {
+    const stride = width * 4;
+    const row = new Uint8Array(stride);
+    for (let top = 0, bottom = height - 1; top < bottom; top += 1, bottom -= 1) {
+      const a = top * stride;
+      const b = bottom * stride;
+      row.set(bytes.subarray(a, a + stride));
+      bytes.copyWithin(a, b, b + stride);
+      bytes.set(row, b);
     }
   }
 
