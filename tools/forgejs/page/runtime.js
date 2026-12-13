@@ -2961,6 +2961,9 @@
        * change when the pack it was supposed to come from was turned off. */
       let names = [];
       let owner = null;
+      /* the first carrier the game itself named, which beats the first one in the list */
+      let verified = null;
+      let verifiedNames = [];
       /* every pack that ships a sky at all, and whether any of them is known to be one
        * the client has on */
       const carriers = [];
@@ -2977,13 +2980,21 @@
         });
         if (!sky.length) continue;
         carriers.push(packs2[i]);
-        if (packs2[i].fromGame === true) anyVerified = true;
+        if (packs2[i].fromGame === true) {
+          anyVerified = true;
+          if (!verified) { verified = packs2[i]; verifiedNames = list; }
+        }
         if (!owner) { owner = packs2[i]; names = list; }
       }
       /* Two packs ship a sky and nothing says which one the player has on: drawing the
        * first is how a pack from another version ends up on screen. Refusing is a sky
        * that does not appear, and a line that says why — which is a bug report, not a
        * mystery. One carrier is unambiguous and is used. */
+      /* A pack the game named is the only one that may be drawn when one exists: the
+       * first carrier in storage order is not the player's pack, it is whichever pack
+       * happens to sort first — which is how a sky came to be drawn out of a pack that
+       * was never equipped. */
+      if (verified) { owner = verified; names = verifiedNames; }
       if (carriers.length > 1 && !anyVerified) {
         cache = [];
         cache.waiting = carriers.length + ' packs in storage ship a sky and the game\'s own '

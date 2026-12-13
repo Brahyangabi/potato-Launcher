@@ -793,15 +793,41 @@
         note: noteDetail
       }).read();
     }).then(function (found) {
+      /* "from the game" is a fact about the packs, not about the request: a read that
+       * fell back to everything in storage is not the game's list, and saying it was is
+       * what let the sky draw a pack that was never equipped. */
+      var readFromGame = !!early && found.packs.length > 0
+        && found.packs.every(function (pack) { return pack.fromGame === true; });
       run.packSource = { folders: found.folders, problems: found.problems,
         filtered: found.filtered, ignored: found.ignored || [],
-        databases: readPackRows.databases || [], fromGame: !!early,
-        mountSource: (run.gameMounts && run.gameMounts.source) || null };
+        databases: readPackRows.databases || [], fromGame: readFromGame,
+        asked: !!early, mountSource: (run.gameMounts && run.gameMounts.source) || null };
+      if (early && !readFromGame) {
+        note('packs', 'the game has ' + early.join(', ') + ' on and none of them is in storage: '
+          + found.packs.length + ' other pack(s) were read instead, and none of them counts as '
+          + 'the game\'s own');
+      }
       /* a re-read replaces the packs the first read added rather than stacking them.
        * `fromGame` says whether the client's own list named this pack: without that,
        * two packs shipping a sky is ambiguous and the reader refuses to pick. */
+      /* `fromGame` means the game named *this pack*, not "a list was asked for".
+       *
+       * Setting it from the request alone is how a read that fell back to every pack
+       * in storage got marked as the game's own, and the sky — which trusts exactly
+       * this flag to decide whether it may pick a pack — drew a sky out of a pack the
+       * player does not have equipped. The flag is a match: the pack's folder against
+       * the client's own names, spelled the way both sides spell them. */
+      var namedByGame = [];
+      if (early) {
+        namedByGame = early.map(function (name) {
+          return String(name).toLowerCase().replace(/[^a-z0-9]/g, '');
+        });
+      }
       packList.userPacks = found.packs.map(function (pack) {
-        try { pack.fromGame = !!early; } catch (e) { /* a pack is a plain object */ }
+        var mine = String(pack.folder || pack.name || pack.modid || '')
+          .toLowerCase().replace(/[^a-z0-9]/g, '');
+        try { pack.fromGame = !!(mine && namedByGame.indexOf(mine) >= 0); }
+        catch (e) { /* a pack is a plain object */ }
         return pack;
       });
       /* the reader may have answered before these packs existed, or with the
@@ -952,6 +978,34 @@
     var idb = window.indexedDB;
     if (!idb) return Promise.reject(new Error('this browser has no IndexedDB'));
 
+    /**
+     * The path a pack lives at, or null.
+     *
+     * The client keeps the packs it has on under `resourcepacks/`, and the launcher
+     * has a second place it writes the same files — `file/<folder>.zip` and
+     * `file/<folder>/…`, which is what `forge/clientpacks.js` means by "the two are
+     * one pack". A scan that only knew `resourcepacks/` reported 37 packs and not one
+     * of the two the game had mounted, which is the difference between reading the
+     * player's packs and reading some of them.
+     */
+    function asPackPath(path) {
+      var text = String(path || '');
+      if (text.indexOf('resourcepacks/') === 0) return text;
+      if (text.indexOf('file/') !== 0) return null;
+      var rest = text.slice('file/'.length);
+      if (!rest) return null;
+      var slash = rest.indexOf('/');
+      if (slash < 0) return /\.zip$/i.test(rest) ? 'resourcepacks/' + rest : null;
+      var inside = rest.slice(slash + 1);
+      if (!inside) return null;
+      /* a pack has its root files at the top of its folder: a world or a screenshot
+       * folder under `file/` is not one, and guessing that it is would put a zip's
+       * worth of nothing in front of the player's real packs */
+      if (/(^|\/)(pack\.mcmeta|pack\.png)$/i.test(inside)) return 'resourcepacks/' + rest;
+      if (inside.indexOf('assets/') === 0) return 'resourcepacks/' + rest;
+      return null;
+    }
+
     /** one database's `resourcepacks/…` rows, or [] when it cannot be opened */
     function rowsOf(name) {
       return new Promise(function (resolve) {
@@ -989,8 +1043,9 @@
               var path = typeof record.path === 'string' ? record.path
                 : typeof key === 'string' ? key
                 : (key && typeof key[0] === 'string') ? key[0] : '';
-              if (path.indexOf('resourcepacks/') === 0) {
-                rows.push({ path: path, data: record.data, db: name, store: stores[at] });
+              var packPath = asPackPath(path);
+              if (packPath) {
+                rows.push({ path: packPath, data: record.data, db: name, store: stores[at] });
               }
               current.continue();
             };
@@ -1354,7 +1409,8 @@
           }
           var folders = source.folders || [];
           var parts = [];
-          parts.push((source.fromGame ? 'the client\'s own list: ' : 'its storage: ')
+          parts.push((source.fromGame ? 'the client\'s own list: '
+            : (source.asked ? 'storage, and none of it is a pack the game has on: ' : 'its storage: '))
             + (folders.length ? folders.join(', ') : 'no pack folder'));
           if (!installed) {
             /* the difference that matters: the client knows what is on, and none of it
