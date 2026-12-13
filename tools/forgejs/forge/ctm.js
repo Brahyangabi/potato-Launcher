@@ -7,7 +7,7 @@
  * this face, with these neighbours`, so the renderer can ask once per face and get a sprite name
  * back.
  *
- * The mask is the format's own:
+ * The internal neighbor mask (not the tile number):
  *
  *        128 | 1 | 16          north-west  north  north-east
  *        8   | . | 2     =     west        block  east
@@ -177,6 +177,25 @@ function resolve(tiles, mask) {
   return null;
 }
 
+// Classic OptiFine/MCPatcher tile positions are not raw mask numbers.
+// For example east-only is tile 1; all sides and corners is tile 26.
+const CTM_MASK_BY_TILE = [
+  0, 2, 10, 8, 6, 12, 7, 14, 31, 47, 207, 159,
+  4, 38, 110, 76, 3, 9, 11, 13, 143, 79, 111, 63,
+  5, 55, 255, 205, 39, 78, 23, 46, 223, 191, 95, 175,
+  1, 19, 155, 137, 27, 141, 139, 77, 239, 127, 15
+];
+const CTM_TILE_BY_MASK = new Map(CTM_MASK_BY_TILE.map((mask, tile) => [mask, tile]));
+
+function classicTile(mask) {
+  let sides = mask & 15;
+  if ((sides & 3) === 3) sides |= mask & BITS.northEast;
+  if ((sides & 6) === 6) sides |= mask & BITS.southEast;
+  if ((sides & 12) === 12) sides |= mask & BITS.southWest;
+  if ((sides & 9) === 9) sides |= mask & BITS.northWest;
+  return CTM_TILE_BY_MASK.get(sides);
+}
+
 /**
  * The texture plane of each face, as the client draws it.
  *
@@ -191,8 +210,8 @@ function resolve(tiles, mask) {
 const FACE_BASIS = {
   up: { u: [1, 0, 0], v: [0, 0, 1] },
   down: { u: [1, 0, 0], v: [0, 0, -1] },
-  north: { u: [1, 0, 0], v: [0, -1, 0] },
-  south: { u: [-1, 0, 0], v: [0, -1, 0] },
+  north: { u: [-1, 0, 0], v: [0, -1, 0] },
+  south: { u: [1, 0, 0], v: [0, -1, 0] },
   east: { u: [0, 0, -1], v: [0, -1, 0] },
   west: { u: [0, 0, 1], v: [0, -1, 0] }
 };
@@ -466,8 +485,10 @@ function createCtm(opts) {
       const first = Object.keys(rule.tiles).map(Number).sort((a, b) => a - b)[0];
       return first === undefined ? null : rule.tiles[first];
     }
-    const which = resolve(rule.tiles, narrow(rule, mask < 0 ? 0 : mask));
-    if (which === null) return null;
+    const normalized = mask < 0 ? 0 : mask;
+    const which = rule.method === 'ctm' && rule.tileCount === 47
+      ? classicTile(normalized) : resolve(rule.tiles, narrow(rule, normalized));
+    if (which == null) return null;
     const tile = rule.tiles[which];
     /* `<skip>` says this case has no picture, `<default>` says use the block's own */
     if (!tile || /^</.test(tile)) return null;
