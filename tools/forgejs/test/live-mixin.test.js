@@ -1296,6 +1296,11 @@ const waitFor = async (predicate, ms) => {
             sb.document.createElement = realCreate;
             writes.length = 0;
             try { sb.__rig.setAtlas({ size: 256, handle: 1, gl, sprites: 64 }); } catch (e) { /* reported */ }
+            sb.forgejsClient.ctmFeed([], null);
+            const cleared = sb.forgejsClient.ctmSummary();
+            check('an empty pack refresh clears old tile names and demand',
+                cleared.named === 0 && cleared.wantTotal === 0 && cleared.pixels === 0,
+                JSON.stringify(cleared));
             sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
             sb.forgejsClient.ctmAsk(nameA);
             sb.forgejsClient.ctmPixels();
