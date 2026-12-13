@@ -2650,6 +2650,8 @@
        * through wherever the fill is opaque. That is what "it stretches the image
        * out and sometimes flashes vanilla" is.
        */
+      var firstOfFrame = state.drewTicks !== ticks;
+      if (firstOfFrame) state.replacedTicks = undefined;
       if (state.replacedTicks === ticks) {
         state.skippedExtra = (state.skippedExtra || 0) + 1;
         return undefined;
@@ -2664,7 +2666,6 @@
        * on a call that is *not* pass 0 also draws. Nothing here can latch: there is no
        * flag to get stuck, and no counter that only one code path increments.
        */
-      var firstOfFrame = state.drewTicks !== ticks;
       var isSkyPass = typeof pass !== 'number' || (pass | 0) === 0;
       var draws = firstOfFrame && (isSkyPass || ticks !== state.calledTicks);
       state.calledTicks = ticks;
