@@ -118,6 +118,15 @@ check('a texture finds its rule', woodRules.length === 1 && woodRules[0].matchTi
         && named.rulesFor('minecraft:glass', 0, 'unrelated_sprite', 20).length === 0
         && named.rulesFor('minecraft:glass', 2, 'unrelated_sprite', 20).length === 1);
 }
+{
+    const numeric = ctm.createCtm();
+    numeric.add('assets/minecraft/mcpatcher/ctm/glass.properties',
+        'method=fixed\nmatchBlocks=20:2\ntiles=0');
+    check('legacy numeric block rules honor their metadata suffix',
+        numeric.rulesFor('minecraft:glass', 2, null, 20).length === 1
+        && numeric.rulesFor('minecraft:glass', 0, null, 20).length === 0
+        && numeric.rulesFor('minecraft:stone', 2, null, 1).length === 0);
+}
 check('a block with nothing said about it matches nothing', set.rulesFor('minecraft:sand', 0, 'sand').length === 0);
 
 check('a mask is turned into the picture to draw',

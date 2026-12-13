@@ -2337,7 +2337,9 @@
         if (tail === '*') { wantedMeta = '*'; entry = entry.slice(0, colon); }
         else if (/^\d+$/.test(tail)) { wantedMeta = parseInt(tail, 10); entry = entry.slice(0, colon); }
       }
-      if (!blockName || entry !== blockName) continue;
+      if (/^\d+$/.test(entry)) {
+        if (blockId == null || (blockId | 0) !== Number(entry)) continue;
+      } else if (!blockName || entry !== blockName) continue;
       if (wantedMeta === null || wantedMeta === '*') return true;
       if (meta === undefined || meta === null) continue;
       if ((meta & 15) === wantedMeta) return true;
