@@ -1316,6 +1316,42 @@
     try { return String(map.$basePath) === 'textures/atlas/blocks.png'; } catch (e) { return false; }
   }
 
+  /* ---------- the pictures the client cannot find ----------
+   *
+   * A pack the client has not been told about is still a pack the page can read, and the page can
+   * read every file the rules name. So the bytes come with the names, and the one place the client
+   * goes looking for them — its resource manager — is answered from here when it asks for a file
+   * this seam is holding. Everything after that point is the client's own code: it decodes the PNG,
+   * stitches the sprite, gives it a place and a texture box, uploads it and files it under its name.
+   */
+  function ctmStream(bytes) {
+    var length = bytes.length | 0;
+    var buffer = $rt_createByteArray(length);
+    var data = buffer.data;
+    for (var i = 0; i < length; i++) data[i] = bytes[i] | 0;
+    var stream = new ji_ByteArrayInputStream();
+    ji_ByteArrayInputStream__init_(stream, buffer);
+    return stream;
+  }
+
+  function ctmResource(location, bytes) {
+    var resource = new nmcr_SimpleResource();
+    nmcr_SimpleResource__init_(resource, $rt_str('potatoClient connected textures'), location,
+      ctmStream(bytes), null, null);
+    return resource;
+  }
+
+  /** The file the client asked for, if this seam is holding it. */
+  function ctmServe(location) {
+    var files = ctmState.files;
+    if (!files || !location) return null;
+    var requested = null;
+    try { requested = $rt_ustr(location.$toString()); } catch (e) { return null; }
+    var bytes = files[requested];
+    if (!bytes || !bytes.length) return null;
+    return ctmResource(location, bytes);
+  }
+
   function ctmRegister(map) {
     var names = ctmState.names;
     if (!names || !names.length) return;
@@ -1510,9 +1546,10 @@
    * Nothing is stitched here: they are named, and the next atlas build picks them up. The page
    * asks for that build with ctmRequestReload.
    */
-  C.ctmFeed = function (names) {
+  C.ctmFeed = function (names, files) {
     if (!names || !names.length) return false;
     ctmState.names = names.slice();
+    ctmState.files = files || null;
     ctmState.atlas = 'waiting';
     ctmState.inAtlas = 0;
     ctmState.missing = 0;
@@ -1559,6 +1596,7 @@
   C.ctmSummary = function () {
     return {
       named: ctmState.names ? ctmState.names.length : 0,
+      held: ctmState.files ? Object.keys(ctmState.files).length : 0,
       registered: ctmState.registered, inAtlas: ctmState.inAtlas,
       missing: ctmState.missing, atlas: ctmState.atlas,
       quads: ctmState.quads, blocks: ctmState.blocks,
@@ -1583,6 +1621,20 @@
   /* ---------- the hooks ---------- */
 
   function installCtm() {
+    /* the client asks its resource manager for the file behind a sprite's name; for the pictures
+     * this seam holds, the answer is here rather than "not found" */
+    ctmState.resourceHook = C.wrap('nmcr_SimpleReloadableResourceManager_getResource', function (original) {
+      return function (manager, location) {
+        try {
+          var served = ctmServe(location);
+          if (served) return served;
+        } catch (e) {
+          if (!ctmState.error) ctmState.error = 'serve: ' + (e && e.message ? e.message : e);
+        }
+        return original.apply(this, arguments);
+      };
+    });
+
     /* the atlas build is where the pictures can still be given a place */
     var atlas = C.wrap('nmcrt_TextureMap_loadTextureAtlas', function (original) {
       return function (map) {
@@ -1619,7 +1671,8 @@
           return original.apply(this, args);
         };
       }),
-      'atlas: ' + atlas
+      'atlas: ' + atlas,
+      'resource: ' + ctmState.resourceHook
     ].join(', ');
     if (window.console) window.console.log('[forgejs] connected textures: ' + ctmState.hooked);
   }

@@ -1276,7 +1276,7 @@
         var ctm = ctmModule.createCtm({ note: note });
         var state = run.ctm = {
           enabled: window.__potatoCtm !== false,
-          rules: 0, pictures: 0, status: 'reading the packs',
+          rules: 0, pictures: 0, held: 0, status: 'reading the packs',
           atlas: 'idle', inAtlas: 0, quads: 0, error: null, summary: null
         };
 
@@ -1371,11 +1371,22 @@
             return 0;
           }
 
-          bridge.ctmFeed(names);
+          /* the bytes with the names: the client may not have this pack, the page does */
+          var held = {};
+          var packs = run.packs;
+          names.forEach(function (name) {
+            var path = ctmModule.atlasPath(name);
+            var bytes = null;
+            try { bytes = packs.getResource(path, 'assets'); } catch (e) { bytes = null; }
+            if (bytes && bytes.length) held[name] = bytes;
+          });
+          state.held = Object.keys(held).length;
+
+          bridge.ctmFeed(names, held);
           bridge.ctmRequestReload();
           state.status = 'named ' + names.length + ' picture(s); rebuilding the atlas';
           note('ctm', state.rules + ' rule(s) from ' + files.length + ' file(s), '
-            + names.length + ' picture(s) named to the client');
+            + names.length + ' picture(s) named, ' + state.held + ' read out of the pack');
           watch(0);
           return names.length;
         }
@@ -1405,6 +1416,7 @@
           parts.push(state.rules + ' rule' + (state.rules === 1 ? '' : 's'));
           parts.push(state.pictures + ' picture' + (state.pictures === 1 ? '' : 's'));
           parts.push(state.status);
+          if (state.held) parts.push(state.held + ' file' + (state.held === 1 ? '' : 's') + ' held');
           if (state.quads) parts.push(state.quads + ' quad' + (state.quads === 1 ? '' : 's') + ' connected');
           var summary = state.summary;
           if (summary && summary.registered && summary.atlas === 'live') {
