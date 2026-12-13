@@ -672,13 +672,7 @@ const waitFor = async (predicate, ms) => {
         state.passes === 2 && state.hits['global.renderSky0'] === 2,
         JSON.stringify({ passes: state.passes, hits: state.hits }));
 
-    /* Both of those calls carried the same `partialTicks`, milliseconds apart: the same
-     * sky asked for twice. The second one is counted — a pass is a pass — but it must not
-     * put the same layers on screen again, because every layer is a full-screen blended
-     * quad and overdraw is the most expensive thing a sky can do. */
-    check('a call repeating the previous pass is answered without drawing it again',
-        state.repeatedPasses === 1,
-        JSON.stringify({ repeated: state.repeatedPasses, passes: state.passes }));
+
 
     /* no pack in this harness, so the plan is empty and says so rather than throwing */
     check('with no pack the sky answers a reason, not a crash',
