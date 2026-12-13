@@ -203,8 +203,11 @@ function waitFor(predicate, ms) {
             check('a pack with no rule file is reported as that, by the name it looks for',
                 /none carries a mcpatcher\/ctm or optifine\/ctm rule file/.test(String(state.status)),
                 String(state.status));
-            check('and the answer counts the packs it did read', /pack(s)? on ·/.test(String(state.status)),
+            check('and the answer says how many packs it read', /1 pack read ·/.test(String(state.status)),
                 String(state.status));
+            check('the panel line names the list it asked, not a pack count',
+                /has not said which packs it has on|its storage|client's own list/.test(
+                    String(sb.__forgejsRun.ctmStatus())), String(sb.__forgejsRun.ctmStatus()));
         }
     }
 
@@ -221,7 +224,7 @@ function waitFor(predicate, ms) {
             const before = String(state.status);
             check('with no rule file on yet, the answer says which check came up empty',
                 /none carries a mcpatcher\/ctm or optifine\/ctm rule file/.test(before)
-                || /has not finished reading its packs/.test(before), before);
+                || /no installed pack has been read yet/.test(before), before);
             check('it does not claim the packs ship no rules',
                 !/ship(s)? no connected-texture rules/i.test(before), before);
 
@@ -234,6 +237,43 @@ function waitFor(predicate, ms) {
             check('and names its pictures', state.pictures === 47, String(state.pictures));
             check('and hands them to the client', fed.reloads >= 1 && fed.names && fed.names.length === 47,
                 String(fed.reloads));
+        }
+    }
+
+    /* ---------- the client's own list arrives, and the refresh hook is what re-reads ---------- */
+    {
+        const { sb } = makeSandbox();
+        await launch(sb);
+        const reached = !!(sb.__forgejsRun && sb.__forgejsRun.ctm);
+        check('a launch whose packs arrive late gets the stage', reached,
+            (sb.__forgejsRun || {}).stage);
+        if (reached) {
+            const state = sb.__forgejsRun.ctm;
+            await Promise.resolve(sb.__forgejsRun.ctmScan());
+            check('before the list arrives, the panel names what it did read and what failed',
+                /has not said which packs it has on|its storage: /.test(String(state.where)),
+                String(state.where));
+
+            /* the client's own repository answered: one folder on, and that folder is
+             * the pack — `run.packSource` is what `readPacks` leaves behind */
+            await installPack(sb, PACK);
+            sb.__forgejsRun.packSource = {
+                folders: ['BackportingGlassTextures-1.0'], problems: [], filtered: [], ignored: [],
+                fromGame: true, mountSource: 'selected'
+            };
+            check('nothing is read until the refresh hook is told', state.rules === 0,
+                String(state.rules));
+
+            sb.__forgejsRun.ctmRefresh();
+            check('the refresh hook reads the rules the moment the packs land', state.rules === 1,
+                String(state.rules));
+            check('and names the client\'s own list and the folder it read',
+                /client's own list: BackportingGlassTextures-1\.0/.test(String(state.where)),
+                String(state.where));
+            check('the panel line carries that source',
+                /client's own list: BackportingGlassTextures-1\.0/.test(
+                    String(sb.__forgejsRun.ctmStatus())), String(sb.__forgejsRun.ctmStatus()));
+            check('the pictures come with it', state.pictures === 47, String(state.pictures));
         }
     }
 
