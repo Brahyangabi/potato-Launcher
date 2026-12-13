@@ -466,6 +466,53 @@
    * (nleit_TeaVMRuntimeDeobfuscator_getAllClasses), so the java -> js class
    * direction comes from the client too. Both are lazy: nothing is scanned or
    * copied unless a mod actually asks for a symbol. */
+  /* ---------- the canvas context the client asks for ----------
+   *
+   * The client creates its WebGL context with this attribute set:
+   *
+   *   { antialias: false, depth: false, powerPreference: "high-performance",
+   *     desynchronized: true, preserveDrawingBuffer: false,
+   *     premultipliedAlpha: false, alpha: false }
+   *
+   * desynchronized is a low-latency hint: it takes the canvas out of the normal
+   * compositing queue, and how well that works is entirely up to the platform and
+   * the driver. Where it works badly the page still runs, still renders, and
+   * presents at a fraction of the rate the animation clock is ticking at — frames
+   * are drawn and then not shown, so every measurement taken inside the page shows
+   * work that finished, and the picture still stutters.
+   *
+   * This runs before any client code (the epilogue is spliced into the client's own
+   * body, ahead of its main), so it is installed before the context exists. Turning
+   * the hint off costs nothing when the platform handled it well, and window.__forgejsDesync
+   * = true (and window.__forgejsHighPerformance = true) puts them back.
+   */
+  try {
+    var proto = window.HTMLCanvasElement && window.HTMLCanvasElement.prototype;
+    if (proto && typeof proto.getContext === 'function' && !proto.__forgejsGetContext) {
+      var realGetContext = proto.getContext;
+      proto.getContext = function (type, attrs) {
+        try {
+          if (attrs && attrs.desynchronized === true && window.__forgejsDesync !== true) {
+            var copy = {};
+            for (var key in attrs) {
+              if (Object.prototype.hasOwnProperty.call(attrs, key)) copy[key] = attrs[key];
+            }
+            copy.desynchronized = false;
+            /* and the GPU it is drawn on: high-performance asks for the discrete card,
+             * and on a machine where that card is asleep, blocklisted or driving the
+             * screen through a copy, the request can land the page on a slower path than
+             * the default would have. default lets the browser keep WebGL on whichever
+             * GPU is compositing. */
+            if (window.__forgejsHighPerformance !== true) copy.powerPreference = 'default';
+            return realGetContext.call(this, type, copy);
+          }
+        } catch (e) { /* an attribute is not worth a failed context */ }
+        return realGetContext.apply(this, arguments);
+      };
+      proto.__forgejsGetContext = true;
+    }
+  } catch (e) { /* no canvas prototype here: nothing to adjust */ }
+
   var C = window.forgejsClient = window.forgejsClient || {};
   /**
    * Is a key held, from the client's own input state.
