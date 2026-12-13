@@ -1315,9 +1315,31 @@
   }
 
   /* the queue is answered on the game's thread: the client's own frame entry */
+  var ctmJoinWorld = null;
+  var ctmJoinPlayer = null;
+  var ctmJoinFrames = 0;
+  var ctmJoinSince = 0;
+  var ctmJoinReady = false;
+  function ctmObserveJoin(game, completed, now) {
+    var world = game && game.$world;
+    var player = game && game.$player;
+    if (!world || !player || ctmJoinScreen(game) || world !== ctmJoinWorld || player !== ctmJoinPlayer) {
+      ctmJoinWorld = world;
+      ctmJoinPlayer = player;
+      ctmJoinFrames = 0;
+      ctmJoinSince = now;
+      ctmJoinReady = false;
+    }
+    if (world && player && completed && !ctmJoinReady && !game.$currentScreen) {
+      ctmJoinFrames++;
+      ctmJoinReady = ctmJoinFrames >= 30 && now - ctmJoinSince >= 3000;
+    }
+  }
+
   function installScreenQueue() {
     var verdict = C.wrap('nmcr_EntityRenderer_updateCameraAndRender', function (original) {
       return function () {
+        ctmObserveJoin(mc(), false, Date.now());
         ctmResetMeshBudget();
         var out = original.apply(this, arguments);
         var busy = false;
@@ -1326,17 +1348,12 @@
           try { flushScreen(); } catch (e2) { fail('screen queue', e2); }
           try { ctmFlushReload(); } catch (e3) { fail('ctm reload', e3); }
         }
-        /* The pictures go in here, and deliberately not behind busy. That flag is the
-         * client's own frame budget and it is sticky: once one of its calls yields it stays
-         * set until the client resumes, so a gate on it is a pass that never runs -- and a
-         * pass that never runs looks exactly like a feature that does not work. The work
-         * here is a few GL writes and one bindTexture, which is what the sky does every
-         * frame with the same flag set. */
         ctmState.frames = (ctmState.frames | 0) + 1;
-        if (ctmWantsFrame()) {
+        ctmObserveJoin(mc(), !busy, Date.now());
+        if (!busy && ctmJoinReady && ctmWantsFrame()) {
           try { ctmBlitStep(); } catch (pixelsError) { fail('ctm pixels', pixelsError); }
         }
-        if (!busy) ctmRetryOneChunk();
+        if (!busy && ctmJoinReady) ctmRetryOneChunk();
         return out;
       };
     });
@@ -1593,7 +1610,7 @@
    */
   function ctmServe(location) {
     var files = ctmState.files;
-    if (!files || !location) return null;
+    if (window.__potatoCtmRebuild !== true || !files || !location) return null;
     /* A settled game, and nothing else.
      *
      * The client calls this from inside its own texture build, once per location, and
@@ -1618,7 +1635,7 @@
 
   function ctmRegister(map) {
     var names = ctmState.names;
-    if (!names || !names.length) return;
+    if (window.__potatoCtmRebuild !== true || !names || !names.length) return;
     /* The same rule, for the same reason: registering names into the build a join runs
      * is work inside a call that is yielding, and that is the freeze on the way in. */
     if (!ctmSettle()) return;
@@ -2263,26 +2280,6 @@
     return ctmUploadBlit(target, blit);
   }
 
-  /**
-   * A second way to reach the pass, for the launch where no frame does.
-   *
-   * The frame hook is one wrapper around one client method: if it is missing on a build,
-   * every frame passes and nothing is written, with no way to tell that from a pack that
-   * named nothing. So a slow timer drives the same steps until a frame has clearly taken
-   * over, and never touches a client method of its own -- the writes are plain GL calls.
-   */
-  function ctmWatchPixels() {
-    var tries = 0;
-    try { if (ctmState.watchdog) clearTimeout(ctmState.watchdog); } catch (e) { /* nothing to clear */ }
-    (function tick() {
-      /* a frame has reached the pass: that is the real driver, and this stops */
-      if ((ctmState.frames | 0) > 0) { ctmState.watchdog = 0; return; }
-      if (tries++ > 120) { ctmState.watchdog = 0; return; }
-      try { ctmBlitStep(); } catch (e) { /* the report says what it is stuck on */ }
-      ctmState.watchdog = setTimeout(tick, 1000);
-    })();
-  }
-
   /** whether the picture pass has anything left to do for the atlas on screen */
   function ctmWantsFrame() {
     if (!ctmState.names || !ctmState.names.length) return false;
@@ -2479,7 +2476,7 @@
   }
 
   function ctmSwap(state, pos, access, list) {
-    if (!ctmState.names || !ctmState.names.length || window.__potatoCtm === false) return null;
+    if (!ctmJoinReady || !ctmState.names || !ctmState.names.length || window.__potatoCtm === false) return null;
     if (!list || !state || !pos) { ctmCount('missing inputs'); return null; }
     /* Not gated on the pictures being in yet. The faces are baked into a chunk's own
      * buffer the moment they are meshed, so the ask has to be recorded on the way past even
@@ -2596,7 +2593,6 @@
     ctmState.missing = 0;
     ctmState.registered = 0;
     ctmState.frames = 0;
-    if (names.length) ctmWatchPixels();
     return true;
   };
 
@@ -2699,6 +2695,7 @@
       asked: ctmState.blocks | 0,
       trace: Object.assign({}, ctmTrace),
       chunksWaitingForTiles: ctmWaitingChunks.size,
+      joinGate: { ready: ctmJoinReady, completedFrames: ctmJoinFrames },
       pixelState: (function () {
         var asked = (ctmState.blocks | 0) + ' block(s) asked, ' + (ctmState.wantTotal | 0)
           + ' face(s) wanted a picture';
