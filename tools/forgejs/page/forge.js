@@ -2125,6 +2125,25 @@
     if (gpuTimer && gpuTimer.unref) gpuTimer.unref();
     watchLongFrames();
     installDirectPresent();
+    installAdaptiveScale();
+    /* one line, once, twelve seconds in: the frame as the client and the page see it.
+     * Nothing has to be opened for it, and it is the same line the panel shows. */
+    try {
+      var announce = setTimeout(function () {
+        try {
+          var stats = run.frameStats ? run.frameStats() : null;
+          if (!stats || !stats.samples || !window.console || typeof console.log !== 'function') return;
+          console.log('[forgejs] frame: ' + Math.round(stats.fps) + ' fps, '
+            + stats.ms.toFixed(1) + ' ms (worst ' + Math.round(stats.worst) + ' ms)'
+            + (typeof stats.busyMs === 'number' ? ', JS ' + stats.busyMs.toFixed(1) + ' ms' : '')
+            + (typeof stats.presentMs === 'number' ? ', present ' + stats.presentMs.toFixed(1) + ' ms' : '')
+            + (stats.gpu && stats.gpu.renderer ? ', ' + stats.gpu.renderer : '')
+            + (stats.directPresent ? ', direct present' : '')
+            + (stats.renderScale ? ', scale ' + stats.renderScale : ''));
+        } catch (e) { /* the announcement is not worth a crash */ }
+      }, 12000);
+      if (announce && announce.unref) announce.unref();
+    } catch (e) { /* no timers, no announcement */ }
     installSleepClock();
     installSkyHook();
     installCloudHook();
@@ -3493,6 +3512,65 @@
       /* a readback that is not allowed is not evidence of a blank canvas */
       return false;
     }
+  }
+
+  /**
+   * Trade resolution for frames only when the trade actually pays.
+   *
+   * Resolution is the one lever that helps when the cost is fragments per frame, which is
+   * what a software rasteriser makes of every pass — and it is worthless when the cost is
+   * anywhere else. So it is never assumed: the frame interval is measured, one step is
+   * taken, and the interval is measured again. If the step bought less than a tenth of the
+   * frame, it is undone and the scaling stops for the session. A blurry picture is only
+   * worth having when it is visibly faster.
+   */
+  function installAdaptiveScale() {
+    if (run.adaptiveScaleInstalled) return;
+    run.adaptiveScaleInstalled = true;
+    if (run.adaptiveScale === false) return;
+    var current = function () {
+      return run.renderScale === null || run.renderScale === undefined ? 1 : run.renderScale;
+    };
+    var trial = null;
+    var step = function () {
+      try {
+        if (run.adaptiveScale === false) { run.adaptiveTimer = setTimeout(step, 30000); return; }
+        var stats = run.frameStats ? run.frameStats() : null;
+        var ms = stats && stats.samples >= 60 ? stats.ms : null;
+        if (ms === null) { run.adaptiveTimer = setTimeout(step, 3000); return; }
+        if (trial) {
+          /* did the step buy a frame? a tenth of the interval is the bar */
+          if (ms < trial.before * 0.9) {
+            run.adaptiveWins = (run.adaptiveWins || 0) + 1;
+            trial = null;
+            run.adaptiveHeld = true;
+          } else {
+            setRenderScale(trial.scale);
+            run.adaptiveScale = false;
+            run.adaptiveWhy = 'resolution was not the cost ('
+              + Math.round(trial.before) + ' ms -> ' + Math.round(ms) + ' ms): scaling stopped';
+            if (window.console && typeof console.log === 'function') {
+              console.log('[forgejs] ' + run.adaptiveWhy);
+            }
+            return;
+          }
+        }
+        if (!run.adaptiveHeld && ms > 45 && current() > 0.51) {
+          var next = Math.max(0.5, Math.round(current() * 0.85 * 100) / 100);
+          if (next < current()) {
+            trial = { before: ms, scale: current() };
+            setRenderScale(next);
+            if (window.console && typeof console.log === 'function' && !run.adaptiveNoted) {
+              run.adaptiveNoted = true;
+              console.log('[forgejs] frame is ' + Math.round(ms) + ' ms; trying ' + next
+                + ' render scale to see whether fragments are the cost');
+            }
+          }
+        }
+      } catch (e) { /* a scale that cannot be read is not a frame */ }
+      run.adaptiveTimer = setTimeout(step, 5000);
+    };
+    step();
   }
 
   function installDirectPresent() {
