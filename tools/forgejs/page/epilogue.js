@@ -586,6 +586,43 @@
   } catch (e) { /* no canvas prototype here: nothing to adjust */ }
 
   var C = window.forgejsClient = window.forgejsClient || {};
+
+  /* ---------- the bisect ----------
+   *
+   * A launch that stops on the splash screen cannot be asked anything: no menu, no
+   * panel, and no way to turn a part of this off and try again from inside it. So the
+   * page can bisect itself, one launch per bundle.
+   *
+   * potato.forgejs.bisect = "0" starts it. Each launch installs exactly one bundle,
+   * prints which, and moves the number on before the client starts: relaunch and the
+   * next bundle is tried. The launch that hangs is the bundle that printed in the
+   * console just before it — which is the answer, without needing to type anything
+   * between attempts or to reach a screen that never appears.
+   */
+  var GROUPS = ['none', 'page', 'menu', 'screen', 'ctm', 'all'];
+  var groupAt = GROUPS.length - 1;
+  var bisectOn = false;
+  try {
+    var bisectRaw = window.localStorage && window.localStorage.getItem('potato.forgejs.bisect');
+    if (bisectRaw !== null && bisectRaw !== undefined && bisectRaw !== '') {
+      bisectOn = true;
+      var wanted = parseInt(bisectRaw, 10);
+      if (!isNaN(wanted) && wanted >= 0 && wanted < GROUPS.length) groupAt = wanted;
+      var following = groupAt + 1;
+      if (following < GROUPS.length) window.localStorage.setItem('potato.forgejs.bisect', String(following));
+      else window.localStorage.removeItem('potato.forgejs.bisect');
+    }
+  } catch (e3) { /* no storage: everything, as usual */ }
+  var group = GROUPS[groupAt];
+  C.only = function (name) { return group === 'all' || group === name; };
+  C.group = group;
+  window.__forgejsGroup = group;
+  if (bisectOn && window.console) {
+    window.console.log('[forgejs] bisect ' + (groupAt + 1) + '/' + GROUPS.length
+      + ': this launch installs only "' + group + '"'
+      + (groupAt + 1 < GROUPS.length ? ' — the next relaunch tries "' + GROUPS[groupAt + 1] + '"'
+        : ' — that was the last bundle'));
+  }
   /**
    * Is a key held, from the client's own input state.
    *
@@ -1831,10 +1868,14 @@
 
   C.v = 2;
 
-  /* last, because these need C.wrapMethod and C.wrap and the helpers above them */
-  installScreenHooks();
-  installStartupSkip();
-  installScreenQueue();
+  /* last, because these need C.wrapMethod and C.wrap and the helpers above them.
+   * Gated by the bisect: a bundle that is not this launch's is not installed at all. */
+  if (C.only('menu')) installScreenHooks();
+  if (C.only('screen')) { installStartupSkip(); installScreenQueue(); }
+  /* the connected-texture seam has its own switch and its own moment: normally it is
+   * installed by the page once the client is up, and inside the bisect it is installed
+   * here so that a launch can be asked about it alone */
+  if (C.only('ctm') && group === 'ctm') { try { installCtm(); } catch (e4) { /* reported below */ } }
 
   if (window.console) window.console.log('[forgejs] epilogue live inside the client');
   } catch (e) {
