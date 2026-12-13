@@ -642,7 +642,8 @@
       /* the client can be asked at any time; ask before reporting it could not be */
       var asked = null;
       if (run.packSource && run.packSource.fromGame === false && typeof run.askGamePacks === 'function') {
-        try { asked = run.askGamePacks(); } catch (e) { asked = null; }
+        /* forced: a cached list is the answer from before the player switched packs */
+        try { asked = run.askGamePacks(true); } catch (e) { asked = null; }
       }
       if (asked) {
         add('Packs', 'the game\'s own list names ' + asked.length + ' pack(s); reading again');

@@ -832,32 +832,69 @@
        * proves the list is readable at any time — it is a static field — so it is read
        * here as well, at boot, from the same scope the console uses.
        */
-      run.askGamePacks = function () {
-        if (run.gameMounts && (run.gameMounts.source === 'selected' || run.gameMounts.source === 'settings')) {
-          return run.gameMounts;
-        }
+      /**
+       * The client's own list, asked fresh.
+       *
+       * Reading it once is wrong in a way the player finds immediately: equipping a
+       * different pack in the client's menu changes what should be drawn, and a list
+       * cached at boot keeps answering with the packs from before — the panel then
+       * reports the old pack as "on" and the sky never changes until the page is
+       * reloaded. So the question is re-asked, and asking is cheap: these are field
+       * reads (`$repositoryEntries` is a static), not client calls, and nothing here
+       * runs inside a frame.
+       */
+      function readGameMounts() {
         var clientBridge = window.forgejsClient;
         if (!clientBridge || typeof clientBridge.lookup !== 'function') return null;
         var clientPacks = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
         var table = run.classTable || (window.__forgejsRun && window.__forgejsRun.classTable) || null;
         var found = null;
-        try { found = clientPacks.readMounts(null, clientBridge, table); } catch (e) { /* nothing yet */ }
+        try { found = clientPacks.readMounts(null, clientBridge, table); } catch (e) { return null; }
         if (!found || (found.source !== 'selected' && found.source !== 'settings')) return null;
+        return found;
+      }
+
+      /** Whether two mount lists name the same folders, in any order. */
+      function sameMounts(a, b) {
+        if (!a || !b) return false;
+        var clientPacks = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
+        var one = clientPacks.folderNames(a).map(function (n) { return n.toLowerCase(); }).sort();
+        var two = clientPacks.folderNames(b).map(function (n) { return n.toLowerCase(); }).sort();
+        return one.length === two.length && one.every(function (n, i) { return n === two[i]; });
+      }
+
+      /**
+       * Ask now. `force` re-reads even when a list is already known — the panel and
+       * the watcher both do, because "already known" is exactly the stale answer.
+       */
+      run.askGamePacks = function (force) {
+        if (!force && run.gameMounts
+          && (run.gameMounts.source === 'selected' || run.gameMounts.source === 'settings')) {
+          return run.gameMounts;
+        }
+        var found = readGameMounts();
+        if (!found) return null;
+        var changed = !sameMounts(run.gameMounts, found);
         run.gameMounts = found;
         if (run.skyState) run.skyState.mounts = found;
-        if (typeof run.onMounts === 'function') {
+        if (changed && typeof run.onMounts === 'function') {
           try { run.onMounts(found); } catch (e) { /* the re-read is already queued */ }
         }
         return found;
       };
-      /* once early, and then on a slow timer until the client answers: the game
-       * instance is constructed after this runs on this build */
-      run.askGamePacks();
-      var tries = 0;
-      var timer = setInterval(function () {
-        if (run.gameMounts || ++tries > 60) return clearInterval(timer);
-        run.askGamePacks();
-      }, 1000);
+
+      /* Fast until the client answers, then steady: the pack menu is in the game, so
+       * the only way to notice it is to keep asking. Field reads, no client calls. */
+      /* asked on the next turn, because `run.onMounts` — the thing that turns a list
+       * into a re-read — is defined twenty lines below this one */
+      setTimeout(function () { run.askGamePacks(true); }, 0);
+      run.packsWatcher = setInterval(function () { run.askGamePacks(true); }, 2000);
+      /* a test process must not be held open by this */
+      if (run.packsWatcher && run.packsWatcher.unref) run.packsWatcher.unref();
+      run.stopGamePacks = function () {
+        if (run.packsWatcher) clearInterval(run.packsWatcher);
+        run.packsWatcher = null;
+      };
 
       run.onMounts = function (mounts) {
         if (!mounts || (mounts.source !== 'selected' && mounts.source !== 'settings')) {
