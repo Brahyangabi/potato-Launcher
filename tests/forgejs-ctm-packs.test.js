@@ -93,7 +93,8 @@ function makeSandbox() {
         ctmSummary: () => {
             fed.asked += 1;
             return { registered: true, atlas: 'live', inAtlas: fed.names ? fed.names.length : 0,
-                named: fed.names ? fed.names.length : 0, quads: 0, reloads: fed.reloads };
+                named: fed.names ? fed.names.length : 0, quads: 0, reloads: fed.reloads,
+                ready: true };
         }
     };
     sb.__forgejsConfig = {

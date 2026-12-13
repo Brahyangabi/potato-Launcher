@@ -787,6 +787,42 @@ const waitFor = async (predicate, ms) => {
         }
     }
 
+    /* ---------- the rebuild waits for the client's own loading screen ---------- */
+    {
+        /* A launch that hung on the splash screen: the page asked for a texture rebuild
+         * while the client was running that same load to get up. The seam must keep the
+         * request and answer it after the loading screen is gone. */
+        let mc = null;
+        try { mc = sb.__rig.screen('nmc_Minecraft'); } catch (e) { mc = null; }
+        check('the client\'s Minecraft class can be built here', !!mc, String(!!mc));
+        if (mc) {
+            sb.__rig.setMinecraft(mc);
+            mc.$loadingScreen = { $progress: 0 };
+            check('while the loading screen is up, no rebuild may be asked for',
+                sb.forgejsClient.ctmCanFlush() === false,
+                String(sb.forgejsClient.ctmCanFlush()));
+            check('the summary reports the same, and what is queued',
+                sb.forgejsClient.ctmSummary().ready === false,
+                JSON.stringify(sb.forgejsClient.ctmSummary()));
+
+            sb.forgejsClient.ctmRequestReload();
+            const queued = sb.forgejsClient.ctmFlush();
+            check('a queued rebuild stays queued instead of running inside the load',
+                queued.reloadAsked === true && queued.reloads === 0 && !queued.error,
+                JSON.stringify(queued));
+            check('and no resource is built for the client while it loads',
+                sb.forgejsClient.ctmSummary().reloads === 0);
+
+            mc.$loadingScreen = null;
+            check('once the loading screen is gone the rebuild may run',
+                sb.forgejsClient.ctmCanFlush() === true,
+                String(sb.forgejsClient.ctmCanFlush()));
+            const after = sb.forgejsClient.ctmFlush();
+            check('the request is answered, not dropped',
+                after.reloadAsked === false, JSON.stringify(after));
+        }
+    }
+
     /* ---------- the packs the client has on, read from its own repository ---------- */
     {
         /* This is the answer the connected-texture reader uses, and the one the custom
