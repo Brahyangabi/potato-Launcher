@@ -80,6 +80,8 @@ check('the rule file is found the same way',
     !!one.getResource('minecraft:mcpatcher/ctm/glass/0.properties', 'assets'));
 check('a file the pack does not hold is null, not a throw',
     one.getResource('minecraft:mcpatcher/ctm/glass/9.properties', 'assets') === null);
+check('an entry name is read the same way as a location',
+    !!one.getInputStream('assets/minecraft/mcpatcher/ctm/glass/0.properties'));
 check('a missing file is answered by the pack\'s own existence test',
     one.hasResource('minecraft:mcpatcher/ctm/glass/9.properties', 'assets') === false);
 
