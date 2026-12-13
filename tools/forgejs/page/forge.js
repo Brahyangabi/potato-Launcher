@@ -1053,6 +1053,18 @@
             found: !!found
           };
         },
+        /* What the client answers when the *mod* asks. A renderer that asks
+         * "is this player wearing the jacket?" and gets "no" draws nothing, and
+         * nothing about that is visible from the outside: the call succeeded, the
+         * answer was false. Counted per method so the report can print the answers. */
+        onAnswer: function (owner, name, value) {
+          var key = String(owner).replace(/^net\.minecraft\.(client\.|entity\.|)/, '') + '.' + String(name);
+          var seen = run.answers = run.answers || {};
+          var slot = seen[key] = seen[key] || { yes: 0, no: 0, other: 0 };
+          if (value === true) slot.yes += 1;
+          else if (value === false) slot.no += 1;
+          else slot.other += 1;
+        },
         /* LWJGL's keyboard, answered by the client's own input state */
         keyDown: function (key) {
           var b = window.forgejsClient;
@@ -1265,6 +1277,11 @@
       if (!run.layers) run.layers = { calls: {}, errors: [] };
       var key = cls.slice(cls.lastIndexOf('.') + 1) + '.' + name;
       run.layers.calls[key] = (run.layers.calls[key] || 0) + 1;
+      /* whether a layer renderer that ran actually submitted geometry: a renderer
+       * that runs and submits nothing failed a condition, one that submits and shows
+       * nothing is a state problem, and they need different fixes */
+      run.layers.inCall = key;
+      run.layers.draws = run.layers.draws || {};
       /* The layer renderer draws its geometry with whatever texture the client has
        * bound — it binds nothing itself, exactly like vanilla's layer pipeline,
        * which leaves the entity's skin bound. So "which texture was bound at this
@@ -1277,6 +1294,7 @@
       var matrix = matrixDepth();
       var layerFrame = null;
       if (name === 'doRenderLayer' || name === 'renderLayers') layerFrame = bindForLayerDraw(run);
+      var drawsBefore = run.drawCapture ? run.drawCapture.draws : null;
       try {
         var answer = invoke.call(this, className, name, desc, args, receiver);
         /* `setupModel` is the mod's own question — "does this player have a skin I
@@ -1304,6 +1322,13 @@
         throw error;
       } finally {
         restoreBoundTexture(layerFrame);
+        if (drawsBefore !== null && run.drawCapture) {
+          var submitted = run.drawCapture.draws - drawsBefore;
+          var bucket = run.layers.draws[key] = run.layers.draws[key] || { calls: 0, draws: 0 };
+          bucket.calls += 1;
+          bucket.draws += submitted;
+        }
+        run.layers.inCall = null;
       }
     };
   }
@@ -2311,6 +2336,16 @@
           }
         }
       } catch (e) { mask = 0; }
+      if (!mask && !names.length && state.mask === null) {
+        /* an unreadable table is not an empty one: vanilla's own default is every
+         * part on, so that is the assumption, and the report names it */
+        try {
+          var mc2 = clientInstance();
+          var set2 = mc2 && mc2.$gameSettings && mc2.$gameSettings.$setModelParts;
+          var read = !!(set2 && set2.$backingMap);
+          if (!read) { mask = 127; state.assumed = true; }
+        } catch (e2) { mask = 127; state.assumed = true; }
+      }
       if (mask) { state.mask = mask; state.parts = names; }
       return mask;
     }
@@ -2344,7 +2379,11 @@
         var entry = values[i];
         var boxed = entry && entry.$value16;
         if (boxed && typeof boxed.$value11 === 'number') {
-          if (boxed.$value11 !== mask) { boxed.$value11 = mask; state.wrote += 1; }
+          /* bits are only ever added: a part the player has on must never be turned
+           * off by a settings read this port got wrong, so the byte is ORed, not
+           * replaced — and if it was already right, nothing is written at all */
+          var merged = boxed.$value11 | mask;
+          if (merged !== boxed.$value11) { boxed.$value11 = merged; state.wrote += 1; }
           state.patched = true;
           note('parts', 'the player\'s skin parts are now ' + mask + ' ('
             + (state.parts.length ? state.parts.join(', ') : 'every part on')

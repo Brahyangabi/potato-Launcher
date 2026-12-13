@@ -285,6 +285,36 @@ const presentSkin = presentRuntime.invoke({ kind: 'invokestatic', owner: SKIN_OW
 check('a client that has the method is never overruled by the shim',
     presentSkin === 'the client\'s own answer', String(presentSkin));
 
+/* ---------- what the client answers the mod, when the answer is yes/no ---------- */
+
+/* A renderer decides by asking the client a boolean: "is this player wearing the
+ * jacket?" was answered NO for every part in a real launch while the client's own
+ * code answered yes, and nothing in the report said which. The answer is handed out
+ * as data so the page can print it. */
+const answers = [];
+const askedRuntime = createRuntime({
+    srg, loadedMods: [],
+    onAnswer: (owner, member, value) => answers.push(owner + '#' + member + '=' + value)
+});
+askedRuntime.client.mount('net.minecraft.entity.player.EntityPlayer', 'isWearing', () => 0);
+askedRuntime.invoke({ kind: 'invokevirtual', owner: 'net.minecraft.entity.player.EntityPlayer',
+    name: 'func_175148_a', desc: '(Lnet/minecraft/entity/player/EnumPlayerModelParts;)Z',
+    args: [{}], receiver: {} });
+check('a boolean the client answered is handed out as data',
+    answers.length === 1 && answers[0] === 'net.minecraft.entity.player.EntityPlayer#isWearing=false',
+    JSON.stringify(answers));
+askedRuntime.client.mount('net.minecraft.entity.player.EntityPlayer', 'isWearing', () => 1);
+askedRuntime.invoke({ kind: 'invokevirtual', owner: 'net.minecraft.entity.player.EntityPlayer',
+    name: 'func_175148_a', desc: '(Lnet/minecraft/entity/player/EnumPlayerModelParts;)Z',
+    args: [{}], receiver: {} });
+check('and 1 from the client is a yes', answers[1] === 'net.minecraft.entity.player.EntityPlayer#isWearing=true',
+    JSON.stringify(answers));
+askedRuntime.client.mount('net.minecraft.entity.player.EntityPlayer', 'getFoodStats', () => 20);
+askedRuntime.invoke({ kind: 'invokevirtual', owner: 'net.minecraft.entity.player.EntityPlayer',
+    name: 'func_71024_bL', desc: '()Lnet/minecraft/util/FoodStats;', args: [], receiver: {} });
+check('a method whose answer is not a boolean is not reported as one',
+    answers.length === 2, JSON.stringify(answers));
+
 /* ---------- methods this client build pruned ---------- */
 const shimRuntime = createRuntime({ srg, loadedMods: [] });
 const callShim = (owner, name, desc, args, receiver) => shimRuntime.invoke({

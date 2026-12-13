@@ -342,6 +342,30 @@
           return cls.replace(/(FeatureRenderer|Renderer)$/, '') + ' ' + byClass[cls];
         }).join(', ') + ')';
       }
+      /* and what each of them actually put on the wire: a layer renderer that runs
+       * and submits no geometry failed a condition, one that submits and shows
+       * nothing is a state problem — different faults, different fixes */
+      var draws = run.layers.draws || {};
+      var drawNames = Object.keys(draws);
+      if (drawNames.length) {
+        text += ' · geometry: ' + drawNames.map(function (name) {
+          var bucket = draws[name];
+          return name.replace(/(FeatureRenderer|Renderer)/, ' ') + bucket.calls + ' call'
+            + (bucket.calls === 1 ? '' : 's') + ', ' + bucket.draws + ' draw' + (bucket.draws === 1 ? '' : 's');
+        }).join(' · ');
+      }
+      /* what the client answered when the mod asked it a yes/no question */
+      var answers = run.answers || {};
+      var asked = Object.keys(answers).filter(function (name) {
+        return /isWearing$/.test(name) || /IsWearing$/.test(name);
+      });
+      if (asked.length) {
+        text += ' · it asked the client ' + asked.map(function (name) {
+          var slot = answers[name];
+          return name.slice(name.lastIndexOf('.') + 1) + ' ' + (slot.yes + slot.no + slot.other)
+            + ' times and got ' + slot.yes + ' yes';
+        }).join(', ');
+      }
       if (run.layers.errors && run.layers.errors.length) {
         var firstError = run.layers.errors[0];
         text += ' · stopped in ' + firstError.call + ': ' + firstError.why;
@@ -388,7 +412,8 @@
      * which looks like "the mod only did the hair". */
     if (run.skinParts) {
       var skin = run.skinParts;
-      var parts = skin.parts.length ? skin.parts.join(', ') : 'every part';
+      var parts = skin.parts.length ? skin.parts.join(', ')
+        : (skin.assumed ? 'every part (its settings list could not be read)' : 'every part');
       var line;
       if (skin.why) line = skin.why;
       else if (skin.patched) {
