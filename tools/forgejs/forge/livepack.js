@@ -110,6 +110,8 @@ function createLivePack(pack, opts) {
     const native = value.$nativeString;
     return typeof native === 'string' ? native : null;
   };
+  const withinFrame = typeof options.withinFrame === 'function' ? options.withinFrame : () => false;
+  const defer = typeof options.defer === 'function' ? options.defer : (fn) => { setTimeout(fn, 0); };
   const read = methodLike(pack, /getInputStream$/i) || methodLike(pack, /getResource$/i);
   const exists = methodLike(pack, /resourceExists$/i) || methodLike(pack, /hasResourceName$/i);
   const index = methodLike(pack, /getEaglerFileIndex$/i) || methodLike(pack, /getFileIndex$/i);
@@ -118,11 +120,38 @@ function createLivePack(pack, opts) {
     || textFieldLike(pack, /resourcePackFile/i)
     || 'pack';
   let cache = null;
+  let warming = false;
+  /* bytes already read out of this pack, by entry name. A file is read once, and a
+   * frame only ever sees what was read outside one. */
+  const bytes = new Map();
+
+  /** do the work on the next turn, and only once at a time */
+  function warmLater(work) {
+    if (warming) return;
+    warming = true;
+    defer(() => {
+      warming = false;
+      try { work(); } catch (e) { /* the next ask tries again */ }
+      /* whatever asked during the frame was answered with nothing; the reader that
+       * asked has to be told the bytes are in hand now */
+      if (typeof options.onWarm === 'function') {
+        try { options.onWarm(); } catch (e) { /* a report, not a requirement */ }
+      }
+    });
+  }
 
   /** `assets/<domain>/<path>` for every file the pack's own index lists */
   function entries() {
     if (cache) return cache;
     if (!index) return (cache = []);
+    /* Enumerating a pack is a read of the client's own filesystem. Doing it inside a
+     * draw can hold the frame open -- this client stops at the loading screen when it
+     * is asked for its packs mid-frame -- so the frame gets an empty list and the read
+     * happens on the next turn. */
+    if (withinFrame()) {
+      warmLater(() => { entries(); });
+      return [];
+    }
     let listed = [];
     try { listed = textsOf(index.call(pack), text) || []; } catch (e) { listed = []; }
     /* an index may list `assets/minecraft/…` whole or only the part below the
@@ -163,6 +192,8 @@ function createLivePack(pack, opts) {
     getResource(loc, type) {
       if (!read) return null;
       const text2 = String(loc || '');
+      const cached = bytes.get(text2);
+      if (cached) return cached;
       const colon = text2.indexOf(':');
       /* `domain:path` is what the pack API takes; `domain/path` is what a zip entry
        * looks like once the `assets/` prefix is off it, and both arrive here */
@@ -176,9 +207,23 @@ function createLivePack(pack, opts) {
         domain = slash < 0 ? 'minecraft' : text2.slice(0, slash);
         path = slash < 0 ? text2 : text2.slice(slash + 1);
       }
-      let bytes = null;
-      try { bytes = read.call(pack, at(domain + ':' + path)); } catch (e) { return null; }
-      return bytes && bytes.length ? bytes : null;
+      const entryName = 'assets/' + domain + '/' + path;
+      const held = bytes.get(entryName);
+      if (held) return held;
+      /* same rule as the listing: a frame may use what is already in hand, never
+       * start a filesystem read of its own */
+      if (withinFrame()) {
+        warmLater(() => { api.getResource(text2, type); });
+        return null;
+      }
+      let readBytes = null;
+      try { readBytes = read.call(pack, at(domain + ':' + path)); } catch (e) { readBytes = null; }
+      if (readBytes && readBytes.length) {
+        bytes.set(text2, readBytes);
+        bytes.set(entryName, readBytes);
+        return readBytes;
+      }
+      return null;
     },
     getInputStream(entryName) {
       const path = String(entryName || '');
@@ -192,7 +237,11 @@ function createLivePack(pack, opts) {
       }
       return !!api.getResource(loc, type);
     },
-    files: pack
+    files: pack,
+    /** how many files have really been read out of this pack */
+    readCount() { return bytes.size; },
+    /** the bytes in hand, if this pack has already handed them over */
+    heldBytes(entryName) { return bytes.get(entryName) || null; }
   };
   return api;
 }

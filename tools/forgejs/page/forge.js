@@ -810,7 +810,19 @@
         || (typeof readGameMounts === 'function' ? readGameMounts() : null);
       livePacks = liveModule.fromMounts(mounts, {
         location: liveBridge && typeof liveBridge.liveLocation === 'function' ? liveBridge.liveLocation : null,
-        text: liveBridge && typeof liveBridge.clientText === 'function' ? liveBridge.clientText : null
+        text: liveBridge && typeof liveBridge.clientText === 'function' ? liveBridge.clientText : null,
+        /* the reader must not start a filesystem read of its own inside a draw: a held
+         * frame is a launch that stops at the loading screen */
+        withinFrame: function () { return !!run.inFrame; },
+        defer: function (work) { setTimeout(work, 0); },
+        /* a frame answered with nothing; once the read is done, the sky is asked again */
+        onWarm: function () { if (run.sky && typeof run.sky.refresh === 'function') run.sky.refresh(); }
+      });
+      /* enumerate them now, while this is not a frame: the sky asks for the same list on
+       * its first draw, and an enumeration inside a frame is the thing that freezes a
+       * launch at the loading screen */
+      livePacks.forEach(function (one) {
+        try { one.listResources('assets'); } catch (e) { /* the line below says so */ }
       });
       if (livePacks.length) {
         note('packs', livePacks.length + ' pack' + (livePacks.length === 1 ? '' : 's')
@@ -3567,6 +3579,19 @@
      * them has already crashed this client once, in the constructor, on the other
      * overload.
      */
+    /**
+     * Run one sky draw with the frame flag set.
+     *
+     * `run.inFrame` is how the pack reader knows it is about to be asked for the packs
+     * from inside a draw. A filesystem read there can hold the frame open, and a held
+     * frame is a launch that stops at the loading screen -- so the read is refused and
+     * queued for the next turn instead, and the frame draws what it already has.
+     */
+    function inFrame(fn) {
+      run.inFrame = true;
+      try { return fn(); } finally { run.inFrame = false; }
+    }
+
     function frame(original, self, args, where) {
       state.hits[where] = (state.hits[where] || 0) + 1;
       if (!state.mounts) {
@@ -3581,8 +3606,23 @@
         }
         if (mounts) {
           state.mounts = mounts;
+          /* The list is read here because this is where the game hands it over, but
+           * nothing else happens in the frame: reading the packs is a filesystem read
+           * of the client's own, and a read that lands inside a render frame can hold
+           * the frame open -- which is a game that stops at the loading screen rather
+           * than one that draws a wrong sky. So it is queued for the next turn. */
           if (typeof run.onMounts === 'function') {
-            try { run.onMounts(mounts); } catch (e) { /* never break a frame over a report */ }
+            run.pendingMounts = mounts;
+            if (!run.mountsQueued) {
+              run.mountsQueued = true;
+              setTimeout(function () {
+                run.mountsQueued = false;
+                var queued = run.pendingMounts;
+                run.pendingMounts = null;
+                if (!queued) return;
+                try { run.onMounts(queued); } catch (e) { /* the read is already queued */ }
+              }, 0);
+            }
           }
         } else if (!state.mountsWhy) {
           state.mountsWhy = gamePacks.diagnose(candidates[0], bridge, run.classTable);
@@ -3692,7 +3732,16 @@
       install(label, function () {
         return bridge.wrap(global, function (original) {
           return function () {
-            return frame(original, null, Array.prototype.slice.call(arguments), label);
+            var args = Array.prototype.slice.call(arguments);
+            try {
+              return inFrame(function () { return frame(original, null, args, label); });
+            } catch (error) {
+              /* a draw of ours that throws must not take the client's frame with it:
+               * that is a game that stops dead, and it looks like a frozen loading
+               * screen rather than like a sky that failed */
+              if (run.skyState) run.skyState.error = String(error && error.message || error);
+              return original.apply(this, args);
+            }
           };
         });
       });
@@ -3702,7 +3751,14 @@
         install('prototype.' + key, function () {
           return bridge.wrapMethod('nmcr_RenderGlobal', key, function (original) {
             return function () {
-              return frame(original, this, Array.prototype.slice.call(arguments), 'prototype.' + key);
+              var self = this;
+              var args = Array.prototype.slice.call(arguments);
+              try {
+                return inFrame(function () { return frame(original, self, args, 'prototype.' + key); });
+              } catch (error) {
+                if (run.skyState) run.skyState.error = String(error && error.message || error);
+                return original.apply(self, args);
+              }
             };
           });
         }, true);

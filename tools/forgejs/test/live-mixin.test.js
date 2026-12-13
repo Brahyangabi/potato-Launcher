@@ -228,6 +228,12 @@ try {
         /* the game's own resource-pack repository, built out of the client's classes:
          * four folder packs, installed in the order the packs screen would list them.
          * Nothing here is a fake shape — these are the client's constructors. */
+        + ' adapterWith: function (pack, opts) {'
+        + ' var lp = window.ForgeJS.require("tools/forgejs/forge/livepack.js");'
+        + ' var b = window.forgejsClient;'
+        + ' return lp.createLivePack(pack, { location: b.liveLocation, text: b.clientText,'
+        + '   withinFrame: opts.withinFrame, defer: opts.defer });'
+        + ' },'
         + ' skyFromPacks: function (packs) {'
         + ' var sky = window.ForgeJS.require("tools/forgejs/forge/customsky.js");'
         + ' var list = { packs: function () { return packs; } };'
@@ -894,6 +900,33 @@ const waitFor = async (predicate, ms) => {
         }
     }
 
+    /* ---------- what a frame costs when the packs are live ---------- */
+    {
+        sb.__rig.setPacks(['Big Pack']);
+        const mounts = sb.__rig.mountsForPage();
+        const files = {};
+        for (let i = 0; i < 4000; i++) files['assets/minecraft/textures/block/f' + i + '.png'] = 'x';
+        files['assets/minecraft/mcpatcher/sky/world0/sky1.properties'] = 'blend=replace';
+        mounts.forEach((mount) => {
+            mount.pack.$getEaglerFileIndex = () => Object.keys(files);
+            mount.pack.$getInputStream = (where) => {
+                const name = where && where.$resourceDomain !== undefined
+                    ? where.$resourceDomain + ':' + where.$resourcePath : String(where);
+                return new TextEncoder().encode(files['assets/' + name.replace(':', '/')] || '');
+            };
+        });
+        const live = sb.__rig.livePacks();
+        const t0 = Date.now();
+        for (let i = 0; i < 60; i++) live[0].listResources('assets');
+        const listMs = Date.now() - t0;
+        const t1 = Date.now();
+        for (let i = 0; i < 60; i++) live[0].getInputStream('assets/minecraft/textures/block/f1.png');
+        const readMs = Date.now() - t1;
+        check('listing a big pack 60 times is not a stall', listMs < 1500, listMs + 'ms');
+        check('reading a file 60 times is not a stall', readMs < 1500, readMs + 'ms');
+        console.log('COST list60=' + listMs + 'ms read60=' + readMs + 'ms');
+    }
+
     /* ---------- the sky draws from the client's own pack, not from a copy ---------- */
     {
         /* Two packs that both ship a sky: the player's own, mounted by the client, and a
@@ -955,6 +988,38 @@ const waitFor = async (predicate, ms) => {
             String(sky.summary).indexOf('Rem Ani' + 'me Sky Overlay') >= 0
             && String(sky.summary).indexOf('Bare Bones') < 0,
             String(sky.summary));
+    }
+
+    /* ---------- a frame never starts a read of its own ---------- */
+    {
+        /* This is the loading-screen stall: the page was asked for the packs from inside
+         * a sky draw, and a filesystem read there can hold the frame open. Inside a
+         * frame the reader must answer from what it already has (nothing, the first
+         * time) and queue the read; outside one it must read. */
+        sb.__rig.setPacks(['Frame Pack']);
+        const mounts = sb.__rig.mountsForPage();
+        let inside = true;
+        let clientReads = 0;
+        const queued = [];
+        mounts.forEach((mount) => {
+            mount.pack.$getEaglerFileIndex = () => { clientReads += 1; return ['mcpatcher/sky/world0/sky1.properties']; };
+            mount.pack.$getInputStream = () => { clientReads += 1; return new TextEncoder().encode('x'); };
+        });
+        const one = sb.__rig.adapterWith(mounts[0].pack, {
+            withinFrame: () => inside,
+            defer: (work) => queued.push(work)
+        });
+        const inFrameList = one.listResources('assets');
+        check('inside a frame the pack is not read', clientReads === 0, String(clientReads));
+        check('and the frame gets nothing rather than a half-read list',
+            Array.isArray(inFrameList) && inFrameList.length === 0, JSON.stringify(inFrameList));
+        check('the read was queued for the next turn', queued.length === 1, String(queued.length));
+        inside = false;
+        queued.pop()();
+        check('outside the frame the pack is read', clientReads === 1, String(clientReads));
+        check('and the list is there', one.listResources('assets').length === 1,
+            JSON.stringify(one.listResources('assets')));
+        check('a second ask does not read the pack again', clientReads === 1, String(clientReads));
     }
 
     /* ---------- the packs are read through the game's own pack objects ---------- */
