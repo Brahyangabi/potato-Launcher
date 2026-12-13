@@ -1570,15 +1570,25 @@
           setTimeout(function () { watch(tries + 1); }, 400);
         }
 
+        function ctmPackName(pack) {
+          return pack && (pack.folder || pack.name || pack.modid) || null;
+        }
+        var ruleInventory = [];
+        var ruleTrace = new WeakMap();
+        var pictureInventory = [];
+
         function scan() {
           var files = ruleFiles();
           state.sources = files.length;
           state.files = files.length;
           state.signature = signature(files);
           state.where = packReport();
-          files.forEach(function (entry) {
+          ruleInventory = files.map(function (entry) {
             var text = readText(entry);
-            if (text) ctm.add(entry.path, text);
+            var rule = text && ctm.add(entry.path, text);
+            if (rule) ruleTrace.set(rule, { pack: ctmPackName(entry.pack), counts: Object.create(null) });
+            return { pack: ctmPackName(entry.pack), file: entry.path,
+              status: rule ? 'indexed' : text ? 'not indexed (duplicate path or unrecognized)' : 'empty or unreadable' };
           });
           state.rules = ctm.rules().length;
           if (!state.rules) {
@@ -1625,13 +1635,16 @@
 
           /* the bytes with the names: the client may not have this pack, the page does */
           var held = {};
-          names.forEach(function (name) {
+          pictureInventory = names.map(function (name) {
             var path = ctmModule.atlasPath(name);
             var bytes = null;
+            var pack = null;
             for (var i = 0; i < files.length && !bytes; i++) {
               bytes = bytesOf(files[i].pack, path);
+              if (bytes) pack = ctmPackName(files[i].pack);
             }
             if (bytes) held[name] = bytes;
+            return { name: name, path: path, pack: pack, readable: !!bytes };
           });
           state.held = Object.keys(held).length;
 
@@ -1645,6 +1658,10 @@
             note('ctm', state.status);
             return 0;
           }
+          ctm.rules().forEach(function (rule) {
+            var trace = ruleTrace.get(rule);
+            if (trace) { trace.counts = Object.create(null); trace.example = null; }
+          });
           selection = Object.create(null);
           examples = Object.create(null);
           bridge.ctmFeed(names, held);
@@ -1679,6 +1696,8 @@
         var examples = Object.create(null);
         function record(stage, id, name, meta, texture, face, rule, mask, tile) {
           selection[stage] = (selection[stage] || 0) + 1;
+          var trace = rule && ruleTrace.get(rule);
+          if (trace) trace.counts[stage] = (trace.counts[stage] || 0) + 1;
           if (!examples[stage]) examples[stage] = {
             id: id, name: name, meta: meta, texture: texture, face: face,
             rule: rule && rule.file, method: rule && rule.method, mask: mask, tile: tile
@@ -1702,6 +1721,11 @@
           record('matched face', blockId, name, meta, texture, face, rules[0]);
           for (var i = 0; i < rules.length; i++) {
             var rule = rules[i];
+            var trace = ruleTrace.get(rule);
+            if (trace) {
+              trace.counts.evaluated = (trace.counts.evaluated || 0) + 1;
+              if (!trace.example) trace.example = { id: blockId, name: name, meta: meta, texture: texture, face: face };
+            }
             if (rule.faces && rule.faces.indexOf(face) < 0) {
               record('face filtered', blockId, name, meta, texture, face, rule);
               continue;
@@ -1720,6 +1744,22 @@
             return { tile: spriteName(tile), mask: mask, rule: rule.file };
           }
           return null;
+        };
+
+        run.ctmDiagnostics = function () {
+          report();
+          var snapshot = typeof bridge.ctmPictureTrace === 'function' ? bridge.ctmPictureTrace() : null;
+          return {
+            source: 'Running game mounted packs and loaded mod resources',
+            status: state.status, error: state.error, packReport: packReport(),
+            renderer: state.summary, selection: selection, examples: examples,
+            discoveredFiles: ruleInventory,
+            rules: ctm.rules().map(function (rule) {
+              return { file: rule.file, method: rule.method, properties: rule.properties,
+                tiles: rule.tiles, trace: ruleTrace.get(rule) || null };
+            }),
+            pictures: pictureInventory, pictureActivity: snapshot
+          };
         };
 
         /** one sentence for the Tweaks tab, so the client says what it is doing */

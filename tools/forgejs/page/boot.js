@@ -1168,6 +1168,33 @@
         left.appendChild(line);
         live.push({ line: line, status: tweak.status });
       }
+      if (tweak.id === 'connectedTextures') {
+        var saveReport = el('button', 'pot-tw-report', 'Download full CTM report');
+        saveReport.type = 'button';
+        saveReport.addEventListener('click', function () {
+          var run = global.__forgejsRun;
+          if (!run || typeof run.ctmDiagnostics !== 'function') {
+            saveReport.textContent = 'Report not ready — try again';
+            return;
+          }
+          try {
+            var blob = new Blob([JSON.stringify(run.ctmDiagnostics(), null, 2)], { type: 'application/json' });
+            var url = URL.createObjectURL(blob);
+            var link = el('a');
+            link.href = url;
+            link.download = 'forgejs-ctm-report.json';
+            left.appendChild(link);
+            try { link.click(); } finally {
+              link.remove();
+              setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+            }
+            saveReport.textContent = 'Download full CTM report';
+          } catch (e) {
+            saveReport.textContent = 'Report failed: ' + String(e && e.message || e);
+          }
+        });
+        left.appendChild(saveReport);
+      }
       row.appendChild(left);
       var on = !!tweak.get();
       var sw = el('div', 'pot-sw' + (on ? ' on' : ''));
