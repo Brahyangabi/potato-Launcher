@@ -2639,6 +2639,24 @@
         return original.apply(self, args);
       }
 
+      /* A frame whose sky was replaced keeps it for the rest of the frame.
+       *
+       * This client renders the world in two passes and draws its whole sky in
+       * *each* of them (`renderWorldPass` is called for pass 0 and pass 1, and
+       * `renderSky` has no pass guard of its own). Drawing our sky in pass 0 and
+       * letting pass 1 draw the client's means the client's sky — and the alpha
+       * sky-colour fill at the end of it — paints over ours: the picture is still
+       * there underneath, washed out and half-visible, with the vanilla sky showing
+       * through wherever the fill is opaque. That is what "it stretches the image
+       * out and sometimes flashes vanilla" is.
+       */
+      var firstOfFrame = state.drewTicks !== ticks;
+      if (firstOfFrame) state.replacedTicks = undefined;
+      if (state.replacedTicks === ticks) {
+        state.skippedExtra = (state.skippedExtra || 0) + 1;
+        return undefined;
+      }
+
       /* One sky per frame, without trusting the pass number.
        *
        * Both calls of a frame share a `partialTicks`, and that is the only thing this
@@ -2648,7 +2666,6 @@
        * on a call that is *not* pass 0 also draws. Nothing here can latch: there is no
        * flag to get stuck, and no counter that only one code path increments.
        */
-      var firstOfFrame = state.drewTicks !== ticks;
       var isSkyPass = typeof pass !== 'number' || (pass | 0) === 0;
       var draws = firstOfFrame && (isSkyPass || ticks !== state.calledTicks);
       state.calledTicks = ticks;
@@ -2668,6 +2685,7 @@
         /* only a whole sky replaces the client's: a partial one is worse than it */
         if (drew && drew.drawn > 0 && !drew.stopped) {
           state.skippedVanilla = (state.skippedVanilla || 0) + 1;
+          state.replacedTicks = ticks;
           return undefined;
         }
       }
