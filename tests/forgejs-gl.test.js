@@ -217,6 +217,32 @@ check('a texture the GPU will not part with reports why, and still names its siz
     && /framebuffer status/.test(String(unreadable.why)), JSON.stringify(unreadable));
 fakeContext.checkFramebufferStatus = () => 0x8cd5;
 
+/* A 3D layer mod extrudes the six overlay regions of a skin, so "the head is 3D and
+ * the arms are not" can be the player's own skin — no sleeve pixels, nothing to
+ * extrude — or a port that read the picture the wrong way up. The panel shows the
+ * picture; these two functions are what it shows and counts. */
+const { mirrored, skinRegionCounts } = require('../tools/forgejs/forge/gl');
+
+const skin = new Uint8Array(64 * 64 * 4);
+for (let y = 0; y < 16; y++) {
+    for (let x = 32; x < 64; x++) skin[(x + y * 64) * 4 + 3] = 255;   /* the hat only */
+}
+const counts = skinRegionCounts(skin, 64, 64);
+check('the six overlay regions are counted: a skin with a hat and nothing else',
+    counts.hat === 512 && counts.jacket === 0 && counts['right sleeve'] === 0
+    && counts['left sleeve'] === 0 && counts['right trouser'] === 0 && counts['left trouser'] === 0,
+    JSON.stringify(counts));
+check('a picture that is not a skin is not counted as one', skinRegionCounts(skin, 2, 2) === null);
+
+const corner = new Uint8Array(64 * 64 * 4);
+corner[3] = 255;                                                        /* (0,0), the top-left */
+const upsideDown = mirrored(corner, 64, 64);
+check('mirroring a picture moves its top-left pixel to the bottom-left',
+    upsideDown[(0 + 63 * 64) * 4 + 3] === 255 && upsideDown[3] === 0,
+    'top ' + upsideDown[3] + ', bottom ' + upsideDown[(0 + 63 * 64) * 4 + 3]);
+check('mirroring twice is the picture it started as',
+    Buffer.compare(Buffer.from(mirrored(upsideDown, 64, 64)), Buffer.from(corner)) === 0);
+
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));
     console.log('\ngl: ' + pass + ' passed, ' + failures.length + ' failed');

@@ -2776,6 +2776,60 @@
   const GL_PACK_ROW_LENGTH = 0x0d02;
   const GL_UNPACK_ROW_LENGTH = 0x0cf2;
 
+  /** put a tightly packed RGBA image the right way up, in place */
+  function flipRows(bytes, width, height) {
+    const stride = width * 4;
+    const row = new Uint8Array(stride);
+    for (let top = 0, bottom = height - 1; top < bottom; top += 1, bottom -= 1) {
+      const a = top * stride;
+      const b = bottom * stride;
+      row.set(bytes.subarray(a, a + stride));
+      bytes.copyWithin(a, b, b + stride);
+      bytes.set(row, b);
+    }
+  }
+
+  /** a copy of the image turned upside down */
+  function mirrored(bytes, width, height) {
+    const out = Uint8Array.from(bytes);
+    flipRows(out, width, height);
+    return out;
+  }
+
+  /**
+   * The six places on a 64x64 skin that a 3D layer mod builds geometry from — the
+   * hat, the jacket, the two sleeves, the two trouser legs — and how many opaque
+   * pixels each of them holds.
+   *
+   * A part with no opaque pixels has nothing to extrude, so a mod that draws a 3D
+   * head and flat arms out of a picture whose sleeve regions are empty is behaving
+   * correctly: the geometry it built is everything the picture had. Counting the
+   * pixels is the difference between that and a port that lost them.
+   */
+  const SKIN_REGIONS = [
+    ['hat', 32, 0, 32, 16],
+    ['jacket', 16, 32, 24, 16],
+    ['right sleeve', 40, 32, 16, 16],
+    ['left sleeve', 48, 48, 16, 16],
+    ['right trouser', 0, 32, 16, 16],
+    ['left trouser', 0, 48, 16, 16]
+  ];
+
+  function skinRegionCounts(bytes, width, height) {
+    if (!bytes || width < 64 || height < 64) return null;
+    const counts = {};
+    for (const [name, x0, y0, w, h] of SKIN_REGIONS) {
+      let opaque = 0;
+      for (let y = y0; y < y0 + h; y += 1) {
+        for (let x = x0; x < x0 + w; x += 1) {
+          if (bytes[(x + y * width) * 4 + 3]) opaque += 1;
+        }
+      }
+      counts[name] = opaque;
+    }
+    return counts;
+  }
+
   function createGl(options) {
     const opts = options || {};
     const bridge = opts.bridge || null;
@@ -2882,19 +2936,6 @@
       }
     }
 
-    /** put a tightly packed RGBA image the right way up, in place */
-    function flipRows(bytes, width, height) {
-      const stride = width * 4;
-      const row = new Uint8Array(stride);
-      for (let top = 0, bottom = height - 1; top < bottom; top += 1, bottom -= 1) {
-        const a = top * stride;
-        const b = bottom * stride;
-        row.set(bytes.subarray(a, a + stride));
-        bytes.copyWithin(a, b, b + stride);
-        bytes.set(row, b);
-      }
-    }
-
     /** the storage a mod's buffer keeps, so a GL read can write into it */
     function storageOf(buffer) {
       if (!buffer) return null;
@@ -2989,7 +3030,16 @@
           width: width,
           height: height,
           /* the first opaque pixel, so the report can say what the picture is */
-          sample: [pixelsOut[0], pixelsOut[1], pixelsOut[2], pixelsOut[3]]
+          sample: [pixelsOut[0], pixelsOut[1], pixelsOut[2], pixelsOut[3]],
+          /* the picture itself: which way up a skin comes back is a question only the
+           * picture answers, so the report can show it instead of describing it */
+          pixels: pixelsOut,
+          mirror: mirrored(pixelsOut, width, height),
+          /* counted both ways up: which regions hold pixels is what decides whether a
+           * part has anything to extrude, and the pair also says which way the read
+           * put the picture */
+          regions: skinRegionCounts(pixelsOut, width, height),
+          mirrorRegions: skinRegionCounts(mirrored(pixelsOut, width, height), width, height)
         };
         copyInto(pixelsOut, storage, format | 0);
         return undefined;
@@ -3060,6 +3110,8 @@
       pack,
       unpack,
       readTexture,
+      mirrored,
+      skinRegionCounts,
       textureOf,
       rawTextureOf,
       boundTexture,
@@ -3068,7 +3120,7 @@
     };
   }
 
-  module.exports = { createGl, GL_TEXTURE_2D, GL_RGBA, GL_RGB, GL_BGRA, GL_UNSIGNED_BYTE };
+  module.exports = { createGl, mirrored, skinRegionCounts, GL_TEXTURE_2D, GL_RGBA, GL_RGB, GL_BGRA, GL_UNSIGNED_BYTE };
 
   });
 
