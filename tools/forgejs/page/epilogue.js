@@ -1411,6 +1411,21 @@
   }
 
   /**
+   * Whether the client is on its title screen right now.
+   *
+   * The page needs a readiness answer it cannot get wrong. "A screen is on display"
+   * is not one: the client puts a screen up while it is still loading, which is how a
+   * launch that answered that way registered a thousand atlas sprites into the splash
+   * screen and stopped there. The title screen is a specific class, and this is the
+   * same test the Mods button uses.
+   */
+  C.onTitleScreen = function () {
+    var m = mc();
+    if (!m) return false;
+    try { return !!m.$currentScreen && isTitleScreen(m.$currentScreen); } catch (e) { return false; }
+  };
+
+  /**
    * Whether the client is past its own loading screen.
    *
    * The rebuild this seam asks for is the client's own refreshResources, and the loading
@@ -1484,7 +1499,13 @@
       if (file) bytes = files[file[1] + ':' + file[2]];
     }
     if (!bytes || !bytes.length) return null;
-    return ctmResource(location, bytes);
+    /* built once per picture and handed out again: a resource is a client object, and
+     * making a thousand of them per reload is work the client does not need twice */
+    var built = ctmState.resources || (ctmState.resources = {});
+    if (built[requested]) return built[requested];
+    var made = ctmResource(location, bytes);
+    built[requested] = made;
+    return made;
   }
 
   function ctmRegister(map) {
@@ -1494,8 +1515,14 @@
      * rebuild this seam asks for once the loading screen is gone, so nothing is lost by
      * leaving the first build alone */
     if (!ctmCanFlush()) return;
+    /* A pack set can name more pictures than this machine can stitch: the read that
+     * produced a thousand of them had every pack in storage in it, and registering all
+     * of them turned one texture reload into a screen that never draws. The cap is a
+     * budget, not a rule of the format: it is reported, so a pack whose picture is past
+     * it says so instead of silently doing nothing. */
+    var LIMIT = 320;
     var named = 0;
-    for (var i = 0; i < names.length; i++) {
+    for (var i = 0; i < names.length && named < LIMIT; i++) {
       try {
         nmcrt_TextureMap_registerSprite(map, ctmLocation(names[i]));
         named++;
@@ -1504,6 +1531,7 @@
       }
     }
     ctmState.registered = named;
+    ctmState.budget = names.length > LIMIT ? names.length - LIMIT : 0;
   }
 
   /** After the atlas is built: which of those names actually got a picture. */
@@ -1746,7 +1774,7 @@
       named: ctmState.names ? ctmState.names.length : 0,
       held: ctmState.files ? Object.keys(ctmState.files).length : 0,
       registered: ctmState.registered, inAtlas: ctmState.inAtlas,
-      missing: ctmState.missing, atlas: ctmState.atlas,
+      budget: ctmState.budget | 0, missing: ctmState.missing, atlas: ctmState.atlas,
       quads: ctmState.quads, blocks: ctmState.blocks,
       reloads: ctmState.reloads, worldRebuilt: ctmState.worldRebuilt | 0,
       reloadAsked: !!ctmState.reloadAsked, worldAsked: !!ctmState.worldAsked,
