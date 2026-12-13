@@ -341,6 +341,17 @@
             : (run.layerTexture.why || 'not found'))
           + ')';
       }
+      if (run.layers.bindFix) {
+        var fix = run.layers.bindFix;
+        text += ' · it was drawing with the client\'s texture ' + fix.had
+          + (fix.hadWidth ? ' (' + fix.hadWidth + 'x' + fix.hadHeight + ')' : '')
+          + ' instead of the ' + fix.wanted + ' (' + fix.width + 'x' + fix.height
+          + ') the mod had read, so the port bound that one for ' + fix.draws
+          + ' draw' + (fix.draws === 1 ? '' : 's') + ' and put the client\'s back after each';
+      }
+      if (run.layers.bindMisses) {
+        text += ' · ' + run.layers.bindMisses + ' of those binds did not land';
+      }
       if (run.layers.setup) {
         text += ' · its "does this player have a skin to build" answer was yes '
           + run.layers.setup.yes + ' time' + (run.layers.setup.yes === 1 ? '' : 's')
@@ -409,7 +420,7 @@
           line += ' — texture missing: ' + state.missing;
         } else if (state.pending) {
           line += ' — texture still decoding';
-        } else if (state.waiting) {
+        } else if (state.waiting && line.indexOf(state.waiting) < 0) {
           line += ' — ' + state.waiting;
         } else {
           line += ' — waiting for the first sky frame';
