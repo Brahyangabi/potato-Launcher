@@ -74,8 +74,9 @@ check('a renderer that is not an object is null', cp.readMounts(null) === null);
 
 /* a build that only has the "all entries" list must not be read as "all switched on" */
 const allOnly = renderer(undefined, { allOnly: [entry('a.zip', 'A')] });
-check('entries the player has *not* selected are never used as the selection',
-  cp.readMounts(allOnly) === null);
+const allOnlyRead = cp.readMounts(allOnly);
+check('a build that only offers "everything installed" is marked as such, not as the selection',
+  !!allOnlyRead && allOnlyRead.source === 'installed', JSON.stringify(allOnlyRead && allOnlyRead.source));
 
 /* ---------- the other spelling this family uses ---------- */
 
@@ -179,8 +180,12 @@ check('a trailing slash is not part of a name',
   cp.folderNames([{ file: 'resourcepacks/RemSky/' }]).join(',') === 'RemSky');
 check('two spellings of one pack are one folder',
   cp.folderNames([{ file: 'resourcepacks/RemSky.zip' }, { file: 'RemSky' }]).length === 1);
-check('a mount with only a display name contributes no folder',
-  cp.folderNames([{ name: 'Rem Sky' }]).length === 0);
+/* the settings list is strings, and the client's own ids look like files */
+check('a mount known only by its id still names a folder',
+  cp.folderNames([{ name: 'file/RemSky.zip' }]).join(',') === 'RemSky',
+  cp.folderNames([{ name: 'file/RemSky.zip' }]).join(','));
+check('an id with no file part is a folder already',
+  cp.folderNames([{ name: 'RemSky' }]).join(',') === 'RemSky');
 check('no mounts is an empty list, not a throw', cp.folderNames(null).length === 0);
 
 /* ---------- a pack the build cannot describe ---------- */

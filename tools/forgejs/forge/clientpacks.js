@@ -251,6 +251,57 @@ function textLike(obj, pattern) {
 }
 
 /**
+ * The ids in the client's own settings list — `GameSettings.resourcePacks`, which is
+ * the "switched on" list in 1.12.2, as strings (`file/<folder>.zip`, `<folder>`).
+ *
+ * The repository's selected entries are built from this list, so when they are empty
+ * this is still the answer the player's own menu wrote. It is found by shape too: an
+ * object (the game settings) with a list of strings whose field is called
+ * `resourcePacks` under any spelling — and *not* `incompatibleResourcePacks`, which
+ * is the opposite list.
+ *
+ * @returns {string[]|null}
+ */
+function enabledIdsOf(root) {
+  const keys = keysOf(root);
+  for (let i = 0; i < keys.length; i++) {
+    let settings;
+    try { settings = root[keys[i]]; } catch (e) { continue; }
+    if (!settings || typeof settings !== 'object') continue;
+    const inner = keysOf(settings);
+    for (let j = 0; j < inner.length; j++) {
+      if (!/resourcepacks?$/i.test(inner[j]) || /incompatible/i.test(inner[j])) continue;
+      let value;
+      try { value = settings[inner[j]]; } catch (e) { continue; }
+      const list = elements(value);
+      if (!list || !list.length) continue;
+      const ids = list.map(asText).filter(text => !!text);
+      if (ids.length) return { ids, at: keys[i] + '.' + inner[j] };
+    }
+  }
+  return null;
+}
+
+/** Every installed pack's entries, for when nothing says which are on. */
+function installedEntriesOf(root) {
+  const keys = keysOf(root);
+  for (let i = 0; i < keys.length; i++) {
+    let repo;
+    try { repo = root[keys[i]]; } catch (e) { continue; }
+    if (!repo || typeof repo !== 'object') continue;
+    const inner = keysOf(repo);
+    for (let j = 0; j < inner.length; j++) {
+      if (!/allentries|entriesall|all$/i.test(inner[j])) continue;
+      let value;
+      try { value = repo[inner[j]]; } catch (e) { continue; }
+      const list = elements(value);
+      if (list && list.length) return { entries: list, at: keys[i] + '.' + inner[j] };
+    }
+  }
+  return null;
+}
+
+/**
  * The packs the client has mounted: `[{ file, name }]`, or null when the client
  * cannot be asked.
  *
@@ -265,16 +316,35 @@ function readMounts(renderer, bridge, classTable) {
     const viaRenderer = minecraftOf(renderer);
     if (viaRenderer) roots.push(viaRenderer);
     for (let i = 0; i < roots.length; i++) {
-      const hit = entriesUnder(roots[i]);
+      const root = roots[i];
+      /* 1. the repository's selected entries — what the client is drawing with */
+      const hit = entriesUnder(root);
       if (hit) {
         const mounts = mountsOf(hit.entries);
-        if (mounts) return mounts;
+        if (mounts) return tagged(mounts, 'selected', hit.at + '.' + hit.key);
+      }
+      /* 2. the settings list those entries are built from */
+      const ids = enabledIdsOf(root);
+      if (ids) return tagged(ids.ids.map(id => ({ file: null, name: id })),
+        'settings', ids.at);
+      /* 3. everything installed — a list, but not an answer, so it is marked */
+      const all = installedEntriesOf(root);
+      if (all) {
+        const mounts = mountsOf(all.entries);
+        if (mounts) return tagged(mounts, 'installed', all.at);
       }
     }
     return null;
   } catch (e) {
     return null;
   }
+}
+
+/** An array that says where it came from; `installed` is not "switched on". */
+function tagged(list, source, at) {
+  list.source = source;
+  list.at = at;
+  return list;
 }
 
 /**
@@ -316,9 +386,14 @@ function diagnose(renderer, bridge, classTable) {
 function folderNames(mounts) {
   const out = [];
   (mounts || []).forEach(mount => {
-    const raw = String((mount && mount.file) || '');
+    const raw = String((mount && (mount.file || mount.name)) || '').trim();
     if (!raw) return;
-    const folder = raw.replace(/^resourcepacks\//i, '').replace(/\.zip$/i, '').replace(/\/$/, '');
+    /* `file/<folder>.zip`, `resourcepacks/<folder>.zip` and `<folder>` are one pack */
+    const folder = raw
+      .replace(/^resourcepacks\//i, '')
+      .replace(/^file\//i, '')
+      .replace(/\.zip$/i, '')
+      .replace(/\/$/, '');
     if (folder && out.indexOf(folder) < 0) out.push(folder);
   });
   return out;
@@ -326,5 +401,6 @@ function folderNames(mounts) {
 
 module.exports = {
   readMounts, folderNames, elements, asText, field, isMinecraft, keysOf,
-  minecraftOf, entriesUnder, packEntriesOf, mountsOf, rootCandidates, diagnose
+  minecraftOf, entriesUnder, packEntriesOf, mountsOf, rootCandidates, diagnose,
+  enabledIdsOf, installedEntriesOf
 };
