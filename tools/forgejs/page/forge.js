@@ -791,8 +791,13 @@
       run.packSource = { folders: found.folders, problems: found.problems,
         filtered: found.filtered, ignored: found.ignored || [],
         databases: readPackRows.databases || [], fromGame: !!early };
-      /* a re-read replaces the packs the first read added rather than stacking them */
-      packList.userPacks = found.packs.slice();
+      /* a re-read replaces the packs the first read added rather than stacking them.
+       * `fromGame` says whether the client's own list named this pack: without that,
+       * two packs shipping a sky is ambiguous and the reader refuses to pick. */
+      packList.userPacks = found.packs.map(function (pack) {
+        try { pack.fromGame = !!early; } catch (e) { /* a pack is a plain object */ }
+        return pack;
+      });
       /* the reader may have answered before these packs existed, or with the
        * previous set: ask it again either way */
       if (run.sky && typeof run.sky.refresh === 'function') run.sky.refresh();
@@ -2729,7 +2734,7 @@
      * answers it without waiting for a call — and asking early is the difference
      * between reading the packs the player has and reading every pack on the disk. */
     try {
-      var early = gamePacks.readMounts(null, bridge);
+      var early = gamePacks.readMounts(null, bridge, run.classTable);
       if (early) run.gameMounts = early;
     } catch (e) { /* asked too early: the frame will ask again */ }
     var state = { hooked: name, hook: 'wrapped', installed: [], hits: {}, asked: 0,
@@ -2792,12 +2797,22 @@
     function frame(original, self, args, where) {
       state.hits[where] = (state.hits[where] || 0) + 1;
       if (!state.mounts) {
-        var mounts = gamePacks.readMounts(self || (args && args[0]), bridge);
+        /* the RenderGlobal is the receiver, or the first argument, or the second —
+         * a build that calls its own methods as plain functions puts `$this` in the
+         * arguments, and which slot it is in is one line to try all of */
+        var candidates = [self];
+        for (var ci = 0; ci < args.length && ci < 3; ci++) candidates.push(args[ci]);
+        var mounts = null;
+        for (var cj = 0; cj < candidates.length && !mounts; cj++) {
+          mounts = gamePacks.readMounts(candidates[cj], bridge, run.classTable);
+        }
         if (mounts) {
           state.mounts = mounts;
           if (typeof run.onMounts === 'function') {
             try { run.onMounts(mounts); } catch (e) { /* never break a frame over a report */ }
           }
+        } else if (!state.mountsWhy) {
+          state.mountsWhy = gamePacks.diagnose(candidates[0], bridge, run.classTable);
         }
       }
       var pass = args[args.length - 1];

@@ -43,6 +43,14 @@ function renderer(entries, opts) {
   return { $chunksToUpdate: {}, $mc6: { $mcResourcePackRepository: repository } };
 }
 
+/* a build that does not prefix its fields, and lists as plain arrays */
+function plainRenderer(entries) {
+  return { chunksToUpdate: {}, mc6: { mcResourcePackRepository: { repositoryEntries: entries } } };
+}
+function plainEntry(file, name) {
+  return { resourcePack: { resourcePackFile: file, displayName: name } };
+}
+
 /* ---------- what it reads ---------- */
 
 const two = cp.readMounts(renderer([entry('resourcepacks/RemSky.zip', 'Rem Sky'),
@@ -69,6 +77,23 @@ const allOnly = renderer(undefined, { allOnly: [entry('a.zip', 'A')] });
 check('entries the player has *not* selected are never used as the selection',
   cp.readMounts(allOnly) === null);
 
+/* ---------- the other spelling this family uses ---------- */
+
+const plain = cp.readMounts(plainRenderer([plainEntry('resourcepacks/RemSky.zip', 'Rem Sky')]));
+check('a build whose fields have no $ prefix is read the same way',
+  !!plain && plain.length === 1 && plain[0].file === 'resourcepacks/RemSky.zip',
+  JSON.stringify(plain));
+
+/* a list kept as a plain array, with no size field */
+check('a plain-array list is a list', (cp.readMounts({
+  mc: { $mcResourcePackRepository: { $repositoryEntries: [entry('a.zip', 'A')] } }
+}) || []).length === 1);
+
+/* the repository must be reached through the RenderGlobal's fields: one is enough */
+check('the Minecraft instance is found a field away, whatever it is called',
+  (cp.readMounts({ $renderManager0: { $mc: { $mcResourcePackRepository: {
+    $repositoryEntries: teaList([entry('b.zip', 'B')]) } } } }) || []).length === 1);
+
 /* ---------- the client's own static, without a frame ---------- */
 
 const mc = { $mcResourcePackRepository: { $repositoryEntries: teaList([entry('resourcepacks/RemSky.zip', 'Rem Sky')]) } };
@@ -85,6 +110,30 @@ check('the static wins when both routes answer', (() => {
   const both = cp.readMounts(renderer([entry('resourcepacks/Other.zip', 'Other')]), bridge);
   return both.length === 1 && both[0].file === 'resourcepacks/RemSky.zip';
 })(), JSON.stringify(cp.readMounts(renderer([entry('resourcepacks/Other.zip', 'Other')]), bridge)));
+
+/* ---------- the class table, which does not care what the build calls things ---------- */
+
+const mk = function nmc_Minecraft() {};
+mk.$theMinecraft = { $mcResourcePackRepository: { $repositoryEntries: teaList([entry('resourcepacks/RemSky.zip', 'Rem')]) } };
+const tableBridge = {
+  lookup: name => (name === 'nmo_Minecraft' ? mk : null),
+  deobf: () => null
+};
+check('the static is reached through the class table, not a hard-coded name',
+  (cp.readMounts(null, tableBridge, { 'net.minecraft.client.Minecraft': 'nmo_Minecraft' }) || []).length === 1);
+
+/* ---------- when it cannot be read, say why ---------- */
+
+check('a readable client has no diagnosis', cp.diagnose(null, bridge, {}) === null);
+const why = cp.diagnose({ $chunksToUpdate: {}, $mc6: {} }, { lookup: () => null },
+  { 'net.minecraft.client.Minecraft': 'nmo_Minecraft' });
+check('an unreadable client is explained: the statics, the class name and the fields seen',
+  /static lookup answered nothing/.test(why)
+  && /class table calls it nmo_Minecraft/.test(why)
+  && /the sky call was handed \$chunksToUpdate, \$mc6/.test(why), why);
+check('and a sky call with no arguments at all says exactly that',
+  /no receiver and no object argument/.test(cp.diagnose(undefined, { lookup: () => null }, {})),
+  cp.diagnose(undefined, { lookup: () => null }, {}));
 
 /* ---------- strings ---------- */
 

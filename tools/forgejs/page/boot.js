@@ -640,8 +640,10 @@
       /* The page would rather not choose a pack at all than choose one the player
        * does not have, so a pack read that is *not* the client's own list says so. */
       if (run.packSource && run.packSource.fromGame === false && !(run.packSource.problems || []).length) {
-        add('Packs', 'the game\'s own pack list could not be read, so packs were read from storage ('
-          + ((run.packSource.folders || []).join(', ') || 'none found') + ')');
+        add('Packs', 'the game\'s own pack list could not be read ('
+          + ((run.skyState && run.skyState.mountsWhy) || 'the sky hook has not run yet')
+          + '), so packs were read from storage ('
+          + ((run.packSource.folders || []).length) + ' found)');
       }
       if (run.packSource && run.packSource.databases && run.packSource.databases.length > 2) {
         add('Packs', (run.packSource.folders || []).length + ' pack(s) from '
