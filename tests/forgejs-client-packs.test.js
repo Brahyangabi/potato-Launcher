@@ -69,6 +69,23 @@ const allOnly = renderer(undefined, { allOnly: [entry('a.zip', 'A')] });
 check('entries the player has *not* selected are never used as the selection',
   cp.readMounts(allOnly) === null);
 
+/* ---------- the client's own static, without a frame ---------- */
+
+const mc = { $mcResourcePackRepository: { $repositoryEntries: teaList([entry('resourcepacks/RemSky.zip', 'Rem Sky')]) } };
+const bridge = { lookup: name => (name === 'nmc_Minecraft_theMinecraft' ? mc : null) };
+check('the client is found before any frame, through its own static',
+  (cp.readMounts(null, bridge) || []).length === 1, JSON.stringify(cp.readMounts(null, bridge)));
+check('and the same answer arrives with no bridge, from the renderer',
+  (cp.readMounts(renderer([entry('resourcepacks/RemSky.zip', 'Rem Sky')]), null) || []).length === 1);
+check('a bridge with no Minecraft in it yet is null, not a crash',
+  cp.readMounts(null, { lookup: () => null }) === null);
+check('a bridge whose lookup throws is null too',
+  cp.readMounts(null, { lookup: () => { throw new Error('too early'); } }) === null);
+check('the static wins when both routes answer', (() => {
+  const both = cp.readMounts(renderer([entry('resourcepacks/Other.zip', 'Other')]), bridge);
+  return both.length === 1 && both[0].file === 'resourcepacks/RemSky.zip';
+})(), JSON.stringify(cp.readMounts(renderer([entry('resourcepacks/Other.zip', 'Other')]), bridge)));
+
 /* ---------- strings ---------- */
 
 check('a native string is a string', cp.asText('RemSky') === 'RemSky');

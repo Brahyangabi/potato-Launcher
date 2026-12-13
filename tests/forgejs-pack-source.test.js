@@ -147,6 +147,33 @@ reader.read().then(found => {
     check('a list that was honoured is not reported as unfiltered',
         picked.filtered === false, String(picked.filtered));
 
+    /* the client's own list is not a hint. When it names a pack this storage does not
+     * have, the answer is "no pack" — not "every pack on the disk", which is how a sky
+     * from a build this player never equipped got drawn. */
+    return source.createPackSource({
+        rows: rows([{ path: 'resourcepacks/Better PVP.zip', data: skyPack }]),
+        unzip: fakeUnzip, pack: spec => packs.openPack(spec),
+        enabled: ['RemSky'], strict: true, note: () => {}
+    }).read();
+}).then(strictMiss => {
+    check('a strict list that names a pack this storage lacks reads no pack at all',
+        strictMiss.packs.length === 0 && strictMiss.folders.length === 0,
+        strictMiss.folders.join(','));
+    check('and names what the client has on but storage does not hold',
+        strictMiss.missing.join(',') === 'RemSky', JSON.stringify(strictMiss.missing));
+    check('and does not pretend the list was unfiltered', strictMiss.filtered === false,
+        String(strictMiss.filtered));
+
+    /* the client's file name and the folder are allowed to be spelled differently */
+    return source.createPackSource({
+        rows: rows([{ path: 'resourcepacks/RemSky.zip', data: skyPack }]),
+        unzip: fakeUnzip, pack: spec => packs.openPack(spec),
+        enabled: ['Rem Sky (1.12).zip'], strict: true, note: () => {}
+    }).read();
+}).then(loose => {
+    check('a name that only roughly matches the folder still finds the pack',
+        loose.folders.join(',') === 'RemSky', loose.folders.join(','));
+
     /* a list that names nothing installed falls back to what is there, and says so */
     return source.createPackSource({
         rows: rows([{ path: 'resourcepacks/NightSky.zip', data: skyPack }]),

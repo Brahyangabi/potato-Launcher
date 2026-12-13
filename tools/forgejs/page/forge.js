@@ -768,28 +768,36 @@
      * then). Note `undefined` rather than `[]` — no list means "read what is there",
      * while an empty one means "the player has nothing on".
      */
-    var listed = Array.isArray(fromGame) && fromGame.length
-      ? Promise.resolve(fromGame)
-      : Promise.resolve(undefined);
+    var early = Array.isArray(fromGame) && fromGame.length ? fromGame : null;
+    if (!early && run.gameMounts) {
+      var named = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js').folderNames(run.gameMounts);
+      if (named.length) early = named;
+    }
+    var listed = early ? Promise.resolve(early) : Promise.resolve(undefined);
     listed.then(function (enabled) {
       return sourceModule.createPackSource({
         rows: readPackRows,
         unzip: unzip,
         pack: packsModule.openPack,
         enabled: enabled,
+        /* When the list is the client's own, it is the truth and there is no
+         * falling back to "everything on the disk" if it names a pack this page
+         * cannot find. That fallback is how a build ended up drawing a sky from a
+         * pack that belongs to another version entirely. */
+        strict: !!enabled,
         note: noteDetail
       }).read();
     }).then(function (found) {
       run.packSource = { folders: found.folders, problems: found.problems,
         filtered: found.filtered, ignored: found.ignored || [],
-        databases: readPackRows.databases || [], fromGame: !!fromGame };
+        databases: readPackRows.databases || [], fromGame: !!early };
       /* a re-read replaces the packs the first read added rather than stacking them */
       packList.userPacks = found.packs.slice();
       /* the reader may have answered before these packs existed, or with the
        * previous set: ask it again either way */
       if (run.sky && typeof run.sky.refresh === 'function') run.sky.refresh();
-      if (!found.packs.length) return;
       noteDetail('sky', run.sky ? run.sky.summary() : 'no sky reader');
+      if (!found.packs.length) return;
     }).catch(function (error) {
       run.packSource = { problems: [String(error && error.message || error)] };
     });
@@ -2717,6 +2725,13 @@
     }
     var name = have[0];
     var gamePacks = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
+    /* Ask before the first frame: the client's list is a static field, so `lookup`
+     * answers it without waiting for a call — and asking early is the difference
+     * between reading the packs the player has and reading every pack on the disk. */
+    try {
+      var early = gamePacks.readMounts(null, bridge);
+      if (early) run.gameMounts = early;
+    } catch (e) { /* asked too early: the frame will ask again */ }
     var state = { hooked: name, hook: 'wrapped', installed: [], hits: {}, asked: 0,
       layersDrawn: 0, framesDrawn: 0, pending: false, failures: 0, error: null,
       waiting: null, noClock: false, missing: null, probes: 0, lastProbe: null, passes: 0,
@@ -2777,7 +2792,7 @@
     function frame(original, self, args, where) {
       state.hits[where] = (state.hits[where] || 0) + 1;
       if (!state.mounts) {
-        var mounts = gamePacks.readMounts(self);
+        var mounts = gamePacks.readMounts(self || (args && args[0]), bridge);
         if (mounts) {
           state.mounts = mounts;
           if (typeof run.onMounts === 'function') {

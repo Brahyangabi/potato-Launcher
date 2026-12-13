@@ -1150,14 +1150,41 @@
   }
 
   /**
-   * The packs the client has mounted: `[{ file, name }]`, or null when the client
-   * cannot be asked (a different build, a field that moved, not inside a frame).
+   * The Minecraft instance, from the client's own static.
    *
-   * @param {object} renderer the receiver of `RenderGlobal.renderSky`
+   * `Minecraft.theMinecraft` is a static field, and this build keeps statics in the
+   * client's scope — `forgejsClient.lookup` is `eval` in that scope, so it answers the
+   * *value*. That is the shortest route to the client and it does not need a frame,
+   * which matters: the hook may be a plain global function called without a receiver,
+   * so the RenderGlobal is not always in hand.
+   *
+   * @param {{lookup?: (name: string) => any}} bridge the epilogue's client bridge
    */
-  function readMounts(renderer) {
+  function minecraftFromClient(bridge) {
     try {
-      const mc = minecraftOf(renderer);
+      if (!bridge || typeof bridge.lookup !== 'function') return null;
+      const mc = bridge.lookup('nmc_Minecraft_theMinecraft');
+      return mc && typeof mc === 'object' && mc.$mcResourcePackRepository ? mc : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * The packs the client has mounted: `[{ file, name }]`, or null when the client
+   * cannot be asked (a different build, a field that moved, no Minecraft instance yet).
+   *
+   * Two routes to the same answer: the client's own static (works before the first
+   * frame), and the receiver of the sky call (works if that static was renamed). The
+   * second is tried with `renderer` — and the caller passes the *first argument* when
+   * the hook is a plain function, because then there is no receiver at all.
+   *
+   * @param {object} renderer the RenderGlobal: its receiver, or its first argument
+   * @param {{lookup?: (name: string) => any}} [bridge]
+   */
+  function readMounts(renderer, bridge) {
+    try {
+      const mc = minecraftFromClient(bridge) || minecraftOf(renderer);
       const repository = mc && mc.$mcResourcePackRepository;
       const entries = elements(repository && repository.$repositoryEntries);
       if (!entries) return null;
@@ -1194,7 +1221,7 @@
     return out;
   }
 
-  module.exports = { readMounts, folderNames, elements, asText, minecraftOf };
+  module.exports = { readMounts, folderNames, elements, asText, minecraftOf, minecraftFromClient };
 
   });
 
@@ -7868,6 +7895,8 @@
    * @param {(spec: object) => object} [opts.pack] `packs.openPack`
    * @param {string[]} [opts.enabled] the folders the client has switched on, in its
    *        own priority order (first is on top); absent or empty means "no list"
+   * @param {boolean} [opts.strict] `enabled` is the client's own answer, so a list
+   *        that names nothing installed means *no pack*, not "all of them"
    * @param {(stage: string, detail: string) => void} [opts.note]
    */
   function createPackSource(opts = {}) {
@@ -7878,6 +7907,10 @@
     /* `null` means "no list was found"; an array — including an empty one — is the
      * client's answer, and an empty answer means every pack is switched off */
     const haveList = Array.isArray(opts.enabled);
+    /* The client's own list is the truth. When it names a pack this storage does not
+     * have, that pack is genuinely missing — offering every other pack instead is how
+     * a build ended up drawing a sky from a pack belonging to a different version. */
+    const strict = opts.strict === true && haveList;
     const enabled = haveList ? opts.enabled.filter(x => typeof x === 'string') : [];
 
     /** `resourcepacks/<folder>.zip` -> folder; `resourcepacks/<folder>/<path>` -> folder */
@@ -7934,8 +7967,25 @@
            * the packs land), and reading nothing on that basis is a sky that never
            * loads for a player who has a pack equipped. Only a list that names packs
            * filters; an empty one falls through to "read what is there". */
+          /* A pack's own file name and the folder the launcher made for it are often
+           * not spelled the same way — "Rem Sky.zip" against "RemSky", an apostrophe,
+           * a version suffix — and exact matching turns that into "the pack is not in
+           * storage", which is the wrong answer to give a player who can see it. */
+          const norm = text => String(text).toLowerCase().replace(/[^a-z0-9]/g, '');
+          const byName = (list, name) => {
+            const exact = list.find(f => f.toLowerCase() === name);
+            if (exact) return exact;
+            const wanted = norm(name);
+            if (!wanted) return null;
+            const same = list.find(f => norm(f) === wanted);
+            if (same) return same;
+            /* a prefix only counts when it is long enough to mean something: otherwise
+             * "rem" would claim "Remnant", and a wrong pack is worse than none */
+            if (wanted.length < 4) return null;
+            return list.find(f => norm(f).indexOf(wanted) === 0 || wanted.indexOf(norm(f)) === 0) || null;
+          };
           let folders = onList && onList.length
-            ? onList.map(w => every.find(f => f.toLowerCase() === w)).filter(f => !!f)
+            ? onList.map(w => every.find(f => f.toLowerCase() === w) || byName(every, w)).filter(f => !!f)
             : every.slice().sort();
           if (onList && !onList.length) out.listEmpty = true;
           /* A list that names nothing that is installed is a list for some other
@@ -7943,9 +7993,13 @@
            * empty sky for a player who has packs, so it is not honoured — and the
            * answer says the list was not the one used rather than pretending. */
           let honoured = !!(onList && onList.length);
-          if (onList && onList.length && !folders.length && every.length) {
+          if (!strict && onList && onList.length && !folders.length && every.length) {
             folders = every.slice().sort();
             honoured = false;
+          }
+          if (strict && onList) {
+            /* what the client has on but this storage does not hold, by name */
+            out.missing = enabled.filter(name => !folders.some(f => f.toLowerCase() === name.toLowerCase()));
           }
           if (onList && honoured) {
             every.forEach(f => { if (folders.indexOf(f) < 0) out.ignored.push(f); });
@@ -7991,6 +8045,10 @@
                   + ' (' + out.folders.join(', ') + ')'
                   + (out.ignored.length ? '; ' + out.ignored.length + ' switched off' : '')
                   + (out.listEmpty ? '; the build\'s own pack list was empty, so every pack found was read' : ''));
+              } else if (out.missing && out.missing.length) {
+                note('packs', 'the game has ' + out.missing.join(', ') + ' on, and no such pack '
+                  + 'is in its storage — read ' + out.packs.length
+                  + (out.packs.length === 1 ? ' pack' : ' packs') + ' instead of guessing at one');
               } else if (out.ignored.length) {
                 note('packs', 'the pack list names no pack that is installed, so all '
                   + out.ignored.length + ' found are offered instead');

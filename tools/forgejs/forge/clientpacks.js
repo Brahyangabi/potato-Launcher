@@ -71,14 +71,41 @@ function minecraftOf(renderer) {
 }
 
 /**
- * The packs the client has mounted: `[{ file, name }]`, or null when the client
- * cannot be asked (a different build, a field that moved, not inside a frame).
+ * The Minecraft instance, from the client's own static.
  *
- * @param {object} renderer the receiver of `RenderGlobal.renderSky`
+ * `Minecraft.theMinecraft` is a static field, and this build keeps statics in the
+ * client's scope — `forgejsClient.lookup` is `eval` in that scope, so it answers the
+ * *value*. That is the shortest route to the client and it does not need a frame,
+ * which matters: the hook may be a plain global function called without a receiver,
+ * so the RenderGlobal is not always in hand.
+ *
+ * @param {{lookup?: (name: string) => any}} bridge the epilogue's client bridge
  */
-function readMounts(renderer) {
+function minecraftFromClient(bridge) {
   try {
-    const mc = minecraftOf(renderer);
+    if (!bridge || typeof bridge.lookup !== 'function') return null;
+    const mc = bridge.lookup('nmc_Minecraft_theMinecraft');
+    return mc && typeof mc === 'object' && mc.$mcResourcePackRepository ? mc : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * The packs the client has mounted: `[{ file, name }]`, or null when the client
+ * cannot be asked (a different build, a field that moved, no Minecraft instance yet).
+ *
+ * Two routes to the same answer: the client's own static (works before the first
+ * frame), and the receiver of the sky call (works if that static was renamed). The
+ * second is tried with `renderer` — and the caller passes the *first argument* when
+ * the hook is a plain function, because then there is no receiver at all.
+ *
+ * @param {object} renderer the RenderGlobal: its receiver, or its first argument
+ * @param {{lookup?: (name: string) => any}} [bridge]
+ */
+function readMounts(renderer, bridge) {
+  try {
+    const mc = minecraftFromClient(bridge) || minecraftOf(renderer);
     const repository = mc && mc.$mcResourcePackRepository;
     const entries = elements(repository && repository.$repositoryEntries);
     if (!entries) return null;
@@ -115,4 +142,4 @@ function folderNames(mounts) {
   return out;
 }
 
-module.exports = { readMounts, folderNames, elements, asText, minecraftOf };
+module.exports = { readMounts, folderNames, elements, asText, minecraftOf, minecraftFromClient };
