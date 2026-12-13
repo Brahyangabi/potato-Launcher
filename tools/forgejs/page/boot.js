@@ -687,6 +687,12 @@
           add('Frame', line2);
         }
       }
+      /* the client's own functions, by name, for the frames that took too long */
+      if (run.longFrameList && run.longFrameList.length) {
+        add('Long frames', run.longFrameList.slice(0, 3).map(function (item) {
+          return item.name + ' ' + item.worst + ' ms × ' + item.count;
+        }).join(', ') + ' (' + run.longFrameWatching + ')');
+      }
       if (run.packSource && run.packSource.problems && run.packSource.problems.length) {
         add('Packs', run.packSource.problems.slice(0, 2).join(' · '));
       }

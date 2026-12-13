@@ -2114,6 +2114,7 @@
       if (presentTimer && presentTimer.unref) presentTimer.unref();
     }
     watchBusy();
+    watchLongFrames();
     installContinuations();
     installSleepClock();
     installSkyHook();
@@ -3086,6 +3087,85 @@
    * `client` is `null` on a build whose counter is not a scope variable, and the
    * panel says so rather than showing our number as if it were the client's.
    */
+  /**
+   * Name the frames that take too long, from inside the page.
+   *
+   * Every measurement so far has said the same thing from a different angle — the frame
+   * is long, the JavaScript we can see is short — because the time is inside a task
+   * that no instrument of ours was sitting in. Chrome's long-animation-frame entries
+   * carry the scripts that ran in the frame, with their names, so this does not need
+   * DevTools and does not need anybody to reproduce anything: it reports the client's
+   * own functions by name, worst first, as they happen.
+   *
+   * Where the API is missing, a watchdog measures how late a 50 ms timer fires, which is
+   * the same "the main thread was busy" fact without the name.
+   */
+  function watchLongFrames() {
+    if (run.longFrameWatching) return;
+    run.longFrameTotals = run.longFrameTotals || {};
+    run.longFrameReports = run.longFrameReports || 0;
+    var report = function (entry) {
+      var name = 'unattributed';
+      var detail = '';
+      var scripts = entry.scripts || [];
+      var worst = null;
+      for (var j = 0; j < scripts.length; j++) {
+        var script = scripts[j];
+        if (!worst || (script.duration || 0) > (worst.duration || 0)) worst = script;
+      }
+      if (worst) {
+        name = worst.sourceFunctionName || worst.invoker || 'anonymous';
+        if (worst.invoker && worst.invoker !== name) detail = ' via ' + worst.invoker;
+        if (worst.sourceURL) detail += ' @ ' + String(worst.sourceURL).replace(/^.*\//, '');
+      }
+      var bucket = run.longFrameTotals[name] || (run.longFrameTotals[name] = { count: 0, worst: 0, total: 0 });
+      bucket.count += 1;
+      bucket.total += entry.duration || 0;
+      if ((entry.duration || 0) > bucket.worst) bucket.worst = entry.duration || 0;
+      run.longFrameList = Object.keys(run.longFrameTotals).map(function (key) {
+        var item = run.longFrameTotals[key];
+        return { name: key, count: item.count, worst: Math.round(item.worst), total: Math.round(item.total) };
+      }).sort(function (a, b) { return b.total - a.total; }).slice(0, 6);
+      /* the browser console is where a player already looks; three of each is enough to
+       * identify a culprit without burying anything */
+      if (bucket.count <= 3 && window.console && typeof console.log === 'function') {
+        console.log('[forgejs] long frame ' + Math.round(entry.duration || 0) + ' ms — ' + name + detail);
+      }
+      run.longFrameReports += 1;
+    };
+    try {
+      if (typeof PerformanceObserver === 'function') {
+        var observer = new PerformanceObserver(function (list) {
+          var entries = list.getEntries();
+          for (var i = 0; i < entries.length; i++) {
+            if ((entries[i].duration || 0) >= 80) report(entries[i]);
+          }
+        });
+        observer.observe({ type: 'long-animation-frame', buffered: true });
+        run.longFrameWatching = 'long-animation-frame';
+        return;
+      }
+    } catch (e) {
+      run.longFrameWhy = e && e.message;
+    }
+    /* no long-animation-frame: at least say when and how long the thread was blocked */
+    try {
+      var last = nowMs();
+      var watchdog = setInterval(function () {
+        var now = nowMs();
+        var late = now - last - 50;
+        last = now;
+        if (late >= 80) {
+          report({ duration: late + 50, scripts: [] });
+        }
+      }, 50);
+      if (watchdog && watchdog.unref) watchdog.unref();
+      run.longFrameWatching = 'watchdog';
+    } catch (e) {
+      run.longFrameWatching = false;
+    }
+  }
+
   function frameStats() {
     var client = null;
     try {
@@ -3117,6 +3197,8 @@
     out.ms = sum / samples.length;
     out.fps = out.ms > 0 ? 1000 / out.ms : 0;
     out.worst = worst;
+    out.longFrames = run.longFrameList || [];
+    out.longFrameClock = run.longFrameWatching || false;
     out.immediate = run.continuationScheduler ? (run.immediateContinuations !== false) : false;
     out.continuations = run.continuations || 0;
     if (run.presentCosts) out.presentMs = run.presentCost / run.presentCosts;
