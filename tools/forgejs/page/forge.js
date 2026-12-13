@@ -2068,9 +2068,19 @@
     if (angle === null) state.noClock = state.noClock !== false;
     state.asked += 1;
     state.worldUnknown = !!plan.worldUnknown;
+    state.undrawable = 0;
     for (var i = 0; i < plan.layers.length; i++) {
-      if (plan.layers[i].active === false) {
-        state.filtered = plan.layers[i].inactive;
+      var layer = plan.layers[i];
+      if (layer.active === false) {
+        state.filtered = layer.inactive;
+        continue;
+      }
+      /* a layer the pack shipped without a picture, or one whose blend needs a shader,
+       * is skipped on its own — the layers after it still draw. That is the difference
+       * between "this pack is odd" and "the port does nothing", and it is the normal
+       * case: packs in the wild have holes in them. */
+      if (layer.canDraw === false) {
+        state.undrawable = (state.undrawable || 0) + 1;
         continue;
       }
       var verdict = drawSkyLayer(plan.layers[i], state, angle);

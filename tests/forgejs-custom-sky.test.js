@@ -314,8 +314,9 @@ check('the three-layer pack is read as three layers', theirsPlan.layers.length =
 check('a layer whose picture the pack does not ship says exactly that',
     theirsPlan.layers.every(l => l.problems.some(p => /not in any pack/.test(p))),
     JSON.stringify(theirsPlan.layers.map(l => l.problems)));
-check('and the summary says every layer is missing its texture',
-    /every one names a texture the pack does not ship/.test(theirs.summary()), theirs.summary());
+check('and the summary says none of them can be drawn, naming each reason',
+    /0 of 3 can be drawn/.test(theirs.summary())
+    && /sky1: the pack does not ship/.test(theirs.summary()), theirs.summary());
 
 /* ---------- a cloud-named picture that is a layer, not a cloud ---------- */
 /* The pack in the repo root does exactly this: `sky2.properties` points at
@@ -342,6 +343,13 @@ check('and the cloud complaint only names what is really a cloud image',
 check('a layer pointing at a picture the pack does not ship is still named',
     remPlan.layers[0].problems.some(p => /cloud2\.png is not in any pack/.test(p)),
     remPlan.layers[0].problems.join('; '));
+check('the middle layer can be drawn even though its neighbours cannot',
+    remPlan.layers.map(l => l.canDraw).join(',') === 'false,true,false',
+    JSON.stringify(remPlan.layers.map(l => [l.index, l.canDraw, l.cannotDraw])));
+check('and the reasons are the pack\'s own gaps, not a verdict on the pack',
+    /1 of 3 can be drawn/.test(rem.summary())
+    && /cloud2\.png/.test(rem.summary()) && /blend "screen" needs a shader/.test(rem.summary()),
+    rem.summary());
 check('the fade times of that pack give it brightness at the right hours',
     Math.round(remPlan.layers[1].brightness * 100) === 100   /* 06:00 - between endFadeIn and startFadeOut */
     && Math.round(remPlan.layers[2].brightness * 100) === 100,

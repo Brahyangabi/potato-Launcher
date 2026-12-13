@@ -1826,6 +1826,7 @@
       }
 
       const blend = properties.blend === undefined ? 'add' : String(properties.blend).trim().toLowerCase();
+      out.blendName = blend;
       if (BLENDS[blend]) {
         out.blend = blend;
       } else if (BLENDS_NEED_SHADER.indexOf(blend) >= 0) {
@@ -2017,6 +2018,26 @@
           }
         }
         layer.brightness = brightnessAt(layer.fade, hour);
+        /* Whether this layer can be *drawn*, as opposed to whether the pack is right:
+         * a layer with no picture, or one whose blend needs fragment maths, is skipped
+         * on its own and must not read as "the pack does not work". The pack in the
+         * repo root is exactly that shape — one layer pointing at a file it does not
+         * ship, one asking for `screen` — and the layer in between has to draw. So the
+         * answer is per layer, and the report prints it. */
+        layer.canDraw = true;
+        layer.cannotDraw = null;
+        if (!layer.source) {
+          layer.canDraw = false;
+          layer.cannotDraw = 'it has no source=';
+        } else if (layer.problems.some(why => /is not in any pack/.test(why))) {
+          layer.canDraw = false;
+          layer.cannotDraw = 'the pack does not ship ' + layer.source.replace(/^[^:]*:/, '');
+        } else if (!layer.blend) {
+          layer.canDraw = false;
+          layer.cannotDraw = typeof layer.blendName === 'string'
+            ? 'blend "' + layer.blendName + '" needs a shader'
+            : 'its blend mode is not one this client has';
+        }
         if (hour === null && layer.fade) out.worldUnknown = true;
         layer.problems.forEach(why => out.problems.push('sky' + layer.index + ': ' + why));
         layer.unsupported.forEach(why => out.unsupported.push('sky' + layer.index + ': ' + why));
@@ -2103,16 +2124,20 @@
           /* a pack can ship the properties without the pictures — the properties name
            * the texture, the folder has no such file, and drawing six faces of nothing
            * would look like a broken sky rather than an incomplete pack */
-          const missing = overworld.layers.filter(layer =>
-            (layer.problems || []).some(why => /is not in any pack/.test(why))).length;
           parts.push(overworld.layers.length + ' layer' + (overworld.layers.length === 1 ? '' : 's')
-            + ' in world0, from sky' + overworld.startedAt
-            + (missing === overworld.layers.length
-              ? ', but every one names a texture the pack does not ship'
-              : (missing ? ', ' + missing + ' with a texture the pack does not ship' : '')));
+            + ' in world0, from sky' + overworld.startedAt);
         } else if (overworld.problems.length) {
           parts.push(overworld.problems[0]);
         }
+        /* per layer, which ones can actually be put on screen — the sentence that
+         * separates "the pack is odd" from "the port does nothing" */
+        const undrawable = overworld.layers.filter(layer => layer.canDraw === false);
+        if (undrawable.length) {
+          parts.push((overworld.layers.length - undrawable.length)
+            + ' of ' + overworld.layers.length + ' can be drawn ('
+            + undrawable.map(layer => 'sky' + layer.index + ': ' + layer.cannotDraw).join('; ') + ')');
+        }
+
         const clouds = overworld.clouds;
         const cloudOnly = (clouds && clouds.cloudOnly) || [];
         if (clouds && (cloudOnly.length || clouds.environment)) {
