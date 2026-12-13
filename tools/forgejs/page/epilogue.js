@@ -1820,15 +1820,33 @@
    * A rebuild is a resumable client method, so it is flagged here and run at the end of the next
    * frame from the same place the screen queue is answered, never called from a callback.
    */
+  /**
+   * Ask the client to rebuild its block atlas -- off by default, and that is the point.
+   *
+   * Everything else this seam does happens *inside* a build the client already runs:
+   * it hands over a picture, registers a name, counts what made it. Asking for a build
+   * is the one thing that starts something of its own, and on this client it stops the
+   * game: a texture reload is not something a running world survives here.
+   *
+   * The price is that the pictures have to wait for a build that happens for the
+   * client's own reasons -- the next pack change, or the client's own texture reload
+   * key. Paying it is the difference between connected textures that appear late and a
+   * game that does not appear at all. window.__potatoCtmRebuild = true asks anyway.
+   */
   C.ctmRequestReload = function () {
-    ctmState.reloadAsked = true;
-    return true;
+    if (window.__potatoCtmRebuild === true) {
+      ctmState.reloadAsked = true;
+      return true;
+    }
+    ctmState.reloadDeferred = (ctmState.reloadDeferred | 0) + 1;
+    return false;
   };
 
   function ctmFlushReload() {
     var m = mc();
-    /* this is the one place that starts something, and a reload in the middle of a join
-     * is the freeze: it waits for a settled game */
+    /* asked for only when the launch says so, and only once the game has settled: a
+     * texture reload in a running world is the freeze */
+    if (window.__potatoCtmRebuild !== true) { ctmState.reloadAsked = false; ctmState.worldAsked = false; return; }
     if (!ctmSettle()) return;
     if (ctmState.reloadAsked) {
       ctmState.reloadAsked = false;
@@ -1865,6 +1883,8 @@
       quads: ctmState.quads, blocks: ctmState.blocks,
       reloads: ctmState.reloads, worldRebuilt: ctmState.worldRebuilt | 0,
       reloadAsked: !!ctmState.reloadAsked, worldAsked: !!ctmState.worldAsked,
+      reloadDeferred: ctmState.reloadDeferred | 0,
+      rebuildAllowed: window.__potatoCtmRebuild === true,
       ready: ctmCanFlush(), inGame: ctmInGame(),
       /* the world itself, without the screen on top: they are two different facts and
        * one of them is not usable on every build */

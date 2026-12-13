@@ -1509,6 +1509,15 @@
             setTimeout(function () { watch(tries); }, 1000);
             return;
           }
+          /* A texture reload asked for from here is what freezes this client, so it is not
+           * asked for: the pictures are in hand and go into the atlas the next time the
+           * client builds one for its own reasons. Saying that is the whole status. */
+          if (summary && summary.reloadDeferred > 0 && summary.rebuildAllowed !== true) {
+            state.status = 'the bags of pictures are ready (' + summary.held + ' of ' + summary.named
+              + '); they go in at the client\'s next texture build — a pack change or its own reload key'
+              + ' — asking for one from here is what freezes the game';
+            return;
+          }
           if (tries > 40) {
             state.status = 'the atlas did not rebuild';
             return;

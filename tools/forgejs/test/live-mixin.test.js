@@ -830,6 +830,12 @@ const waitFor = async (predicate, ms) => {
                 sb.forgejsClient.ctmSummary().ready === false,
                 JSON.stringify(sb.forgejsClient.ctmSummary()));
 
+            /* Asking for a rebuild is off by default: it is the thing that freezes a
+             * running world on this client. The queueing rules below are what happens
+             * when a launch has opted in (window.__potatoCtmRebuild). */
+            sb.__potatoCtmRebuild = true;
+            check('a rebuild is not asked for unless the launch says so',
+                sb.forgejsClient.ctmSummary().rebuildAllowed === true, 'not opted in');
             sb.forgejsClient.ctmRequestReload();
             const queued = sb.forgejsClient.ctmFlush();
             check('a queued rebuild stays queued instead of running inside the load',
