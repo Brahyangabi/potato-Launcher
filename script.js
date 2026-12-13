@@ -554,7 +554,7 @@ async function forgeJsPageSource() {
      * stale bundle is obviously wrong; a stale *boot* is worse in a quieter way —
      * the panel keeps printing the old sentence for a bug that is already fixed,
      * which reads as "still broken". All five move together. */
-    const v = '?v=81';
+    const v = '?v=82';
     const all = await Promise.all([
         get('tools/forgejs/page/epilogue.js' + v),
         get('tools/forgejs/page/boot.js' + v),
@@ -1224,6 +1224,48 @@ function _fetchWithProgress(url) {
     }).catch(err => { hideLoading(); throw err; });
 }
 
+/**
+ * Which renderer this browser will give the game.
+ *
+ * The game is a canvas, and a canvas can be handed a graphics card or a software rasteriser.
+ * If it is the software one, every frame of Minecraft costs tens of milliseconds, changing
+ * settings barely moves it, and nothing in the game's own JavaScript can affect it — which
+ * looks exactly like "the game is slow" and is not the game's fault. So the launcher asks the
+ * same question the game will ask, once, at start-up, and says so on the page: the answer is
+ * either a card's name, or a warning with the fix in it.
+ *
+ * A software rasteriser is not always a mistake — a browser with hardware acceleration off,
+ * a remote desktop session, or a driver the browser has blocklisted all produce one — but it
+ * is always worth knowing, and it is the one thing a player can change that the launcher
+ * cannot.
+ */
+function reportRenderer() {
+    const line = document.getElementById('renderer-line');
+    let renderer = null;
+    try {
+        const canvas = document.createElement('canvas');
+        const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+        if (!gl) {
+            if (line) { line.textContent = 'CANVAS: no WebGL in this browser'; line.style.display = ''; }
+            return;
+        }
+        const info = gl.getExtension('WEBGL_debug_renderer_info');
+        renderer = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+        gl.getExtension('WEBGL_lose_context')?.loseContext();
+    } catch (e) {
+        return;
+    }
+    if (!line || !renderer) return;
+    const text = String(renderer);
+    const software = /swiftshader|llvmpipe|software|microsoft basic render/i.test(text);
+    line.textContent = software
+        ? 'RENDERER: ' + text + ' — software, not your graphics card. Turn hardware acceleration back on in your browser and reload.'
+        : 'RENDERER: ' + text;
+    line.style.display = '';
+    line.style.opacity = software ? '1' : '0.55';
+    line.style.color = software ? '#ffb454' : '';
+}
+
 // ===== NAVIGATION HELPERS =====
 // Home / Versions / Browse / Wardrobe / Settings are tabs of this one page
 // (see shell.js) — switch between them instead of loading another document.
@@ -1239,6 +1281,13 @@ function redirectToMods()         { goRoute('browse'); }
 /* Warm the mirror worker while the page is idle rather than inside a launch: registration is what
  * takes seconds, and a launch that waits for it looks like a slow button. Nothing depends on this
  * having happened — `resolveGameUrl()` awaits `ensureMirror()` itself. */
+if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', reportRenderer);
+    } else {
+        reportRenderer();
+    }
+}
 if (typeof document !== 'undefined' && typeof ensureMirror === 'function') {
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', function () { ensureMirror(); });
