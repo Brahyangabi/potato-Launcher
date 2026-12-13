@@ -1318,6 +1318,7 @@
   function installScreenQueue() {
     var verdict = C.wrap('nmcr_EntityRenderer_updateCameraAndRender', function (original) {
       return function () {
+        ctmResetMeshBudget();
         var out = original.apply(this, arguments);
         var busy = false;
         try { busy = typeof $rt_suspending === 'function' && $rt_suspending(); } catch (e) { busy = true; }
@@ -1696,11 +1697,8 @@
    */
 
   var CTM_BLIT_LIMIT = 96;      /* pictures per atlas: a budget, and it is reported */
-  /* Uploads per frame. The window that matters is the join: a picture written after a chunk
-   * has been meshed cannot appear until that chunk is meshed again, so the pictures want to
-   * be in before the chunks are. Thirty-two small writes is a few milliseconds and closes
-   * most of that window; the pass only ever runs while it has work. */
-  var CTM_BLIT_PER_FRAME = 32;
+  // Uploads share the render thread with joining and drawing. Keep batches small.
+  var CTM_BLIT_PER_FRAME = 4;
 
   /** the page's own handle on the client's GPU, for reading and writing its textures */
   function ctmGl() {
@@ -2419,7 +2417,30 @@
     ctmTrace[stage] = (ctmTrace[stage] || 0) + 1;
   }
 
+  // Never let the optional seam monopolize a chunk-meshing burst. Exhausted
+  // batches keep vanilla quads until a later normal mesh, never force a rebuild.
+  var ctmMeshLeft = 0;
+  var ctmMeshDeadline = 0;
+  function ctmMeshNow() {
+    return window.performance && typeof window.performance.now === 'function'
+      ? window.performance.now() : Date.now();
+  }
+  function ctmResetMeshBudget() {
+    ctmMeshLeft = 128;
+    ctmMeshDeadline = 0;
+  }
+  function ctmSpendMesh() {
+    if (!ctmMeshLeft) return false;
+    var now = ctmMeshNow();
+    if (!ctmMeshDeadline) ctmMeshDeadline = now + 2;
+    if (now >= ctmMeshDeadline) { ctmMeshLeft = 0; return false; }
+    ctmMeshLeft--;
+    return true;
+  }
+
   function ctmSwap(state, pos, access, list) {
+    if (!ctmState.names || !ctmState.names.length || window.__potatoCtm === false) return null;
+    if (!ctmSpendMesh()) { ctmCount('mesh budget skipped list'); return null; }
     if (!list || !state || !pos) { ctmCount('missing inputs'); return null; }
     /* Not gated on the pictures being in yet. The faces are baked into a chunk's own
      * buffer the moment they are meshed, so the ask has to be recorded on the way past even
@@ -2449,6 +2470,7 @@
     ctmCount('usable lists');
     var items = null;
     for (var i = 0; i < size; i++) {
+      if (i && !ctmSpendMesh()) { ctmCount('mesh budget cut list short'); break; }
       var quad = list.$get2(i);
       if (!quad || !quad.$sprite) { ctmCount('no sprite'); continue; }
       var face = ctmFace(quad.$face);
