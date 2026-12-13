@@ -1454,10 +1454,10 @@
                 });
                 return ctmModule.atlasNames(rules).map(ctmModule.atlasPath);
               }).then(function (files) {
-                progress.packs.push({ pack: item.name, files: files.size });
+                progress.packs.push({ pack: item.name, files: files.size, discovery: item.readStats });
                 loaded.push(window.ForgeJS.require('tools/forgejs/forge/packs.js').openPack({ name: item.name, files: files }));
               }, function (error) {
-                progress.packs.push({ pack: item.name, error: String(error && error.message || error) });
+                progress.packs.push({ pack: item.name, discovery: item.readStats, error: String(error && error.message || error) });
               });
             });
           }, Promise.resolve()).then(function () {
