@@ -179,6 +179,20 @@ const none = skyModule.createCustomSky({ packs: new packs.ClientResourcePacks() 
 check('no packs at all is a plain answer', /no pack ships/.test(none.summary()), none.summary());
 check('and the plan says the same', /no pack ships/.test(none.plan(0).problems[0]));
 
+/* ---------- a pack that arrives after the reader was asked ---------- */
+
+/* The player's own packs are read out of the browser's filesystem after launch, so
+ * the reader is asked for a summary before they exist. That empty answer must not be
+ * remembered, or an installed pack reports "no pack ships a sky" for the session. */
+const late = new packs.ClientResourcePacks();
+const reader = skyModule.createCustomSky({ packs: late });
+check('before the player\'s packs are read, the answer is honest', /no pack ships/.test(reader.summary()));
+late.userPacks.push(packs.openPack({ modid: 'rem', files: fromOne }));
+check('a pack that lands later is found without a refresh',
+    /optifine\/sky/.test(reader.summary()) && reader.plan(0).layers.length === 1, reader.summary());
+check('refresh() is there for a pack list that changes again',
+    typeof reader.refresh === 'function' && reader.plan(0).layers.length === 1);
+
 /* ---------- the toggle ---------- */
 
 const toggled = skyModule.createCustomSky({ packs: handler, note: (s, d) => notes.push(s + ':' + d) });

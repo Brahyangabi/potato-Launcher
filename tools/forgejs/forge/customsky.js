@@ -331,7 +331,12 @@ function createCustomSky(opts = {}) {
         });
       });
     });
-    cache = found;
+    /* Only a hit is worth remembering: the sky is asked for a summary the moment the
+     * reader exists, which is before the player's own packs have been read out of the
+     * browser's filesystem (that read is async). Caching that empty answer is why a
+     * pack that was installed and loaded still reported "no pack ships a sky" for the
+     * whole session. An empty answer is re-read next time instead. */
+    if (found.size) cache = found;
     return found;
   }
 
@@ -692,6 +697,8 @@ function createCustomSky(opts = {}) {
       return enabled;
     },
     folderFor: worldFolder,
+    /** forget what the pack search found — the player's packs are read after launch */
+    refresh() { cache = null; },
     hasSky,
     plan,
     folders,
