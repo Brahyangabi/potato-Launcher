@@ -354,11 +354,15 @@
             + (bucket.calls === 1 ? '' : 's') + ', ' + bucket.draws + ' draw' + (bucket.draws === 1 ? '' : 's');
         }).join(' · ');
       }
-      /* what the client answered when the mod asked it a yes/no question */
+      /* what the client answered when the mod asked it a yes/no question: a renderer
+       * that asks one and gets "no" draws nothing, and nothing about that is visible
+       * from the outside — the call succeeded and the answer was false */
       var answers = run.answers || {};
-      var asked = Object.keys(answers).filter(function (name) {
-        return /isWearing$/.test(name) || /IsWearing$/.test(name);
-      });
+      var asked = Object.keys(answers).sort(function (a, b) {
+        var one = answers[a];
+        var two = answers[b];
+        return (two.yes + two.no + two.other) - (one.yes + one.no + one.other);
+      }).slice(0, 2);
       if (asked.length) {
         text += ' · it asked the client ' + asked.map(function (name) {
           var slot = answers[name];
@@ -406,30 +410,6 @@
 
     /* what the jar's own texture reads back as once uploaded: a texture of zeroes
      * draws nothing and looks exactly like a mod that never ran */
-    /* The player's own skin parts. A 1.12.2 client learns them from a server's
-     * metadata echo, and this launcher has no server: without them the whole 2D
-     * overlay is hidden and any renderer that asks the same question draws nothing,
-     * which looks like "the mod only did the hair". */
-    if (run.skinParts) {
-      var skin = run.skinParts;
-      var parts = skin.parts.length ? skin.parts.join(', ')
-        : (skin.assumed ? 'every part (its settings list could not be read)' : 'every part');
-      var line;
-      if (skin.why) line = skin.why;
-      else if (skin.patched) {
-        line = parts + ' on — the client had no server to tell it, so the port wrote '
-          + skin.mask + ' into its model byte'
-          + (skin.answered ? ' (' + skin.answered + ' "not worn" answers taken over since)' : '');
-      } else if (skin.mask) {
-        line = parts + ' enabled, but the byte is still 0'
-          + (skin.patchWhy ? ' — ' + skin.patchWhy : ' — waiting for a player to write it on');
-      } else {
-        line = 'the game\'s own skin settings could not be read, so the client\'s answer stands ('
-          + skin.asked + ' asked, ' + skin.already + ' yes)';
-      }
-      add('Skin parts', line);
-    }
-
     if (run.textureCheck) add('Texture', run.textureCheck);
     if (run.bindingCheck) {
       add('Texture state', run.bindingCheck.misses + ' upload' + (run.bindingCheck.misses === 1 ? '' : 's')
