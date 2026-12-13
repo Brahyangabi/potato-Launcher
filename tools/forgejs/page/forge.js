@@ -757,14 +757,17 @@
    */
   function readPacks(packsModule, packList) {
     var sourceModule = window.ForgeJS.require('tools/forgejs/forge/packsource.js');
-    var source = sourceModule.createPackSource({
-      rows: readPackRows,
-      unzip: unzip,
-      pack: packsModule.openPack,
-      note: noteDetail
-    });
-    source.read().then(function (found) {
-      run.packSource = { folders: found.folders, problems: found.problems, filtered: found.filtered };
+    readEnabledPacks().then(function (enabled) {
+      return sourceModule.createPackSource({
+        rows: readPackRows,
+        unzip: unzip,
+        pack: packsModule.openPack,
+        enabled: enabled,
+        note: noteDetail
+      }).read();
+    }).then(function (found) {
+      run.packSource = { folders: found.folders, problems: found.problems,
+        filtered: found.filtered, ignored: found.ignored || [] };
       if (!found.packs.length) return;
       found.packs.forEach(function (pack) { packList.userPacks.push(pack); });
       /* the reader answered once before these packs existed; ask it again */
@@ -772,6 +775,101 @@
       noteDetail('sky', run.sky ? run.sky.summary() : 'no sky reader');
     }).catch(function (error) {
       run.packSource = { problems: [String(error && error.message || error)] };
+    });
+  }
+
+  /**
+   * The packs this build has switched on, in its own order — the client's list.
+   *
+   * Two places can know it and only one of them is authoritative:
+   *
+   *   - the client's own options blob in `localStorage` (`<namespace>.g`: base64 of
+   *     a gzip of the settings text, one `resourcePacks:[...]` line naming the packs
+   *     that are *on*, first on top). This is what the player actually sees, and it
+   *     is what changes when they untick a pack in the game's own menu;
+   *   - `potatoPacksWanted`, which the launcher writes when it switches a pack on
+   *     and which therefore misses anything the player did afterwards.
+   *
+   * The client's list is read first, the launcher's is the fallback, and `null`
+   * means "neither answered" — which the pack reader reports rather than guessing.
+   * An *empty* list is not the same answer as no list: it means every pack is off,
+   * and a sky must not be drawn from a pack the player switched off.
+   */
+  function readEnabledPacks() {
+    var withList = function (text) {
+      var lines = String(text || '').split(/\r?\n/);
+      for (var i = 0; i < lines.length; i++) {
+        if (lines[i].indexOf('resourcePacks:') !== 0) continue;
+        var list;
+        try { list = JSON.parse(lines[i].slice('resourcePacks:'.length)); } catch (e) { return null; }
+        if (!Array.isArray(list)) return null;
+        return list.filter(function (x) { return typeof x === 'string'; }).map(function (id) {
+          /* `file/<folder>.zip` and `<folder>` are the same pack */
+          return String(id).replace(/^file\//, '').replace(/\.zip$/i, '');
+        });
+      }
+      return null;
+    };
+    var gunzipText = function (base64) {
+      try {
+        var binary = window.atob(base64);
+        var bytes = new Uint8Array(binary.length);
+        for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i) & 0xff;
+        if (typeof window.DecompressionStream !== 'function') return Promise.resolve(null);
+        var stream = new window.Blob([bytes]).stream()
+          .pipeThrough(new window.DecompressionStream('gzip'));
+        return new window.Response(stream).arrayBuffer().then(function (buffer) {
+          return new window.TextDecoder('utf-8').decode(buffer);
+        });
+      } catch (e) {
+        return Promise.resolve(null);
+      }
+    };
+    var fromClient = function () {
+      var store = window.localStorage;
+      if (!store || typeof store.key !== 'function') return Promise.resolve(null);
+      var keys = [];
+      for (var i = 0; i < store.length; i++) {
+        var key = store.key(i);
+        if (key && /\.g$/.test(key)) keys.push(key);
+      }
+      /* this build's namespace first, then anything else that answers */
+      keys.sort(function (a, b) {
+        var mine = function (k) { return /1[._]12/.test(k) ? 0 : 1; };
+        return mine(a) - mine(b);
+      });
+      var next = function (at) {
+        if (at >= keys.length) return Promise.resolve(null);
+        var raw = null;
+        try { raw = store.getItem(keys[at]); } catch (e) { raw = null; }
+        if (!raw) return next(at + 1);
+        return gunzipText(raw).then(function (text) {
+          var list = text === null ? null : withList(text);
+          return list === null ? next(at + 1) : list;
+        });
+      };
+      return next(0);
+    };
+    var fromLauncher = function () {
+      try {
+        var raw = window.localStorage.getItem('potatoPacksWanted');
+        if (!raw) return null;
+        var map = JSON.parse(raw);
+        if (!map || typeof map !== 'object') return null;
+        var keys = Object.keys(map).filter(function (k) { return Array.isArray(map[k]); });
+        if (!keys.length) return null;
+        var mine = keys.filter(function (k) { return /1[._]12/.test(String(k)); });
+        var list = mine.length ? map[mine[0]] : (keys.length === 1 ? map[keys[0]] : null);
+        if (!list) return null;
+        return list.filter(function (x) { return typeof x === 'string'; });
+      } catch (e) {
+        return null;
+      }
+    };
+    return fromClient().then(function (list) {
+      return list === null ? fromLauncher() : list;
+    }).catch(function () {
+      return fromLauncher();
     });
   }
 
@@ -2241,7 +2339,6 @@
     if (layer.rotate && angle !== null) {
       var speed = typeof layer.speed === 'number' ? layer.speed : 1;
       gl.rotate(angle * speed, layer.axis[0], layer.axis[1], layer.axis[2]);
-      if (suspended()) { if (typeof gl.pop === 'function') gl.pop(); return 'stopped'; }
     }
     gl.disableDepth();
     gl.disableCull();
@@ -2260,11 +2357,19 @@
     if (!tessellator) { state.waiting = 'the client has no tessellator yet'; restoreSkyState(gl); return 'pending'; }
     var buffer = gl.buffer(tessellator);
     if (!buffer) { state.waiting = 'the tessellator has no buffer'; restoreSkyState(gl); return 'pending'; }
-    if (suspended()) { restoreSkyState(gl); return 'stopped'; }
+    /* `$rt_suspending` is the client's own frame budget, and it is *sticky*: once
+     * one of its calls yields, it stays set until the client resumes. Using it as a
+     * gate on this draw meant that in the second half of a frame — the pass that
+     * draws after the client has already spent its budget — every layer answered
+     * "stopped" before emitting a vertex, no layer drew, and the client's own sky
+     * was called in its place. On screen that is the picture appearing and vanishing
+     * frame by frame, with the vanilla sky flashing through: exactly what was
+     * reported. The six quads are plain buffer writes and one `draw`; they do not
+     * need the client's budget, and they are saved and put back afterwards. So the
+     * flag is counted here and no longer obeyed. */
     gl.begin(buffer, 7 /* GL_QUADS */, gl.format);
-    if (suspended()) { restoreSkyState(gl); return 'stopped'; }
     var quads = run.sky.cube(100);
-    for (var q = 0; q < quads.length && !suspended(); q++) {
+    for (var q = 0; q < quads.length; q++) {
       var face = quads[q];
       for (var v = 0; v < face.vertices.length; v++) {
         var point = face.vertices[v];
@@ -2286,8 +2391,9 @@
         }
       }
     }
+    if (suspended()) state.suspends = (state.suspends || 0) + 1;
     restoreSkyState(gl);
-    return suspended() ? 'stopped' : 'drawn';
+    return 'drawn';
   }
 
   /** put back what a sky layer changed, whatever happened inside it */
@@ -2310,7 +2416,12 @@
    * a sky is decoration, and a decoration that can take a frame down is a bug.
    */
   function drawCustomSky(partialTicks) {
-    var out = { drawn: 0, stopped: false };
+    /* `drawn` is the layers that put pixels on screen this call; `wanted` is the
+     * layers the pack has for *this hour*, whether or not they got that far. The
+     * difference is what the caller needs to decide whether the client's own sky may
+     * be shown: a picture that is still decoding or one that ran out of frame is not
+     * a reason to paint the vanilla sky over the picture that is already there. */
+    var out = { drawn: 0, wanted: 0, stopped: false };
     var state = run.skyState;
     /* Every way out of this function leaves a sentence behind. A sky that silently
      * draws nothing is indistinguishable from a sky that was never asked, and that
@@ -2340,6 +2451,11 @@
     }
     state.waiting = null;
     state.pending = false;
+    for (var w = 0; w < plan.layers.length; w++) {
+      var wanted = plan.layers[w];
+      if (wanted.active === false || wanted.canDraw === false || wanted.visible === false) continue;
+      out.wanted += 1;
+    }
     var angle = skyAngle(partialTicks);
     if (angle === null) state.noClock = state.noClock !== false;
     state.asked += 1;
@@ -2587,7 +2703,7 @@
       layersDrawn: 0, framesDrawn: 0, pending: false, failures: 0, error: null,
       waiting: null, noClock: false, missing: null, probes: 0, lastProbe: null, passes: 0,
       builders: 0, lastPass: undefined, lastShape: null, drawing: false,
-      skippedVanilla: 0 };
+      skippedVanilla: 0, heldVanilla: 0, suspends: 0 };
     run.skyState = state;
 
     /**
@@ -2685,11 +2801,22 @@
       } finally {
         state.drawing = false;
       }
-      /* a partial picture is still the pack's sky: three of four layers is a better
-       * answer than the client's flat dome, and that is the trade this feature is
-       * for */
+      /* The client's own sky is not called when the pack has one for this hour.
+       *
+       * Not only when a layer *drew*: a texture still decoding, or a call that ran
+       * out of the client's frame budget, would otherwise hand the frame back to the
+       * vanilla sky — and the vanilla sky does not merely fill the gap, it paints a
+       * solid dome over the picture the previous call of this same frame already
+       * put there. That is the wash and the flashing: the pack's sky is underneath,
+       * and the dome is on top of it every other call. A layer that cannot draw at
+       * all (its picture is missing) is not in `wanted`, so a broken pack still gets
+       * a normal sky rather than an empty one. */
       if (drew && drew.drawn > 0) {
         state.skippedVanilla = (state.skippedVanilla || 0) + 1;
+        return undefined;
+      }
+      if (drew && drew.wanted > 0) {
+        state.heldVanilla = (state.heldVanilla || 0) + 1;
         return undefined;
       }
       return original.apply(self, args);

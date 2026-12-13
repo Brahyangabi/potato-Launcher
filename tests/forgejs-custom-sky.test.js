@@ -530,6 +530,39 @@ check('a picture anywhere else is not',
 check('no pack at all means the client keeps its clouds',
     skyModule.createCustomSky({}).hidesClouds() === false);
 
+/* ---------- one pack owns the sky ---------- */
+
+/* A sky is a whole picture from one pack. Merging the `world0/` folders of every
+ * pack in storage means a second sky pack's `sky4`, `sky5`… are stacked on top of
+ * the player's `sky1`… and drawn last — a sky nobody selected, which stays on
+ * screen even after the pack it was supposed to come from is switched off. */
+const twoPacks = () => {
+    const mk = (name, count, blend) => {
+        const files = new Map();
+        for (let i = 1; i <= count; i++) {
+            files.set('assets/minecraft/mcpatcher/sky/world0/sky' + i + '.properties',
+                enc('blend=' + blend + '\nsource=./c' + i + '.png\n'));
+            files.set('assets/minecraft/mcpatcher/sky/world0/c' + i + '.png', png());
+        }
+        return packs.openPack({ modid: 'pack:' + name, name, files });
+    };
+    const list = new packs.ClientResourcePacks();
+    list.userPacks.push(mk('RemSky', 3, 'replace'));
+    list.userPacks.push(mk('OtherSky', 6, 'screen'));
+    return list;
+};
+const pair = skyModule.createCustomSky({ packs: twoPacks() });
+const pairPlan = pair.plan(0);
+check('two packs with skies do not merge into one stack',
+    pairPlan.layers.length === 3, String(pairPlan.layers.length));
+check('the first pack in search order owns the sky',
+    pair.packName() === 'RemSky', String(pair.packName()));
+check('and the report names that pack, so a sky from elsewhere cannot hide',
+    /from pack "RemSky"/.test(pair.summary()), pair.summary());
+check('layers keep the blend of the pack that owns them',
+    pairPlan.layers.every(layer => layer.blend === 'replace'),
+    pairPlan.layers.map(layer => layer.blend).join(','));
+
 /* ---------- one blend table, and a picture the GPU can take ---------- */
 /* The module decides what `blend=` means; the page draws with the pair. Two tables
  * that disagree is a layer reported as drawable while the page skips it, so every

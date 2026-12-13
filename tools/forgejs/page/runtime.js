@@ -1948,19 +1948,42 @@
       if (cache) return cache;
       const found = new Map();
       const packs2 = packList().filter(pack => pack && typeof pack.listResources === 'function');
-      ROOTS.forEach(root => {
-        const prefix = 'assets/' + CLIENT_NS + '/' + root;
-        packs2.forEach(pack => {
-          let names = [];
-          try { names = pack.listResources('assets') || []; } catch (e) { names = []; }
+      /* ONE pack owns the sky — the first in the client's own search order that ships
+       * a sky folder at all.
+       *
+       * A sky is a whole picture, not a set of patches: its layers are numbered from
+       * one and each says which hours it covers, so two packs' layers are not a stack
+       * of anything, they are two skies interleaved. Reading every pack in storage and
+       * merging their `world0/` folders meant a *second* sky pack — an old one, one
+       * the player had switched off, one a mod jar ships — contributed `sky4`…`sky9`
+       * beside the player's `sky1`…`sky3`, and those later layers, drawn last over the
+       * player's picture, were what ended up on screen. Which is why the sky did not
+       * change when the pack it was supposed to come from was turned off. */
+      let names = [];
+      let owner = null;
+      for (let i = 0; i < packs2.length && !owner; i++) {
+        let list = [];
+        try { list = packs2[i].listResources('assets') || []; } catch (e) { list = []; }
+        const sky = list.filter(name => {
+          for (let r = 0; r < ROOTS.length; r++) {
+            const prefix = 'assets/' + CLIENT_NS + '/' + ROOTS[r];
+            if (name.indexOf(prefix) === 0 && name.slice(prefix.length).indexOf('/') >= 0) return true;
+          }
+          return false;
+        });
+        if (sky.length) { owner = packs2[i]; names = list; }
+      }
+      if (owner) {
+        ROOTS.forEach(root => {
+          const prefix = 'assets/' + CLIENT_NS + '/' + root;
           names.forEach(name => {
             if (name.indexOf(prefix) !== 0) return;
             const rest = name.slice(prefix.length);
-            if (rest.indexOf('/') < 0) return;              /* no world folder */
-            if (!found.has(rest)) found.set(rest, { path: rest, pack, root });
+            if (rest.indexOf('/') < 0) return;            /* no world folder */
+            if (!found.has(rest)) found.set(rest, { path: rest, pack: owner, root });
           });
         });
-      });
+      }
       /* Only a hit is worth remembering: the sky is asked for a summary the moment the
        * reader exists, which is before the player's own packs have been read out of the
        * browser's filesystem (that read is async). Caching that empty answer is why a
@@ -1982,9 +2005,22 @@
       try { return entry.pack.getResource(entry.root + String(relative), 'assets'); } catch (e) { return null; }
     }
 
-    /** a full path in any loaded pack, e.g. the cloud image, first pack wins */
+    /**
+     * A full path in a loaded pack, e.g. the cloud image.
+     *
+     * The pack that owns the sky is asked first, so a pack's cloud picture is read
+     * from the pack its sky came from — otherwise a second pack's `clouds.png` could
+     * decide whether the *first* pack's clouds are hidden.
+     */
     function packHas(path) {
       const packs2 = packList().filter(pack => pack && typeof pack.listResources === 'function');
+      let owner = null;
+      entries().forEach(entry => { if (!owner && entry.pack) owner = entry.pack; });
+      if (owner) {
+        let own = [];
+        try { own = owner.listResources('assets') || []; } catch (e) { own = []; }
+        if (own.indexOf(path) >= 0) return { path, pack: owner };
+      }
       for (let i = 0; i < packs2.length; i++) {
         let names = [];
         try { names = packs2[i].listResources('assets') || []; } catch (e) { names = []; }
@@ -2377,6 +2413,20 @@
       },
       /** the six quads of one dimension's sky box, at `radius` */
       cube(radius) { return cube(radius); },
+      /**
+       * Which pack the sky is coming from, by name.
+       *
+       * It is one pack (see `entries()`), and saying which one is the difference
+       * between "the sky is wrong" and "the sky is not the pack you think it is":
+       * a second sky pack in storage, or one a jar ships, is invisible otherwise.
+       */
+      packName() {
+        let name = null;
+        entries().forEach(entry => {
+          if (name === null && entry.pack) name = entry.pack.name || entry.pack.modid || 'unnamed pack';
+        });
+        return name;
+      },
       atlas,
       FACES,
       summary() {
@@ -2386,6 +2436,8 @@
         const overworld = plan(0);
         const which = family();
         const parts = [found.join(', ') + (which ? ' (' + which + '/sky)' : '')];
+        const owner = this.packName();
+        if (owner) parts.push('from pack "' + owner + '"');
         if (overworld.layers.length) {
           /* a pack can ship the properties without the pictures — the properties name
            * the texture, the folder has no such file, and drawing six faces of nothing
@@ -7611,8 +7663,12 @@
    *     launcher keeps, and the one the 26.x generation discovers — or the exploded
    *     files under `resourcepacks/<folder>/`;
    *   * a zip that will not open is a named problem, not an empty pack;
-   *   * "which packs are *enabled*" is the client's options file, not this: every
-   *     pack found is offered, and the caller is told that list was not filtered.
+   *   * "which packs are *enabled*" is the client's own list, which the page hands
+   *     over as `enabled`. When it is there, only those packs are opened, in the
+   *     client's order — a pack the player switched off must not paint their sky —
+   *     aimed at the case where a second sky pack in storage silently took the sky
+   *     over. When it is not there every pack found is offered and `filtered` says
+   *     the list was not filtered.
    */
 
   /**
@@ -7621,6 +7677,8 @@
    *        filesystem rows, as the page read them out of the client's storage
    * @param {(bytes: any) => Map<string, any>} [opts.unzip] a zip reader
    * @param {(spec: object) => object} [opts.pack] `packs.openPack`
+   * @param {string[]} [opts.enabled] the folders the client has switched on, in its
+   *        own priority order (first is on top); absent or empty means "no list"
    * @param {(stage: string, detail: string) => void} [opts.note]
    */
   function createPackSource(opts = {}) {
@@ -7628,6 +7686,10 @@
     const unzip = typeof opts.unzip === 'function' ? opts.unzip : null;
     const openPack = typeof opts.pack === 'function' ? opts.pack : null;
     const note = typeof opts.note === 'function' ? opts.note : () => {};
+    /* `null` means "no list was found"; an array — including an empty one — is the
+     * client's answer, and an empty answer means every pack is switched off */
+    const haveList = Array.isArray(opts.enabled);
+    const enabled = haveList ? opts.enabled.filter(x => typeof x === 'string') : [];
 
     /** `resourcepacks/<folder>.zip` -> folder; `resourcepacks/<folder>/<path>` -> folder */
     function foldersIn(list) {
@@ -7662,7 +7724,7 @@
        *                    filtered: boolean}>}
        */
       read() {
-        const out = { packs: [], folders: [], problems: [], filtered: false };
+        const out = { packs: [], folders: [], problems: [], filtered: false, ignored: [] };
         if (!rows || !unzip || !openPack) {
           out.problems.push('no resource-pack storage to read');
           return Promise.resolve(out);
@@ -7671,7 +7733,28 @@
         try { started = rows(); } catch (error) { started = Promise.reject(error); }
         return Promise.resolve(started).then(list => {
           const found = foldersIn(Array.isArray(list) ? list : []);
-          const folders = [...new Set([...found.zips.keys(), ...found.loose.keys()])].sort();
+          const every = [...new Set([...found.zips.keys(), ...found.loose.keys()])].map(f => String(f));
+          /* The client's list is the order, and it is the filter: a pack at the front
+           * of that list is the pack on top, and a pack that is not in it is a pack the
+           * player turned off. Matching is by folder name, case-insensitively, because
+           * the folder is what both sides key on. */
+          const wanted = enabled.map(e => e.toLowerCase());
+          const onList = haveList ? wanted : null;
+          let folders = onList
+            ? onList.map(w => every.find(f => f.toLowerCase() === w)).filter(f => !!f)
+            : every.slice().sort();
+          /* A list that names nothing that is installed is a list for some other
+           * build, or one written before the packs landed: honouring it would mean an
+           * empty sky for a player who has packs, so it is not honoured — and the
+           * answer says the list was not the one used rather than pretending. */
+          let honoured = onList !== null;
+          if (onList && onList.length && !folders.length && every.length) {
+            folders = every.slice().sort();
+            honoured = false;
+          }
+          if (onList && honoured) {
+            every.forEach(f => { if (folders.indexOf(f) < 0) out.ignored.push(f); });
+          }
           /* one folder at a time, in name order: a pack's zip opens asynchronously
            * in the page (the reader is a promise there), so the layout cannot
            * assume the bytes are already a Map */
@@ -7703,10 +7786,20 @@
               /* "every pack found is applied" is a real difference from the client,
                * which filters by its own enabled list — say so rather than let a pack
                * the player switched off change their sky */
-              out.filtered = out.packs.length > 0;
+              /* `filtered` means "this list is NOT the client's": either there was no
+               * list to read, or the list named nothing that is actually installed */
+              const fromList = honoured && out.packs.length > 0;
+              out.filtered = !fromList && out.packs.length > 0;
               if (out.packs.length) {
                 note('packs', out.packs.length + ' resource pack' + (out.packs.length === 1 ? '' : 's')
-                  + ' read from the client\'s storage (' + out.folders.join(', ') + ')');
+                  + (fromList ? ' switched on in this build' : ' read from storage')
+                  + ' (' + out.folders.join(', ') + ')'
+                  + (out.ignored.length ? '; ' + out.ignored.length + ' switched off' : ''));
+              } else if (onList && !onList.length) {
+                note('packs', 'every resource pack is switched off in this build, so no pack is read');
+              } else if (out.ignored.length) {
+                note('packs', 'the pack list names no pack that is installed, so all '
+                  + out.ignored.length + ' found are offered instead');
               }
               return out;
             });

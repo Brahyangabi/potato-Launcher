@@ -122,6 +122,54 @@ reader.read().then(found => {
     check('and its files are the pack\'s files',
         !!loose.packs[0].getResource('optifine/sky/world0/sky1.properties', 'assets'));
 
+    /* ---------- only the packs this build has switched on ---------- */
+    /* Storage holds every pack ever installed. The client draws only the ones its
+     * own list names, and the page has to agree: a pack switched off must not paint
+     * the sky, and a second sky pack that happens to sort first must not take the
+     * sky over from the one the player selected. */
+    return source.createPackSource({
+        rows: rows([
+            { path: 'resourcepacks/NightSky.zip', data: skyPack },
+            { path: 'resourcepacks/DaySky.zip', data: 'assets/minecraft/optifine/sky/world0/sky0.properties=blend=replace' },
+            { path: 'resourcepacks/OldSky.zip', data: 'assets/minecraft/optifine/sky/world0/sky0.properties=blend=screen' }
+        ]),
+        unzip: fakeUnzip, pack: spec => packs.openPack(spec),
+        enabled: ['daysky', 'NightSky'], note: () => {}
+    }).read();
+}).then(picked => {
+    check('the client\'s list is the filter, not just an order',
+        picked.folders.length === 2 && picked.folders.indexOf('OldSky') < 0,
+        picked.folders.join(','));
+    check('and its order is kept, the first pack on top',
+        picked.folders[0].toLowerCase() === 'daysky', picked.folders.join(','));
+    check('the packs left out are named, not silently dropped',
+        picked.ignored.join(',') === 'OldSky', picked.ignored.join(','));
+    check('a list that was honoured is not reported as unfiltered',
+        picked.filtered === false, String(picked.filtered));
+
+    /* a list that names nothing installed falls back to what is there, and says so */
+    return source.createPackSource({
+        rows: rows([{ path: 'resourcepacks/NightSky.zip', data: skyPack }]),
+        unzip: fakeUnzip, pack: spec => packs.openPack(spec),
+        enabled: ['NotInstalled'], note: () => {}
+    }).read();
+}).then(fallback => {
+    check('a list naming no installed pack still finds the packs in storage',
+        fallback.folders.join(',') === 'NightSky', fallback.folders.join(','));
+    check('...and says that list was not the one used', fallback.filtered === true);
+
+    /* every pack switched off is an answer, not a missing list: nothing is read */
+    return source.createPackSource({
+        rows: rows([{ path: 'resourcepacks/NightSky.zip', data: skyPack }]),
+        unzip: fakeUnzip, pack: spec => packs.openPack(spec),
+        enabled: [], note: () => {}
+    }).read();
+}).then(off => {
+    check('with every pack switched off no pack is read at all',
+        off.packs.length === 0 && off.folders.length === 0, off.folders.join(','));
+    check('and that is reported as the client\'s list being honoured',
+        off.filtered === false, String(off.filtered));
+
     console.log('');
     if (failures.length) {
         failures.forEach(f => console.log('  FAIL ' + f));
