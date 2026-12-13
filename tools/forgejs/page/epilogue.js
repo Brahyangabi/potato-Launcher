@@ -1369,6 +1369,11 @@
      * the state of the pass that writes them */
     pixels: null,         /* atlas name -> the box a quad is pointed at */
     pixelCount: 0,        /* how many are in it: one read, asked once per face */
+    /* Which pictures the faces of this world actually ask for. A 256 atlas holds about
+     * seventy of the thousand a pack set names, so the seventy that go in have to be the
+     * ones in front of the player -- and the only code that knows which those are is the
+     * renderer, one face at a time. */
+    wanted: null, wantTotal: 0,
     blit: null,           /* the pass itself, see ctmBlitState */
     gl: undefined, pixelModule: undefined,
     atlas: 'idle',        /* idle -> waiting -> live | missing */
@@ -1871,7 +1876,7 @@
     if (!blit) {
       blit = ctmState.blit = {
         map: null, handle: 0, width: 0, height: 0, generation: 0,
-        prepared: false, done: false, uploads: [], images: null, names: null,
+        prepared: false, done: false, uploads: [], images: null, names: null, raw: null, sprites: null,
         waiting: 0, count: 0, planned: 0, skipped: 0, budget: 0, failed: 0,
         full: false, error: null, why: null, at: 0, next: 0
       };
@@ -1916,6 +1921,22 @@
     ctmPlacePictures(target, blit);
   }
 
+  /**
+   * The names, most asked for first.
+   *
+   * The atlas has room for a fraction of them, and rule order is the order the packs were
+   * read in -- which is the order the launcher lists packs, not the order of anything in
+   * front of the player. A stable sort, so the rule order still decides between equals.
+   */
+  function ctmOrderByWant(names, wanted) {
+    var want = wanted || {};
+    return names.slice().sort(function (a, b) {
+      var wb = want[b] | 0;
+      var wa = want[a] | 0;
+      return wb - wa;
+    });
+  }
+
   /** one decode per picture, then a plan once they have all answered */
   function ctmPrepareBlit(target, blit) {
     var module = ctmPixelModule();
@@ -1929,7 +1950,7 @@
       blit.done = true;
       return;
     }
-    var available = ctmState.names;
+    var available = ctmOrderByWant(ctmState.names, ctmState.wanted);
     var names = available.slice(0, CTM_BLIT_LIMIT);
     blit.prepared = true;
     blit.images = {};
@@ -2180,25 +2201,52 @@
       blit.why = 'the picture pass is off (potato.ctmpixels=0)';
       return 0;
     }
-    if (!ctmSettle()) {
-      var wait = 0;
-      try { wait = Math.max(0, ((window.__potatoCtmSettleMs | 0) || 15000) - (Date.now() - (ctmState.worldSeenAt | 0))); }
-      catch (e) { wait = 0; }
-      blit.why = ctmInGame()
-        ? 'the world has not settled yet (' + Math.max(1, Math.ceil(wait / 1000)) + ' s left)'
-        : 'no world yet';
+    /* As soon as a world is up, and not one second later. A face is baked into its chunk's
+     * own buffer when that chunk is meshed, so a picture written after the mesh is a picture
+     * that cannot appear until the chunk is meshed again. The join is the window: the atlas
+     * exists (the client built it on the way in) and most chunks have not been meshed yet.
+     * The 15 second settle is about touching the client -- registering names, serving files
+     * -- and none of that happens here. */
+    if (!ctmWorldUp()) {
+      blit.why = 'no world yet';
       return 0;
     }
     var now = Date.now();
+    if (!blit.firstSeen) blit.firstSeen = now;
     if (blit.next && now < blit.next) return 0;
     /* the identity of the atlas, not just whether this pass finished: a client that
      * builds a new atlas for its own reasons has thrown the pixels away with the old one,
      * and that is the one case where a finished pass starts again */
-    if (blit.done && blit.map && blit.map === ctmBlocksMap()) return 0;
-    var target = ctmAtlasTarget();
+    var map = ctmBlocksMap();
+    if (blit.done && blit.map && blit.map === map) return 0;
+    /* The same atlas as the last frame reads the same sprites: walking a thousand of them
+     * once per frame is the kind of cost that turns a join into a long one. */
+    var target = null;
+    if (map && blit.map === map && blit.handle === ctmAtlasHandle(map)
+        && blit.width && blit.height && blit.sprites && blit.raw) {
+      target = {
+        map: map, handle: blit.handle, raw: blit.raw,
+        width: blit.width, height: blit.height, sprites: blit.sprites, why: null
+      };
+    } else {
+      target = ctmAtlasTarget();
+      if (target && target.width) { blit.raw = target.raw; blit.sprites = target.sprites; }
+    }
     if (!target || !target.width) {
       blit.why = (target && target.why) || 'no atlas to write into yet';
       blit.next = now + 1000;
+      return 0;
+    }
+    /* A 256 atlas holds about seventy of these pictures and the pack set names a thousand,
+     * so the plan is not "the first seventy": it is the seventy the faces ask for. Asking
+     * starts with the first chunk mesh, which is a second or two into the join -- long
+     * before the last chunk of the view is meshed, and the only moment when the answer can
+     * still change what is drawn. After twenty seconds the world has been meshed with or
+     * without asks, and the plan goes ahead on rule order. */
+    var asked = ctmState.wantTotal | 0;
+    var waited = (now - (blit.firstSeen | 0)) | 0;
+    if (!blit.prepared && !asked && waited < 20000) {
+      blit.why = 'waiting for the first chunk faces to be meshed (' + Math.round(waited / 1000) + ' s)';
       return 0;
     }
     blit.why = null;
@@ -2269,6 +2317,13 @@
       try { other = nmb_Block_getIdFromBlock(state.$block) | 0; } catch (e) { return false; }
       return other === (blockId | 0);
     };
+  }
+
+  /** One face asked for this picture. Counted, so the few texels go to what is in front. */
+  function ctmWant(name) {
+    var want = ctmState.wanted || (ctmState.wanted = {});
+    want[name] = (want[name] | 0) + 1;
+    ctmState.wantTotal = (ctmState.wantTotal | 0) + 1;
   }
 
   /** Which picture for this face, with these neighbours. The page owns the rules. */
@@ -2347,7 +2402,12 @@
 
   /** The quads for one block, with the faces the pack has a picture for pointed at it. */
   function ctmSwap(state, pos, access, list) {
-    if (!ctmState.inAtlas || !list || !state || !pos) return null;
+    if (!list || !state || !pos) return null;
+    /* Not gated on the pictures being in yet. The faces are baked into a chunk's own
+     * buffer the moment they are meshed, so the ask has to be recorded on the way past even
+     * when there is nothing to answer it with -- that list of asks is what decides which
+     * pictures are worth the atlas's few free texels. */
+    var live = (ctmState.inAtlas | 0) > 0;
     var block = state.$block;
     if (!block) return null;
     var blockId = null;
@@ -2368,6 +2428,8 @@
       try { texture = $rt_ustr(quad.$sprite.$iconName); } catch (e) { texture = null; }
       var chosen = ctmResolve(blockId, texture, face, ctmSame(access, pos, blockId));
       if (!chosen || !chosen.tile) continue;
+      ctmWant(chosen.tile);
+      if (!live) continue;
       var from = ctmBox(quad.$sprite);
       if (!from) continue;
       /* a picture this page wrote into the atlas needs no sprite: the UVs are already in
@@ -2421,6 +2483,9 @@
     ctmState.pixels = null;
     ctmState.pixelCount = 0;
     ctmState.pixelQuads = 0;
+    ctmState.wanted = null;
+    ctmState.wantTotal = 0;
+    ctmState.blocks = 0;
     ctmState.atlas = 'waiting';
     ctmState.inAtlas = 0;
     ctmState.missing = 0;
@@ -2522,21 +2587,29 @@
       pixelsOff: ctmPixelsOff(),
       frames: ctmState.frames | 0,
       frameHook: screens.queue || null,
+      /* what the faces of this world ask for: the numbers that say whether the seam is
+       * being reached at all, separately from whether anything was written */
+      wanted: ctmState.wanted ? Object.keys(ctmState.wanted).length : 0,
+      wantTotal: ctmState.wantTotal | 0,
+      asked: ctmState.blocks | 0,
       pixelState: (function () {
+        var asked = (ctmState.blocks | 0) + ' block(s) asked, ' + (ctmState.wantTotal | 0)
+          + ' face(s) wanted a picture';
         if (ctmPixelsOff()) return 'off (potato.ctmpixels=0)';
         if (!ctmState.names || !ctmState.names.length) return 'no pictures named yet';
         var blit = ctmState.blit;
         if (blit && blit.count) {
-          return blit.count + ' written into the client\'s atlas'
-            + (ctmState.pixelQuads ? ', ' + ctmState.pixelQuads + ' face(s) pointed at them' : '');
+          return blit.count + ' written into the client\'s atlas; '
+            + (ctmState.pixelQuads ? ctmState.pixelQuads + ' face(s) pointed at them; ' : 'no face pointed yet; ')
+            + asked;
         }
         /* before any remembered reason: a sentence from an earlier frame is not a report
          * of this one, and a stale one is how a pass that is now fine still reads broken */
-        if (!ctmSettle()) return ctmInGame() ? 'the world is still settling' : 'no world yet';
-        if (blit && blit.why) return blit.why;
-        if (blit && !blit.done) return 'writing ' + (blit.count | 0) + ' of ' + (blit.planned | 0);
-        if (blit && blit.done) return 'finished with nothing written';
-        return ctmState.frames ? 'ready, and no step has run yet' : 'no frame has reached it yet';
+        if (!ctmWorldUp()) return 'no world yet';
+        if (blit && blit.why) return blit.why + '; ' + asked;
+        if (blit && !blit.done) return 'writing ' + (blit.count | 0) + ' of ' + (blit.planned | 0) + '; ' + asked;
+        if (blit && blit.done) return 'finished with nothing written; ' + asked;
+        return (ctmState.frames ? 'ready, and no step has run yet' : 'no frame has reached it yet') + '; ' + asked;
       })(),
       ready: ctmCanFlush(), inGame: ctmInGame(),
       /* the world itself, without the screen on top: they are two different facts and
@@ -2567,6 +2640,18 @@
    * never turns, however many pixels are in the texture behind it.
    */
   C.ctmLive = function () { return (ctmState.pixelCount | 0) > 0; };
+
+  /**
+   * A face asked for this picture.
+   *
+   * The renderer is the only thing that knows which pictures a world uses, and it says so
+   * one face at a time through the seam. This is that count, reachable on its own, so a test
+   * can stand in for the renderer without building a world.
+   */
+  C.ctmAsk = function (name) {
+    ctmWant(String(name));
+    return ctmState.wantTotal | 0;
+  };
 
   /** The box one written picture is addressed by, or null when it was not written. */
   C.ctmPixelBox = function (name) {

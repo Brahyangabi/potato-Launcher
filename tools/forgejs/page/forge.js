@@ -1508,7 +1508,11 @@
           }
           if (summary && summary.pixels > 0) {
             state.status = 'in the atlas: ' + summary.pixels + ' picture(s) written as pixels, no rebuild'
-              + (summary.pixelQuads ? ', ' + summary.pixelQuads + ' quad(s) pointed at them' : '');
+              + (summary.pixelQuads
+                ? ', ' + summary.pixelQuads + ' face(s) connected'
+                : ', no face connected yet')
+              + ' · ' + summary.asked + ' block(s) asked the seam, '
+              + summary.wantTotal + ' face(s) wanted a picture (' + summary.wanted + ' different ones)';
             note('ctm', state.rules + ' rule(s), ' + summary.pixels + '/' + summary.named
               + ' picture(s) written into the atlas at ' + (summary.pixelPlan ? summary.pixelPlan.width : '?')
               + ' texels a side, ' + summary.pixelQuads + ' quad(s) re-pointed, 0 rebuilds');
@@ -1671,13 +1675,11 @@
          */
         window.__potatoCtmResolve = function (blockId, texture, face, same) {
           if (!state.enabled) return null;
-          /* the atlas in hand, not the one the scan described: the pixels are written after
-           * the scan finished, and a face gated on that snapshot would never turn */
-          if (state.atlas !== 'live') {
-            var live = false;
-            try { live = !!(bridge.ctmLive && bridge.ctmLive()); } catch (e) { live = false; }
-            if (!live) return null;
-          }
+          /* Answered whatever the atlas holds right now, and deliberately: the caller is the
+           * renderer, one face at a time, and its answer is the only list of which pictures
+           * this world actually uses. Whether a face can be pointed at one is the seam's
+           * business, not this function's -- gating here meant no face ever asked while the
+           * atlas was still being filled, which is every face a chunk is meshed from. */
           var rules = ctm.rulesFor(null, 0, texture, blockId);
           if (!rules.length) return null;
           for (var i = 0; i < rules.length; i++) {
