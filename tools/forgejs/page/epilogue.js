@@ -2507,7 +2507,7 @@
    * asks for that build with ctmRequestReload.
    */
   C.ctmFeed = function (names, files) {
-    if (!names || !names.length) return false;
+    if (!Array.isArray(names)) return false;
     ctmState.names = names.slice();
     ctmState.files = files || null;
     /* new rules are new pictures: nothing already written is claimed for them */
@@ -2524,7 +2524,7 @@
     ctmState.missing = 0;
     ctmState.registered = 0;
     ctmState.frames = 0;
-    ctmWatchPixels();
+    if (names.length) ctmWatchPixels();
     return true;
   };
 

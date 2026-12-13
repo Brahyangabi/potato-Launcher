@@ -1422,7 +1422,17 @@
           var packs = run.packs;
           if (!packs) return out;
           var list = packs.packs ? packs.packs() : [packs];
-          list.forEach(function (pack) { out = out.concat(filesOf(pack)); });
+          var users = packs.userPacks || [];
+          var mounts = run.gameMounts;
+          var selected = new Set();
+          if (mounts && (mounts.source === 'selected' || mounts.source === 'settings')) {
+            window.ForgeJS.require('tools/forgejs/forge/clientpacks.js').folderNames(mounts)
+              .forEach(function (name) { selected.add(name.toLowerCase()); });
+          }
+          list.forEach(function (pack) {
+            if (users.indexOf(pack) >= 0 && !selected.has(String(ctmPackName(pack)).toLowerCase())) return;
+            out = out.concat(filesOf(pack));
+          });
           return out;
         }
 
@@ -1579,6 +1589,13 @@
 
         function scan() {
           var files = ruleFiles();
+          // Replace, rather than append to, the active rules when the game changes packs.
+          ctm = ctmModule.createCtm({ note: note });
+          ruleTrace = new WeakMap();
+          selection = Object.create(null);
+          examples = Object.create(null);
+          pictureInventory = [];
+          state.pictures = state.held = 0;
           state.sources = files.length;
           state.files = files.length;
           state.signature = signature(files);
@@ -1592,6 +1609,7 @@
           });
           state.rules = ctm.rules().length;
           if (!state.rules) {
+            bridge.ctmFeed([], null);
             state.status = whyNothing(files.length);
             note('ctm', state.status);
             return 0;
@@ -1629,6 +1647,7 @@
           var names = ctmModule.atlasNames(ctm.rules());
           state.pictures = names.length;
           if (!names.length) {
+            bridge.ctmFeed([], null);
             state.status = 'the rules name no picture';
             return 0;
           }
@@ -1648,22 +1667,13 @@
           });
           state.held = Object.keys(held).length;
 
-          /* A read that holds nothing must not take the place of one that held the
-           * pictures: the client registers every name it is given, and a name with no
-           * bytes behind it is a sprite the atlas builds as a missing texture — a
-           * thousand of those, mid-reload, is a launch that stops drawing. */
+          // Do not reuse tiles from the previous pack set if this set has no bytes.
           if (!state.held) {
-            state.status = 'the packs name ' + names.length + ' picture(s) and hold none of them'
-              + ' — keeping what was already named';
+            state.status = 'the packs name ' + names.length + ' picture(s) and hold none of them';
+            bridge.ctmFeed([], null);
             note('ctm', state.status);
             return 0;
           }
-          ctm.rules().forEach(function (rule) {
-            var trace = ruleTrace.get(rule);
-            if (trace) { trace.counts = Object.create(null); trace.example = null; }
-          });
-          selection = Object.create(null);
-          examples = Object.create(null);
           bridge.ctmFeed(names, held);
           bridge.ctmRequestReload();
           state.status = 'named ' + names.length + ' picture(s)';
@@ -1750,7 +1760,9 @@
           report();
           var snapshot = typeof bridge.ctmPictureTrace === 'function' ? bridge.ctmPictureTrace() : null;
           return {
-            source: 'Running game mounted packs and loaded mod resources',
+            source: 'Running game selected packs and loaded mod resources',
+            mountSource: run.gameMounts && run.gameMounts.source,
+            selectedPacks: run.gameMounts && window.ForgeJS.require('tools/forgejs/forge/clientpacks.js').folderNames(run.gameMounts),
             status: state.status, error: state.error, packReport: packReport(),
             renderer: state.summary, selection: selection, examples: examples,
             discoveredFiles: ruleInventory,
@@ -1806,7 +1818,7 @@
 
         /** what a scan read, so a re-read that finds the same thing is not repeated */
         function signature(files) {
-          return files.map(function (entry) { return entry.path; }).sort().join('|');
+          return JSON.stringify(files.map(function (entry) { return [ctmPackName(entry.pack), entry.path]; }));
         }
 
         /**
