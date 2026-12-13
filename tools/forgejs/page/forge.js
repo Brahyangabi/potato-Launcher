@@ -769,13 +769,32 @@
      * while an empty one means "the player has nothing on".
      */
     var early = Array.isArray(fromGame) && fromGame.length ? fromGame : null;
+    /* The game names two things per pack: what it calls it, and the file it read it
+     * from. Both are asked for, because storage does not have to spell either of them
+     * the way this page would guess: a pack stored as `resourcepacks/XYZ.zip` whose
+     * folder the client calls `XYZ-2_1_4` matches on the file and on nothing else. */
+    function fileNamesOf(list) {
+      var out = [];
+      (list || []).forEach(function (one) {
+        var name = String((one && one.name) || '');
+        var file = String((one && one.file) || '');
+        if (name && out.indexOf(name) < 0) out.push(name);
+        var base = file ? file.split('/').pop() : '';
+        if (base && out.indexOf(base) < 0) out.push(base);
+        var bare = base.replace(/\.zip$/i, '');
+        if (bare && out.indexOf(bare) < 0) out.push(bare);
+      });
+      return out;
+    }
     if (!early && run.gameMounts) {
       /* "everything installed" is a list of packs, not a list of packs that are on:
        * filtering by it would read exactly what reading nothing reads */
       var source = run.gameMounts.source;
       if (source === 'selected' || source === 'settings') {
         var named = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js').folderNames(run.gameMounts);
-        if (named.length) early = named;
+        var spelled = fileNamesOf(run.gameMounts);
+        if (spelled.length) early = spelled;
+        else if (named.length) early = named;
       }
     }
     var listed = early ? Promise.resolve(early) : Promise.resolve(undefined);
@@ -1075,16 +1094,20 @@
       var out = [];
       var seen = Object.create(null);
       var used = Object.create(null);
+      var sample = [];
       var next = function (at) {
         if (at >= names.length) {
           readPackRows.databases = Object.keys(used);
+          readPackRows.sample = sample;
           return Promise.resolve(out);
         }
         return rowsOf(names[at]).then(function (rows) {
           rows.forEach(function (row) {
             if (seen[row.path]) return;      /* the client reads one of them */
+            if (seen[row.path]) return;      /* the client reads one of them */
             seen[row.path] = true;
             used[names[at]] = true;
+            if (sample.length < 12 && sample.indexOf(row.path) < 0) sample.push(row.path);
             out.push(row);
           });
           return next(at + 1);
@@ -1814,6 +1837,18 @@
            * resource it loads and builds the splash atlas, and that is the one place our
            * code must not be. Installed now, they are seen by the next reload or world
            * load, which calls them anyway. */
+          if (up) {
+            /* the game's own answer, printed once: whatever this page believes about
+             * the packs, this is what the client has mounted and the files it read
+             * them from, so the two can be compared instead of argued about */
+            var theirs = null;
+            try { theirs = (bridge && typeof bridge.packDump === 'function') ? bridge.packDump() : null; }
+            catch (e3) { theirs = 'cannot be asked: ' + String(e3 && e3.message || e3); }
+            if (theirs) note('packs', 'what the game itself has: \n' + theirs);
+            var sample = readPackRows.sample || [];
+            note('packs', 'what this page found: ' + ((readPackRows.databases || []).join(', ') || 'no database')
+              + (sample.length ? '\n  ' + sample.slice(0, 8).join('\n  ') : ' · no pack file'));
+          }
           if (up && run.ctm && run.ctm.enabled) {
             var hooked = 'no seam';
             try {
