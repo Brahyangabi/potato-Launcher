@@ -2441,13 +2441,25 @@
 
   var ctmMeshingChunk = null;
   var ctmWaitingChunks = new Map();
-  function ctmRememberChunk() {
+  var ctmBudgetRetries = new WeakMap();
+  function ctmSameSection(chunk, saved) {
+    var pos = chunk.$position19;
+    return pos && chunk.$world9 === saved.world
+      && pos.$x0 === saved.x && pos.$y0 === saved.y && pos.$z0 === saved.z;
+  }
+  function ctmRememberChunk(budget) {
     var chunk = ctmMeshingChunk;
     var pos = chunk && chunk.$position19;
-    if (!pos || (ctmState.blit && ctmState.blit.done)
-        || ctmWaitingChunks.has(chunk) || ctmWaitingChunks.size >= 64) return;
-    ctmWaitingChunks.set(chunk, { x: pos.$x0, y: pos.$y0, z: pos.$z0 });
-    ctmCount('chunk sections waiting for tiles');
+    if (!pos || ctmWaitingChunks.has(chunk) || ctmWaitingChunks.size >= 64) return;
+    if (!budget && ctmState.blit && ctmState.blit.done) return;
+    var past = budget && ctmBudgetRetries.get(chunk);
+    if (past && ctmSameSection(chunk, past) && past.tries >= 2) {
+      ctmCount('chunk sections at retry limit');
+      return;
+    }
+    ctmWaitingChunks.set(chunk, { x: pos.$x0, y: pos.$y0, z: pos.$z0, world: chunk.$world9,
+      budget: !!budget, tries: past && ctmSameSection(chunk, past) ? past.tries : 0 });
+    ctmCount(budget ? 'chunk sections waiting for mesh budget' : 'chunk sections waiting for tiles');
   }
   function ctmRetryOneChunk() {
     if (!ctmWaitingChunks.size || !ctmState.blit || !ctmState.blit.done) return;
@@ -2455,13 +2467,14 @@
     var game = mc();
     if (!game || !game.$world || ctmJoinScreen(game)) return;
     var entry = ctmWaitingChunks.entries().next().value;
-    var chunk = entry[0], saved = entry[1], pos = chunk.$position19;
+    var chunk = entry[0], saved = entry[1];
+    if (saved.budget && ctmState.frames % 4 !== 0) return;
     ctmWaitingChunks.delete(chunk);
-    if (chunk.$world9 === game.$world && pos
-        && pos.$x0 === saved.x && pos.$y0 === saved.y && pos.$z0 === saved.z) {
+    if (saved.world === game.$world && ctmSameSection(chunk, saved)) {
+      if (saved.budget) { saved.tries++; ctmBudgetRetries.set(chunk, saved); }
       // This client method only sets dirty flags. Its normal scheduler does the mesh.
       nmcrc_RenderChunk_setNeedsUpdate(chunk, 0);
-      ctmCount('chunk sections queued after upload');
+      ctmCount(saved.budget ? 'chunk sections queued after budget skip' : 'chunk sections queued after upload');
     }
   }
 
@@ -2490,7 +2503,7 @@
       ctmBlockCandidates.set(block, identity);
     }
     if (!identity.candidate) { ctmCount('block excluded before mesh budget'); return null; }
-    if (!ctmSpendMesh()) { ctmCount('mesh budget skipped candidate list'); return null; }
+    if (!ctmSpendMesh()) { ctmCount('mesh budget skipped candidate list'); ctmRememberChunk(true); return null; }
     var blockId = identity.id;
     var name = identity.name;
     var size = 0;
@@ -2504,7 +2517,7 @@
     ctmCount('usable lists');
     var items = null;
     for (var i = 0; i < size; i++) {
-      if (i && !ctmSpendMesh()) { ctmCount('mesh budget cut list short'); break; }
+      if (i && !ctmSpendMesh()) { ctmCount('mesh budget cut list short'); ctmRememberChunk(true); break; }
       var quad = list.$get2(i);
       if (!quad || !quad.$sprite) { ctmCount('no sprite'); continue; }
       var face = ctmFace(quad.$face);
@@ -2577,6 +2590,7 @@
     ctmTrace = Object.create(null);
     ctmBlockCandidates = new WeakMap();
     ctmWaitingChunks.clear();
+    ctmBudgetRetries = new WeakMap();
     ctmState.atlas = 'waiting';
     ctmState.inAtlas = 0;
     ctmState.missing = 0;
