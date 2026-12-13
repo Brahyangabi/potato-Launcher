@@ -971,6 +971,14 @@
       if (typeof parsedTweaks.connectedTextures === 'boolean') tweakState.connectedTextures = parsedTweaks.connectedTextures;
     }
   } catch (e) { /* a blocked localStorage is a forgotten preference, not a broken menu */ }
+  /* the two switches as URL words, for the case this exists for: a launch that dies
+   * before the menu can be reached has no way to turn a feature off and try again.
+   * ?ctm=0 and ?sky=0 do it from the address bar, in one launch. */
+  try {
+    var params = new URLSearchParams((global.location && global.location.search) || '');
+    if (params.get('ctm') === '0') tweakState.connectedTextures = false;
+    if (params.get('sky') === '0') tweakState.customSky = false;
+  } catch (e2) { /* an old browser: the menu still has both switches */ }
   global.__potatoTweakState = tweakState;
   global.__potatoCustomSky = tweakState.customSky;
   global.__potatoCtm = tweakState.connectedTextures;
@@ -1007,6 +1015,12 @@
         global.__potatoCtm = !!value;
         var run = global.__forgejsRun || null;
         if (run && run.ctm) run.ctm.enabled = !!value;
+        /* the seam installs itself when the client is up; a switch turned on after
+         * that has to ask for it, or the feature is on with no wrapper to draw it */
+        var seam = global.forgejsClient || null;
+        if (value && seam && typeof seam.ctmInstall === 'function') {
+          try { seam.ctmInstall(); } catch (e) { /* the next launch installs it */ }
+        }
         /* turning it back on after the pictures were dropped has to name them again */
         if (value && run && typeof run.ctmScan === 'function' && (!run.ctm || run.ctm.atlas !== 'live')) {
           run.ctmScan();

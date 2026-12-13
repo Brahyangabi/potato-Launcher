@@ -352,7 +352,16 @@ const waitFor = async (predicate, ms) => {
     /* Connected textures: the two paths that turn a block's quads into vertices are the seam,
      * and the names have to exist in this build or the wrap is a no-op that reports nothing. */
     const ctm = sb.forgejsClient.ctm || {};
-    check('connected textures hook both quad paths in the real client',
+    /* Nothing of the seam is installed at boot: the client's startup reload asks
+     * getResource for every resource it loads and builds the splash atlas, and that is
+     * where a launch hangs. The page asks for the wrappers once the client is up. */
+    check('connected textures install nothing until the client is up',
+        sb.forgejsClient.ctm.installed !== true && !/wrapped/.test(String(ctm.hooked)),
+        JSON.stringify({ installed: sb.forgejsClient.ctm.installed, hooked: String(ctm.hooked) }));
+    check('and the page has a way in to install them', typeof sb.forgejsClient.ctmInstall === 'function',
+        typeof sb.forgejsClient.ctmInstall);
+    sb.forgejsClient.ctmInstall();
+    check('connected textures hook both quad paths when asked to',
         /smooth: wrapped/.test(String(ctm.hooked)) && /flat: wrapped/.test(String(ctm.hooked)),
         String(ctm.hooked));
     check('and the atlas seam is in place for when the page hands over pictures',
