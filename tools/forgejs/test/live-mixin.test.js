@@ -813,10 +813,23 @@ const waitFor = async (predicate, ms) => {
             check('and no resource is built for the client while it loads',
                 sb.forgejsClient.ctmSummary().reloads === 0);
 
+            /* the loading screen is gone, but the title screen is not a place to rebuild
+             * anything: the atlas that matters is built when a world loads */
             mc.$loadingScreen = null;
-            check('once the loading screen is gone the rebuild may run',
+            check('once the loading screen is gone the seam may touch the client',
                 sb.forgejsClient.ctmCanFlush() === true,
                 String(sb.forgejsClient.ctmCanFlush()));
+            check('but not rebuild anything without a world',
+                sb.forgejsClient.ctmInGame() === false,
+                String(sb.forgejsClient.ctmInGame()));
+            const idle = sb.forgejsClient.ctmFlush();
+            check('so a queued rebuild waits for one', idle.reloadAsked === true && idle.reloads === 0,
+                JSON.stringify(idle));
+
+            /* with a world up, the rebuild is that world's own reload — a normal frame */
+            mc.$world = { $provider: {} };
+            check('a running world is where a rebuild may happen',
+                sb.forgejsClient.ctmInGame() === true, String(sb.forgejsClient.ctmInGame()));
             const after = sb.forgejsClient.ctmFlush();
             check('the request is answered, not dropped',
                 after.reloadAsked === false, JSON.stringify(after));
