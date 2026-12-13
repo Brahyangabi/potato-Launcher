@@ -213,6 +213,13 @@ try {
         + ' nmc_Minecraft_theMinecraft = m; return true; },'
         + ' setKeyDown: function (fn) { nlei_PlatformInput_keyboardIsKeyDown = fn; return true; },'
         + ' screen: function (name) { return eval("new " + name); },'
+        /* a ResourceLocation built with the client's own constructor, for the seam that
+         * answers the resource manager: it reads two fields off exactly this object */
+        + ' location: function (text) {'
+        + ' var l = new nmu_ResourceLocation();'
+        + ' nmu_ResourceLocation__init_(l, $rt_str(String(text)));'
+        + ' return l;'
+        + ' },'
         /* the game's own resource-pack repository, built out of the client's classes:
          * four folder packs, installed in the order the packs screen would list them.
          * Nothing here is a fake shape — these are the client's constructors. */
@@ -834,6 +841,44 @@ const waitFor = async (predicate, ms) => {
             check('the request is answered, not dropped',
                 after.reloadAsked === false, JSON.stringify(after));
         }
+    }
+
+    /* ---------- the file the atlas asks for is the one this seam holds ---------- */
+    {
+        /* The atlas does not ask for a sprite's name; it asks the resource manager for
+         * `textures/<name>.png`. Reading the location's fields (never calling it) is what
+         * makes that answerable, and it is the difference between connected pictures and
+         * a thousand missing sprites inside one reload. */
+        let mc = null;
+        try { mc = sb.__rig.screen('nmc_Minecraft'); } catch (e) { mc = null; }
+        if (mc) {
+            sb.__rig.setMinecraft(mc);
+            mc.$loadingScreen = null;
+            mc.$world = { $provider: {} };
+        }
+        const bytes = [0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4];
+        sb.forgejsClient.ctmFeed(['minecraft:mcpatcher/ctm/glass/0'], { 'minecraft:mcpatcher/ctm/glass/0': bytes });
+
+        let file = null, bare = null, other = null;
+        try {
+            file = sb.__rig.location('minecraft:textures/mcpatcher/ctm/glass/0.png');
+            bare = sb.__rig.location('minecraft:mcpatcher/ctm/glass/0');
+            other = sb.__rig.location('minecraft:textures/blocks/stone.png');
+        } catch (e) {
+            check('a resource location can be built in this harness', false, String(e && e.message));
+        }
+        check('the seam reads a location off its own fields',
+            sb.forgejsClient.ctmNameOf(file) === 'minecraft:textures/mcpatcher/ctm/glass/0.png',
+            String(sb.forgejsClient.ctmNameOf(file)));
+        check('the file the atlas asks for is served from the picture named by the rule',
+            sb.forgejsClient.ctmServeLocation(file).served === true,
+            JSON.stringify(sb.forgejsClient.ctmServeLocation(file)));
+        check('and the bare name the rules use is served too',
+            sb.forgejsClient.ctmServeLocation(bare).served === true,
+            JSON.stringify(sb.forgejsClient.ctmServeLocation(bare)));
+        check('a picture this seam does not hold is left to the client',
+            sb.forgejsClient.ctmServeLocation(other).served === false,
+            JSON.stringify(sb.forgejsClient.ctmServeLocation(other)));
     }
 
     /* ---------- the packs the client has on, read from its own repository ---------- */
