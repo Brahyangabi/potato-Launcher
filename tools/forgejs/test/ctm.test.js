@@ -173,9 +173,11 @@ check('and its right edge is east', JSON.stringify(ctm.offsetFor('up', 'east')) 
 check('on the north face, up the picture is up in the world',
     JSON.stringify(ctm.offsetFor('north', 'north')) === JSON.stringify([0, 1, 0]),
     JSON.stringify(ctm.offsetFor('north', 'north')));
-check('on the south face, up the picture is still up, and right is -X',
+check('the north face texture goes right toward -X',
+    JSON.stringify(ctm.offsetFor('north', 'east')) === JSON.stringify([-1, 0, 0]));
+check('on the south face, up the picture is still up, and right is +X',
     JSON.stringify(ctm.offsetFor('south', 'north')) === JSON.stringify([0, 1, 0])
-    && JSON.stringify(ctm.offsetFor('south', 'east')) === JSON.stringify([-1, 0, 0]));
+    && JSON.stringify(ctm.offsetFor('south', 'east')) === JSON.stringify([1, 0, 0]));
 check('on the east face, right the picture is -Z',
     JSON.stringify(ctm.offsetFor('east', 'east')) === JSON.stringify([0, 0, -1]));
 check('on the west face, right the picture is +Z',
@@ -230,15 +232,13 @@ if (fs.existsSync(PACK)) {
         pack.rulesFor('minecraft:glass', 0, 'glass', 20).length === 1
         && pack.rulesFor('minecraft:glass', 0, 'glass', 1).length === 0,
         JSON.stringify(pack.rulesFor('minecraft:glass', 0, 'glass', 20).map(r => r.file)));
-    check('its pictures are numbered by their position, so mask 5 is 5.png',
-        pack.tileFor(pack.rules()[0], 5) === 'assets/minecraft/mcpatcher/ctm/glass/5.png',
-        String(pack.tileFor(pack.rules()[0], 5)));
-    check('every one of the 47 masks has a picture of its own',
-        Object.keys(rule.tiles).length === 47
-        && [0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 16, 31, 46].every(mask =>
-            /\/glass\/\d+\.png$/.test(pack.tileFor(rule, mask) || '')));
-    check('a mask the classic set does not carry is answered by the ladder, not by nothing',
-        pack.tileFor(rule, 0xFF) !== null);
+    const positions = new Map([[0, 0], [2, 1], [10, 2], [8, 3], [4, 12], [5, 24],
+        [255, 26], [1, 36], [15, 46], [16, 0], [3 | 16, 37]]);
+    check('classic glass tile positions match the pack’s actual edge and corner pixels',
+        [...positions].every(([mask, tile]) =>
+            pack.tileFor(rule, mask) === 'assets/minecraft/mcpatcher/ctm/glass/' + tile + '.png'));
+    check('the 256 masks normalize to exactly 47 classic tile positions',
+        new Set(Array.from({ length: 256 }, (_, mask) => pack.tileFor(rule, mask))).size === 47);
 
     /* the renderer has the block's number and not its name, which is the path the seam uses */
     check('the renderer can ask by block number alone, with no name to hand',
