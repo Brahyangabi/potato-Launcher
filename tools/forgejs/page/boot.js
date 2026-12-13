@@ -569,7 +569,11 @@
             .map(function (k) { return k + ' ' + hits[k]; });
           line += ' — the hook has not run yet: installed on '
             + ((state.installed || []).join(', ') || 'nothing')
-            + ', called ' + (called.join(', ') || 'none');
+            + ', called ' + (called.join(', ') || 'none')
+            + ' · ' + (state.passes || 0) + ' frame pass' + ((state.passes || 0) === 1 ? '' : 'es')
+            + ', ' + (state.builders || 0) + ' display-list call' + ((state.builders || 0) === 1 ? '' : 's')
+            + (state.lastPass === undefined ? '' : ', last pass ' + state.lastPass)
+            + (state.lastShape ? ', last arguments ' + state.lastShape : '');
         } else {
           /* it ran, and every layer was filtered out or faded: say which, because a
            * pack whose hours do not cover this one is not a broken sky */
@@ -577,6 +581,8 @@
           if (state.filteredCount) why.push(state.filteredCount + ' out of their window or weather');
           if (state.faded) why.push(state.faded + ' faded out');
           if (state.undrawable) why.push(state.undrawable + ' undrawable');
+          if (state.blendSkipped) why.push(state.blendSkipped + ' with a blend mode this port cannot do');
+          if (state.stopped) why.push(state.stopped + ' stopped part way by a client call that suspended');
           line += ' — nothing to draw this frame (' + (why.join(', ') || 'no layers') + ')';
         }
       } else {

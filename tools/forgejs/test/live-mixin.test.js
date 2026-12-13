@@ -534,9 +534,19 @@ const waitFor = async (predicate, ms) => {
         JSON.stringify({ hits: state.hits, asked: state.asked }));
     let frameError = null;
     try { frameSky({ $mc6: null }, 0.5, 0); } catch (e) { frameError = e; }
-    check('a frame call is counted, reaches the original, and draws nothing yet',
-        state.hits['global.renderSky0'] === 1 && state.asked === 0 && !!frameError,
-        JSON.stringify({ hits: state.hits, asked: state.asked, threw: !!frameError }));
+    /* the draw path was *entered*: it stopped because there is no world in this
+     * harness, and said so, which is the difference between a hook that runs and a
+     * hook that is merely installed */
+    check('a frame call is counted, reaches the sky and reaches the original',
+        state.hits['global.renderSky0'] === 1 && state.asked === 0 && !!frameError
+        && state.waiting === 'no world yet' && state.passes === 1,
+        JSON.stringify({ hits: state.hits, asked: state.asked, waiting: state.waiting,
+            passes: state.passes, threw: !!frameError }));
+    /* and the second pass of the same frame is not a second sky */
+    try { frameSky({ $mc6: null }, 0.5, 1); } catch (e) { /* the fake renderer */ }
+    check('the second pass of one frame does not draw again',
+        state.passes === 1 && state.hits['global.renderSky0'] === 2,
+        JSON.stringify({ passes: state.passes, hits: state.hits }));
 
     /* no pack in this harness, so the plan is empty and says so rather than throwing */
     check('with no pack the sky answers a reason, not a crash',
