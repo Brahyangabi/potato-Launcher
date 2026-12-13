@@ -1489,6 +1489,31 @@
             setTimeout(function () { watch(tries); }, 1000);
             return;
           }
+          /* The pictures this page writes into the client's atlas are the path that needs
+           * no rebuild at all, and they land a few texels per frame -- so the report is
+           * about the write, not about a build that is being waited for. */
+          var pixels = summary ? summary.pixelPlan : null;
+          if (summary && summary.pixels > 0) {
+            state.status = 'in the atlas: ' + summary.pixels + ' picture(s) written as pixels, no rebuild'
+              + (summary.pixelQuads ? ', ' + summary.pixelQuads + ' quad(s) pointed at them' : '');
+            note('ctm', state.rules + ' rule(s), ' + summary.pixels + '/' + summary.named
+              + ' picture(s) written into the atlas at ' + (summary.pixelPlan ? summary.pixelPlan.width : '?')
+              + ' texels a side, ' + summary.pixelQuads + ' quad(s) re-pointed, 0 rebuilds');
+            return;
+          }
+          if (pixels && !pixels.done) {
+            state.status = 'writing the pictures into the atlas ('
+              + pixels.written + ' of ' + pixels.planned + ')';
+            setTimeout(function () { watch(tries); }, 400);
+            return;
+          }
+          if (pixels && pixels.done && pixels.why) {
+            /* the honest answer for a pass that could not write: no texel is known to be
+             * free, or the atlas had no room, or the pictures did not decode */
+            state.status = 'the pictures could not go into the atlas: ' + pixels.why;
+            note('ctm', state.status);
+            return;
+          }
           if (summary && summary.atlas === 'live') {
             state.status = 'in the atlas: ' + summary.inAtlas + ' of ' + summary.named + ' pictures';
             note('ctm', state.rules + ' rule(s), ' + summary.inAtlas + '/' + summary.named
@@ -1510,12 +1535,13 @@
             return;
           }
           /* A texture reload asked for from here is what freezes this client, so it is not
-           * asked for: the pictures are in hand and go into the atlas the next time the
-           * client builds one for its own reasons. Saying that is the whole status. */
+           * asked for: the pictures are in hand and are written into the atlas the game is
+           * already using. The write waits for the world to settle, so this keeps looking
+           * rather than reporting a wait that has an end. */
           if (summary && summary.reloadDeferred > 0 && summary.rebuildAllowed !== true) {
-            state.status = 'the bags of pictures are ready (' + summary.held + ' of ' + summary.named
-              + '); they go in at the client\'s next texture build — a pack change or its own reload key'
-              + ' — asking for one from here is what freezes the game';
+            state.status = 'the pictures are ready (' + summary.held + ' of ' + summary.named
+              + '); they are written into the atlas once the world has settled, with no rebuild';
+            if (tries < 120) setTimeout(function () { watch(tries + 1); }, 1000);
             return;
           }
           if (tries > 40) {
@@ -1607,7 +1633,7 @@
           if (state.held < names.length) {
             state.status += ', ' + (names.length - state.held) + ' unreadable in the pack';
           }
-          state.status += '; rebuilding the atlas';
+          state.status += '; writing them into the atlas, no rebuild asked for';
           /* name the packs the rules came out of: the same list the custom sky reads,
            * which is the client's own pack list plus the jars, so a report that says
            * "the rules came out of these" can be checked against the sky's line */
@@ -1646,6 +1672,9 @@
 
         /** one sentence for the Tweaks tab, so the client says what it is doing */
         run.ctmStatus = function () {
+          /* asked now rather than remembered: the write pass finishes after the scan, and
+           * a panel that showed the numbers from the scan would never say it happened */
+          try { report(); } catch (e) { /* the panel still has something to show */ }
           var parts = [];
           parts.push(state.rules + ' rule' + (state.rules === 1 ? '' : 's'));
           parts.push(state.pictures + ' picture' + (state.pictures === 1 ? '' : 's'));
@@ -1658,6 +1687,11 @@
           parts.push(state.status);
           if (state.held) parts.push(state.held + ' file' + (state.held === 1 ? '' : 's') + ' held');
           if (state.quads) parts.push(state.quads + ' quad' + (state.quads === 1 ? '' : 's') + ' connected');
+          var now = state.summary;
+          if (now && now.pixels) {
+            parts.push(now.pixels + ' picture' + (now.pixels === 1 ? '' : 's') + ' written as pixels'
+              + (now.pixelQuads ? ', ' + now.pixelQuads + ' quad' + (now.pixelQuads === 1 ? '' : 's') : ''));
+          }
           var summary = state.summary;
           if (summary && summary.registered && summary.atlas === 'live') {
             parts.push(summary.reloads + ' atlas rebuild' + (summary.reloads === 1 ? '' : 's'));

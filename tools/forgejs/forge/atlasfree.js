@@ -28,7 +28,12 @@ function rectOf(sprite, width, height) {
   if (!sprite || typeof sprite !== 'object') return null;
   let minU; let maxU; let minV; let maxV;
   try {
-    minU = +sprite.$minU; maxU = +sprite.$maxU; minV = +sprite.$minV; maxV = +sprite.$maxV;
+    /* `$minU` is the client's own spelling; the plain one is what a test and this
+     * module's own output use, and both mean the same four numbers */
+    minU = +(sprite.$minU !== undefined ? sprite.$minU : sprite.minU);
+    maxU = +(sprite.$maxU !== undefined ? sprite.$maxU : sprite.maxU);
+    minV = +(sprite.$minV !== undefined ? sprite.$minV : sprite.minV);
+    maxV = +(sprite.$maxV !== undefined ? sprite.$maxV : sprite.maxV);
   } catch (e) {
     return null;
   }
@@ -108,6 +113,28 @@ function place(occupancy, width, height, w, h, pad = 1) {
 }
 
 /**
+ * Mark a rectangle as used, so the next picture is not placed on top of it.
+ *
+ * `place` answers a free rectangle; nothing in the atlas is free until it is written,
+ * so this is what keeps two pictures from sharing texels when they are placed in the
+ * same pass. The same `pad` is taken as used, because a filtered sample of the atlas
+ * reads one texel outside the box.
+ */
+function mark(occupancy, x, y, w, h, width, height, pad = 1) {
+  if (!occupancy || !occupancy.grid) return 0;
+  const gap = Math.max(0, pad | 0);
+  let taken = 0;
+  for (let yy = Math.max(0, y - gap); yy < Math.min(height, y + h + gap); yy++) {
+    const row = yy * width;
+    for (let xx = Math.max(0, x - gap); xx < Math.min(width, x + w + gap); xx++) {
+      if (!occupancy.grid[row + xx]) { occupancy.grid[row + xx] = 1; taken += 1; }
+    }
+  }
+  occupancy.taken += taken;
+  return taken;
+}
+
+/**
  * The texture box a placed rectangle is addressed by, in the client's own units.
  *
  * The same normalised four numbers a sprite carries, so a quad re-pointed at this
@@ -117,4 +144,4 @@ function boxOf(x, y, w, h, width, height) {
   return { minU: x / width, minV: y / height, maxU: (x + w) / width, maxV: (y + h) / height };
 }
 
-module.exports = { rectOf, occupancyOf, place, boxOf };
+module.exports = { rectOf, occupancyOf, place, mark, boxOf };

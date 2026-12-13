@@ -41,6 +41,9 @@
      * still the site's, so one line in the launcher's console reaches every launch:
      *   localStorage.setItem('potato.forgejs', '0')   -> none of this runs
      *   localStorage.removeItem('potato.forgejs')     -> back to normal
+     * One switch for connected textures alone, because that seam writes into the client's
+     * own atlas: localStorage.setItem('potato.ctmpixels', '0') stops the writing and
+     * leaves only the registration.
      */
     if (!off) {
       try {
@@ -1322,6 +1325,11 @@
           try { flushScreen(); } catch (e2) { fail('screen queue', e2); }
           try { ctmFlushReload(); } catch (e3) { fail('ctm reload', e3); }
         }
+        /* the pictures go in here: a few texels per frame, from the client's own frame,
+         * with nothing started and nothing asked for */
+        if (!busy && ctmWantsFrame()) {
+          try { ctmBlitStep(); } catch (pixelsError) { fail('ctm pixels', pixelsError); }
+        }
         return out;
       };
     });
@@ -1350,7 +1358,13 @@
     inAtlas: 0,           /* how many came back with a place and a picture */
     missing: 0,           /* how many the client could not read — the pack is not loaded */
     quads: 0,             /* quads re-pointed at a connected picture */
+    pixelQuads: 0,        /* of those, the ones pointed at a picture this page wrote */
     blocks: 0,            /* blocks whose quads were asked about */
+    /* the pictures as pixels in the client's own atlas: what was written, where, and
+     * the state of the pass that writes them */
+    pixels: null,         /* atlas name -> the box a quad is pointed at */
+    blit: null,           /* the pass itself, see ctmBlitState */
+    gl: undefined, pixelModule: undefined,
     atlas: 'idle',        /* idle -> waiting -> live | missing */
     error: null, hooked: null, reloadAsked: false, reloads: 0
   };
@@ -1578,12 +1592,8 @@
     if (!ctmSettle()) return null;
     var requested = ctmName(location);
     if (!requested) return null;
-    var bytes = files[requested];
-    if (!bytes) {
-      var file = /^([^:]+):textures\/(.+)\.png$/i.exec(requested);
-      if (file) bytes = files[file[1] + ':' + file[2]];
-    }
-    if (!bytes || !bytes.length) return null;
+    var bytes = ctmFileFor(requested);
+    if (!bytes) return null;
     /* built once per picture and handed out again: a resource is a client object, and
      * making a thousand of them per reload is work the client does not need twice */
     var built = ctmState.resources || (ctmState.resources = {});
@@ -1637,6 +1647,15 @@
       if (sprite && sprite !== map.$missingImage && ctmBox(sprite)) live++;
       else absent++;
     }
+    /* the pictures this page wrote into the atlas are not the client's sprites: a build
+     * that never heard of those names would otherwise report zero and turn the seam off,
+     * which is the one thing that must not happen after the pixels are in */
+    if (ctmState.pixels && Object.keys(ctmState.pixels).length) {
+      ctmState.missing = absent;
+      ctmState.atlas = 'live';
+      if (!ctmState.inAtlas) ctmState.inAtlas = Object.keys(ctmState.pixels).length;
+      return;
+    }
     ctmState.inAtlas = live;
     ctmState.missing = absent;
     ctmState.atlas = live ? 'live' : 'missing';
@@ -1647,6 +1666,438 @@
      * coordinates and is still cached that way. Loaded chunks are re-meshed where the client owns
      * that: loadRenderers, on the game's thread, once. */
     if (live && !ctmState.worldRebuilt) ctmState.worldAsked = true;
+  }
+
+  /* ---------- the pictures, as pixels in the client's own atlas ----------
+   *
+   * Registering a name and waiting for the atlas to be built again is the path that needs
+   * a reload, and a reload is what this client does not survive: a texture build inside a
+   * running world stops the game. The atlas is a GL texture, though, and a texture this
+   * page can write to. So the picture goes into texels no sprite occupies, and a quad's own
+   * UVs are moved onto them. The client never learns a sprite was added, so there is
+   * nothing for it to rebuild, and a face pointed at those coordinates draws the picture
+   * with the atlas the client already has bound.
+   *
+   * The seam is the same one ctmSwap uses, minus the sprite. Everything that could be
+   * guessed is refused instead: no atlas size, no place; no sprite list, no write. A
+   * rectangle in the wrong place is not a missing connected texture, it is some block in
+   * the game drawn with the wrong picture.
+   */
+
+  var CTM_BLIT_LIMIT = 96;      /* pictures per atlas: a budget, and it is reported */
+  var CTM_BLIT_PER_FRAME = 6;   /* uploads per frame -- a frame is not a place to be slow */
+
+  /** the page's own handle on the client's GPU, for reading and writing its textures */
+  function ctmGl() {
+    if (ctmState.gl !== undefined) return ctmState.gl;
+    var seam = null;
+    try {
+      seam = window.ForgeJS.require('tools/forgejs/forge/gl.js').createGl({ bridge: window.forgejsClient || null });
+    } catch (e) { seam = null; }
+    ctmState.gl = seam;
+    return seam;
+  }
+
+  function ctmPixelModule() {
+    if (ctmState.pixelModule !== undefined) return ctmState.pixelModule;
+    var module = null;
+    try { module = window.ForgeJS.require('tools/forgejs/forge/atlasplan.js'); } catch (e) { module = null; }
+    ctmState.pixelModule = module;
+    return module;
+  }
+
+  /**
+   * The bytes for a picture, however the pack spelled the key.
+   *
+   * The rules name sprites; the resource manager names files. Both spellings are tried,
+   * and a name that already ends in .png is not given a second one.
+   */
+  function ctmFileFor(name) {
+    var files = ctmState.files;
+    if (!files || !name) return null;
+    var bytes = files[name];
+    if (!bytes) {
+      var file = /^([^:]+):textures\/(.+)\.png$/i.exec(name);
+      if (file) bytes = files[file[1] + ':' + file[2]];
+    }
+    if (!bytes && !/\.png$/i.test(name)) bytes = files[name + '.png'];
+    return (bytes && bytes.length) ? bytes : null;
+  }
+
+  /** a PNG decoded by the browser that is already running: no client code in it */
+  function ctmDecode(bytes) {
+    try {
+      var copy = new Uint8Array(bytes.length);
+      copy.set(bytes);
+      var blob = new window.Blob([copy], { type: 'image/png' });
+      if (typeof window.createImageBitmap === 'function') return window.createImageBitmap(blob);
+      return new Promise(function (resolve, reject) {
+        var url = window.URL.createObjectURL(blob);
+        var image = new window.Image();
+        image.onload = function () { window.URL.revokeObjectURL(url); resolve(image); };
+        image.onerror = function () { window.URL.revokeObjectURL(url); reject(new Error('not a picture')); };
+        image.src = url;
+      });
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+
+  /** the handle the client gave its blocks atlas, read as a field and never generated */
+  function ctmAtlasHandle(map) {
+    var names = ['glTextureId', 'field_110553_a'];
+    for (var i = 0; i < names.length; i++) {
+      var held = 0;
+      try { held = map['$' + names[i]] | 0; } catch (e) { held = 0; }
+      if (held) return held;
+    }
+    return 0;
+  }
+
+  /** the client's own record of how large the texture it uploaded is, if it has one */
+  function ctmTextureSize(wrapper, map) {
+    var pairs = [['width5', 'height6'], ['width4', 'height5'], ['width', 'height']];
+    for (var i = 0; i < pairs.length; i++) {
+      var width = 0, height = 0;
+      try { width = wrapper['$' + pairs[i][0]] | 0; } catch (e) { width = 0; }
+      try { height = wrapper['$' + pairs[i][1]] | 0; } catch (e) { height = 0; }
+      if (width >= 64 && height >= 64) return { width: width, height: height };
+    }
+    var byMap = { width: 0, height: 0 };
+    try { byMap.width = map.$width | 0; } catch (e) { byMap.width = 0; }
+    try { byMap.height = map.$height | 0; } catch (e) { byMap.height = 0; }
+    if (byMap.width >= 64 && byMap.height >= 64) return byMap;
+    return null;
+  }
+
+  /** two or three sprites the client always has, for the size when it does not record one */
+  function ctmKnownSprites(map) {
+    var known = ['minecraft:blocks/stone', 'minecraft:blocks/dirt', 'minecraft:blocks/glass'];
+    var out = [];
+    for (var i = 0; i < known.length; i++) {
+      var sprite = null;
+      try { sprite = nmcrt_TextureMap_getAtlasSprite(map, $rt_str(known[i])); } catch (e) { sprite = null; }
+      if (sprite && sprite !== map.$missingImage) out.push(sprite);
+    }
+    return out;
+  }
+
+  /**
+   * The atlas this page may write into, or null.
+   *
+   * Null is an answer, not a failure: the atlas is only writable once the client has
+   * uploaded it, and the caller reports which of those it is missing.
+   */
+  function ctmAtlasTarget() {
+    var map = ctmBlocksMap();
+    if (!map) return null;
+    var handle = ctmAtlasHandle(map);
+    if (!handle) return null;
+    var seam = ctmGl();
+    var wrapper = null;
+    try { wrapper = (seam && seam.textureOf) ? seam.textureOf(handle) : null; } catch (e) { wrapper = null; }
+    if (!wrapper) return null;
+    var raw = null;
+    try { raw = wrapper.$ptr0 || wrapper.$texture || null; } catch (e) { raw = null; }
+    if (!raw) return null;
+    var size = ctmTextureSize(wrapper, map);
+    if (!size) {
+      var module = ctmPixelModule();
+      var sized = module ? module.atlasSize(ctmKnownSprites(map)) : null;
+      if (sized) size = { width: sized.width, height: sized.height };
+    }
+    if (!size || !size.width || !size.height) return null;
+    return { map: map, handle: handle, raw: raw, width: size.width, height: size.height };
+  }
+
+  /** the sprites the client uploaded, read out of its own map without calling it */
+  function ctmAtlasSprites(target) {
+    var module = ctmPixelModule();
+    if (!module) return null;
+    var uploaded = target.map.$mapUploadedSprites;
+    if (!uploaded) return null;
+    var values = null;
+    try { values = module.mapValues(uploaded); } catch (e) { values = null; }
+    return values ? module.spritesIn(values, 64) : null;
+  }
+
+  /**
+   * Whether this launch has turned the picture pass off.
+   *
+   * This is the one place in the page layer that writes into a texture the game is drawing
+   * with, so it is the one thing that gets a switch a player can reach without a new build:
+   *   localStorage.setItem('potato.ctmpixels', '0')  -> no writes, registration only
+   *   localStorage.removeItem('potato.ctmpixels')    -> back to normal
+   */
+  function ctmPixelsOff() {
+    try {
+      if (window.localStorage && window.localStorage.getItem('potato.ctmpixels') === '0') return true;
+    } catch (e) { /* a blocked storage is not a switch */ }
+    return window.__potatoCtmPixels === false;
+  }
+
+  function ctmBlitState() {
+    var blit = ctmState.blit;
+    if (!blit) {
+      blit = ctmState.blit = {
+        map: null, handle: 0, width: 0, height: 0, generation: 0,
+        prepared: false, done: false, uploads: [], images: null, names: null,
+        waiting: 0, count: 0, planned: 0, skipped: 0, budget: 0, failed: 0,
+        full: false, error: null, why: null, at: 0, next: 0
+      };
+    }
+    return blit;
+  }
+
+  /** a new atlas: what was written into the old one went with it, so nothing is claimed */
+  function ctmForgetPixels(blit, target) {
+    blit.map = target.map;
+    blit.handle = target.handle;
+    blit.width = target.width;
+    blit.height = target.height;
+    blit.prepared = false;
+    blit.done = false;
+    blit.uploads = [];
+    blit.images = null;
+    blit.names = null;
+    blit.waiting = 0;
+    blit.count = 0;
+    blit.planned = 0;
+    blit.skipped = 0;
+    blit.budget = 0;
+    blit.failed = 0;
+    blit.full = false;
+    blit.error = null;
+    blit.why = null;
+    blit.generation = (blit.generation | 0) + 1;
+    ctmState.pixels = null;
+    ctmState.inAtlas = 0;
+    ctmState.atlas = 'writing';
+  }
+
+  function ctmDecoded(blit, generation, name, image) {
+    if (blit.generation !== generation) return;
+    if (image) blit.images[name] = image;
+    blit.waiting = Math.max(0, (blit.waiting | 0) - 1);
+    if (blit.waiting) return;
+    var target = ctmAtlasTarget();
+    if (!target || target.handle !== blit.handle) return;
+    ctmPlacePictures(target, blit);
+  }
+
+  /** one decode per picture, then a plan once they have all answered */
+  function ctmPrepareBlit(target, blit) {
+    var module = ctmPixelModule();
+    if (!module) { blit.why = 'no atlas plan module'; blit.done = true; return; }
+    var sprites = ctmAtlasSprites(target);
+    if (!sprites) {
+      /* the texels in use are what decides where a picture may go. Not knowing them is
+       * not a reason to write anyway: it is the one mistake that is visible everywhere */
+      blit.why = 'the client\'s sprite list could not be read, so no texel is known to be free';
+      ctmState.atlas = 'unknown';
+      blit.done = true;
+      return;
+    }
+    var available = ctmState.names;
+    var names = available.slice(0, CTM_BLIT_LIMIT);
+    blit.prepared = true;
+    blit.images = {};
+    blit.names = names;
+    blit.waiting = names.length;
+    var generation = blit.generation;
+    for (var i = 0; i < names.length; i++) {
+      (function (name) {
+        var bytes = ctmFileFor(name);
+        if (!bytes) { blit.waiting -= 1; return; }
+        ctmDecode(bytes).then(function (image) {
+          ctmDecoded(blit, generation, name, image);
+        }, function () {
+          ctmDecoded(blit, generation, name, null);
+        });
+      })(names[i]);
+    }
+    if (!blit.waiting) ctmPlacePictures(target, blit);
+  }
+
+  /** where every decoded picture goes, and what did not fit */
+  function ctmPlacePictures(target, blit) {
+    var module = ctmPixelModule();
+    if (!module || !blit.images || !blit.names) { blit.done = true; return; }
+    var pictures = [];
+    for (var i = 0; i < blit.names.length; i++) {
+      var image = blit.images[blit.names[i]];
+      if (!image) continue;
+      pictures.push({ name: blit.names[i], width: image.width | 0, height: image.height | 0 });
+    }
+    var sprites = ctmAtlasSprites(target);
+    if (!sprites) { blit.why = 'the sprite list went away between the decode and the plan'; blit.done = true; return; }
+    var planned = module.plan({
+      width: target.width, height: target.height, sprites: sprites,
+      pictures: pictures, limit: CTM_BLIT_LIMIT, pad: 1
+    });
+    blit.planned = planned.placements.length;
+    blit.skipped = planned.skipped;
+    blit.budget = planned.budget;
+    blit.full = !!planned.full;
+    blit.uploads = [];
+    for (var k = 0; k < planned.placements.length; k++) {
+      var place = planned.placements[k];
+      blit.uploads.push({ place: place, image: blit.images[place.name] });
+    }
+    if (!blit.uploads.length) {
+      blit.why = pictures.length
+        ? 'no room in a ' + target.width + ' atlas for ' + planned.skipped + ' of these pictures'
+        : 'none of the pictures could be decoded';
+      ctmState.atlas = 'missing';
+      blit.done = true;
+      return;
+    }
+    ctmState.atlas = 'writing';
+  }
+
+  /** one texel, read back: "it uploaded" and "it has pixels in it" are different claims */
+  function ctmReadTexel(gl, raw, x, y) {
+    var framebuffer = null;
+    var previous = null;
+    try {
+      framebuffer = gl.createFramebuffer();
+      previous = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, raw, 0);
+      var pixel = new Uint8Array(4);
+      gl.readPixels(x | 0, y | 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      return [pixel[0], pixel[1], pixel[2], pixel[3]];
+    } catch (e) {
+      return null;
+    } finally {
+      try { gl.bindFramebuffer(gl.FRAMEBUFFER, previous); } catch (e2) { /* nothing to put back */ }
+      try { if (framebuffer) gl.deleteFramebuffer(framebuffer); } catch (e3) { /* the frame carries on */ }
+    }
+  }
+
+  /**
+   * Write the pictures into the atlas texture, a few per frame.
+   *
+   * The binding goes through the client (GlStateManager.bindTexture), and so does the
+   * way back, because the client's cached handle is what every later bind compares
+   * against: a cache that says one thing while the GPU holds another is how the client
+   * skips a bind and draws with the wrong texture.
+   */
+  function ctmUploadBlit(target, blit) {
+    var seam = ctmGl();
+    var gl = null;
+    try { gl = seam ? seam.context() : null; } catch (e) { gl = null; }
+    var bind = C.lookup ? C.lookup('nleo_GlStateManager_bindTexture') : null;
+    if (!gl || typeof bind !== 'function') {
+      blit.why = !gl ? 'no GL context to write into' : 'the client does not answer bindTexture';
+      blit.done = true;
+      return 0;
+    }
+    var previous = 0;
+    try { previous = seam.boundTexture ? (seam.boundTexture() | 0) : 0; } catch (e) { previous = 0; }
+    try { bind(target.handle); } catch (e) {
+      blit.why = 'binding the atlas: ' + (e && e.message ? e.message : e);
+      blit.done = true;
+      return 0;
+    }
+    try { if (!(gl.getParameter(gl.TEXTURE_BINDING_2D) === target.raw)) gl.bindTexture(gl.TEXTURE_2D, target.raw); }
+    catch (e) { /* the client's bind already put it there */ }
+    var flipped = null;
+    try { flipped = gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL); } catch (e) { flipped = null; }
+    /* the picture's first row is the atlas's row 0, which is the row v = 0 samples --
+     * the client does not flip its own atlas, so neither does this */
+    try { gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); } catch (e) { /* no such pname */ }
+    var batch = Math.min(CTM_BLIT_PER_FRAME, blit.uploads.length);
+    var wrote = 0;
+    for (var i = 0; i < batch; i++) {
+      var job = blit.uploads.shift();
+      var at = job.place;
+      try {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, at.x, at.y, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, job.image);
+        ctmState.pixels = ctmState.pixels || {};
+        ctmState.pixels[at.name] = at.box;
+        blit.count = (blit.count | 0) + 1;
+        wrote += 1;
+      } catch (e) {
+        blit.failed = (blit.failed | 0) + 1;
+        if (!blit.error) blit.error = 'texSubImage2D ' + at.name + ': ' + (e && e.message ? e.message : e);
+      }
+    }
+    if (flipped !== null) {
+      try { gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, flipped); } catch (e) { /* put back failed */ }
+    }
+    if (!blit.uploads.length) {
+      /* the picture is only in mip level 0. The whole chain is regenerated from level 0
+       * once, which is the same work the client does after its own build, so a face at
+       * a distance samples the picture and not whatever used to be in that corner */
+      try { gl.generateMipmap(gl.TEXTURE_2D); } catch (e) { /* a texture with no mips */ }
+      blit.done = true;
+      blit.at = Date.now();
+      ctmState.inAtlas = blit.count | 0;
+      ctmState.atlas = ctmState.inAtlas ? 'live' : 'missing';
+      if (ctmState.inAtlas) ctmState.reloadAsked = false;
+      var first = Object.keys(ctmState.pixels || {})[0];
+      if (first) {
+        var box = ctmState.pixels[first];
+        var texel = ctmReadTexel(gl, target.raw,
+          Math.round(box.minU * target.width) + 1, Math.round(box.minV * target.height) + 1);
+        blit.readback = texel;
+        if (texel && !(texel[0] || texel[1] || texel[2] || texel[3])) {
+          blit.why = 'the picture was written and the texel came back empty';
+        }
+      }
+    }
+    /* the way back is through the client too, so its cache and the GPU agree again */
+    try { bind(previous || target.handle); } catch (e) { /* the frame carries on */ }
+    if (gl.getError) { try { gl.getError(); } catch (e) { /* clearing is best effort */ } }
+    return wrote;
+  }
+
+  /**
+   * One step of the picture pass, from the client's own frame.
+   *
+   * Nothing here starts client work: the decode is the browser's, the write is a plain
+   * texSubImage2D, and the two calls into the client are bindTexture, which is what the
+   * sky does every frame. A step that has nothing to do answers 0 and is not asked again
+   * until the next atlas.
+   */
+  function ctmBlitStep() {
+    if (!ctmState.names || !ctmState.names.length) return 0;
+    if (!ctmSettle()) return 0;
+    if (ctmPixelsOff()) {
+      var stopped = ctmBlitState();
+      stopped.done = true;
+      stopped.why = 'the picture pass is off (potato.ctmpixels=0)';
+      return 0;
+    }
+    var now = Date.now();
+    var blit = ctmBlitState();
+    if (blit.next && now < blit.next) return 0;
+    /* the identity of the atlas, not just whether this pass finished: a client that
+     * builds a new atlas for its own reasons has thrown the pixels away with the old one,
+     * and that is the one case where a finished pass starts again */
+    if (blit.done && blit.map && blit.map === ctmBlocksMap()) return 0;
+    var target = ctmAtlasTarget();
+    if (!target) { blit.why = blit.why || 'no atlas to write into yet'; blit.next = now + 1000; return 0; }
+    if (blit.map !== target.map || blit.handle !== target.handle
+        || blit.width !== target.width || blit.height !== target.height) {
+      ctmForgetPixels(blit, target);
+    }
+    if (blit.done) return 0;
+    if (!blit.prepared) { ctmPrepareBlit(target, blit); return 0; }
+    if (blit.waiting) return 0;
+    return ctmUploadBlit(target, blit);
+  }
+
+  /** whether the picture pass has anything left to do for the atlas on screen */
+  function ctmWantsFrame() {
+    if (!ctmState.names || !ctmState.names.length) return false;
+    var blit = ctmState.blit;
+    if (!blit) return true;
+    if (!blit.done) return true;
+    var map = ctmBlocksMap();
+    if (!map) return false;
+    return blit.map !== map;
   }
 
   /* ---------- the neighbour test and the re-bake ---------- */
@@ -1774,13 +2225,28 @@
       try { texture = $rt_ustr(quad.$sprite.$iconName); } catch (e) { texture = null; }
       var chosen = ctmResolve(blockId, texture, face, ctmSame(access, pos, blockId));
       if (!chosen || !chosen.tile) continue;
+      var from = ctmBox(quad.$sprite);
+      if (!from) continue;
+      /* a picture this page wrote into the atlas needs no sprite: the UVs are already in
+       * the texture the quad is drawn with, so only the numbers move */
+      var written = ctmState.pixels ? ctmState.pixels[chosen.tile] : null;
+      if (written) {
+        var pointed = ctmMove(quad, from, written);
+        if (!pointed) continue;
+        if (!items) {
+          items = new Array(size);
+          for (var k0 = 0; k0 < size; k0++) items[k0] = list.$get2(k0);
+        }
+        items[i] = pointed;
+        ctmState.quads++;
+        ctmState.pixelQuads++;
+        continue;
+      }
       var sprite = null;
       try { sprite = nmcrt_TextureMap_getAtlasSprite(map, $rt_str(chosen.tile)); } catch (e) { sprite = null; }
       if (!sprite || sprite === map.$missingImage) continue;
       var to = ctmBox(sprite);
       if (!to) continue;
-      var from = ctmBox(quad.$sprite);
-      if (!from) continue;
       var swapped = ctmMove(quad, from, to);
       if (!swapped) continue;
       swapped.$sprite = sprite;
@@ -1807,6 +2273,10 @@
     if (!names || !names.length) return false;
     ctmState.names = names.slice();
     ctmState.files = files || null;
+    /* new rules are new pictures: nothing already written is claimed for them */
+    ctmState.blit = null;
+    ctmState.pixels = null;
+    ctmState.pixelQuads = 0;
     ctmState.atlas = 'waiting';
     ctmState.inAtlas = 0;
     ctmState.missing = 0;
@@ -1884,7 +2354,23 @@
       reloads: ctmState.reloads, worldRebuilt: ctmState.worldRebuilt | 0,
       reloadAsked: !!ctmState.reloadAsked, worldAsked: !!ctmState.worldAsked,
       reloadDeferred: ctmState.reloadDeferred | 0,
+      /* the pictures written into the atlas, and where that pass has got to */
+      pixels: ctmState.pixels ? Object.keys(ctmState.pixels).length : 0,
+      pixelQuads: ctmState.pixelQuads | 0,
+      pixelPlan: (function () {
+        var blit = ctmState.blit;
+        if (!blit) return null;
+        return {
+          handle: blit.handle | 0, width: blit.width | 0, height: blit.height | 0,
+          written: blit.count | 0, planned: blit.planned | 0,
+          skipped: blit.skipped | 0, budget: blit.budget | 0, failed: blit.failed | 0,
+          done: !!blit.done, full: !!blit.full,
+          readback: blit.readback || null,
+          why: blit.why || null, error: blit.error
+        };
+      })(),
       rebuildAllowed: window.__potatoCtmRebuild === true,
+      pixelsOff: ctmPixelsOff(),
       ready: ctmCanFlush(), inGame: ctmInGame(),
       /* the world itself, without the screen on top: they are two different facts and
        * one of them is not usable on every build */
@@ -1902,6 +2388,17 @@
       error: ctmState.error
     };
   };
+
+  /** One step of the picture pass, so a test can drive it without waiting for frames. */
+  C.ctmPixels = function () { return ctmBlitStep(); };
+
+  /** The box one written picture is addressed by, or null when it was not written. */
+  C.ctmPixelBox = function (name) {
+    return (ctmState.pixels && ctmState.pixels[name]) || null;
+  };
+
+  /** Everything the picture pass knows, for the panel and the report. */
+  C.ctmPixelSummary = function () { return C.ctmSummary().pixelPlan; };
 
   /** The mover, exposed so a test can check the arithmetic without an atlas. */
   C.ctmMoveQuad = function (quad, from, to) { return ctmMove(quad, from, to); };
