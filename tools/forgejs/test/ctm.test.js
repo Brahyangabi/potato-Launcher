@@ -202,6 +202,22 @@ if (fs.existsSync(PACK)) {
             /\/glass\/\d+\.png$/.test(pack.tileFor(rule, mask) || '')));
     check('a mask the classic set does not carry is answered by the ladder, not by nothing',
         pack.tileFor(rule, 0xFF) !== null);
+
+    /* the renderer has the block's number and not its name, which is the path the seam uses */
+    check('the renderer can ask by block number alone, with no name to hand',
+        pack.rulesFor(null, 0, 'minecraft:blocks/glass', 20).length === 1
+        && pack.rulesFor(null, 0, 'minecraft:blocks/stone', 1).length === 0);
+
+    /* the names handed to the client, which are what its atlas is keyed by */
+    const names = ctm.atlasNames(pack.rules());
+    check('the atlas names are the client\'s own names, not the pack paths',
+        names.length === 47 && names.every(name => /^minecraft:mcpatcher\/ctm\/glass\/\d+\.png$/.test(name)),
+        names.slice(0, 2).join(', ') + ' … ' + names.length);
+    check('and each one appears once',
+        new Set(names).size === names.length);
+    check('a pack path becomes a name the way the client spells it',
+        ctm.atlasName('assets/minecraft/mcpatcher/ctm/glass/5.png') === 'minecraft:mcpatcher/ctm/glass/5.png'
+        && ctm.atlasName('minecraft:mcpatcher/ctm/glass/5.png') === 'minecraft:mcpatcher/ctm/glass/5.png');
 } else {
     check('the uploaded glass pack is in the repository', false, PACK);
 }

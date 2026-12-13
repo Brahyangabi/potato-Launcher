@@ -1254,16 +1254,16 @@
       run.textures = textures;
       /* ---------- connected textures ----------
        *
-       * The format, the mask and the re-bake are `forge/ctm.js`'s, and they are tested against the
-       * format rather than against this client. What this does is the three things only the page
-       * can: ask the packs which `ctm` rules exist, decode the pictures they name with the
-       * browser's own PNG decoder, and answer the renderer's question about a face.
+       * The format, the mask and the re-bake are forge/ctm.js's, and they are tested against the
+       * format rather than against this client. What this does is the part only the page can do:
+       * ask the packs which ctm rules exist, work out which pictures those rules name, and answer
+       * the renderer's question about a face.
        *
-       * The pictures cannot simply be handed over: they live under `mcpatcher/ctm/`, which the
-       * client's atlas never reads, so the client has to be told to stitch them, and an atlas is
-       * only stitched when the client rebuilds it. So they are decoded first, then the client is
-       * asked to reload its textures once — the same thing F3+T does — and the stitch after that
-       * carries them.
+       * The pictures are under mcpatcher/ctm, outside textures/, so nothing stitches them. They
+       * are not read here at all — they are *named* to the client, which reads them out of the
+       * same pack through its own resource manager the next time it builds its atlas. Naming them
+       * is enough because the client's atlas loader walks the sprites it was told about, not a
+       * folder; all it needs is the name.
        */
       function installCtm() {
         var ctmModule = null;
@@ -1276,8 +1276,8 @@
         var ctm = ctmModule.createCtm({ note: note });
         var state = run.ctm = {
           enabled: window.__potatoCtm !== false,
-          rules: 0, pictures: 0, decoded: 0, reloaded: false,
-          error: null, summary: null, blocks: 0
+          rules: 0, pictures: 0, status: 'reading the packs',
+          atlas: 'idle', inAtlas: 0, quads: 0, error: null, summary: null
         };
 
         /** every rule file the packs ship, in the two folder layouts the format allows */
@@ -1298,12 +1298,9 @@
           return out;
         }
 
-        function readBytes(entry) {
-          try { return entry.pack.getResource(entry.path, 'assets'); } catch (e) { return null; }
-        }
-
         function readText(entry) {
-          var bytes = readBytes(entry);
+          var bytes = null;
+          try { bytes = entry.pack.getResource(entry.path, 'assets'); } catch (e) { bytes = null; }
           if (!bytes) return null;
           try {
             if (typeof bytes === 'string') return bytes;
@@ -1311,42 +1308,48 @@
           } catch (e) { return null; }
         }
 
-        /** `assets/minecraft/mcpatcher/ctm/glass/5.png` -> `minecraft:mcpatcher/ctm/glass/5.png` */
-        function spriteName(path) {
-          var text = String(path || '').replace(/^assets\//, '');
-          var cut = text.indexOf('/');
-          return cut < 0 ? text : text.slice(0, cut) + ':' + text.slice(cut + 1);
+        /* the pack path -> the name the client's atlas is keyed by; the format owns that rule */
+        function spriteName(path) { return ctmModule.atlasName(path); }
+
+        function report() {
+          var summary = null;
+          try { summary = bridge.ctmSummary(); } catch (e) { summary = null; }
+          if (summary) {
+            state.summary = summary;
+            state.atlas = summary.atlas;
+            state.inAtlas = summary.inAtlas;
+            state.quads = summary.quads;
+            if (summary.error) state.error = summary.error;
+          }
+          return summary;
         }
 
-        function decode(bytes) {
-          return new Promise(function (resolve, reject) {
-            try {
-              var blob = new Blob([bytes], { type: 'image/png' });
-              var url = URL.createObjectURL(blob);
-              var image = new Image();
-              image.onload = function () {
-                try {
-                  var canvas = document.createElement('canvas');
-                  canvas.width = image.width;
-                  canvas.height = image.height;
-                  var ctx = canvas.getContext('2d');
-                  ctx.drawImage(image, 0, 0);
-                  var data = ctx.getImageData(0, 0, image.width, image.height).data;
-                  var pixels = new Int32Array(image.width * image.height);
-                  for (var i = 0, at = 0; i < pixels.length; i++, at += 4) {
-                    pixels[i] = ((data[at + 3] << 24) | (data[at] << 16) | (data[at + 1] << 8) | data[at + 2]) | 0;
-                  }
-                  URL.revokeObjectURL(url);
-                  resolve({ width: image.width, height: image.height, pixels: pixels });
-                } catch (e) { URL.revokeObjectURL(url); reject(e); }
-              };
-              image.onerror = function () { URL.revokeObjectURL(url); reject(new Error('not a PNG')); };
-              image.src = url;
-            } catch (e) { reject(e); }
-          });
+        /**
+         * Wait for the client to build the atlas it was asked for. It is not instant — a rebuild
+         * reads every texture in every pack — so the answer is asked for until it arrives rather
+         * than assumed on the next tick.
+         */
+        function watch(tries) {
+          var summary = report();
+          if (summary && summary.atlas === 'live') {
+            state.status = 'in the atlas: ' + summary.inAtlas + ' of ' + summary.named + ' pictures';
+            note('ctm', state.rules + ' rule(s), ' + summary.inAtlas + '/' + summary.named
+              + ' picture(s) in the atlas, ' + summary.quads + ' quad(s) re-pointed');
+            return;
+          }
+          if (summary && summary.atlas === 'missing') {
+            state.status = 'the client cannot read those pictures — the pack is not loaded in the client';
+            note('ctm', state.status);
+            return;
+          }
+          if (tries > 40) {
+            state.status = 'the atlas did not rebuild';
+            return;
+          }
+          state.status = 'waiting for the atlas';
+          setTimeout(function () { watch(tries + 1); }, 400);
         }
 
-        /** Read every rule, then every picture those rules name. */
         function scan() {
           var files = ruleFiles();
           files.forEach(function (entry) {
@@ -1354,48 +1357,27 @@
             if (text) ctm.add(entry.path, text);
           });
           state.rules = ctm.rules().length;
-          state.summary = ctm.summary();
-          if (!state.rules) { note('ctm', 'the packs ship no connected-texture rules'); return Promise.resolve(0); }
+          if (!state.rules) {
+            state.status = 'the packs ship no connected-texture rules';
+            note('ctm', state.status + ' (' + files.length + ' properties file(s) seen)');
+            return 0;
+          }
 
-          var wanted = {};
-          ctm.rules().forEach(function (rule) {
-            Object.keys(rule.tiles).forEach(function (mask) {
-              var path = rule.tiles[mask];
-              if (!path || /^</.test(path)) return;
-              wanted[path] = true;
-            });
-          });
-          var paths = Object.keys(wanted);
-          state.pictures = paths.length;
+          /* every picture the rules name, by the name the client knows it by */
+          var names = ctmModule.atlasNames(ctm.rules());
+          state.pictures = names.length;
+          if (!names.length) {
+            state.status = 'the rules name no picture';
+            return 0;
+          }
 
-          var owners = {};
-          files.forEach(function (entry) { owners[entry.path.replace(/\/[^/]*$/, '')] = entry.pack; });
-          var pixels = {};
-          return paths.reduce(function (chain, path) {
-            return chain.then(function () {
-              var folder = path.replace(/\/[^/]*$/, '');
-              var pack = owners[folder];
-              var bytes = null;
-              if (pack) { try { bytes = pack.getResource(path, 'assets'); } catch (e) { bytes = null; } }
-              if (!bytes) return null;
-              return decode(bytes).then(function (image) {
-                pixels[spriteName(path)] = image;
-              }, function (error) {
-                if (!state.error) state.error = path + ': ' + (error && error.message ? error.message : error);
-                return null;
-              });
-            });
-          }, Promise.resolve()).then(function () {
-            state.decoded = Object.keys(pixels).length;
-            if (!state.decoded) { note('ctm', 'the rules name no picture that could be read'); return 0; }
-            var mipmaps = 0;
-            try { if (run.mc && run.mc.$gameSettings) mipmaps = run.mc.$gameSettings.$mipmapLevels | 0; } catch (e) { mipmaps = 0; }
-            bridge.ctmFeed(pixels, mipmaps);
-            if (typeof bridge.ctmRequestReload === 'function') bridge.ctmRequestReload();
-            note('ctm', state.rules + ' rule(s), ' + state.decoded + ' picture(s) decoded for '
-              + (state.summary || 'the packs'));
-            return state.decoded;
-          });
+          bridge.ctmFeed(names);
+          bridge.ctmRequestReload();
+          state.status = 'named ' + names.length + ' picture(s); rebuilding the atlas';
+          note('ctm', state.rules + ' rule(s) from ' + files.length + ' file(s), '
+            + names.length + ' picture(s) named to the client');
+          watch(0);
+          return names.length;
         }
 
         /**
@@ -1403,7 +1385,7 @@
          * `same` is the client's neighbour test, handed in rather than reached for.
          */
         window.__potatoCtmResolve = function (blockId, texture, face, same) {
-          if (!state.enabled || !state.decoded) return null;
+          if (!state.enabled || state.atlas !== 'live') return null;
           var rules = ctm.rulesFor(null, 0, texture, blockId);
           if (!rules.length) return null;
           for (var i = 0; i < rules.length; i++) {
@@ -1412,24 +1394,44 @@
             var mask = ctmModule.maskFor(face, same);
             var tile = ctm.tileFor(rule, mask);
             if (!tile) continue;
-            state.blocks++;
             return { tile: spriteName(tile), mask: mask, rule: rule.file };
           }
           return null;
         };
 
-        run.ctmScan = function () {
-          return scan().catch(function (error) {
-            state.error = String(error && error.message || error);
-            note('ctm', 'the rules could not be read: ' + state.error);
-            return 0;
-          });
+        /** one sentence for the Tweaks tab, so the client says what it is doing */
+        run.ctmStatus = function () {
+          var parts = [];
+          parts.push(state.rules + ' rule' + (state.rules === 1 ? '' : 's'));
+          parts.push(state.pictures + ' picture' + (state.pictures === 1 ? '' : 's'));
+          parts.push(state.status);
+          if (state.quads) parts.push(state.quads + ' quad' + (state.quads === 1 ? '' : 's') + ' connected');
+          var summary = state.summary;
+          if (summary && summary.registered && summary.atlas === 'live') {
+            parts.push(summary.reloads + ' atlas rebuild' + (summary.reloads === 1 ? '' : 's'));
+          }
+          if (state.error) parts.push('error: ' + state.error);
+          return parts.join(' · ');
         };
-        run.ctm = state;
+
+        run.ctmScan = function () { return scan(); };
         note('ctm', 'reading connected-texture rules from the packs');
-        /* the packs that ship a sky are read after the jars; the same is true here, so the
-         * player's own packs are in the list by the time this runs a second later */
-        setTimeout(function () { run.ctmScan(); }, 1200);
+        /* The player's own packs are read out of the client's filesystem after the jars, and that
+         * is a zip read and an inflate per pack, so the list is not complete on the first frame.
+         * Looking once would report an empty pack list for a launch that is simply still reading;
+         * looking again until something turns up does not. */
+        var ATTEMPTS = [1500, 4000, 9000];
+        function attempt(index) {
+          try {
+            if (!state.rules) scan();
+          } catch (e) {
+            state.error = String(e && e.message || e);
+          }
+          if (!state.rules && index + 1 < ATTEMPTS.length) {
+            setTimeout(function () { attempt(index + 1); }, ATTEMPTS[index + 1]);
+          }
+        }
+        setTimeout(function () { attempt(0); }, ATTEMPTS[0]);
       }
 
       /* ---------- the packs, as the client searches them ----------

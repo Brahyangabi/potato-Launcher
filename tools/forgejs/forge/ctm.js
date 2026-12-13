@@ -285,6 +285,41 @@ function compileRule(file, text, opts) {
 }
 
 /**
+ * The name the client's atlas knows a picture by.
+ *
+ * A pack path is `assets/<domain>/<rest>`; the client's own name for the same file is
+ * `<domain>:<rest>`, and the atlas is keyed by that name. Getting this wrong is silent — the
+ * atlas simply has no sprite under the name the renderer asks for — so it lives here, with the
+ * rest of the format.
+ */
+function atlasName(path) {
+  const text = String(path || '').replace(/^\/+/, '').replace(/^assets\//, '');
+  const cut = text.indexOf('/');
+  if (cut < 0) return text;
+  /* already a name (it carries a domain) rather than a path */
+  if (text.indexOf(':') >= 0 && text.indexOf(':') < cut) return text;
+  return text.slice(0, cut) + ':' + text.slice(cut + 1);
+}
+
+/** Every picture those rules name, once each, as atlas names. */
+function atlasNames(rules) {
+  const seen = new Set();
+  const out = [];
+  (rules || []).forEach(rule => {
+    Object.keys(rule.tiles || {}).forEach(mask => {
+      const path = rule.tiles[mask];
+      if (!path || /^</.test(path)) return;
+      const name = atlasName(path);
+      if (seen.has(name)) return;
+      seen.add(name);
+      out.push(name);
+    });
+  });
+  return out;
+}
+
+
+/**
  * The rule set, built from whatever the pack search found.
  *
  * Nothing is read from disk here: the caller hands over file text. That keeps this testable
@@ -316,6 +351,10 @@ function createCtm(opts) {
 
   function add(file, text) {
     if (!/@CTM|method\s*=|matchBlocks|matchTiles/i.test(String(text || ''))) return null;
+    /* read once per file: the packs are re-read when a pack is added or removed, and the rules
+     * from the earlier read are still right */
+    const already = rules.some(rule => rule.file === file);
+    if (already) return null;
     const rule = compileRule(file, text, { note });
     rules.push(rule);
     index(rule);
@@ -479,5 +518,6 @@ function boxOf(sprite) {
 module.exports = {
   BITS, DIAGONALS, SIDES, OPPOSITE, FACE_BASIS, PICTURE_STEPS, ALL_FACES,
   parseProperties, parseTiles, parseFaces, matchBlockSpec, matchTileSpec,
-  offsetFor, maskFor, resolve, compileRule, createCtm, rebakeQuad, boxOf
+  offsetFor, maskFor, resolve, compileRule, createCtm, rebakeQuad, boxOf,
+  atlasName, atlasNames
 };

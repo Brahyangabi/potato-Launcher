@@ -208,6 +208,8 @@
       '.pot-tw-name{font-size:15px;color:#e6e6e6;text-shadow:1px 1px 0 #000}',
       '.pot-tw-blurb{font-size:11px;color:#ffff55;margin:2px 0 6px}',
       '.pot-tw-desc{font-size:12px;line-height:1.65;color:#c6c6c6}',
+      '.pot-tw-status{font-size:11px;line-height:1.5;margin-top:7px;padding-top:6px;'
+        + 'border-top:1px solid #1c1c1c;color:#8ac48a;font-family:monospace}',
       '.pot-sw{flex:none;width:46px;height:22px;background:#0b0b0b;border:2px solid #000;'
         + 'box-shadow:0 0 0 2px #2f2f2f inset;position:relative;cursor:pointer}',
       '.pot-sw .pot-knob{position:absolute;top:2px;left:2px;width:18px;height:14px;background:#6f6f6f;'
@@ -995,11 +997,20 @@
         + ' instead of a grid of squares. Off leaves every block with the single texture its pack'
         + ' gives it.',
       get: function () { return tweakState.connectedTextures !== false; },
+      status: function () {
+        var run = global.__forgejsRun || null;
+        if (!run || typeof run.ctmStatus !== 'function') return 'the client is still starting';
+        return run.ctmStatus();
+      },
       set: function (value) {
         tweakState.connectedTextures = !!value;
         global.__potatoCtm = !!value;
         var run = global.__forgejsRun || null;
         if (run && run.ctm) run.ctm.enabled = !!value;
+        /* turning it back on after the pictures were dropped has to name them again */
+        if (value && run && typeof run.ctmScan === 'function' && (!run.ctm || run.ctm.atlas !== 'live')) {
+          run.ctmScan();
+        }
         /* the switch changes what the renderer is allowed to do, not the atlas: the pictures are
          * stitched once, and turning this off only stops them being used */
         saveTweaks();
@@ -1131,12 +1142,18 @@
 
   function renderTweaks(content) {
     var wrap = el('div', 'pot-tweaks');
+    var live = [];
     TWEAKS.forEach(function (tweak) {
       var row = el('div', 'pot-tw');
       var left = el('div', 'pot-tw-left');
       left.appendChild(el('div', 'pot-tw-name', tweak.name));
       left.appendChild(el('div', 'pot-tw-blurb', tweak.blurb));
       left.appendChild(el('div', 'pot-tw-desc', tweak.desc));
+      if (typeof tweak.status === 'function') {
+        var line = el('div', 'pot-tw-status', String(tweak.status()));
+        left.appendChild(line);
+        live.push({ line: line, status: tweak.status });
+      }
       row.appendChild(left);
       var on = !!tweak.get();
       var sw = el('div', 'pot-sw' + (on ? ' on' : ''));
@@ -1154,6 +1171,20 @@
       wrap.appendChild(row);
     });
     content.appendChild(wrap);
+    /* a switch that reports what it is doing has to keep saying it while the tab is open, without
+     * repainting the panel under the player's cursor */
+    if (live.length) {
+      var tick = setInterval(function () {
+        if (!overlay.back || overlay.tab !== 'tweaks' || !overlay.body.contains(wrap)) {
+          clearInterval(tick);
+          return;
+        }
+        live.forEach(function (one) {
+          var text = String(one.status());
+          if (one.line.textContent !== text) one.line.textContent = text;
+        });
+      }, 500);
+    }
   }
 
   function paint() {
