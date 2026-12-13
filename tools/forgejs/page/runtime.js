@@ -1222,6 +1222,9 @@
       if (hit) return { at: keys[i], key: hit.key, entries: hit.entries };
       const inner = keysOf(value);
       for (let j = 0; j < inner.length && j < 24; j++) {
+        /* the "everything installed" list is the same shape as the selection, and
+         * reaching it one level down used to hand it back as if it were the answer */
+        if (/allentries|entriesall|all$/i.test(inner[j])) continue;
         let deep;
         try { deep = value[inner[j]]; } catch (e) { continue; }
         if (!deep || typeof deep !== 'object') continue;
@@ -1274,7 +1277,15 @@
   function rootCandidates(bridge, classTable) {
     const names = [];
     const add = name => { if (name && names.indexOf(name) < 0) names.push(name); };
-    const minecraft = classTable && classTable['net.minecraft.client.Minecraft'];
+    /* `run.classTable` is java→js; a caller may hand over the reverse, so both are
+     * read rather than trusting one direction */
+    let minecraft = classTable && classTable['net.minecraft.client.Minecraft'];
+    if (!minecraft && classTable) {
+      const keys = Object.keys(classTable);
+      for (let i = 0; i < keys.length && !minecraft; i++) {
+        if (classTable[keys[i]] === 'net.minecraft.client.Minecraft') minecraft = keys[i];
+      }
+    }
     if (minecraft) {
       for (let i = 0; i < 4; i++) add(minecraft + '_theMinecraft' + (i ? i : ''));
       for (let i = 0; i < 4; i++) add(minecraft + '.$theMinecraft' + (i ? i : ''));

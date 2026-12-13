@@ -639,7 +639,14 @@
       }
       /* The page would rather not choose a pack at all than choose one the player
        * does not have, so a pack read that is *not* the client's own list says so. */
-      if (run.packSource && run.packSource.fromGame === false && !(run.packSource.problems || []).length) {
+      /* the client can be asked at any time; ask before reporting it could not be */
+      var asked = null;
+      if (run.packSource && run.packSource.fromGame === false && typeof run.askGamePacks === 'function') {
+        try { asked = run.askGamePacks(); } catch (e) { asked = null; }
+      }
+      if (asked) {
+        add('Packs', 'the game\'s own list names ' + asked.length + ' pack(s); reading again');
+      } else if (run.packSource && run.packSource.fromGame === false && !(run.packSource.problems || []).length) {
         add('Packs', 'the game\'s own pack list could not be read ('
           + ((run.skyState && run.skyState.mountsWhy) || 'the sky hook has not run yet')
           + '), so packs were read from storage ('

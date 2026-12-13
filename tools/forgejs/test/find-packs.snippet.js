@@ -136,3 +136,23 @@
   try { copy(report); console.log('(copied)'); } catch (e) { /* no clipboard */ }
   return report;
 })();
+
+/* ---------- 4. WHY-NO-SKY ---------- */
+(() => {
+  const run = window.__forgejsRun || {};
+  const sky = run.skyState || null;
+  const src = run.packSource || null;
+  const lines = [];
+  lines.push('sky enabled: ' + (run.sky ? (typeof run.sky.isEnabled === 'function' ? run.sky.isEnabled() : '?') : 'no reader'));
+  lines.push('hook: ' + (sky ? (sky.hook || '?') + ' | installed: ' + (sky.installed || []).join(', ') : 'hook never installed'));
+  lines.push('hits: ' + (sky ? JSON.stringify(sky.hits) + ' frames ' + sky.framesDrawn + ' layers ' + sky.layersDrawn : '-'));
+  lines.push('mounts: ' + (sky && sky.mounts ? (sky.mounts.source + ' (' + sky.mounts.length + ')') : 'none'));
+  lines.push('why: ' + ((sky && sky.mountsWhy) || '-'));
+  lines.push('packs from game: ' + (src ? String(src.fromGame) : 'no read') + ' | folders: '
+    + (src && src.folders ? src.folders.join(', ') : '-'));
+  if (sky && sky.error) lines.push('error: ' + sky.error);
+  if (sky && sky.waiting) lines.push('waiting: ' + sky.waiting);
+  const report = lines.join('\n');
+  console.log(report); try { copy(report); } catch (e) {}
+  return report;
+})();

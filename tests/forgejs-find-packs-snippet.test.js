@@ -223,3 +223,25 @@ if (failures.length) {
 }
 console.log('find-packs snippet: ' + pass + ' passed, 0 failed');
 console.log('FIND PACKS SNIPPET OK');
+
+/* ---------- 4. why no sky ---------- */
+
+{
+  const sb = {};
+  sb.window = sb; sb.self = sb; sb.globalThis = sb;
+  sb.console = { log: () => {} };
+  sb.__forgejsRun = {
+    sky: { isEnabled: () => true },
+    skyState: { hook: 'global.nmcr_RenderGlobal_renderSky', installed: ['global.nmcr_RenderGlobal_renderSky'],
+      hits: { 'global.nmcr_RenderGlobal_renderSky': 120 }, framesDrawn: 60, layersDrawn: 0,
+      mounts: null, mountsWhy: 'no static answered' },
+    packSource: { fromGame: false, folders: ['Rem Anime Sky Overlay', 'Vibrant'] }
+  };
+  const report = run(sb, 4);
+  check('snippet 4 says whether the sky is on and which binding was hit',
+    /sky enabled: true/.test(report) && /hits: \{"global\.nmcr_RenderGlobal_renderSky":120\}/.test(report), report);
+  check('and whether the packs came from the game or from storage',
+    /packs from game: false \| folders: Rem Anime Sky Overlay, Vibrant/.test(report), report);
+  check('and why the pack list was not read',
+    /why: no static answered/.test(report), report);
+}
