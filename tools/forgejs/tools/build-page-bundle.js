@@ -40,7 +40,6 @@ const ENTRIES = [
   'tools/forgejs/forge/customsky.js',
   'tools/forgejs/forge/packsource.js',
   'tools/forgejs/forge/clientpacks.js',
-  'tools/forgejs/forge/immediate.js',
   'tools/forgejs/forge/gl.js',
   'tools/forgejs/eventbus.js',
   'tools/forgejs/symbols/srg.js',
