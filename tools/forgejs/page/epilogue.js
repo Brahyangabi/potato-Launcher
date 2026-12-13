@@ -2014,29 +2014,83 @@
    * against: a cache that says one thing while the GPU holds another is how the client
    * skips a bind and draws with the wrong texture.
    */
+  /**
+   * A decoded picture as plain RGBA bytes.
+   *
+   * texSubImage2D accepts an ImageBitmap on paper, and every browser has its own opinion
+   * about which overloads it takes. Four numbers and a byte array are not a question: they
+   * are read off a 2D canvas once per picture -- the same canvas the sky uses to fit an
+   * image -- and uploaded as width, height, format, type, pixels.
+   */
+  function ctmPicturePixels(image) {
+    if (!image) return null;
+    try { if (image.potatoPixels) return image.potatoPixels; } catch (e) { /* nothing cached */ }
+    try {
+      var width = image.width | 0;
+      var height = image.height | 0;
+      if (!width || !height) return null;
+      var canvas = window.document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      var context = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+      if (!context) return null;
+      context.clearRect(0, 0, width, height);
+      context.drawImage(image, 0, 0);
+      var read = context.getImageData(0, 0, width, height);
+      if (!read || !read.data || read.data.length !== width * height * 4) return null;
+      var held = { width: width, height: height, data: new Uint8Array(read.data.buffer.slice(0)) };
+      try { image.potatoPixels = held; } catch (e) { /* a picture that will not hold it */ }
+      return held;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** write one picture into the atlas, in the form the context is most likely to take */
+  function ctmWritePicture(gl, at, job) {
+    var held = ctmPicturePixels(job.image);
+    if (held) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, at.x, at.y, held.width, held.height,
+        gl.RGBA, gl.UNSIGNED_BYTE, held.data);
+      return 'bytes';
+    }
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, at.x, at.y, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, job.image);
+    return 'image';
+  }
+
   function ctmUploadBlit(target, blit) {
     var seam = ctmGl();
     var gl = null;
     try { gl = seam ? seam.context() : null; } catch (e) { gl = null; }
-    var bind = C.lookup ? C.lookup('nleo_GlStateManager_bindTexture') : null;
-    if (!gl || typeof bind !== 'function') {
-      blit.why = !gl ? 'no GL context to write into' : 'the client does not answer bindTexture';
+    if (!gl) {
+      blit.why = 'no GL context to write into';
       blit.done = true;
       return 0;
     }
+    /* The binding goes through the client when the client answers, because its cached handle
+     * is what every later bind compares against. When it does not answer -- a resumable
+     * method called from a page callback throws instead of returning -- the binding is done
+     * directly and put back the same way, which is the same GPU state either way. */
+    var bind = null;
+    try { bind = C.lookup ? C.lookup('nleo_GlStateManager_bindTexture') : null; } catch (e) { bind = null; }
     var previous = 0;
     try { previous = seam.boundTexture ? (seam.boundTexture() | 0) : 0; } catch (e) { previous = 0; }
-    try { bind(target.handle); } catch (e) {
-      blit.why = 'binding the atlas: ' + (e && e.message ? e.message : e);
+    var throughClient = false;
+    if (typeof bind === 'function') {
+      try { bind(target.handle); throughClient = true; } catch (e) {
+        blit.bindError = blit.bindError || (e && e.message ? e.message : String(e));
+        throughClient = false;
+      }
+    }
+    try { gl.bindTexture(gl.TEXTURE_2D, target.raw); } catch (e) {
+      blit.why = 'binding the atlas texture: ' + (e && e.message ? e.message : e);
       blit.done = true;
       return 0;
     }
-    try { if (!(gl.getParameter(gl.TEXTURE_BINDING_2D) === target.raw)) gl.bindTexture(gl.TEXTURE_2D, target.raw); }
-    catch (e) { /* the client's bind already put it there */ }
     var flipped = null;
     try { flipped = gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL); } catch (e) { flipped = null; }
-    /* the picture's first row is the atlas's row 0, which is the row v = 0 samples --
-     * the client does not flip its own atlas, so neither does this */
+    /* the picture's first row is the atlas's row 0, which is the row v = 0 samples -- the
+     * client does not flip its own atlas, so neither does this */
     try { gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); } catch (e) { /* no such pname */ }
     var batch = Math.min(CTM_BLIT_PER_FRAME, blit.uploads.length);
     var wrote = 0;
@@ -2044,7 +2098,7 @@
       var job = blit.uploads.shift();
       var at = job.place;
       try {
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, at.x, at.y, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, job.image);
+        blit.via = ctmWritePicture(gl, at, job);
         ctmState.pixels = ctmState.pixels || {};
         if (!ctmState.pixels[at.name]) ctmState.pixelCount = (ctmState.pixelCount | 0) + 1;
         ctmState.pixels[at.name] = at.box;
@@ -2052,7 +2106,13 @@
         wrote += 1;
       } catch (e) {
         blit.failed = (blit.failed | 0) + 1;
-        if (!blit.error) blit.error = 'texSubImage2D ' + at.name + ': ' + (e && e.message ? e.message : e);
+        var glError = 0;
+        try { glError = gl.getError ? (gl.getError() | 0) : 0; } catch (e2) { glError = 0; }
+        if (!blit.error) {
+          blit.error = 'texSubImage2D ' + at.name + ' at ' + at.x + ',' + at.y
+            + ' for ' + at.width + 'x' + at.height + ': ' + (e && e.message ? e.message : e)
+            + (glError ? ' (GL error ' + glError + ')' : '');
+        }
       }
     }
     if (flipped !== null) {
@@ -2060,14 +2120,21 @@
     }
     if (!blit.uploads.length) {
       /* the picture is only in mip level 0. The whole chain is regenerated from level 0
-       * once, which is the same work the client does after its own build, so a face at
-       * a distance samples the picture and not whatever used to be in that corner */
+       * once, which is the same work the client does after its own build, so a face at a
+       * distance samples the picture and not whatever used to be in that corner */
       try { gl.generateMipmap(gl.TEXTURE_2D); } catch (e) { /* a texture with no mips */ }
       blit.done = true;
       blit.at = Date.now();
       ctmState.inAtlas = blit.count | 0;
       ctmState.atlas = ctmState.inAtlas ? 'live' : 'missing';
       if (ctmState.inAtlas) ctmState.reloadAsked = false;
+      /* nothing written is a reason, not a silence: the first failure is what the report
+       * has to say, because the alternative is another launch that cannot act on it */
+      if (!ctmState.inAtlas && !blit.why) {
+        blit.why = blit.error
+          ? (blit.failed | 0) + ' of ' + (blit.planned | 0) + ' writes failed: ' + blit.error
+          : 'the plan placed nothing to write';
+      }
       var first = Object.keys(ctmState.pixels || {})[0];
       if (first) {
         var box = ctmState.pixels[first];
@@ -2079,8 +2146,16 @@
         }
       }
     }
-    /* the way back is through the client too, so its cache and the GPU agree again */
-    try { bind(previous || target.handle); } catch (e) { /* the frame carries on */ }
+    /* the way back, in the same idiom as the way in */
+    if (throughClient) {
+      try { bind(previous || target.handle); } catch (e) { /* the frame carries on */ }
+    } else {
+      try {
+        var back = (previous && seam.textureOf) ? seam.textureOf(previous) : null;
+        var backRaw = back ? (back.$ptr0 || back.$texture || null) : null;
+        gl.bindTexture(gl.TEXTURE_2D, backRaw || target.raw);
+      } catch (e) { /* the frame carries on */ }
+    }
     if (gl.getError) { try { gl.getError(); } catch (e) { /* clearing is best effort */ } }
     return wrote;
   }
@@ -2437,6 +2512,9 @@
           skipped: blit.skipped | 0, budget: blit.budget | 0, failed: blit.failed | 0,
           done: !!blit.done, full: !!blit.full,
           readback: blit.readback || null,
+          via: blit.via || null,
+          bindThroughClient: blit.bindError ? false : true,
+          bindError: blit.bindError || null,
           why: blit.why || null, error: blit.error
         };
       })(),

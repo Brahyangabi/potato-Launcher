@@ -1048,7 +1048,18 @@ const waitFor = async (predicate, ms) => {
             FRAMEBUFFER_BINDING: 36006, TEXTURE_BINDING_2D: 32873, UNPACK_FLIP_Y_WEBGL: 37440,
             getParameter: (name) => (name === 37440 ? false : null),
             bindTexture: noop,
-            texSubImage2D: (target, level, x, y) => { writes.push({ level, x, y }); },
+            /* one overload or the other, like a real context: the bytes form is taken, and
+             * an ImageBitmap is refused, which is what a browser that only takes the typed
+             * array looks like */
+            texSubImage2D: (...args) => {
+                const level = args[1];
+                const x = args[2];
+                const y = args[3];
+                /* the source is the last argument whichever overload was used */
+                const source = args[args.length - 1];
+                if (!source || !ArrayBuffer.isView(source)) throw new Error('no ImageBitmap overload here');
+                writes.push({ level, x, y, bytes: source.length });
+            },
             generateMipmap: noop,
             pixelStorei: noop,
             getError: () => 0,
@@ -1062,6 +1073,20 @@ const waitFor = async (predicate, ms) => {
         };
 
         if (mc) {
+            /* a 2D canvas, so a decoded picture becomes plain RGBA bytes: the sky already
+             * uploads through one, and this is the form a context cannot argue with */
+            const realCreate = sb.document.createElement;
+            sb.document.createElement = (tag) => {
+                if (String(tag) !== 'canvas') return realCreate(tag);
+                return {
+                    width: 16, height: 16,
+                    getContext: (kind) => (String(kind) === '2d' ? {
+                        clearRect: noop,
+                        drawImage: noop,
+                        getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255) })
+                    } : null)
+                };
+            };
             sb.__rig.stubBind(binds);
             sb.__rig.setMinecraft(mc);
             mc.$loadingScreen = null;
@@ -1213,6 +1238,22 @@ const waitFor = async (predicate, ms) => {
                 /settling/.test(String(sb.forgejsClient.ctmSummary().pixelState)),
                 String(sb.forgejsClient.ctmSummary().pixelState));
             sb.__potatoCtmSettleMs = 0;
+
+            /* the one failure that matters to see in the report: a context that takes
+             * neither form must say so, not finish silently */
+            const heldCreate = sb.document.createElement;
+            sb.document.createElement = realCreate;
+            writes.length = 0;
+            try { sb.__rig.setAtlas({ size: 256, handle: 1, gl, sprites: 64 }); } catch (e) { /* reported */ }
+            sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+            sb.forgejsClient.ctmPixels();
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            sb.forgejsClient.ctmPixels();
+            const dead = sb.forgejsClient.ctmSummary();
+            check('a write that fails says which call failed, instead of finishing silently',
+                dead.pixels === 0 && /writes failed/.test(String(dead.pixelPlan && dead.pixelPlan.why)),
+                JSON.stringify(dead.pixelPlan));
+            sb.document.createElement = heldCreate;
 
             sb.createImageBitmap = undefined;
         }
