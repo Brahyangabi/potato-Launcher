@@ -506,15 +506,38 @@ const waitFor = async (predicate, ms) => {
      * appears, which looks exactly like a pack with no sky.
      */
     const wrapped = sb.forgejsClient.wrapped || {};
-    check('the sky hook wrapped the client\'s own per-frame renderSky',
-        wrapped.nmcr_RenderGlobal_renderSky === true, JSON.stringify(Object.keys(wrapped)));
-    check('and it is not on the display-list builder',
-        wrapped.nmcr_RenderGlobal_renderSky0 !== true, JSON.stringify(Object.keys(wrapped)));
+    /* Both overload names are wrapped on purpose: this build spells the per-frame
+     * `renderSky(float, int)` and the display-list builder `renderSky(WorldRenderer,
+     * float, boolean)` as two functions, and which name is which is not something a
+     * wrapper can assume from outside. The builder is kept out by *shape* — a call
+     * carrying a WorldRenderer is passed straight through — not by name. */
+    check('the sky hook wrapped both names renderSky can be under',
+        wrapped.nmcr_RenderGlobal_renderSky === true
+        && wrapped.nmcr_RenderGlobal_renderSky0 === true, JSON.stringify(Object.keys(wrapped)));
     const skyState = R.skyState || null;
-    check('and the sky says which frame it is waiting for',
-        !!skyState && skyState.hooked === 'nmcr_RenderGlobal_renderSky'
+    check('and the sky says which bindings it is on',
+        !!skyState && (skyState.installed || []).length >= 2
         && skyState.asked === 0 && skyState.error === null,
-        JSON.stringify(skyState));
+        JSON.stringify(skyState && { installed: skyState.installed, asked: skyState.asked }));
+    /* The two shapes are the whole safety story. The display-list builder reaches the
+     * same wrapped name as a frame does — in this client `renderSky(BufferBuilder,
+     * float, int)` is called from inside `renderSky0(float, int)` — and passing it
+     * through untouched is what keeps the sky lists compiling. A frame call must be
+     * counted and must stop at "no world yet" instead of drawing into a title screen. */
+    const state = R.skyState;
+    const builder = sb.forgejsClient.lookup('nmcr_RenderGlobal_renderSky');
+    const frameSky = sb.forgejsClient.lookup('nmcr_RenderGlobal_renderSky0');
+    let builderError = null;
+    try { builder({ $mc6: null }, { begin: function () {} }, 16.0, 0); } catch (e) { builderError = e; }
+    check('a display-list builder call is passed through, not drawn',
+        state.hits['global.renderSky'] === 1 && state.asked === 0,
+        JSON.stringify({ hits: state.hits, asked: state.asked }));
+    let frameError = null;
+    try { frameSky({ $mc6: null }, 0.5, 0); } catch (e) { frameError = e; }
+    check('a frame call is counted, reaches the original, and draws nothing yet',
+        state.hits['global.renderSky0'] === 1 && state.asked === 0 && !!frameError,
+        JSON.stringify({ hits: state.hits, asked: state.asked, threw: !!frameError }));
+
     /* no pack in this harness, so the plan is empty and says so rather than throwing */
     check('with no pack the sky answers a reason, not a crash',
         /no pack ships/.test(String((R.sky && R.sky.summary && R.sky.summary()) || '')),

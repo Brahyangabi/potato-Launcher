@@ -1996,6 +1996,10 @@
        * where that would have happened. Fog on here would wash the whole sky to the
        * fog colour, which is a flat pale sheet — the exact symptom this is for */
       disableFog: one('disableFog'),
+      /* put back: vanilla's sky turns fog off part way through, and the world drawn
+       * after it expects the fog its own `setupFog` asked for. A sky that leaves fog
+       * off makes the horizon sharp and the far plane visible */
+      enableFog: one('enableFog'),
       enableBlend: one('enableBlend'), disableBlend: one('disableBlend'),
       blendFunc: one('blendFunc'),
       enableDepth: one('enableDepth'), disableDepth: one('disableDepth'),
@@ -2009,7 +2013,7 @@
       endVertex: get('nleo_WorldRenderer_endVertex'),
       format: get('nmcrv_DefaultVertexFormats_POSITION_TEX')
     };
-    var optional = { resetColor: true, disableFog: true };
+    var optional = { resetColor: true, disableFog: true, enableFog: true };
     var missing = Object.keys(gl).filter(function (key) {
       return !gl[key] && !optional[key];
     });
@@ -2247,6 +2251,7 @@
       gl.enableCull();
       if (typeof gl.resetColor === 'function') gl.resetColor();
       else gl.color(1, 1, 1, 1);
+      if (typeof gl.enableFog === 'function') gl.enableFog();
       if (typeof gl.pop === 'function') gl.pop();
     } catch (e) { /* the frame is already over */ }
   }
@@ -2504,87 +2509,143 @@
       note('sky', 'no client bridge, so the sky cannot be drawn');
       return null;
     }
-    var name = 'nmcr_RenderGlobal_renderSky';
-    if (typeof bridge.lookup(name) !== 'function') {
-      note('sky', 'this build has no ' + name + ' (renderSky(float, int)) to draw the sky from');
+    /* Every name the method may be under: this build has `renderSky` and `renderSky0`
+     * for its two overloads, and *which* of them is the per-frame one is not something
+     * to assume. In the 1.8 client `renderSky(float, int)` draws the frame and
+     * `renderSky0(WorldRenderer, float, boolean)` builds the lists; in the 1.12 client
+     * it is the other way round — `renderSky0(float, int)` draws, and `renderSky(
+     * BufferBuilder, float, int)` is the builder. A hook that guessed wrong reports
+     * "wrapped" and never runs, which is exactly what a sky that does not change looks
+     * like. So every name that exists is wrapped, and the panel says which one the
+     * client actually called. */
+    var NAMES = ['nmcr_RenderGlobal_renderSky', 'nmcr_RenderGlobal_renderSky0',
+      'nmcr_RenderGlobal_renderSky1'];
+    var have = NAMES.filter(function (n) { return typeof bridge.lookup(n) === 'function'; });
+    if (!have.length) {
+      note('sky', 'this build has no RenderGlobal.renderSky(float, int) to draw the sky from');
       return null;
     }
-    var state = { hooked: name, hook: 'wrapped', asked: 0, layersDrawn: 0, framesDrawn: 0,
-      pending: false, failures: 0, error: null, waiting: null, noClock: false, missing: null,
-      probes: 0, lastProbe: null, passes: 0 };
+    var name = have[0];
+    var state = { hooked: name, hook: 'wrapped', installed: [], hits: {}, asked: 0,
+      layersDrawn: 0, framesDrawn: 0, pending: false, failures: 0, error: null,
+      waiting: null, noClock: false, missing: null, probes: 0, lastProbe: null, passes: 0 };
     run.skyState = state;
 
-    /* One frame of sky, whichever binding reaches it: the layers draw first, and the
-     * client's own sky is skipped when they did. A `replace` layer cannot be under the
-     * client's dome — the dome paints over it — and drawing first also means a frame
-     * the client suspends cannot swallow a sky that was already drawn.
+    /**
+     * Whether the call is the display-list builder rather than a frame.
      *
-     * The arguments are forwarded *exactly as they arrived*. Two Java overloads share
-     * this name — `renderSky(float, int)` and `renderSky(WorldRenderer, float,
-     * boolean)` — and a wrapper that names the parameters it expects hands a
-     * `WorldRenderer` to whatever wanted an int the first time the other overload
-     * calls it. That is not theoretical: the display-list builder calls it from
-     * `RenderGlobal.<init>`, so a dropped argument is a crash at start-up, before
-     * there is a world to draw over. `apply` with the original arguments cannot
-     * misplace one, and the pass is read positionally instead.
+     * `renderSky` has two overloads and the per-frame one is the one whose arguments
+     * after the `RenderGlobal` are plain numbers: `(float, int)` in the 1.8 build,
+     * `($this, float, int)` when the binding takes the object too. The builder —
+     * `(WorldRenderer, float, boolean)` here, `(BufferBuilder, float, int)` in the
+     * 1.12 build — carries a *buffer object* in that position, and it is called from
+     * inside the frame method itself, with `0` and `1` as its last argument. Telling
+     * them apart by "is there an object after the first argument" is what makes one
+     * wrapper safe on any binding: the argument count differs by binding, and whether
+     * the buffer's `begin` is on the prototype differs by build, but a buffer object
+     * is an object in both.
      */
-    function frame(original, self, args, passAt, arity) {
-      var pass = args[passAt];
-      /* the shape has to be the per-frame one — `(float, int)` on an instance — before
-       * anything is drawn. A call with a different number of arguments is the other
-       * overload (the display-list builder, from `RenderGlobal.<init>`), and it wants
-       * a WorldRenderer, not a sky. */
-      var isSkyPass = args.length === arity && (typeof pass === 'number' ? (pass | 0) === 0 : pass === undefined);
-      if (isSkyPass && !suspended()) {
-        state.passes += 1;
-        var drew = null;
-        try {
-          drew = drawCustomSky(args[passAt - 1]);
-        } catch (error) {
-          /* a throwing sky is turned off, not retried every frame */
-          state.error = 'sky: ' + (error && error.message ? error.message : error);
-          note('sky', state.error);
-          run.sky.setEnabled(false);
-        }
-        /* only a whole sky replaces the client's: a partial one is worse than it */
-        if (drew && drew.drawn > 0 && !drew.stopped) {
-          state.skippedVanilla = (state.skippedVanilla || 0) + 1;
-          return undefined;
+    function builderCall(args) {
+      var objects = 0;
+      for (var i = 0; i < args.length; i++) {
+        var a = args[i];
+        if (!a || typeof a !== 'object') continue;
+        objects += 1;
+        if (i > 0) return true;              /* a buffer after the renderer */
+        if (typeof a.$begin === 'function' || typeof a.begin === 'function') return true;
+      }
+      /* counted the renderer itself: two objects is the builder plus its buffer */
+      return objects > 1;
+    }
+
+    /**
+     * One frame of sky, whichever binding reaches it.
+     *
+     * The layers draw first and the client's own sky is skipped when they did: a
+     * `replace` layer cannot be under the client's dome, because the dome paints over
+     * it. Arguments are forwarded exactly as they arrived — a wrapper that reshapes
+     * them has already crashed this client once, in the constructor, on the other
+     * overload.
+     */
+    function frame(original, self, args, where) {
+      state.hits[where] = (state.hits[where] || 0) + 1;
+      /* a prototype entry that calls the global function would run both wrappers for
+       * one call; the inner one is the same frame, not a second sky */
+      if (state.inFrame) return original.apply(self, args);
+      if (!builderCall(args) && !suspended()) {
+        var pass = args[args.length - 1];
+        var isSkyPass = pass === undefined || (typeof pass === 'number' && (pass | 0) === 0);
+        if (isSkyPass) {
+          state.passes += 1;
+          var drew = null;
+          state.inFrame = true;
+          try {
+            drew = drawCustomSky(args[args.length - 2]);
+          } catch (error) {
+            /* a throwing sky is turned off, not retried every frame */
+            state.error = 'sky: ' + (error && error.message ? error.message : error);
+            note('sky', state.error);
+            run.sky.setEnabled(false);
+          } finally {
+            state.inFrame = false;
+          }
+          /* only a whole sky replaces the client's: a partial one is worse than it */
+          if (drew && drew.drawn > 0 && !drew.stopped) {
+            state.skippedVanilla = (state.skippedVanilla || 0) + 1;
+            return undefined;
+          }
         }
       }
       return original.apply(self, args);
     }
 
-    var verdict = bridge.wrap(name, function (original) {
-      return function () {
-        /* ($this, partialTicks, pass) — pass is the third argument */
-        return frame(original, null, Array.prototype.slice.call(arguments), 2, 3);
-      };
+    /* Three bindings for one method, and only one of them is what this build's frame
+     * actually calls. Hooking the global name is not enough on its own: the client's
+     * virtual dispatch reads the prototype entry, which is a different function, and a
+     * wrapper on the wrong one reports "wrapped" while never running. All of them are
+     * installed, and the panel says which ones were hit — that is the measurement, not
+     * a guess about which name the client uses. */
+    function install(label, wrapIt, quiet) {
+      var verdict = 'not tried';
+      try { verdict = wrapIt(); } catch (e) { verdict = 'threw: ' + (e && e.message ? e.message : e); }
+      if (verdict === 'wrapped') state.installed.push(label);
+      else if (!quiet) state.missed = (state.missed ? state.missed + ', ' : '') + label + ': ' + verdict;
+      return verdict === 'wrapped';
+    }
+
+    /* Every name the method may be under: this build has `renderSky` and
+     * `renderSky0` for its two overloads, and which of them is the per-frame one is
+     * not something to assume — a build that names the builder `renderSky` and the
+     * frame `renderSky0` looks exactly like the reverse from here. All of them are
+     * wrapped, in both the scope-level and the prototype form, and the ones that are
+     * never called simply never count a hit. */
+    have.forEach(function (global) {
+      var label = global.replace('nmcr_RenderGlobal_', 'global.');
+      install(label, function () {
+        return bridge.wrap(global, function (original) {
+          return function () {
+            return frame(original, null, Array.prototype.slice.call(arguments), label);
+          };
+        });
+      });
     });
-    if (verdict !== 'wrapped') {
-      /* A name the client reaches through its class metadata is not the binding a
-       * global reassignment reaches, and the prototype entry is what virtual
-       * dispatch reads. A prototype entry is spelled `$renderSky` in this build
-       * (`$` + method name), so that is tried before the plain spelling. */
-      var viaPrototype = 'no wrapMethod in this bridge';
-      if (typeof bridge.wrapMethod === 'function') {
-        var keys = ['$renderSky', 'renderSky'];
-        for (var k = 0; k < keys.length && viaPrototype !== 'wrapped'; k++) {
-          viaPrototype = bridge.wrapMethod('nmcr_RenderGlobal', keys[k], function (original) {
+    if (typeof bridge.wrapMethod === 'function') {
+      ['$renderSky', '$renderSky0', '$renderSky1', '$renderSky2'].forEach(function (key) {
+        install('prototype.' + key, function () {
+          return bridge.wrapMethod('nmcr_RenderGlobal', key, function (original) {
             return function () {
-              /* (partialTicks, pass) on an instance — pass is the second argument */
-              return frame(original, this, Array.prototype.slice.call(arguments), 1, 2);
+              return frame(original, this, Array.prototype.slice.call(arguments), 'prototype.' + key);
             };
           });
-          if (viaPrototype === 'wrapped') state.hook = 'nmcr_RenderGlobal.prototype.' + keys[k];
-        }
-      }
-      if (viaPrototype !== 'wrapped') {
-        state.hook = verdict + ' / ' + viaPrototype;
-        note('sky', 'the sky hook was not installed: ' + state.hook);
-        return null;
-      }
+        }, true);
+      });
     }
+    if (!state.installed.length) {
+      state.hook = 'nothing could be wrapped';
+      note('sky', 'the sky hook was not installed: ' + state.hook);
+      return null;
+    }
+    state.hook = state.installed.join(', ');
     return state;
   }
 

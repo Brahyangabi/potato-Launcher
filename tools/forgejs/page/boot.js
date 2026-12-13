@@ -561,8 +561,15 @@
         } else if (!state.asked) {
           /* the hook is installed and has not run: that is not the same as running
            * and finding nothing to draw, and the two have very different causes */
-          line += ' — the hook has not run yet (it draws in renderSky pass 0'
-            + (state.hook && state.hook !== 'wrapped' ? ', installed as ' + state.hook : '') + ')';
+          /* which bindings exist and which one the client actually calls: three
+           * names reach one method in this build, and a wrapper on the wrong one
+           * reports "wrapped" and never runs */
+          var hits = state.hits || {};
+          var called = Object.keys(hits).filter(function (k) { return hits[k]; })
+            .map(function (k) { return k + ' ' + hits[k]; });
+          line += ' — the hook has not run yet: installed on '
+            + ((state.installed || []).join(', ') || 'nothing')
+            + ', called ' + (called.join(', ') || 'none');
         } else {
           /* it ran, and every layer was filtered out or faded: say which, because a
            * pack whose hours do not cover this one is not a broken sky */
