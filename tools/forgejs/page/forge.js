@@ -1493,6 +1493,19 @@
            * no rebuild at all, and they land a few texels per frame -- so the report is
            * about the write, not about a build that is being waited for. */
           var pixels = summary ? summary.pixelPlan : null;
+          /* One sentence from the seam, printed as it is: which gate is closed, if any.
+           * A pass that silently does nothing is what this feature kept answering with,
+           * and the panel is where the answer has to be. */
+          if (summary && summary.pixelState && summary.pixels === 0) {
+            state.status = 'the pictures: ' + summary.pixelState;
+            note('ctm', state.rules + ' rule(s), ' + summary.named + ' picture(s) named, '
+              + summary.held + ' held; ' + summary.pixelState
+              + ' (frame hook: ' + (summary.frameHook || 'not installed') + ', '
+              + summary.frames + ' frame(s) seen)');
+            var terminal = /^off /.test(summary.pixelState) || /^no pictures/.test(summary.pixelState);
+            if (!terminal && tries < 120) setTimeout(function () { watch(tries + 1); }, 1000);
+            return;
+          }
           if (summary && summary.pixels > 0) {
             state.status = 'in the atlas: ' + summary.pixels + ' picture(s) written as pixels, no rebuild'
               + (summary.pixelQuads ? ', ' + summary.pixelQuads + ' quad(s) pointed at them' : '');
@@ -1521,7 +1534,8 @@
             return;
           }
           if (summary && summary.atlas === 'missing') {
-            state.status = 'the client cannot read those pictures — the pack is not loaded in the client';
+            state.status = 'the client has none of those names in its atlas; the pixels are the other way in'
+              + (summary.pixelState ? ' — ' + summary.pixelState : '');
             note('ctm', state.status);
             return;
           }
@@ -1656,7 +1670,14 @@
          * `same` is the client's neighbour test, handed in rather than reached for.
          */
         window.__potatoCtmResolve = function (blockId, texture, face, same) {
-          if (!state.enabled || state.atlas !== 'live') return null;
+          if (!state.enabled) return null;
+          /* the atlas in hand, not the one the scan described: the pixels are written after
+           * the scan finished, and a face gated on that snapshot would never turn */
+          if (state.atlas !== 'live') {
+            var live = false;
+            try { live = !!(bridge.ctmLive && bridge.ctmLive()); } catch (e) { live = false; }
+            if (!live) return null;
+          }
           var rules = ctm.rulesFor(null, 0, texture, blockId);
           if (!rules.length) return null;
           for (var i = 0; i < rules.length; i++) {
