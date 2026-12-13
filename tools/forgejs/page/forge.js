@@ -2114,6 +2114,7 @@
       if (presentTimer && presentTimer.unref) presentTimer.unref();
     }
     watchBusy();
+    installFastSleep();
     installSleepClock();
     installSkyHook();
     installCloudHook();
@@ -3116,6 +3117,8 @@
     out.ms = sum / samples.length;
     out.fps = out.ms > 0 ? 1000 / out.ms : 0;
     out.worst = worst;
+    out.fastSleep = run.fastSleepInstalled ? (run.fastSleep !== false) : false;
+    out.fastSleeps = run.fastSleeps || 0;
     if (run.presentCosts) out.presentMs = run.presentCost / run.presentCosts;
     if (run.sleeps) {
       out.sleepAskedMs = run.sleepAsked / run.sleeps;
@@ -3265,6 +3268,47 @@
     run.sleepClock = verdict === 'wrapped';
     run.sleepClockWhy = verdict;
     return run.sleepClock;
+  }
+
+  /**
+   * Pace frames on the animation clock instead of on a timer.
+   *
+   * The client's frame pacer is `Thread.sleep`: `PlatformRuntime.sleep0` calls
+   * `otp_Platform_schedule`, which is a bare `setTimeout`. Browsers clamp nested
+   * timers (4 ms, and far worse for a background or occluded frame) and coalesce
+   * them; a pacer that asks for 8 ms and gets 180 ms is the difference between 60
+   * and 5 frames a second, and it is invisible in any JavaScript profile because the
+   * time is spent waiting, not running.
+   *
+   * So a short sleep waits for the next presented frame instead: `requestAnimationFrame`
+   * is the display's own clock, it is never clamped to a timer minimum, and it is what
+   * the client itself uses on the vsync path. Long sleeps (a real pause, a backoff) are
+   * left exactly as the client wrote them.
+   */
+  function installFastSleep() {
+    var bridge = window.forgejsClient || null;
+    if (!bridge || typeof bridge.wrap !== 'function') return false;
+    if (run.fastSleepInstalled) return true;
+    if (typeof requestAnimationFrame !== 'function') return false;
+    var verdict = 'not tried';
+    try {
+      verdict = bridge.wrap('otp_Platform_schedule', function (original) {
+        return function (runnable, millis) {
+          var delay = Number(millis);
+          if (!isFinite(delay)) delay = 0;
+          if (run.fastSleep !== false && delay <= 32 && runnable && typeof runnable.$run === 'function') {
+            run.fastSleeps = (run.fastSleeps || 0) + 1;
+            return requestAnimationFrame(function () { runnable.$run(); });
+          }
+          return original.apply(this, arguments);
+        };
+      });
+    } catch (e) {
+      verdict = 'threw: ' + (e && e.message ? e.message : e);
+    }
+    run.fastSleepInstalled = verdict === 'wrapped';
+    run.fastSleepWhy = verdict;
+    return run.fastSleepInstalled;
   }
 
   function installFrameHook(runtime) {
