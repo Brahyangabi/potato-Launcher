@@ -33,7 +33,7 @@
   B.v = 2;
   B.ok = false;
   B.error = null;
-  B.state = { tries: 0, added: false, where: null, how: null, geometry: null, handler: null, clicks: 0, screens: 0, menuOpen: false, modsCount: 0 };
+  B.state = { tries: 0, added: false, where: null, how: null, geometry: null, handler: null, clicks: 0, screens: 0, menuOpen: false, modsCount: 0, hooks: 0, when: null };
   try { B.state.modsCount = (window.__forgejsMods || []).length; } catch (e) { /* no list carried */ }
 
   function fail(where, e) {
@@ -435,7 +435,45 @@
     } catch (e) {
       fail('menu', e);
     }
-  }, 150);
+  }, 400);
+
+  /* ---------- add it before the screen is drawn ----------
+   *
+   * The poll below is a repair path, not the install path. It can only notice a screen after the
+   * client has built and painted it, so the button — and the row it splits on the title screen —
+   * appears a moment after the menu does. That gap is the patch announcing itself.
+   *
+   * So the button is added from inside the screen's own initGui: the method the client calls to
+   * build the button list, before the first frame that contains the screen. The two screens are
+   * named because TeaVM dispatch reads the prototype, not a global name, and only these two are
+   * ever given the button.
+   *
+   * initGui is a resumable function, so the wrapper does its work after the original has run and
+   * swallows anything it throws: a button that cannot be added must cost the button.
+   */
+  function installScreenHooks() {
+    var screens = ['nmcg_GuiMainMenu', 'nmcg_GuiIngameMenu'];
+    var installed = 0;
+    var i;
+    for (i = 0; i < screens.length; i++) {
+      var verdict = C.wrapMethod(screens[i], '$initGui', function (original) {
+        return function () {
+          var out = original.apply(this, arguments);
+          try {
+            var result = addButton(this);
+            if (result === 'added') B.state.when = 'initGui';
+          } catch (e) {
+            fail('initGui hook', e);
+          }
+          return out;
+        };
+      });
+      if (verdict === 'wrapped') installed++;
+      else if (window.console) window.console.warn('[forgejs] initGui hook ' + screens[i] + ': ' + verdict);
+    }
+    B.state.hooks = installed;
+    return installed;
+  }
 
   B.install = function () {
     var m = mc();
@@ -1046,6 +1084,9 @@
   };
 
   C.v = 2;
+
+  /* last, because the hook needs C.wrapMethod and the screen helpers above it */
+  installScreenHooks();
 
   if (window.console) window.console.log('[forgejs] epilogue live inside the client');
   } catch (e) {

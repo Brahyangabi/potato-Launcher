@@ -293,6 +293,19 @@ const waitFor = async (predicate, ms) => {
      * logs), which needs the game's own startup to have initialised its timezone
      * table; this harness loads the client without starting it, so the construction
      * stops there. That is a harness limit, not the mod's. */
+    /* The button used to be appended by a 150 ms poll, which can only see a screen after it has
+     * been drawn: the pause menu painted without it, then grew one. It is now added from inside
+     * the screen's own initGui, so the first frame that contains the menu contains the button.
+     * That only works if TeaVM's dispatch table was reached — the prototype entry, not a global
+     * name — so the hook count is the thing to check. */
+    const bridgeState = (sb.forgejsBridge && sb.forgejsBridge.state) || {};
+    const wrappedMethods = sb.forgejsClient.wrappedMethods || {};
+    check('the Mods button is installed from the screen\'s own initGui',
+        bridgeState.hooks === 2, JSON.stringify([bridgeState.hooks, wrappedMethods]));
+    check('on the two screens that carry it, and nothing else',
+        !!wrappedMethods['nmcg_GuiMainMenu.$initGui'] && !!wrappedMethods['nmcg_GuiIngameMenu.$initGui'],
+        JSON.stringify(Object.keys(wrappedMethods)));
+
     const wrappedNames = sb.forgejsClient.wrapped || {};
     const wrappedCtors = Object.keys(wrappedNames).filter(name => /^nmcre_RenderPlayer__init_/.test(name));
     check('the client\'s constructor bindings are the wrappers, not the originals',
