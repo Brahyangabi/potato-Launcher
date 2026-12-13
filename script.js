@@ -554,7 +554,7 @@ async function forgeJsPageSource() {
      * stale bundle is obviously wrong; a stale *boot* is worse in a quieter way —
      * the panel keeps printing the old sentence for a bug that is already fixed,
      * which reads as "still broken". All five move together. */
-    const v = '?v=93';
+    const v = '?v=94';
     const all = await Promise.all([
         get('tools/forgejs/page/epilogue.js' + v),
         get('tools/forgejs/page/boot.js' + v),
@@ -638,9 +638,6 @@ function injectForgeJsIntoHtml(html, versionId, page) {
     const config = '<script>window.__forgejsConfig = ' + asJson({
         instance: patch.instance, minecraft: patch.minecraft, patch: 'forgejs', assetBase: assetBase,
         jarUrl: jarUrl, jars: carriedJars, srgUrl: abs('tools/forgejs/data/mcp-1.12.2.json'),
-        /* where the published packs are listed: the client's own document is under game/…, so a
-         * relative path in there would point at the build's folder, not the site */
-        packsUrl: abs('tools/forgejs/packs.json'),
         modClass: (first && first.mainClass) || null,
         /* the line the title screen shows: what is running, and on how many mods */
         version: FORGEJS_VERSION

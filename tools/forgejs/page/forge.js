@@ -1277,10 +1277,7 @@
         var state = run.ctm = {
           enabled: window.__potatoCtm !== false,
           rules: 0, pictures: 0, held: 0, status: 'reading the packs',
-          atlas: 'idle', inAtlas: 0, quads: 0, error: null, summary: null,
-          /* what the repository's own pack list answered, so an empty result can
-           * name which step came back empty instead of blaming the format */
-          repo: { manifest: 'not read', packs: 0, errors: [], url: null }
+          atlas: 'idle', inAtlas: 0, quads: 0, error: null, summary: null
         };
 
         /** the rule files one pack carries, in the two folder layouts the format allows */
@@ -1299,80 +1296,18 @@
         /**
          * Every rule file the packs the client has on carry.
          *
-         * Then the packs published next to the site: a zip in this repository is a pack the client
-         * is being offered, and one the player has not opened the packs screen to install yet is
-         * still a pack this port can read. They come second, so a pack the client has on wins.
+         * The client's own pack list is the only list: the packs the player installed are
+         * the packs the game reads its textures from, so those are the packs whose rules
+         * describe what is on screen. A pack the client does not have on cannot be the
+         * reason a face looks bare.
          */
         function ruleFiles() {
           var out = [];
           var packs = run.packs;
-          if (packs) {
-            var list = packs.packs ? packs.packs() : [packs];
-            list.forEach(function (pack) { out = out.concat(filesOf(pack)); });
-          }
-          return repoPacks().then(function (extra) {
-            extra.forEach(function (pack) { out = out.concat(filesOf(pack)); });
-            state.sources = out.length;
-            return out;
-          });
-        }
-
-        /** The zips the repository publishes as packs, read the same way a stored pack is. */
-        function repoPacks() {
-          /* the launcher hands the absolute URL over: the client's document is one folder down,
-           * so a relative path in here would look for the list inside the build */
-          var manifest = (cfg && cfg.packsUrl) || 'tools/forgejs/packs.json';
-          state.repo.url = String(manifest);
-          var base = null;
-          try { base = new URL(manifest, window.location.href); } catch (e) {
-            state.repo.manifest = 'the pack list URL could not be read';
-            return Promise.resolve([]);
-          }
-          /* the manifest sits in tools/forgejs; the paths in it are relative to the site */
-          var rootUrl = base.href.replace(/[^/]*$/, '').replace(/tools\/forgejs\/$/, '');
-          return fetch(base.href, { cache: 'no-store' }).then(function (res) {
-            if (res && res.ok) return res.json();
-            state.repo.manifest = 'the pack list was not served (HTTP '
-              + ((res && res.status) || 'no answer') + ')';
-            return null;
-          }, function (error) {
-            state.repo.manifest = 'the pack list could not be fetched ('
-              + String(error && error.message || error) + ')';
-            return null;
-          }).then(function (doc) {
-            var rows = (doc && doc.packs) || [];
-            if (!rows.length) {
-              if (state.repo.manifest === 'not read') {
-                state.repo.manifest = 'the pack list names no packs';
-              }
-              return [];
-            }
-            var packsModule = window.ForgeJS.require('tools/forgejs/forge/packs.js');
-            return rows.reduce(function (chain, row) {
-              return chain.then(function (found) {
-                var url = null;
-                try { url = new URL(row.path, rootUrl).href; } catch (e) { return found; }
-                return fetch(url, { cache: 'no-store' }).then(function (res) {
-                  return res && res.ok ? res.arrayBuffer() : null;
-                }, function () { return null; }).then(function (buffer) {
-                  if (!buffer) return found;
-                  return unzip(new Uint8Array(buffer)).then(function (files) {
-                    found.push(packsModule.openPack({ modid: 'repo', name: row.name, files: files }));
-                    return found;
-                  }, function (error) {
-                    var why = String(error && error.message || error);
-                    state.repo.errors.push(row.name + ': ' + why);
-                    note('ctm', 'the published pack ' + row.name + ' could not be read: ' + why);
-                    return found;
-                  });
-                });
-              });
-            }, Promise.resolve([])).then(function (found) {
-              state.repo.packs = found.length;
-              if (state.repo.manifest === 'not read') state.repo.manifest = 'ok';
-              return found;
-            });
-          });
+          if (!packs) return out;
+          var list = packs.packs ? packs.packs() : [packs];
+          list.forEach(function (pack) { out = out.concat(filesOf(pack)); });
+          return out;
         }
 
         /* an entry name (`assets/minecraft/...`) is not a resource location (`minecraft:...`):
@@ -1446,45 +1381,46 @@
         }
 
         function scan() {
-          return ruleFiles().then(function (files) {
-            files.forEach(function (entry) {
-              var text = readText(entry);
-              if (text) ctm.add(entry.path, text);
-            });
-            state.rules = ctm.rules().length;
-            state.files = files.length;
-            if (!state.rules) {
-              state.status = whyNothing();
-              note('ctm', state.status);
-              return 0;
-            }
-            return prepare(files);
+          var files = ruleFiles();
+          state.sources = files.length;
+          state.files = files.length;
+          files.forEach(function (entry) {
+            var text = readText(entry);
+            if (text) ctm.add(entry.path, text);
           });
+          state.rules = ctm.rules().length;
+          if (!state.rules) {
+            state.status = whyNothing(files.length);
+            note('ctm', state.status);
+            return 0;
+          }
+          return prepare(files);
         }
 
         /**
          * Why nothing was read, in the words of the step that came back empty.
          *
-         * An empty page-side read is not the pack's verdict on itself: the packs the
-         * client has on, the repository's list, and each published zip are three
-         * separate reads, and the answer says which of them answered nothing.
+         * Three different answers, and only one of them is about the packs: the client's
+         * pack list may not have been read yet (a zip is inflated per pack, so the list
+         * fills in after the launch), it may be empty, or it may carry every pack and no
+         * rule file in any of them.
          */
-        function whyNothing() {
-          var parts = [];
+        function whyNothing(seen) {
           var clientPacks = 0;
           try {
             clientPacks = run.packs && run.packs.packs ? run.packs.packs().length : 0;
           } catch (e) { clientPacks = 0; }
-          parts.push(clientPacks
-            ? clientPacks + ' client pack' + (clientPacks === 1 ? '' : 's')
-            : 'the client has no pack on');
-          var repo = state.repo || {};
-          parts.push(repo.manifest === 'ok'
-            ? repo.packs + ' published pack' + (repo.packs === 1 ? '' : 's') + ' read'
-            : 'published packs: ' + repo.manifest);
-          if (repo.errors && repo.errors.length) parts.push(repo.errors[0]);
-          else if (repo.manifest === 'ok') parts.push('none of them carries a rule file');
-          return parts.join(' · ');
+          if (!clientPacks) {
+            return run.packSource
+              ? 'the client has no pack on'
+              : 'the client has not finished reading its packs';
+          }
+          if (!seen) {
+            return clientPacks + ' pack' + (clientPacks === 1 ? '' : 's') + ' on · none carries a '
+              + 'mcpatcher/ctm or optifine/ctm rule file';
+          }
+          return clientPacks + ' pack' + (clientPacks === 1 ? '' : 's') + ' on · '
+            + seen + ' rule file' + (seen === 1 ? '' : 's') + ' found but none could be read';
         }
 
         /** the pictures the rules name, read out of the pack that named them */
@@ -1511,7 +1447,11 @@
 
           bridge.ctmFeed(names, held);
           bridge.ctmRequestReload();
-          state.status = 'named ' + names.length + ' picture(s); rebuilding the atlas';
+          state.status = 'named ' + names.length + ' picture(s)';
+          if (state.held < names.length) {
+            state.status += ', ' + (names.length - state.held) + ' unreadable in the pack';
+          }
+          state.status += '; rebuilding the atlas';
           note('ctm', state.rules + ' rule(s) from ' + files.length + ' file(s), '
             + names.length + ' picture(s) named, ' + state.held + ' read out of the pack');
           watch(0);
@@ -1561,16 +1501,11 @@
          * looking again until something turns up does not. */
         var ATTEMPTS = [1200, 3000, 6000, 9000];
         function attempt(index) {
-          var started = null;
-          try { started = scan(); } catch (e) { state.error = String(e && e.message || e); }
-          Promise.resolve(started).then(function () {
-            if (state.rules) return;
-            if (index + 1 < ATTEMPTS.length) {
-              setTimeout(function () { attempt(index + 1); }, ATTEMPTS[index + 1] - ATTEMPTS[index]);
-            }
-          }, function (e) {
-            state.error = String(e && e.message || e);
-          });
+          try { scan(); } catch (e) { state.error = String(e && e.message || e); }
+          if (state.rules) return;
+          if (index + 1 < ATTEMPTS.length) {
+            setTimeout(function () { attempt(index + 1); }, ATTEMPTS[index + 1] - ATTEMPTS[index]);
+          }
         }
         setTimeout(function () { attempt(0); }, ATTEMPTS[0]);
       }

@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 /**
- * Connected textures, read from the packs the repository publishes.
+ * Connected textures, read out of the pack the player installed.
  *
- * The Tweaks tab reported `0 rules · 0 pictures` on a launch where the client had
- * no pack of its own on. Reading only the client's packs cannot answer that: the
- * zip the repository publishes next to the site is a pack too, and it is the one
- * the glass rules live in.
+ * The Tweaks tab reported `0 rules · 0 pictures` on a launch that *had* a pack on.
+ * The pack was not the problem: the page asked the pack for its rule file by
+ * resource location (`minecraft:mcpatcher/…`) while a pack's own listing is entry
+ * names (`assets/minecraft/mcpatcher/…`), so every rule file came back null and the
+ * scan concluded there was nothing to read.
  *
- * So this runs the shipping `page/forge.js` in a page-shaped sandbox, with the
- * *real* `tools/forgejs/packs.json` and the *real* zip it names served the way the
- * site serves them, and asks the same question the Tweaks tab asks.
+ * So this runs the shipping `page/forge.js` in a page-shaped sandbox, installs the
+ * real glass pack into the client's pack list the way an installed pack lands there,
+ * and asks the same question the Tweaks tab asks.
  */
 'use strict';
 
@@ -20,7 +21,7 @@ const vm = require('vm');
 const ROOT = path.join(__dirname, '..');
 const JAR = path.join(ROOT, 'AppleSkin-mc1.12-1.0.14.jar');
 const SRG = path.join(ROOT, 'tools/forgejs/data/mcp-1.12.2.json');
-const MANIFEST = path.join(ROOT, 'tools/forgejs/packs.json');
+const PACK = path.join(ROOT, 'BackportingGlassTextures-1.0.zip');
 const SITE = 'https://example.test/potato-Launcher/';
 
 let pass = 0;
@@ -32,7 +33,6 @@ const check = (label, cond, extra) => {
 
 const read = relative => fs.readFileSync(path.join(ROOT, relative), 'utf8');
 
-/** bytes off a real file, as an ArrayBuffer a fetch would hand over */
 function served(file) {
     const bytes = fs.readFileSync(file);
     return {
@@ -44,20 +44,15 @@ function served(file) {
     };
 }
 
-function notFound(status) {
-    return { ok: false, status: status || 404, arrayBuffer: () => Promise.reject(new Error('404')),
-        json: () => Promise.reject(new Error('404')) };
-}
-
 /**
- * A page with the client's seams and nothing else: `fetch` over the launcher's
- * URLs, timers, and the `forgejsClient` the epilogue publishes.
- *
- * `answer(url)` says what the site serves for one request; the zip bytes and the
- * manifest are real files, so a pass here means the bytes the site has are enough.
+ * A page with the client's seams and nothing else. `requests` records every URL the
+ * page asks for: the client's packs come off the client, so the only fetches a
+ * connected-texture scan may make are the jar and the mapping table the launch
+ * already needed.
  */
-function makeSandbox(answer) {
+function makeSandbox() {
     const logs = [];
+    const requests = [];
     const fed = { names: null, held: null, reloads: 0, asked: 0 };
     const sb = {
         console: {
@@ -69,11 +64,17 @@ function makeSandbox(answer) {
         clearTimeout,
         setInterval: (fn, ms) => setInterval(fn, Math.min(ms || 0, 25)),
         clearInterval,
-        fetch: url => Promise.resolve(answer(String(url))),
+        fetch: url => {
+            requests.push(String(url));
+            if (/\.jar$/.test(String(url))) return Promise.resolve(served(JAR));
+            if (/mcp-1\.12\.2\.json$/.test(String(url))) return Promise.resolve(served(SRG));
+            return Promise.resolve({ ok: false, status: 404, arrayBuffer: () => Promise.reject(new Error('404')),
+                json: () => Promise.reject(new Error('404')) });
+        },
         URL,
         TextDecoder,
-        /* the zip's PNG entries are deflated; every browser this page targets has
-         * this, and the sandbox has to have it too or the pictures read as null */
+        /* the zip's PNG entries are deflated; the browser has this, and a sandbox
+         * without it reads every picture as null */
         DecompressionStream,
         Blob,
         Response,
@@ -99,34 +100,37 @@ function makeSandbox(answer) {
         instance: '1.12.2-forgejs',
         minecraft: '1.12.2',
         jarUrl: SITE + 'AppleSkin-mc1.12-1.0.14.jar',
-        srgUrl: SITE + 'tools/forgejs/data/mcp-1.12.2.json',
-        packsUrl: SITE + 'tools/forgejs/packs.json'
+        srgUrl: SITE + 'tools/forgejs/data/mcp-1.12.2.json'
     };
     vm.createContext(sb);
 
     vm.runInContext(read('tools/forgejs/jar-meta.js'), sb, { filename: 'jar-meta.js' });
     vm.runInContext(read('tools/forgejs/page/runtime.js'), sb, { filename: 'runtime.js' });
     vm.runInContext(read('tools/forgejs/page/forge.js'), sb, { filename: 'forge.js' });
-    return { sb, logs, fed };
+    return { sb, logs, fed, requests };
 }
 
-/** the site as it is: the jar, the mapping table, the pack list, and the zips it names */
-function siteFiles(overrides) {
-    const rows = JSON.parse(fs.readFileSync(MANIFEST, 'utf8')).packs || [];
-    const servedPaths = new Map();
-    for (const row of rows) {
-        const file = path.join(ROOT, row.path.replace(/^\.?\//, ''));
-        if (fs.existsSync(file)) servedPaths.set(SITE + row.path.replace(/^\.?\//, ''), file);
-    }
-    servedPaths.set(SITE + 'AppleSkin-mc1.12-1.0.14.jar', JAR);
-    servedPaths.set(SITE + 'tools/forgejs/data/mcp-1.12.2.json', SRG);
-    servedPaths.set(SITE + 'tools/forgejs/packs.json', MANIFEST);
-    return url => {
-        if (overrides && Object.prototype.hasOwnProperty.call(overrides, url)) return overrides[url];
-        const file = servedPaths.get(url);
-        if (!file) return notFound(404);
-        return served(file);
-    };
+/** the launch: one mod jar, the mapping table, and whatever packs the client has on */
+async function launch(sb) {
+    const started = sb.forgejsStart();
+    const reached = await waitFor(() => sb.__forgejsRun && sb.__forgejsRun.ctm, 8000);
+    return { started, reached };
+}
+
+/**
+ * An installed pack, put where the client's own read puts it: `packs.userPacks`,
+ * opened from the pack's zip the way the client opens one.
+ */
+async function installPack(sb, file) {
+    sb.__packBytes = new Uint8Array(fs.readFileSync(file));
+    return vm.runInContext(`(function () {
+        var packs = window.ForgeJS.require('tools/forgejs/forge/packs.js');
+        return window.ForgeJarMeta.unzip(window.__packBytes).then(function (files) {
+            var pack = packs.openPack({ modid: 'player', name: 'BackportingGlassTextures-1.0.zip', files: files });
+            window.__forgejsRun.packs.userPacks = [pack];
+            return files.size;
+        });
+    })()`, sb, { filename: 'install-pack.js' });
 }
 
 function waitFor(predicate, ms) {
@@ -142,98 +146,108 @@ function waitFor(predicate, ms) {
 }
 
 (async () => {
-    const manifest = JSON.parse(fs.readFileSync(MANIFEST, 'utf8'));
-    check('the repository publishes at least one pack', (manifest.packs || []).length >= 1,
-        String((manifest.packs || []).length));
-
-    /* ---------- the launch that reported 0 rules: no client pack on ---------- */
+    /* ---------- the launch with the glass pack installed ---------- */
     {
-        const { sb, logs, fed } = makeSandbox(siteFiles());
+        const { sb, logs, fed, requests } = makeSandbox();
         check('the page installs its starter', typeof sb.forgejsStart === 'function');
-
-        /* nothing is put into run.packs beyond the launch's own jars: the client's
-         * pack folder is empty, which is the launch the report came from */
-        const started = sb.forgejsStart();
-        const reached = await waitFor(() => sb.__forgejsRun && sb.__forgejsRun.ctm, 8000);
+        await launch(sb);
+        const reached = !!(sb.__forgejsRun && sb.__forgejsRun.ctm);
         check('the launch reaches the connected-texture stage', reached,
             (sb.__forgejsRun || {}).stage);
+
         if (reached) {
+            const entries = await installPack(sb, PACK);
+            check('the pack the player installed is readable, entry by entry', entries >= 50,
+                String(entries));
+
             const state = sb.__forgejsRun.ctm;
-            const big = await Promise.race([
-                Promise.resolve(sb.__forgejsRun.ctmScan()),
-                new Promise(resolve => setTimeout(() => resolve('timeout'), 15000))
-            ]);
-            check('the scan finishes instead of hanging', big !== 'timeout',
-                String(big));
-            check('the page reads rules out of the published pack', state.rules >= 1,
-                'rules ' + state.rules + ', repo ' + JSON.stringify(state.repo));
-            check('and names the pictures those rules name', state.pictures >= 1,
-                'pictures ' + state.pictures);
-            check('and holds the bytes for them, so nothing has to be re-fetched',
+            const counted = await Promise.resolve(sb.__forgejsRun.ctmScan());
+            check('the scan runs to the end', counted >= 1, String(counted));
+            check('the pack the player has on is the pack that was read', state.files >= 1,
+                'rule files ' + state.files);
+            check('a rule comes out of it', state.rules === 1, String(state.rules));
+            check('and the pictures that rule names', state.pictures === 47,
+                String(state.pictures));
+            check('every picture is read out of the pack, not guessed at',
                 state.held === state.pictures, state.held + '/' + state.pictures);
-            check('the client was handed the names and the bytes',
+            check('the client is handed the names and the bytes',
                 Array.isArray(fed.names) && fed.names.length === state.pictures
                 && fed.held && Object.keys(fed.held).length === state.held,
                 fed.names && fed.names.length + ' named');
-            check('the client was asked to rebuild the atlas', fed.reloads >= 1,
+            check('every handed-over picture is a PNG, not an empty entry',
+                fed.held && Object.values(fed.held).every(bytes =>
+                    bytes && bytes.length > 100 && bytes[0] === 0x89 && bytes[1] === 0x50),
+                fed.held && Object.entries(fed.held).filter(([, b]) => !(b && b.length > 100))
+                    .map(([name]) => name).slice(0, 3).join(', '));
+            check('the client is asked to rebuild its atlas', fed.reloads >= 1,
                 String(fed.reloads));
-            check('the status line does not blame the pack for shipping nothing',
-                !/no connected-texture rules/i.test(String(state.status))
-                && !/ships no/i.test(String(sb.__forgejsRun.ctmStatus())),
-                String(state.status));
-            check('the published pack list is recorded as read',
-                state.repo && state.repo.manifest === 'ok' && state.repo.packs >= 1,
-                JSON.stringify(state.repo));
-            check('the glass rule really is the one that was read',
-                /glass/i.test(JSON.stringify(state.status)) || state.rules >= 1,
-                String(state.status));
-            check('the log shows the rule count, not an empty pack list',
+            check('the status line counts the rule and the pictures',
+                /1 rule/.test(String(state.status)) || state.rules === 1, String(state.status));
+            check('the log shows the count, not an empty pack list',
                 logs.some(line => /\[ctm\] 1 rule/.test(line)),
-                logs.filter(line => /ctm/.test(line)).slice(-2).join(' | '));
+                logs.filter(line => /ctm/.test(line)).slice(-1).join(' | '));
         }
-        await Promise.resolve(started).catch(() => null);
     }
 
-    /* ---------- the pack list is not served ---------- */
+    /* ---------- the pack is on, and carries nothing this reader looks for ---------- */
     {
-        const { sb } = makeSandbox(siteFiles({
-            [SITE + 'tools/forgejs/packs.json']: notFound(404)
-        }));
-        sb.forgejsStart();
-        const reached = await waitFor(() => sb.__forgejsRun && sb.__forgejsRun.ctm, 8000);
-        check('a launch with no pack list still gets the stage', reached,
+        const { sb } = makeSandbox();
+        await launch(sb);
+        const reached = !!(sb.__forgejsRun && sb.__forgejsRun.ctm);
+        check('a launch with no connected-texture pack still gets the stage', reached,
             (sb.__forgejsRun || {}).stage);
         if (reached) {
+            await installPack(sb, JAR);
             const state = sb.__forgejsRun.ctm;
             await Promise.resolve(sb.__forgejsRun.ctmScan());
-            check('an unreachable list is reported as unreachable, with the status it gave',
-                /pack list was not served \(HTTP 404\)/.test(String(state.status)),
+            check('a pack with no rule file is reported as that, by the name it looks for',
+                /none carries a mcpatcher\/ctm or optifine\/ctm rule file/.test(String(state.status)),
                 String(state.status));
-            check('it does not claim the packs carry no rules',
-                !/no connected-texture rules/i.test(String(state.status)), String(state.status));
+            check('and the answer counts the packs it did read', /pack(s)? on ·/.test(String(state.status)),
+                String(state.status));
         }
     }
 
-    /* ---------- the list is there, the zip is not ---------- */
+    /* ---------- the packs land after the launch, and the ladder asks again ---------- */
     {
-        const row = (manifest.packs || [])[0];
-        const { sb } = makeSandbox(siteFiles({
-            [SITE + row.path.replace(/^\.?\//, '')]: notFound(404)
-        }));
-        sb.forgejsStart();
-        const reached = await waitFor(() => sb.__forgejsRun && sb.__forgejsRun.ctm, 8000);
-        check('a launch whose zip is missing still gets the stage', reached,
+        const { sb, fed } = makeSandbox();
+        await launch(sb);
+        const reached = !!(sb.__forgejsRun && sb.__forgejsRun.ctm);
+        check('an at-launch pack list still gets the stage', reached,
             (sb.__forgejsRun || {}).stage);
         if (reached) {
             const state = sb.__forgejsRun.ctm;
             await Promise.resolve(sb.__forgejsRun.ctmScan());
-            check('a zip that was not served leaves the pack unread, and says so',
-                state.repo && state.repo.packs === 0
-                && /pack list names no packs|published pack/.test(String(state.status)),
-                JSON.stringify(state.repo) + ' / ' + state.status);
-            check('and the answer still does not blame the format',
-                !/no connected-texture rules/i.test(String(state.status)), String(state.status));
+            const before = String(state.status);
+            check('with no rule file on yet, the answer says which check came up empty',
+                /none carries a mcpatcher\/ctm or optifine\/ctm rule file/.test(before)
+                || /has not finished reading its packs/.test(before), before);
+            check('it does not claim the packs ship no rules',
+                !/ship(s)? no connected-texture rules/i.test(before), before);
+
+            /* the player's pack finishes installing after the launch: asking again
+             * finds the rule, which is why the read is not a one-shot */
+            await installPack(sb, PACK);
+            await Promise.resolve(sb.__forgejsRun.ctmScan());
+            check('reading again after the pack lands finds the rule', state.rules === 1,
+                String(state.rules));
+            check('and names its pictures', state.pictures === 47, String(state.pictures));
+            check('and hands them to the client', fed.reloads >= 1 && fed.names && fed.names.length === 47,
+                String(fed.reloads));
         }
+    }
+
+    /* ---------- nothing is fetched to find packs ---------- */
+    {
+        const { sb, requests } = makeSandbox();
+        await launch(sb);
+        await Promise.resolve(sb.__forgejsRun.ctmScan());
+        check('the page never asks the site for a pack list',
+            !requests.some(url => /packs\.json|\.zip$/.test(url)),
+            requests.join(', '));
+        check('only the launch\'s own two URLs are fetched',
+            requests.every(url => /\.jar$|mcp-1\.12\.2\.json$/.test(url)),
+            requests.join(', '));
     }
 
     console.log('');

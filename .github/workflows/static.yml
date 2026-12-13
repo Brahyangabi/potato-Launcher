@@ -66,7 +66,6 @@ jobs:
       - name: List the mod jars
         run: |
           node tools/forgejs/tools/list-jars.js --out _site/tools/forgejs/jars.json
-          node tools/forgejs/tools/list-packs.js --out _site/tools/forgejs/packs.json
           cat _site/tools/forgejs/jars.json
       # fabricjs.html loads `out/fabricjs.bundle.js` and its "Or try the small demo" button fetches
       # `out/demo/*`. Both are generated, so a deploy that does not build them ships a page whose

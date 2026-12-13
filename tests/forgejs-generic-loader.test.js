@@ -68,7 +68,7 @@ const COPY_WRITERS = new Set(['page/boot.js']);
 /* The other name is a *folder*: connected textures live under mcpatcher/ctm or optifine/ctm,
  * and the page has to look in both. That is a path being read, the same allowance the sky
  * reader gets — and the check below holds it to that. */
-const FOLDER_READERS = new Set(['page/forge.js', 'tools/list-packs.js']);
+const FOLDER_READERS = new Set(['page/forge.js']);
 
 const offenders = [];
 sources.forEach(file => {
@@ -90,7 +90,8 @@ for (const relative of FOLDER_READERS) {
     const hits = [...reader.matchAll(/optifine/gi)].map(match => match.index);
     check('the folder is named only where it is being looked in (' + relative + ')',
         hits.length > 0 && hits.every(at =>
-            /mcpatcher\|optifine|optifine\\\/ctm/i.test(reader.slice(Math.max(0, at - 30), at + 30))),
+            /mcpatcher\|optifine|mcpatcher\/ctm|optifine\\\/ctm/i.test(
+                reader.slice(Math.max(0, at - 30), at + 30))),
         hits.length + ' mention(s)');
 }
 
