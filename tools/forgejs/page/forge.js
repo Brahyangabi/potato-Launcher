@@ -2004,7 +2004,11 @@
       blendFunc: one('blendFunc'),
       enableDepth: one('enableDepth'), disableDepth: one('disableDepth'),
       enableCull: one('enableCull'), disableCull: one('disableCull'),
-      tessellator: get('nmcr_Tessellator_instance'),
+      /* the instance is a static the client fills in on its first `getInstance()`;
+       * on the very first frame the sky can draw *before* the client gets there, so
+       * it is asked for rather than assumed */
+      tessellator: null,
+      getTessellator: get('nmcr_Tessellator_getInstance'),
       draw: get('nmcr_Tessellator_draw'),
       buffer: get('nmcr_Tessellator_getBuffer'),
       begin: get('nleo_WorldRenderer_begin'),
@@ -2013,7 +2017,8 @@
       endVertex: get('nleo_WorldRenderer_endVertex'),
       format: get('nmcrv_DefaultVertexFormats_POSITION_TEX')
     };
-    var optional = { resetColor: true, disableFog: true, enableFog: true };
+    var optional = { resetColor: true, disableFog: true, enableFog: true,
+      getTessellator: true, tessellator: true };
     var missing = Object.keys(gl).filter(function (key) {
       return !gl[key] && !optional[key];
     });
@@ -2024,6 +2029,29 @@
     }
     run.skyGl = gl;
     return gl;
+  }
+
+  /**
+   * The client's tessellator, asked for the way the client asks for it.
+   *
+   * `Tessellator.instance` is a static that stays null until the first call to
+   * `getInstance()`, and the sky can draw before that has happened. Asking for it
+   * each time costs one function call and removes a whole class of "the sky needs a
+   * buffer that is not there yet".
+   */
+  function skyTessellator() {
+    var gl = run.skyGl;
+    if (gl && gl.tessellator) return gl.tessellator;
+    var getInstance = (gl && gl.getTessellator) || null;
+    var instance = null;
+    if (typeof getInstance === 'function') {
+      try { instance = getInstance(); } catch (e) { instance = null; }
+    }
+    if (!instance && window.forgejsClient && window.forgejsClient.lookup) {
+      instance = window.forgejsClient.lookup('nmcr_Tessellator_instance');
+    }
+    if (instance && gl) gl.tessellator = instance;
+    return instance || null;
   }
 
   /** the page's own handle on the GL context the client draws with */
@@ -2211,8 +2239,10 @@
     gl.color(bright, bright, bright, 1);
     gl.bind(texture.handle);
 
-    var tessellator = gl.tessellator;
+    var tessellator = skyTessellator();
+    if (!tessellator) { state.waiting = 'the client has no tessellator yet'; restoreSkyState(gl); return 'pending'; }
     var buffer = gl.buffer(tessellator);
+    if (!buffer) { state.waiting = 'the tessellator has no buffer'; restoreSkyState(gl); return 'pending'; }
     if (suspended()) { restoreSkyState(gl); return 'stopped'; }
     gl.begin(buffer, 7 /* GL_QUADS */, gl.format);
     if (suspended()) { restoreSkyState(gl); return 'stopped'; }
@@ -2265,8 +2295,13 @@
   function drawCustomSky(partialTicks) {
     var out = { drawn: 0, stopped: false };
     var state = run.skyState;
-    if (!state || !run.sky || !run.sky.isEnabled()) return out;
-    if (!run.textures) return out;
+    /* Every way out of this function leaves a sentence behind. A sky that silently
+     * draws nothing is indistinguishable from a sky that was never asked, and that
+     * ambiguity has cost more time on this feature than the drawing itself. */
+    if (!state) return out;
+    if (!run.sky) { state.waiting = 'no sky reader'; return out; }
+    if (!run.sky.isEnabled()) { state.waiting = 'custom sky is off'; return out; }
+    if (!run.textures) { state.waiting = 'no texture cache, so no picture can be uploaded'; return out; }
     /* `RenderGlobal` builds its sky geometry in its constructor, so `renderSky` runs
      * during `startGame`, before there is a world, a player or a camera. Drawing then
      * is drawing into the title screen's frame at best; the honest answer is that
@@ -2286,6 +2321,8 @@
       state.waiting = plan.problems[0] || 'no layers';
       return out;
     }
+    state.waiting = null;
+    state.pending = false;
     var angle = skyAngle(partialTicks);
     if (angle === null) state.noClock = state.noClock !== false;
     state.asked += 1;
@@ -2336,6 +2373,12 @@
         }
         out.stopped = true;
         return out;
+      }
+      if (verdict === 'skipped') {
+        /* the layer's blend mode has no blendFunc pair in this port (subtract, dodge,
+         * burn, overlay): skipped on purpose, and counted rather than swallowed */
+        state.blendSkipped = (state.blendSkipped || 0) + 1;
+        continue;
       }
       if (verdict === 'drawn') {
         state.pending = false;
@@ -2528,34 +2571,50 @@
     var name = have[0];
     var state = { hooked: name, hook: 'wrapped', installed: [], hits: {}, asked: 0,
       layersDrawn: 0, framesDrawn: 0, pending: false, failures: 0, error: null,
-      waiting: null, noClock: false, missing: null, probes: 0, lastProbe: null, passes: 0 };
+      waiting: null, noClock: false, missing: null, probes: 0, lastProbe: null, passes: 0,
+      builders: 0, calledTicks: undefined, calledPass: undefined, lastPass: undefined,
+      lastShape: null, drewTicks: undefined };
     run.skyState = state;
+
+    /**
+     * Whether the argument is a vertex buffer — the one thing the display-list
+     * builder takes and a frame never does.
+     *
+     * This client keeps TeaVM methods as functions in the client's scope, not as
+     * properties on the object: `nleo_WorldRenderer` has no `begin` and no `$begin`
+     * on its prototype at all (checked against the shipping client). What a buffer
+     * does have is its own fields, so those are what is looked for.
+     */
+    function bufferLike(value) {
+      if (!value || typeof value !== 'object') return false;
+      try {
+        if (typeof value.begin === 'function' || typeof value.$begin === 'function') return true;
+        if (typeof value.pos === 'function' || typeof value.$pos === 'function') return true;
+        if (typeof value.endVertex === 'function' || typeof value.$endVertex === 'function') return true;
+        /* the fields the client's own `Tessellator.draw` reads off it */
+        if (value.$byteBuffer !== undefined) return true;
+        if (value.$vertexCount0 !== undefined) return true;
+        if (value.$drawMode !== undefined && value.$vertexFormat !== undefined) return true;
+      } catch (e) { /* a getter that throws is not a buffer */ }
+      return false;
+    }
 
     /**
      * Whether the call is the display-list builder rather than a frame.
      *
-     * `renderSky` has two overloads and the per-frame one is the one whose arguments
-     * after the `RenderGlobal` are plain numbers: `(float, int)` in the 1.8 build,
-     * `($this, float, int)` when the binding takes the object too. The builder —
-     * `(WorldRenderer, float, boolean)` here, `(BufferBuilder, float, int)` in the
-     * 1.12 build — carries a *buffer object* in that position, and it is called from
-     * inside the frame method itself, with `0` and `1` as its last argument. Telling
-     * them apart by "is there an object after the first argument" is what makes one
-     * wrapper safe on any binding: the argument count differs by binding, and whether
-     * the buffer's `begin` is on the prototype differs by build, but a buffer object
-     * is an object in both.
+     * `renderSky` has two overloads and the per-frame one carries no buffer at all:
+     * `(float, int)` in the 1.8 build, `($this, float, int)` in the 1.12 one. The
+     * builder — `(WorldRenderer, float, boolean)` here, `(BufferBuilder, float, int)`
+     * in the 1.12 build — is handed a buffer, and it is called from *inside* the
+     * frame method, with `0` and `1` as its last argument. So "is one of these a
+     * buffer" is the discriminator, and it does not depend on how many arguments a
+     * binding takes or on where the renderer object happens to sit.
      */
     function builderCall(args) {
-      var objects = 0;
       for (var i = 0; i < args.length; i++) {
-        var a = args[i];
-        if (!a || typeof a !== 'object') continue;
-        objects += 1;
-        if (i > 0) return true;              /* a buffer after the renderer */
-        if (typeof a.$begin === 'function' || typeof a.begin === 'function') return true;
+        if (bufferLike(args[i])) return true;
       }
-      /* counted the renderer itself: two objects is the builder plus its buffer */
-      return objects > 1;
+      return false;
     }
 
     /**
@@ -2569,31 +2628,50 @@
      */
     function frame(original, self, args, where) {
       state.hits[where] = (state.hits[where] || 0) + 1;
-      /* a prototype entry that calls the global function would run both wrappers for
-       * one call; the inner one is the same frame, not a second sky */
-      if (state.inFrame) return original.apply(self, args);
-      if (!builderCall(args) && !suspended()) {
-        var pass = args[args.length - 1];
-        var isSkyPass = pass === undefined || (typeof pass === 'number' && (pass | 0) === 0);
-        if (isSkyPass) {
-          state.passes += 1;
-          var drew = null;
-          state.inFrame = true;
-          try {
-            drew = drawCustomSky(args[args.length - 2]);
-          } catch (error) {
-            /* a throwing sky is turned off, not retried every frame */
-            state.error = 'sky: ' + (error && error.message ? error.message : error);
-            note('sky', state.error);
-            run.sky.setEnabled(false);
-          } finally {
-            state.inFrame = false;
-          }
-          /* only a whole sky replaces the client's: a partial one is worse than it */
-          if (drew && drew.drawn > 0 && !drew.stopped) {
-            state.skippedVanilla = (state.skippedVanilla || 0) + 1;
-            return undefined;
-          }
+      var pass = args[args.length - 1];
+      var ticks = args[args.length - 2];
+      state.lastPass = pass;
+      state.lastShape = args.map(function (a) {
+        return a === null ? 'null' : Array.isArray(a) ? 'array' : typeof a;
+      }).join(' ');
+
+      /* The display-list builder draws no sky and must be passed through exactly as
+       * it arrived; it is recognised by its buffer, nothing else. */
+      if (builderCall(args)) {
+        state.builders = (state.builders || 0) + 1;
+        return original.apply(self, args);
+      }
+
+      /* One sky per frame, without trusting the pass number.
+       *
+       * Both calls of a frame share a `partialTicks`, and that is the only thing this
+       * relies on: a sky is drawn at most once per partialTicks. Within that, pass 0
+       * is preferred — it is the pass the client's own sky is drawn in — and a build
+       * that numbers its passes differently still draws, because a fresh partialTicks
+       * on a call that is *not* pass 0 also draws. Nothing here can latch: there is no
+       * flag to get stuck, and no counter that only one code path increments.
+       */
+      var firstOfFrame = state.drewTicks !== ticks;
+      var isSkyPass = typeof pass !== 'number' || (pass | 0) === 0;
+      var draws = firstOfFrame && (isSkyPass || ticks !== state.calledTicks);
+      state.calledTicks = ticks;
+      state.calledPass = pass;
+      if (draws) {
+        state.passes += 1;
+        state.drewTicks = ticks;
+        var drew = null;
+        try {
+          drew = drawCustomSky(ticks);
+        } catch (error) {
+          /* a throwing sky is turned off, not retried every frame */
+          state.error = 'sky: ' + (error && error.message ? error.message : error);
+          note('sky', state.error);
+          run.sky.setEnabled(false);
+        }
+        /* only a whole sky replaces the client's: a partial one is worse than it */
+        if (drew && drew.drawn > 0 && !drew.stopped) {
+          state.skippedVanilla = (state.skippedVanilla || 0) + 1;
+          return undefined;
         }
       }
       return original.apply(self, args);
