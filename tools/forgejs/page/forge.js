@@ -3543,10 +3543,13 @@
           if (ms < trial.before * 0.9) {
             run.adaptiveWins = (run.adaptiveWins || 0) + 1;
             trial = null;
-            run.adaptiveHeld = true;
+            /* it paid: the frame is made of fragments, so keep walking down while each
+             * step keeps paying. The floor is 0.5, and every step has to justify itself
+             * against the interval the previous one left behind. */
           } else {
             setRenderScale(trial.scale);
             run.adaptiveScale = false;
+            run.adaptiveStopped = true;
             run.adaptiveWhy = 'resolution was not the cost ('
               + Math.round(trial.before) + ' ms -> ' + Math.round(ms) + ' ms): scaling stopped';
             if (window.console && typeof console.log === 'function') {
@@ -3555,7 +3558,7 @@
             return;
           }
         }
-        if (!run.adaptiveHeld && ms > 45 && current() > 0.51) {
+        if (!run.adaptiveStopped && ms > 45 && current() > 0.51) {
           var next = Math.max(0.5, Math.round(current() * 0.85 * 100) / 100);
           if (next < current()) {
             trial = { before: ms, scale: current() };
