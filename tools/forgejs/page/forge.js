@@ -939,7 +939,15 @@
   function readPackRows() {
     var DEFAULTS = [
       '_net_lax1dude_eaglercraft_v1_8_internal_PlatformFilesystem_1_12_2_resourcePacks',
-      '_net_lax1dude_eaglercraft_v1_8_internal_PlatformFilesystem_1_8_8_resourcePacks'
+      '_net_lax1dude_eaglercraft_v1_8_internal_PlatformFilesystem_1_8_8_resourcePacks',
+      /* EagRuntimeX and the builds that take their database names from the client's own
+       * options (`resourcePacksDB`) do not use the platform class path above at all, and a
+       * scan that only knows the old names reports an empty pack list while the client is
+       * drawing two packs: 37 packs from the old database, none of them the two the game
+       * had on. These are the names those builds use. */
+      'resourcePacks',
+      '_eaglercraftX.resourcePacks',
+      '_eaglercraftX_resourcePacks'
     ];
     var idb = window.indexedDB;
     if (!idb) return Promise.reject(new Error('this browser has no IndexedDB'));
@@ -988,7 +996,7 @@
 
     return listed.catch(function () { return []; }).then(function (all) {
       all.forEach(function (name) {
-        if (typeof name === 'string' && /_resourcepacks$/i.test(name) && names.indexOf(name) < 0) {
+        if (typeof name === 'string' && /resourcepacks/i.test(name) && names.indexOf(name) < 0) {
           names.push(name);
         }
       });

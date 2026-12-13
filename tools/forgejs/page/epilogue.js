@@ -1373,16 +1373,47 @@
     try { return !!m.$world; } catch (e) { return false; }
   }
 
-  /** The file the client asked for, if this seam is holding it. */
+  /**
+   * The name a resource location stands for, read off its two fields.
+   *
+   * Not location.toString(): that is a client method, and this runs on **every** lookup
+   * the client's resource manager makes — thousands of them inside one texture reload.
+   * A TeaVM method called from inside another client call is a state machine starting in
+   * the middle of one that is already yielding, and a launch that does it a few thousand
+   * times stops on the splash screen. The fields are two strings; reading them cannot
+   * suspend, and they are what toString() would have concatenated anyway.
+   */
+  function ctmName(location) {
+    if (!location || typeof location !== 'object') return null;
+    var domain = null, path = null;
+    try {
+      domain = $rt_ustr(location.$resourceDomain);
+      path = $rt_ustr(location.$resourcePath);
+    } catch (e) { return null; }
+    if (!path) return null;
+    return (domain || 'minecraft') + ':' + path;
+  }
+
+  /**
+   * The file the client asked for, if this seam is holding it.
+   *
+   * The atlas does not ask for the sprite's name: it asks for the texture file behind it,
+   * textures/<name>.png. Both spellings are tried, because the rules name sprites and
+   * the resource manager names files, and matching only one of them serves nothing.
+   */
   function ctmServe(location) {
     var files = ctmState.files;
     if (!files || !location) return null;
     /* the startup reload is the client's own; a resource built from here while it runs
      * is one more object being made inside a call that is yielding */
     if (!ctmCanFlush()) return null;
-    var requested = null;
-    try { requested = $rt_ustr(location.$toString()); } catch (e) { return null; }
+    var requested = ctmName(location);
+    if (!requested) return null;
     var bytes = files[requested];
+    if (!bytes) {
+      var file = /^([^:]+):textures\/(.+)\.png$/i.exec(requested);
+      if (file) bytes = files[file[1] + ':' + file[2]];
+    }
     if (!bytes || !bytes.length) return null;
     return ctmResource(location, bytes);
   }
@@ -1664,6 +1695,15 @@
 
   /** Whether a rebuild may be asked for now (a running world). */
   C.ctmInGame = ctmInGame;
+
+  /** The name a location stands for — field reads only, no client call. */
+  C.ctmNameOf = ctmName;
+
+  /** What this seam would hand the client for a location, or null. */
+  C.ctmServeLocation = function (location) {
+    var served = ctmServe(location);
+    return served ? { served: true, name: ctmName(location) } : { served: false, name: ctmName(location) };
+  };
 
   /** Run the queue the frame hook runs, for a caller that has no frame. */
   C.ctmFlush = function () { ctmFlushReload(); return C.ctmSummary(); };
