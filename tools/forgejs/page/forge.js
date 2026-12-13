@@ -812,6 +812,16 @@
        * previous set: ask it again either way */
       if (run.sky && typeof run.sky.refresh === 'function') run.sky.refresh();
       noteDetail('sky', run.sky ? run.sky.summary() : 'no sky reader');
+      /* the rules are read from these packs, and they were scanned once at boot --
+       * before any of them had been opened. Without this the connected-texture reader
+       * keeps the answer it gave to an empty pack list for the rest of the session:
+       * 41 packs read, and "0 rules, no installed pack has been read yet". */
+      if (run.ctmRefresh) {
+        try { run.ctmRefresh(); } catch (ctmError) {
+          note('ctm', 'the rules could not be read after the packs: '
+            + String(ctmError && ctmError.message || ctmError));
+        }
+      }
       if (!found.packs.length) return;
     }).catch(function (error) {
       run.packSource = { problems: [String(error && error.message || error)] };
