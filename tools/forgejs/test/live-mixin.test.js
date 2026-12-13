@@ -253,12 +253,17 @@ try {
         + '     $iconWidth: 16, $iconHeight: 16 };'
         + '   ju_HashMap_put(sprites, $rt_str("minecraft:blocks/s" + i), sprite);'
         + ' }'
+        /* the field names are the client's own: `TextureMap` carries its size as
+         * `$width8`/`$height11` and the GPU wrapper as `$width5`/`$height6`, because TeaVM
+         * appends a number when a name is used more than once in a class tree */
         + ' var map = { $glTextureId: options.handle === undefined ? 1 : options.handle,'
-        + '   $width: size, $height: size, $missingImage: {}, $mapUploadedSprites: sprites };'
+        + '   $missingImage: {}, $mapUploadedSprites: sprites };'
+        + ' if (options.mapSize !== false) { map.$width8 = size; map.$height11 = size; }'
         + ' mc.$textureMapBlocks = map;'
         + ' var raw = { atlas: true };'
-        + ' nleo_EaglercraftGPU_mapTexturesGL ='
-        + '   { $values4: { data: [ { $ptr0: raw, $width5: size, $height6: size } ] }, $size6: 1 };'
+        + ' var wrapper = { $ptr0: raw };'
+        + ' if (options.wrapperSize !== false) { wrapper.$width5 = size; wrapper.$height6 = size; }'
+        + ' nleo_EaglercraftGPU_mapTexturesGL = { $values4: { data: [ wrapper ] }, $size6: 1 };'
         + ' nlei_PlatformOpenGL_ctx = options.gl || null;'
         + ' return map;'
         + ' },'
@@ -1111,6 +1116,15 @@ const waitFor = async (predicate, ms) => {
                 !!box && Math.abs(box.minV - writes[0].y / 256) < 1e-9
                     && Math.abs(box.maxU - (writes[0].x + 16) / 256) < 1e-9,
                 JSON.stringify({ box, write: writes[0] }));
+            /* The seam has to be able to say "they are in, now": a face is gated on that
+             * answer, and the answer from the scan is older than the write. */
+            check('the seam says the pictures are in, in one read', sb.forgejsClient.ctmLive() === true,
+                String(sb.forgejsClient.ctmLive()));
+            check('and says they are gone after the atlas it wrote into went away', (function () {
+                sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+                return sb.forgejsClient.ctmLive() === false;
+            })(), String(sb.forgejsClient.ctmLive()));
+
             check('and the texel came back with something in it',
                 Array.isArray(done.pixelPlan.readback) && done.pixelPlan.readback[3] > 0,
                 JSON.stringify(done.pixelPlan.readback));
@@ -1156,6 +1170,49 @@ const waitFor = async (predicate, ms) => {
                     writes: writes.length, off: off.pixelsOff, why: off.pixelPlan && off.pixelPlan.why
                 }));
             sb.__potatoCtmPixels = undefined;
+
+            /* Where the size comes from, in the two orders a launch can find it. If the
+             * client's own record of the texture is missing, the map's field answers; if
+             * that is missing too, a sprite's pixel size against the fraction of the atlas
+             * it covers is the atlas. Answering nothing here is a pass that writes nothing,
+             * so each of those has to work on its own. */
+            const sizePaths = {};
+            for (const variant of [
+                { wrapperSize: false, mapSize: true },
+                { wrapperSize: false, mapSize: false },
+                { wrapperSize: true, mapSize: false }
+            ]) {
+                writes.length = 0;
+                try { sb.__rig.setAtlas(Object.assign({ size: 256, handle: 1, gl, sprites: 64 }, variant)); } catch (e) { /* reported */ }
+                sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+                sb.forgejsClient.ctmPixels();
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                sb.forgejsClient.ctmPixels();
+                const one = sb.forgejsClient.ctmSummary();
+                sizePaths[JSON.stringify(variant)] = {
+                    width: one.pixelPlan ? one.pixelPlan.width : 0,
+                    pixels: one.pixels, writes: writes.length
+                };
+            }
+            check('the atlas size is found from the map field, from a sprite, or from the wrapper',
+                Object.values(sizePaths).every((one) => one.width === 256 && one.pixels === 1 && one.writes === 1),
+                JSON.stringify(sizePaths));
+
+            /* And the panel's sentence, which is the whole of what a launch can report:
+             * it names the gate that is closed instead of saying nothing happened. */
+            mc.$world = null;
+            sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+            check('with no world, the pass says so rather than doing nothing',
+                /no world yet/.test(String(sb.forgejsClient.ctmSummary().pixelState)),
+                String(sb.forgejsClient.ctmSummary().pixelState));
+            mc.$world = {};
+            mc.$currentScreen = null;
+            sb.__potatoCtmSettleMs = 60000;
+            sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+            check('a world that has just appeared says it is settling, not that it failed',
+                /settling/.test(String(sb.forgejsClient.ctmSummary().pixelState)),
+                String(sb.forgejsClient.ctmSummary().pixelState));
+            sb.__potatoCtmSettleMs = 0;
 
             sb.createImageBitmap = undefined;
         }
