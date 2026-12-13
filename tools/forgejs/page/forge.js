@@ -866,10 +866,19 @@
         return null;
       }
     };
+    /* A list is only worth filtering by when it names something. An empty one is
+     * not evidence that the player has no packs — the build may store its choice
+     * elsewhere, or write that line before the packs are installed — and filtering
+     * by it is a sky that never loads for a player with a pack equipped. So: the
+     * client's list if it names packs, the launcher's next, and `null` (read what is
+     * there) when neither does. */
     return fromClient().then(function (list) {
-      return list === null ? fromLauncher() : list;
+      if (list && list.length) return list;
+      var wanted = fromLauncher();
+      return wanted && wanted.length ? wanted : null;
     }).catch(function () {
-      return fromLauncher();
+      var wanted = fromLauncher();
+      return wanted && wanted.length ? wanted : null;
     });
   }
 

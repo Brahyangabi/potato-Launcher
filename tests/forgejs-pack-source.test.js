@@ -158,17 +158,21 @@ reader.read().then(found => {
         fallback.folders.join(',') === 'NightSky', fallback.folders.join(','));
     check('...and says that list was not the one used', fallback.filtered === true);
 
-    /* every pack switched off is an answer, not a missing list: nothing is read */
+    /* An empty list is not "the player has no packs": a build can keep its choice
+     * somewhere else, or write the line before the packs land. Filtering by it is a
+     * sky that never loads for someone who has a pack equipped, so it falls through
+     * to what is actually in storage — and says that is what it did. */
     return source.createPackSource({
         rows: rows([{ path: 'resourcepacks/NightSky.zip', data: skyPack }]),
         unzip: fakeUnzip, pack: spec => packs.openPack(spec),
         enabled: [], note: () => {}
     }).read();
 }).then(off => {
-    check('with every pack switched off no pack is read at all',
-        off.packs.length === 0 && off.folders.length === 0, off.folders.join(','));
-    check('and that is reported as the client\'s list being honoured',
-        off.filtered === false, String(off.filtered));
+    check('an empty pack list does not read nothing',
+        off.folders.join(',') === 'NightSky', off.folders.join(','));
+    check('and it says the list was empty rather than filtered by it',
+        off.filtered === true && off.listEmpty === true,
+        JSON.stringify({ filtered: off.filtered, listEmpty: off.listEmpty }));
 
     console.log('');
     if (failures.length) {
