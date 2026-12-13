@@ -300,14 +300,25 @@ try {
         nmcr_SimpleReloadableResourceManager_reloadResources = function (manager, list) {
             if (!manager.fixture) return realReloadForFixture.apply(this, arguments);
         };
-        window.__mountCtmFixture = function () {
+        window.__mountCtmFixture = function (emptyIndex) {
             var pack = { $prefix: $rt_str('resourcepacks'), $resourcePackFile: $rt_str('actual-folder'),
                 $displayName: $rt_str('Actual Mounted Glass'), $resourceIndex: {} };
             var index = nlem_ResourceIndex_getPropertiesFiles, init = nleiv_VFile2__init_, read = nleiv_VFile2_getAllBytes;
+            var listFiles = nleiv_VFile2_listFilenames;
             nlem_ResourceIndex_getPropertiesFiles = function () {
-                return { $size0: 1, $array1: { data: [$rt_str('mcpatcher/ctm/glass/glass.properties')] } };
+                var entries = emptyIndex ? [] : [$rt_str('mcpatcher/ctm/glass/glass.properties')];
+                return { $size0: entries.length, $array1: { data: entries } };
             };
-            nleiv_VFile2__init_ = function (file, parts) { file.fixturePath = parts.data.map($rt_ustr).join('/'); };
+            nleiv_VFile2__init_ = function (file, parts) {
+                file.fixturePath = parts.data.map($rt_ustr).join('/');
+                file.$path0 = $rt_str(file.fixturePath);
+            };
+            nleiv_VFile2_listFilenames = function (folder) {
+                if (!/assets\\/minecraft\\/(mcpatcher|optifine)\\/ctm$/.test(folder.fixturePath)) throw Error(folder.fixturePath);
+                var entries = folder.fixturePath.includes('/mcpatcher/')
+                    ? [$rt_str(folder.fixturePath + '/glass/glass.properties')] : [];
+                return { $size0: entries.length, $array1: { data: entries } };
+            };
             nleiv_VFile2_getAllBytes = function (file) {
                 if (!file.fixturePath.startsWith('resourcepacks/actual-folder/assets/minecraft/')) throw Error(file.fixturePath);
                 return { data: new Int8Array([-1, 2]) };
@@ -315,6 +326,7 @@ try {
             nmcr_SimpleReloadableResourceManager_reloadResources({ fixture: true }, { $size0: 1, $array1: { data: [pack] } });
             return function () {
                 nlem_ResourceIndex_getPropertiesFiles = index; nleiv_VFile2__init_ = init; nleiv_VFile2_getAllBytes = read;
+                nleiv_VFile2_listFilenames = listFiles;
             };
         };
     `;
@@ -449,6 +461,18 @@ const waitFor = async (predicate, ms) => {
             check('CTM reads the applied pack handle and exact rule and picture paths',
                 pack.name === 'Actual Mounted Glass' && files.get(base + 'glass.properties')[0] === 255
                 && files.get(base + '0.png')[1] === 2, JSON.stringify(Array.from(files.keys())));
+        } finally { restore(); }
+    }
+    {
+        const restore = sb.__mountCtmFixture(true);
+        try {
+            const [pack] = sb.forgejsClient.ctmMountedPacks();
+            const base = 'assets/minecraft/mcpatcher/ctm/glass/';
+            const files = await sb.forgejsClient.ctmReadMountedPack(pack, () => [base + '0.png']);
+            check('empty client index falls back to the mounted pack CTM folders',
+                pack.readStats.usedFolderFallback && pack.readStats.folderRules === 1
+                && files.has(base + 'glass.properties') && files.has(base + '0.png'),
+                JSON.stringify(pack.readStats));
         } finally { restore(); }
     }
     check('connected textures hook both quad paths when asked to',

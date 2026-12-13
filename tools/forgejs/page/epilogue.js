@@ -2808,18 +2808,51 @@
         });
       }, Promise.resolve());
     }
-    if (!pack.$resourceIndex) return Promise.reject(new Error('mounted pack has no client resource index'));
-    return ctmFilesystemCall(function () { return nlem_ResourceIndex_getPropertiesFiles(pack.$resourceIndex); })
-      .then(function (list) {
-        var paths = [];
-        var data = list && list.$array1 && list.$array1.data;
-        for (var i = 0; data && i < list.$size0; i++) {
-          var path = $rt_ustr(data[i]);
-          if (!/^assets\//.test(path)) path = 'assets/minecraft/' + path.replace(/^\/+/, '');
-          if (/^assets\/[^/]+\/(?:optifine|mcpatcher)\/ctm\/.*\.properties$/i.test(path)) paths.push(path);
-        }
-        return readPaths(paths);
-      }).then(function () { return readPaths(picturesFor(files)); })
+    function listValues(list, visit) {
+      var data = list && list.$array1 && list.$array1.data;
+      for (var i = 0; data && i < list.$size0; i++) visit($rt_ustr(data[i]));
+    }
+    function isRule(path) {
+      return /^assets\/[^/]+\/(?:optifine|mcpatcher)\/ctm\/.*\.properties$/i.test(path);
+    }
+    var stats = { indexEntries: 0, indexRules: 0, folderRules: 0, usedFolderFallback: false };
+    item.readStats = stats;
+    function readFolder(path) {
+      return ctmMountedFile(pack, path).then(function (folder) {
+        return ctmFilesystemCall(function () { return nleiv_VFile2_listFilenames(folder, 1); })
+          .then(function (list) {
+            var paths = [];
+            var base = $rt_ustr(folder.$path0) + '/';
+            listValues(list, function (name) {
+              if (name.indexOf(base) !== 0) return;
+              var relative = path + '/' + name.slice(base.length);
+              if (isRule(relative)) paths.push(relative);
+            });
+            stats.folderRules += paths.length;
+            return readPaths(paths);
+          });
+      });
+    }
+    var index = pack.$resourceIndex
+      ? ctmFilesystemCall(function () { return nlem_ResourceIndex_getPropertiesFiles(pack.$resourceIndex); })
+      : Promise.resolve(null);
+    return index.then(function (list) {
+      var paths = [];
+      listValues(list, function (path) {
+        stats.indexEntries++;
+        path = path.replace(/^\/+/, '');
+        if (!/^assets\//.test(path)) path = 'assets/minecraft/' + path;
+        if (isRule(path)) paths.push(path);
+      });
+      stats.indexRules = paths.length;
+      return readPaths(paths);
+    }).then(function () {
+      if (files.size) return;
+      stats.usedFolderFallback = true;
+      return readFolder('assets/minecraft/mcpatcher/ctm').then(function () {
+        return readFolder('assets/minecraft/optifine/ctm');
+      });
+    }).then(function () { return readPaths(picturesFor(files)); })
       .then(function () { return files; });
   };
 
