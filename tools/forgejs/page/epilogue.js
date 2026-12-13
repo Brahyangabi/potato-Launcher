@@ -1982,22 +1982,6 @@
     return out.join('\n');
   };
 
-  /**
-   * The client's own ResourceLocation for domain:path, and its own text.
-   *
-   * A live pack's reader takes the client's objects, not strings, so a page that
-   * wants to ask a pack for a file has to hand it one of these. Both are the same
-   * constructors the client uses for every texture it loads.
-   */
-  C.liveLocation = function (text) { return ctmLocation(String(text)); };
-  C.clientText = function (value) {
-    try {
-      if (value === null || value === undefined) return null;
-      if (typeof value === 'string') return value;
-      return $rt_ustr(value);
-    } catch (e) { return null; }
-  };
-
   /** the page's way in: called once the client is up, and once only */
   C.ctmInstall = function () {
     try { return installCtm(); } catch (e) { return 'failed: ' + (e && e.message ? e.message : e); }

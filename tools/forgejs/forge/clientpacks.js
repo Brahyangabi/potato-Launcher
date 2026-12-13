@@ -236,9 +236,12 @@ function mountsOf(entries) {
     const file = textLike(pack, /resourcepack.*file|^file$/i);
     const name = textLike(pack, /displayname|packname|^name$/i);
     if (!file && !name) continue;
-    /* the pack object itself, so a reader can ask it for its files instead of
-     * unzipping a second copy of it out of storage */
-    out.push({ file, name, pack });
+    /* Two strings and nothing else. The pack object is deliberately not carried:
+     * calling into the client's own pack from here -- its index, its reader -- is a
+     * call the client answers on its own schedule, and asking it from a page turn
+     * stalls the game. What the client is asked for is the list; the bytes come from
+     * the same storage the client itself reads. */
+    out.push({ file, name });
   }
   return out.length ? out : null;
 }

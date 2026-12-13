@@ -228,48 +228,9 @@ try {
         /* the game's own resource-pack repository, built out of the client's classes:
          * four folder packs, installed in the order the packs screen would list them.
          * Nothing here is a fake shape — these are the client's constructors. */
-        + ' adapterWith: function (pack, opts) {'
-        + ' var lp = window.ForgeJS.require("tools/forgejs/forge/livepack.js");'
-        + ' var b = window.forgejsClient;'
-        + ' return lp.createLivePack(pack, { location: b.liveLocation, text: b.clientText,'
-        + '   withinFrame: opts.withinFrame, defer: opts.defer });'
-        + ' },'
-        + ' skyFromPacks: function (packs) {'
-        + ' var sky = window.ForgeJS.require("tools/forgejs/forge/customsky.js");'
-        + ' var list = { packs: function () { return packs; } };'
-        + ' var reader = sky.createCustomSky({ packs: list, enabled: true });'
-        + ' reader.refresh();'
-        + ' var out = { owner: null, folders: [], summary: null };'
-        + ' try { out.owner = reader.packName(); } catch (e) {}'
-        + ' try { out.folders = reader.folders() || []; } catch (e) {}'
-        + ' try { out.summary = String(reader.summary()); } catch (e) {}'
-        + ' try { out.layers = (reader.plan(0).layers || []).map(function (l) {'
-        + '   return l.texture || l.name || l.path || String(l); }); } catch (e) { out.layers = []; }'
-        + ' return out;'
-        + ' },'
         + ' mountsForPage: function () {'
         + ' var cp = window.ForgeJS.require("tools/forgejs/forge/clientpacks.js");'
-        + ' var mc = nmc_Minecraft_theMinecraft;'
         + ' return cp.readMounts(null, window.forgejsClient, null);'
-        + ' },'
-        + ' livePacks: function () {'
-        + ' var lp = window.ForgeJS.require("tools/forgejs/forge/livepack.js");'
-        + ' var cp = window.ForgeJS.require("tools/forgejs/forge/clientpacks.js");'
-        + ' var mounts = cp.readMounts(null, window.forgejsClient, null);'
-        + ' var b = window.forgejsClient;'
-        + ' return lp.fromMounts(mounts, { location: b.liveLocation, text: b.clientText });'
-        + ' },'
-        + ' mountsForPage: function () {'
-        + ' var cp = window.ForgeJS.require("tools/forgejs/forge/clientpacks.js");'
-        + ' var mc = nmc_Minecraft_theMinecraft;'
-        + ' return cp.readMounts(null, window.forgejsClient, null);'
-        + ' },'
-        + ' livePacks: function () {'
-        + ' var lp = window.ForgeJS.require("tools/forgejs/forge/livepack.js");'
-        + ' var cp = window.ForgeJS.require("tools/forgejs/forge/clientpacks.js");'
-        + ' var mounts = cp.readMounts(null, window.forgejsClient, null);'
-        + ' var b = window.forgejsClient;'
-        + ' return lp.fromMounts(mounts, { location: b.liveLocation, text: b.clientText });'
         + ' },'
         + ' setPacks: function (names) {'
         + ' var repo = new nmcr_ResourcePackRepository();'
@@ -900,153 +861,25 @@ const waitFor = async (predicate, ms) => {
         }
     }
 
-    /* ---------- what a frame costs when the packs are live ---------- */
+    /* ---------- the page never calls into the client's pack ---------- */
     {
-        sb.__rig.setPacks(['Big Pack']);
-        const mounts = sb.__rig.mountsForPage();
-        const files = {};
-        for (let i = 0; i < 4000; i++) files['assets/minecraft/textures/block/f' + i + '.png'] = 'x';
-        files['assets/minecraft/mcpatcher/sky/world0/sky1.properties'] = 'blend=replace';
-        mounts.forEach((mount) => {
-            mount.pack.$getEaglerFileIndex = () => Object.keys(files);
-            mount.pack.$getInputStream = (where) => {
-                const name = where && where.$resourceDomain !== undefined
-                    ? where.$resourceDomain + ':' + where.$resourcePath : String(where);
-                return new TextEncoder().encode(files['assets/' + name.replace(':', '/')] || '');
-            };
-        });
-        const live = sb.__rig.livePacks();
-        const t0 = Date.now();
-        for (let i = 0; i < 60; i++) live[0].listResources('assets');
-        const listMs = Date.now() - t0;
-        const t1 = Date.now();
-        for (let i = 0; i < 60; i++) live[0].getInputStream('assets/minecraft/textures/block/f1.png');
-        const readMs = Date.now() - t1;
-        check('listing a big pack 60 times is not a stall', listMs < 1500, listMs + 'ms');
-        check('reading a file 60 times is not a stall', readMs < 1500, readMs + 'ms');
-        console.log('COST list60=' + listMs + 'ms read60=' + readMs + 'ms');
-    }
-
-    /* ---------- the sky draws from the client's own pack, not from a copy ---------- */
-    {
-        /* Two packs that both ship a sky: the player's own, mounted by the client, and a
-         * leftover on disk. Before this the page drew whichever sorted first, which is how
-         * a pack the player does not have on ended up on screen. The sky must take the one
-         * the client mounted and read its bytes out of the pack object the client exposes
-         * -- not out of a zip unzipped from storage. */
+        /* This is the loading-screen stall. The client answers calls into its own packs
+         * -- enumerate this pack, read that file -- on its own schedule, and a page turn
+         * that makes one holds the game where it stands: join a world or a server and it
+         * never leaves the loading screen. The list is a field read and is safe; the pack
+         * objects themselves must not travel into the page at all. */
         sb.__rig.setPacks(['Rem Anime Sky Overlay', 'Bare Bones']);
         const mounts = sb.__rig.mountsForPage();
-        check('the client mounted two packs', !!mounts && mounts.length === 2, String(mounts && mounts.length));
-
-        const SKY = 'mcpatcher/sky/world0/sky1.properties';
-        const filesFor = (index) => {
-            const layer = index === 0 ? 'rem_sky' : 'bare_bones_sky';
-            const out = {
-                ['assets/minecraft/' + SKY]: 'blend=replace\nlayer0=textures/environment/' + layer + '.png'
-            };
-            if (index === 0) {
-                out['assets/minecraft/mcpatcher/ctm/glass/0.properties'] =
-                    'matchBlocks=glass\nmethod=ctm\ntiles=0-3';
-            }
-            return out;
-        };
-        const reads = [];
-        (mounts || []).forEach((mount, index) => {
-            const files = filesFor(index);
-            /* the real client object answers these two itself; here they are given a
-             * sky so that the read can be watched end to end */
-            mount.pack.$getEaglerFileIndex = () => Object.keys(files);
-            mount.pack.$getInputStream = (where) => {
-                const name = where && where.$resourceDomain !== undefined
-                    ? where.$resourceDomain + ':' + where.$resourcePath
-                    : String(where);
-                const key = 'assets/' + name.replace(':', '/');
-                reads.push({ pack: mount.name, key });
-                return files[key] ? new TextEncoder().encode(files[key]) : null;
-            };
-        });
-
-        const live = sb.__rig.livePacks();
-        check('both packs are read through the client', !!live && live.length === 2, String(live && live.length));
-
-        const sky = sb.__rig.skyFromPacks(live);
-        check('the sky names the pack the client mounted', sky.owner === 'Rem Ani' + 'me Sky Overlay', String(sky.owner));
-        check('the sky found the folder in that pack', (sky.folders || []).length === 1,
-            JSON.stringify(sky.folders));
-        check('and every file it read came out of a pack the client exposes',
-            reads.length > 0 && reads.every((one) => one.pack === 'Rem Ani' + 'me Sky Overlay'),
-            JSON.stringify(reads.slice(0, 3)));
-        check('the connected-texture rules are enumerated from the same mounted pack',
-            (live[0].listResources('assets') || []).some((one) =>
-                one.indexOf('mcpatcher/ctm/glass/0.properties') >= 0),
-            JSON.stringify(live[0].listResources('assets')));
-        check('and the rule bytes come out of that pack',
-            !!live[0].getInputStream('assets/minecraft/mcpatcher/ctm/glass/0.properties'),
-            'no bytes');
-
-        check('the sky says which pack it came from, and it is the mounted one',
-            String(sky.summary).indexOf('Rem Ani' + 'me Sky Overlay') >= 0
-            && String(sky.summary).indexOf('Bare Bones') < 0,
-            String(sky.summary));
-    }
-
-    /* ---------- a frame never starts a read of its own ---------- */
-    {
-        /* This is the loading-screen stall: the page was asked for the packs from inside
-         * a sky draw, and a filesystem read there can hold the frame open. Inside a
-         * frame the reader must answer from what it already has (nothing, the first
-         * time) and queue the read; outside one it must read. */
-        sb.__rig.setPacks(['Frame Pack']);
-        const mounts = sb.__rig.mountsForPage();
-        let inside = true;
-        let clientReads = 0;
-        const queued = [];
-        mounts.forEach((mount) => {
-            mount.pack.$getEaglerFileIndex = () => { clientReads += 1; return ['mcpatcher/sky/world0/sky1.properties']; };
-            mount.pack.$getInputStream = () => { clientReads += 1; return new TextEncoder().encode('x'); };
-        });
-        const one = sb.__rig.adapterWith(mounts[0].pack, {
-            withinFrame: () => inside,
-            defer: (work) => queued.push(work)
-        });
-        const inFrameList = one.listResources('assets');
-        check('inside a frame the pack is not read', clientReads === 0, String(clientReads));
-        check('and the frame gets nothing rather than a half-read list',
-            Array.isArray(inFrameList) && inFrameList.length === 0, JSON.stringify(inFrameList));
-        check('the read was queued for the next turn', queued.length === 1, String(queued.length));
-        inside = false;
-        queued.pop()();
-        check('outside the frame the pack is read', clientReads === 1, String(clientReads));
-        check('and the list is there', one.listResources('assets').length === 1,
-            JSON.stringify(one.listResources('assets')));
-        check('a second ask does not read the pack again', clientReads === 1, String(clientReads));
-    }
-
-    /* ---------- the packs are read through the game's own pack objects ---------- */
-    {
-        /* `nlem_EaglerFolderResourcePack` is the class the client mounts, and its own
-         * reader is `$getEaglerFileIndex` + `$getInputStream`. If the mount list does
-         * not carry that object, no page-side reader can ever be reading the packs the
-         * game is drawing with. */
-        const mounted = sb.__rig.setPacks(['BetterBedwarsRE-2_1_4', 'BackportingGlassTextures-1_0']);
-        check('two packs are mounted by the client itself', mounted === 2, String(mounted));
-        const mounts = sb.forgejsClient && typeof sb.__rig.mountsForPage === 'function'
-            ? sb.__rig.mountsForPage() : null;
-        if (mounts) {
-            check('the mount list carries the pack object, not just its name',
-                !!mounts[0] && !!mounts[0].pack && typeof mounts[0].pack.$getEaglerFileIndex === 'function',
-                JSON.stringify(Object.keys(mounts[0] || {})));
-            const live = sb.__rig.livePacks();
-            check('a live adapter is built for a real client pack', !!live && live.length === 2,
-                String(live && live.length));
-            check('and it is marked as the game\'s own, so the sky may pick it',
-                !!live && live[0].fromGame === true, String(live && live[0].fromGame));
-            check('the adapter found the client\'s own index and reader',
-                !!live && live[0].api.index === true && live[0].api.read === true,
-                JSON.stringify(live && live[0].api));
-        } else {
-            check('the mount list carries the pack object, not just its name', false, 'no mountsForPage');
-        }
+        check('the client names two packs', !!mounts && mounts.length === 2, String(mounts && mounts.length));
+        check('a mounted pack is two strings and nothing else',
+            !!mounts && mounts.every((one) => Object.keys(one).sort().join(',') === 'file,name'),
+            JSON.stringify(mounts && mounts.map((one) => Object.keys(one))));
+        check('and no pack object is carried into the page',
+            !!mounts && mounts.every((one) => !one.pack),
+            JSON.stringify(mounts && mounts.map((one) => !!one.pack)));
+        check('the names are the client\'s own',
+            !!mounts && mounts[0].name === 'Rem Ani' + 'me Sky Overlay',
+            mounts && mounts[0] && mounts[0].name);
     }
 
     /* ---------- the readiness answer, and the registration budget ---------- */
