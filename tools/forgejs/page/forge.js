@@ -2517,6 +2517,9 @@
      * vertex colour: a layer at 0.5 draws half as strongly, which is exactly what
      * "fades in at 19:18" means */
     var bright = typeof layer.brightness === 'number' ? Math.max(0, Math.min(1, layer.brightness)) : 1;
+    /* a layer at zero brightness is invisible, and drawing it still fills the screen:
+     * with `add` it contributes nothing to the picture and everything to the cost */
+    if (bright <= 0.001) { restoreSkyState(gl); return 'dim'; }
     gl.color(bright, bright, bright, 1);
     gl.bind(texture.handle);
 
@@ -2990,6 +2993,22 @@
        * it has none, the call is passed straight through and the vanilla sky runs
        * as it always did. Nothing to latch, nothing to fall out of step. */
       state.passes += 1;
+      /* The client calls `renderSky` more than once in a frame (it has a pass argument for
+       * exactly that), and the sky is the same sky in both: same hour, same camera, same
+       * geometry. Drawing it again is a full set of full-screen blended quads — pure
+       * overdraw — so a call that repeats the one just served with the same clock is
+       * answered by skipping the client's sky again, without drawing anything.
+       *
+       * The guard is deliberately narrow: the same `partialTicks` and the same millisecond
+       * of wall clock. A genuine second frame has a different clock even when the game is
+       * paused and `partialTicks` is frozen. */
+      var skyNow = Date.now();
+      if (state.drewTicks === ticks && state.drewAt && skyNow - state.drewAt < 4) {
+        state.repeatedPasses = (state.repeatedPasses || 0) + 1;
+        return undefined;
+      }
+      state.drewTicks = ticks;
+      state.drewAt = skyNow;
       var drew = null;
       state.drawing = true;
       try {
