@@ -1,0 +1,6 @@
+{
+  "why": "The mods this port ships and launches. Every other .jar in the repository is a fixture for the test suite: the tests read real mods to prove the engine loads one, and those jars are not offered to a player, not listed in the panel and not launched.",
+  "jars": [
+    "AppleSkin-mc1.12-1.0.14.jar"
+  ]
+}

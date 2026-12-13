@@ -24,6 +24,17 @@ const SEARCH = ['.', 'tools/forgejs/mods'];
  * tools/eagler-modloader, and they are already listed where that build wants them */
 const SKIP_DIRS = new Set(['node_modules', '.git', 'out', 'build', 'dist', '_site', 'game']);
 
+/* What this port ships, by file name, from `shipped.json` next to the manifest.
+ *
+ * Everything else that happens to be a `.jar` in this repository is a fixture for the test suite:
+ * the tests read real mods to prove the engine can load one, and those jars are not offered to a
+ * player, not listed in the panel and not launched. Keeping the two apart means "the mods on my
+ * client" is a decision, not a side effect of what a test needed. The list is data rather than
+ * code so that naming a mod here is a manifest, not a special case inside the build. */
+const SHIPPED = new Set(
+    JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'shipped.json'), 'utf8')).jars
+);
+
 function jarsUnder(dir, prefix = '') {
     const rows = [];
     let entries;
@@ -74,7 +85,7 @@ function build() {
      * from one page, and the launcher keys them by name */
     const byName = new Map();
     for (const row of jars) if (!byName.has(row.name)) byName.set(row.name, row);
-    return { jars: [...byName.values()] };
+    return { jars: [...byName.values()].filter(row => SHIPPED.has(row.name)) };
 }
 
 if (require.main === module) {
@@ -89,4 +100,4 @@ if (require.main === module) {
     doc.jars.forEach(row => console.log('  ' + row.path + ' (' + Math.round(row.size / 1024) + ' KB)'));
 }
 
-module.exports = { build, ROOT, SEARCH };
+module.exports = { build, ROOT, SEARCH, SHIPPED };

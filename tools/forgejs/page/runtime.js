@@ -2162,10 +2162,30 @@
   function atlasName(path) {
     const text = String(path || '').replace(/^\/+/, '').replace(/^assets\//, '');
     const cut = text.indexOf('/');
-    if (cut < 0) return text;
-    /* already a name (it carries a domain) rather than a path */
-    if (text.indexOf(':') >= 0 && text.indexOf(':') < cut) return text;
-    return text.slice(0, cut) + ':' + text.slice(cut + 1);
+    const named = cut < 0 ? text
+      : (text.indexOf(':') >= 0 && text.indexOf(':') < cut)
+        ? text
+        : text.slice(0, cut) + ':' + text.slice(cut + 1);
+    /* A sprite's name is what it is called, not the file it comes from: the client appends ".png"
+     * to a texture's name when it goes looking for the file, and a vanilla texture's name does not
+     * carry the "textures/" folder either. A name that still has the extension asks the client for
+     * "…/5.png.png", which is not a file, and the sprite is then quietly missing from the atlas. */
+    return named.replace(/^([^:]+:)?textures\//, '$1').replace(/\.png$/i, '');
+  }
+
+  /** The file the client asks for, given a sprite's name: the name plus the extension. */
+  function atlasRequest(name) {
+    const text = String(name || '');
+    return /\.png$/i.test(text) ? text : text + '.png';
+  }
+
+  /** Where that file lives in a pack: `assets/<domain>/<path>`, which is the entry a zip has. */
+  function atlasPath(name) {
+    const text = String(name || '');
+    const cut = text.indexOf(':');
+    const domain = cut < 0 ? 'minecraft' : text.slice(0, cut);
+    const rest = cut < 0 ? text : text.slice(cut + 1);
+    return 'assets/' + domain + '/' + (/\.png$/i.test(rest) ? rest : rest + '.png');
   }
 
   /** Every picture those rules name, once each, as atlas names. */
@@ -2386,7 +2406,7 @@
     BITS, DIAGONALS, SIDES, OPPOSITE, FACE_BASIS, PICTURE_STEPS, ALL_FACES,
     parseProperties, parseTiles, parseFaces, matchBlockSpec, matchTileSpec,
     offsetFor, maskFor, resolve, compileRule, createCtm, rebakeQuad, boxOf,
-    atlasName, atlasNames
+    atlasName, atlasNames, atlasRequest, atlasPath
   };
 
   });

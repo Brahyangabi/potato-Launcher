@@ -210,14 +210,32 @@ if (fs.existsSync(PACK)) {
 
     /* the names handed to the client, which are what its atlas is keyed by */
     const names = ctm.atlasNames(pack.rules());
+    /* the client appends ".png" itself when it goes looking for the file, so a name that still
+     * has the extension asks for "…/5.png.png" and the sprite is silently missing */
     check('the atlas names are the client\'s own names, not the pack paths',
-        names.length === 47 && names.every(name => /^minecraft:mcpatcher\/ctm\/glass\/\d+\.png$/.test(name)),
+        names.length === 47 && names.every(name => /^minecraft:mcpatcher\/ctm\/glass\/\d+$/.test(name)),
         names.slice(0, 2).join(', ') + ' … ' + names.length);
+    check('and none of them carries the extension the client adds',
+        names.every(name => !/\.png$/.test(name)));
     check('and each one appears once',
         new Set(names).size === names.length);
     check('a pack path becomes a name the way the client spells it',
-        ctm.atlasName('assets/minecraft/mcpatcher/ctm/glass/5.png') === 'minecraft:mcpatcher/ctm/glass/5.png'
-        && ctm.atlasName('minecraft:mcpatcher/ctm/glass/5.png') === 'minecraft:mcpatcher/ctm/glass/5.png');
+        ctm.atlasName('assets/minecraft/mcpatcher/ctm/glass/5.png') === 'minecraft:mcpatcher/ctm/glass/5'
+        && ctm.atlasName('minecraft:mcpatcher/ctm/glass/5.png') === 'minecraft:mcpatcher/ctm/glass/5');
+    check('a vanilla texture keeps its own sprite name, which has no folders above blocks/',
+        ctm.atlasName('assets/minecraft/textures/blocks/glass.png') === 'minecraft:blocks/glass');
+    check('the file the client asks for is the name plus the extension',
+        ctm.atlasRequest('minecraft:mcpatcher/ctm/glass/5') === 'minecraft:mcpatcher/ctm/glass/5.png'
+        && ctm.atlasRequest('minecraft:mcpatcher/ctm/glass/5.png') === 'minecraft:mcpatcher/ctm/glass/5.png');
+    check('and the entry in the pack is that file under assets/<domain>/',
+        ctm.atlasPath('minecraft:mcpatcher/ctm/glass/5') === 'assets/minecraft/mcpatcher/ctm/glass/5.png');
+    /* the path the page reads out of the pack is the one the client would ask for */
+    check('that request is a file the pack actually ships',
+        (() => {
+            const want = ctm.atlasPath(ctm.atlasName(pack.tileFor(rule, 5)));
+            const entry = listing.find(row => row.name === want);
+            return !!entry && zip.read(buf, entry).length > 0;
+        })());
 } else {
     check('the uploaded glass pack is in the repository', false, PACK);
 }
