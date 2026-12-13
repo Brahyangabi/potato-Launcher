@@ -330,7 +330,24 @@ try {
             };
         };
     `;
-    vm.runInContext(client.slice(0, at) + '\n' + mountedFixture + '\n' + epilogue + rig + '\n' + client.slice(at), sb, { timeout: 180000 });
+    const joinFixture = epilogue.replace('  function installScreenQueue() {', `
+      C.testCtmJoinGate = function () {
+        var game = { $world: {}, $player: null, $currentScreen: null };
+        ctmObserveJoin(game, true, 0);
+        var bareWorld = ctmJoinReady;
+        game.$player = {};
+        for (var i = 0; i < 35; i++) ctmObserveJoin(game, false, i * 100);
+        var whileSuspended = ctmJoinReady;
+        for (var j = 0; j < 30; j++) ctmObserveJoin(game, true, 4000 + j * 30);
+        var afterFrames = ctmJoinReady;
+        game.$world = {};
+        ctmObserveJoin(game, false, 5000);
+        var afterWorldChange = ctmJoinReady;
+        ctmObserveJoin(null, false, 0);
+        return [bareWorld, whileSuspended, afterFrames, afterWorldChange];
+      };
+      function installScreenQueue() {`);
+    vm.runInContext(client.slice(0, at) + '\n' + mountedFixture + '\n' + joinFixture + rig + '\n' + client.slice(at), sb, { timeout: 180000 });
     vm.runInContext(jarMeta, sb, { timeout: 60000 });
     vm.runInContext(runtime, sb, { timeout: 60000 });
     vm.runInContext(starter, sb, { timeout: 60000 });
@@ -452,6 +469,9 @@ const waitFor = async (predicate, ms) => {
     check('and the page has a way in to install them', typeof sb.forgejsClient.ctmInstall === 'function',
         typeof sb.forgejsClient.ctmInstall);
     sb.forgejsClient.ctmInstall();
+    const joinGate = sb.forgejsClient.testCtmJoinGate();
+    check('CTM waits for completed player frames and resets on world change',
+        JSON.stringify(joinGate) === '[false,false,true,false]', JSON.stringify(joinGate));
     {
         const restore = sb.__mountCtmFixture();
         try {
@@ -1076,6 +1096,10 @@ const waitFor = async (predicate, ms) => {
         check('the seam reads a location off its own fields',
             sb.forgejsClient.ctmNameOf(file) === 'minecraft:textures/mcpatcher/ctm/glass/0.png',
             String(sb.forgejsClient.ctmNameOf(file)));
+        sb.__potatoCtmRebuild = false;
+        check('default pixel mode leaves the client resource reload alone',
+            sb.forgejsClient.ctmServeLocation(file).served === false);
+        sb.__potatoCtmRebuild = true;
         check('the file the atlas asks for is served from the picture named by the rule',
             sb.forgejsClient.ctmServeLocation(file).served === true,
             JSON.stringify(sb.forgejsClient.ctmServeLocation(file)));
@@ -1085,6 +1109,7 @@ const waitFor = async (predicate, ms) => {
         check('a picture this seam does not hold is left to the client',
             sb.forgejsClient.ctmServeLocation(other).served === false,
             JSON.stringify(sb.forgejsClient.ctmServeLocation(other)));
+        sb.__potatoCtmRebuild = false;
     }
 
     /* ---------- the seam is actually wrapped onto the client's own renderer ---------- */
@@ -1333,6 +1358,7 @@ const waitFor = async (predicate, ms) => {
             mc.$currentScreen = null;
             sb.__rig.setAtlas({ size: 256, handle: 1, gl, sprites: 64 });
             sb.forgejsClient.ctmFeed([nameA], { [nameA]: png });
+            sb.forgejsClient.ctmPixels();
             const noAsks = sb.forgejsClient.ctmSummary();
             check('with a world up and nothing asked yet, the pass waits for the mesher',
                 /waiting for a face to select its first CTM tile/.test(String(noAsks.pixelState))
