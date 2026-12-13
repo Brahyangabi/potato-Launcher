@@ -981,7 +981,19 @@
       }
       var fitted = fitImage(image, gl);
       image = fitted.image;
+      /* The picture's first row is the format's `v = 0` — the six cells are read
+       * top row first — so an upload that flips it puts the whole sky, and whatever
+       * the artist drew standing in it, upside down. The client may have left the
+       * flip on for its own textures; it is turned off for this upload and put back
+       * exactly as it was, because changing it for good would flip every texture the
+       * client uploads afterwards. */
+      var flipped = null;
+      try { flipped = gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL); } catch (e) { flipped = null; }
+      try { gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); } catch (e) { /* no such pname */ }
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+      if (flipped !== null) {
+        try { gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, flipped); } catch (e) { /* put back failed */ }
+      }
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -1939,9 +1951,11 @@
    * Three rules hold this together, and each of them is the difference between a
    * sky and a broken frame:
    *
-   *   1. The hook runs *after* the client's own method and only when that method
-   *      did not suspend. A suspended frame belongs to the client's scheduler;
-   *      drawing into it would be drawing into somebody else's stack.
+   *   1. The hook runs *instead of* the client's own method whenever a layer drew:
+   *      a `replace` layer cannot be under the client's dome, and a dome drawn after
+   *      a picture paints the picture out. When no layer draws, the client's method
+   *      runs untouched, so a pack with nothing to say for this hour still gets a
+   *      normal sky.
    *   2. Every client call is followed by the same suspension check. If one of
    *      them suspends anyway, the pass stops where it is, is counted, and after
    *      three failures the sky turns itself off rather than cost frames for a
@@ -2182,8 +2196,11 @@
       var angle = f - 0.25;
       if (angle < 0) angle += 1;
       else if (angle > 1) angle -= 1;
-      /* one turn per day, the opposite way: the sky turns under a fixed sun */
-      return -angle * 360;
+      /* The format turns a rotating layer by `celestialAngle * 360` about its axis,
+       * and the celestial angle is the number this just computed — so the sign is
+       * the sign of the formula, not a choice. A sky that turns the other way is a
+       * sky whose clouds drift against the sun. */
+      return angle * 360;
     } catch (e) {
       return null;
     }
@@ -2369,7 +2386,9 @@
         state.failures += 1;
         state.stopped = (state.stopped || 0) + 1;
         out.stopped = true;
-        return out;
+        /* the other layers are still worth drawing: a pack's sky is a stack, and one
+         * layer that ran out of frame is not a reason to lose the rest of it */
+        continue;
       }
       if (verdict === 'skipped') {
         /* the layer's blend mode has no blendFunc pair in this port (subtract, dodge,
@@ -2529,18 +2548,16 @@
    * sky that reports draws and never appears, which is indistinguishable on screen
    * from a pack with no sky. The per-frame method is the one with `(float, int)`.
    *
-   * `pass` 0 is the dome and `pass` 1 is the sun and moon, so the layers are drawn
-   * once, in pass 0, *before* calling the client's own sky — and when a layer drew,
-   * the client's sky is not called at all.
-   *
-   * That is the order the format itself uses, and the reason is `blend=replace`: a
-   * layer that means "this picture is the sky" cannot be under the client's dome,
-   * because the dome would paint over it. Drawing before also means a frame the
-   * client suspends cannot swallow the sky after it has been drawn: if the call
-   * suspends, the client resumes its own sky and the layers simply wait for the next
-   * frame. When the layers draw nothing — no pack, out of its window, still decoding
-   * — the client's sky runs untouched, so a pack with nothing to say for this hour
-   * still gets a normal sky.
+   * The layers are drawn *instead of* the client's own sky on every call of this
+   * method, and the order is the format's: `blend=replace` means "this picture is
+   * the sky", which cannot be under the client's dome because the dome would paint
+   * over it. That the same method runs twice per frame (pass 0 for the dome, pass 1
+   * for the sun and moon) is why the replacement cannot be done once and latched:
+   * the second pass would paint the client's dome straight over the picture, which
+   * is what "stretched out, and then the vanilla sky flashes" is. When the layers
+   * draw nothing — no pack, out of its window, still decoding — the client's sky
+   * runs untouched, so a pack with nothing to say for this hour still gets a
+   * normal sky.
    */
   function installSkyHook() {
     var bridge = window.forgejsClient;
@@ -2569,8 +2586,8 @@
     var state = { hooked: name, hook: 'wrapped', installed: [], hits: {}, asked: 0,
       layersDrawn: 0, framesDrawn: 0, pending: false, failures: 0, error: null,
       waiting: null, noClock: false, missing: null, probes: 0, lastProbe: null, passes: 0,
-      builders: 0, calledTicks: undefined, calledPass: undefined, lastPass: undefined,
-      lastShape: null, drewTicks: undefined };
+      builders: 0, lastPass: undefined, lastShape: null, drawing: false,
+      skippedVanilla: 0 };
     run.skyState = state;
 
     /**
@@ -2639,55 +2656,41 @@
         return original.apply(self, args);
       }
 
-      /* A frame whose sky was replaced keeps it for the rest of the frame.
-       *
-       * This client renders the world in two passes and draws its whole sky in
-       * *each* of them (`renderWorldPass` is called for pass 0 and pass 1, and
-       * `renderSky` has no pass guard of its own). Drawing our sky in pass 0 and
-       * letting pass 1 draw the client's means the client's sky — and the alpha
-       * sky-colour fill at the end of it — paints over ours: the picture is still
-       * there underneath, washed out and half-visible, with the vanilla sky showing
-       * through wherever the fill is opaque. That is what "it stretches the image
-       * out and sometimes flashes vanilla" is.
-       */
-      var firstOfFrame = state.drewTicks !== ticks;
-      if (firstOfFrame) state.replacedTicks = undefined;
-      if (state.replacedTicks === ticks) {
-        state.skippedExtra = (state.skippedExtra || 0) + 1;
-        return undefined;
-      }
+      /* A wrapper chain (prototype entry calling the global function) is one call,
+       * not two skies: the flag is only true while the draw is running. */
+      if (state.drawing) return original.apply(self, args);
 
-      /* One sky per frame, without trusting the pass number.
+      /* Every call of this method draws a sky — this client runs the world render
+       * twice (`renderWorldPass` for pass 0 and pass 1) and `renderSky` has no pass
+       * test of its own, so the client paints its dome, sun, moon, stars and the
+       * alpha sky-colour fill twice per frame. Replacing the sky therefore has to
+       * happen on every one of those calls: replace it once and the second pass
+       * paints the client's grey dome over the picture, which is exactly the
+       * "stretched and washed out, sometimes flashing vanilla" that gets reported.
        *
-       * Both calls of a frame share a `partialTicks`, and that is the only thing this
-       * relies on: a sky is drawn at most once per partialTicks. Within that, pass 0
-       * is preferred — it is the pass the client's own sky is drawn in — and a build
-       * that numbers its passes differently still draws, because a fresh partialTicks
-       * on a call that is *not* pass 0 also draws. Nothing here can latch: there is no
-       * flag to get stuck, and no counter that only one code path increments.
-       */
-      var isSkyPass = typeof pass !== 'number' || (pass | 0) === 0;
-      var draws = firstOfFrame && (isSkyPass || ticks !== state.calledTicks);
-      state.calledTicks = ticks;
-      state.calledPass = pass;
-      if (draws) {
-        state.passes += 1;
-        state.drewTicks = ticks;
-        var drew = null;
-        try {
-          drew = drawCustomSky(ticks);
-        } catch (error) {
-          /* a throwing sky is turned off, not retried every frame */
-          state.error = 'sky: ' + (error && error.message ? error.message : error);
-          note('sky', state.error);
-          run.sky.setEnabled(false);
-        }
-        /* only a whole sky replaces the client's: a partial one is worse than it */
-        if (drew && drew.drawn > 0 && !drew.stopped) {
-          state.skippedVanilla = (state.skippedVanilla || 0) + 1;
-          state.replacedTicks = ticks;
-          return undefined;
-        }
+       * So there is no frame tracking, no pass test and no dedupe here: if the pack
+       * has a layer for this hour, it is drawn and the client's sky is skipped; if
+       * it has none, the call is passed straight through and the vanilla sky runs
+       * as it always did. Nothing to latch, nothing to fall out of step. */
+      state.passes += 1;
+      var drew = null;
+      state.drawing = true;
+      try {
+        drew = drawCustomSky(ticks);
+      } catch (error) {
+        /* a throwing sky is turned off, not retried every frame */
+        state.error = 'sky: ' + (error && error.message ? error.message : error);
+        note('sky', state.error);
+        run.sky.setEnabled(false);
+      } finally {
+        state.drawing = false;
+      }
+      /* a partial picture is still the pack's sky: three of four layers is a better
+       * answer than the client's flat dome, and that is the trade this feature is
+       * for */
+      if (drew && drew.drawn > 0) {
+        state.skippedVanilla = (state.skippedVanilla || 0) + 1;
+        return undefined;
       }
       return original.apply(self, args);
     }

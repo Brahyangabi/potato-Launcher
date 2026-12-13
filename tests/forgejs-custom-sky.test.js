@@ -10,8 +10,9 @@
  *   - a layer is a `skyN.properties`, not a lone PNG, and loading runs while the
  *     numbering continues;
  *   - `source=` has four path forms, all of them spelled out by the docs;
- *   - the texture is a 3x2 atlas of the six faces of a box, in face order
- *     bottom, top, east, south, west, north;
+ *   - the texture is a 3x2 atlas of the six faces of a box, in the order and at
+ *     the orientation `CustomSkyLayer.render` gives them: bottom, top, south in
+ *     the first row, west, north, east in the second;
  *   - blend modes this client's fixed-function blending cannot express are named,
  *     never approximated.
  */
@@ -73,28 +74,59 @@ check('a namespace is kept as written',
 
 /* ---------- the face atlas ---------- */
 
+/* The order and the orientation below are read out of the 1.12.2 source, not
+ * chosen: `CustomSkyLayer.renderSide(i)` samples the cell at `i % 3, i / 3`, and
+ * `render` rotates that quad into place. A port that guesses the order instead
+ * puts four of the six pictures on the wrong side of the sky. */
+
 const atlas = skyModule.atlas();
 check('the atlas has six faces in the format order',
-    skyModule.FACES.join(',') === 'bottom,top,east,south,west,north', skyModule.FACES.join(','));
-check('the first three faces are the top row, three across',
-    atlas.bottom.u0 === 0 && atlas.bottom.v0 === 0 && atlas.top.u0 === 1 / 3
-    && atlas.east.u1 === 1 && atlas.east.v1 === 0.5);
-check('south, west and north are the second row',
-    atlas.south.v0 === 0.5 && atlas.north.u1 === 1 && atlas.north.v1 === 1);
+    skyModule.FACES.join(',') === 'bottom,top,south,west,north,east', skyModule.FACES.join(','));
+check('the first row is bottom, top, south',
+    atlas.bottom.u0 === 0 && atlas.bottom.v0 === 0
+    && atlas.top.u0 === 1 / 3 && atlas.top.v0 === 0
+    && atlas.south.u0 === 2 / 3 && atlas.south.v1 === 0.5);
+check('the second row is west, north, east',
+    atlas.west.v0 === 0.5 && atlas.west.u1 === 1 / 3
+    && atlas.north.u0 === 1 / 3 && atlas.north.v1 === 1
+    && atlas.east.u1 === 1 && atlas.east.v1 === 1);
 
 /* ---------- the box ---------- */
 
 const box = skyModule.cube(100);
+const byFace = name => box.find(face => face.face === name);
 check('a sky box is six quads', box.length === 6);
 check('each quad is four vertices with a position and a uv',
     box.every(face => face.vertices.length === 4
         && face.vertices.every(v => typeof v.x === 'number' && typeof v.u === 'number')));
 check('the top face is above the player and the bottom below',
-    box[1].vertices.every(v => v.y === 100) && box[0].vertices.every(v => v.y === -100));
+    byFace('top').vertices.every(v => v.y === 100)
+    && byFace('bottom').vertices.every(v => v.y === -100));
 check('the box spans the radius on every axis',
     Math.max(...box.flatMap(f => f.vertices.map(v => Math.abs(v.x)))) === 100);
 check('each face uses its own cell of the atlas',
     new Set(box.map(face => face.vertices[0].u + ':' + face.vertices[0].v)).size === 6);
+check('the sides are drawn in the source order, north first',
+    box.map(face => face.tile).join(',') === '4,1,0,5,2,3',
+    box.map(face => face.tile).join(','));
+check('every face samples only its own cell',
+    box.every(face => {
+        const cell = atlas[face.face];
+        const u = new Set(face.vertices.map(v => v.u));
+        const v = new Set(face.vertices.map(v => v.v));
+        return u.has(cell.u0) && u.has(cell.u1) && v.has(cell.v0) && v.has(cell.v1) && u.size === 2 && v.size === 2;
+    }));
+/* the decisive one: a cell is upright when it is looked at from inside, and the
+ * cell in the second row on the left — the one an artist paints a figure into —
+ * is the west face, its left edge at +z and its top edge at +y */
+check('the west face is the second row of the left column, upright',
+    byFace('west').tile === 3
+    && byFace('west').vertices.every(v => v.x === -100)
+    && byFace('west').vertices[0].z === 100 && byFace('west').vertices[0].y === 100
+    && byFace('west').vertices[0].u === 0 && byFace('west').vertices[0].v === 0.5);
+check('the north face is the middle of the second row', byFace('north').tile === 4);
+check('the south face is the last cell of the first row, and it is south',
+    byFace('south').tile === 2 && byFace('south').vertices.every(v => v.z === 100));
 
 /* ---------- a pack with a real sky ---------- */
 
