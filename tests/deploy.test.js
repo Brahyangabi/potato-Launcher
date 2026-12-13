@@ -69,6 +69,8 @@ check('and the second ask only runs when the first one failed',
   /Deploy to GitHub Pages, once more[\s\S]{0,200}if: failure\(\) && steps\.deployment\.outcome == 'failure'/.test(yml));
 
 /* ---------- the site is still the shell, and still carries what the page loads ---------- */
+check('checkout skips the game tree before staging',
+  /sparse-checkout-cone-mode: false\s+sparse-checkout: \|\s+\/\*\s+!\/game\//.test(yml));
 check('game/ stays out of the deploy', /--exclude 'game\/'/.test(yml));
 check('the bundle the page asks for is built', /runtime\/bundle\.js -o out\/fabricjs\.bundle\.js/.test(yml));
 check('the demo the page fetches is built', /page\/demo\.js/.test(yml));
