@@ -1450,6 +1450,42 @@
    * loads, and that build already sees the names this seam registered. So nothing is
    * rebuilt at the title screen, and a launch cannot be made to wait on this code.
    */
+  /**
+   * The class name of a client object, read from its own markers.
+   *
+   * Never by calling toString: that is a client method, and this is used on the screen
+   * the client is drawing with.
+   */
+  function ctmClassName(value) {
+    if (!value || typeof value !== 'object') return null;
+    try {
+      var marks = [value.$javaName, value.__teavm_class__, value.constructor && value.constructor.$meta && value.constructor.$meta.name,
+        value.constructor && value.constructor.name];
+      for (var i = 0; i < marks.length; i++) {
+        var one = marks[i];
+        if (typeof one === 'string' && one && one !== 'Object') return one;
+      }
+    } catch (e) { return null; }
+    return null;
+  }
+
+  /**
+   * Whether the screen the client has up is one it shows while it is joining.
+   *
+   * "A screen is up" is not "a join is running": this build keeps a screen object in
+   * $currentScreen while the player is playing, so the seam read a player standing in
+   * their world as a client still loading it, forever. What matters is which screen:
+   * the download-terrain and progress screens mean loading, anything else does not.
+   */
+  function ctmJoinScreen(m) {
+    var screen = null;
+    try { screen = m && m.$currentScreen; } catch (e) { screen = null; }
+    if (!screen) return null;
+    var name = ctmClassName(screen);
+    if (name && /downloadterrain|working|progress|loading|connecting|reconnect/i.test(name)) return name;
+    return null;
+  }
+
   /** a world object exists -- set the moment a join starts, long before it is playable */
   function ctmWorldUp() {
     var m = mc();
@@ -1460,10 +1496,7 @@
   /** a world, with no screen over it: playable, not joining, not paused */
   function ctmInGame() {
     if (!ctmWorldUp()) return false;
-    var m = mc();
-    var screen = null;
-    try { screen = m.$currentScreen; } catch (e) { screen = null; }
-    return !screen;
+    return !ctmJoinScreen(mc());
   }
 
   /**
@@ -1839,8 +1872,13 @@
         try { var m2 = mc(); return !!(m2 && m2.$world); } catch (e) { return false; }
       })(),
       screen: (function () {
-        try { var m3 = mc(); return m3 && m3.$currentScreen ? 'up' : null; } catch (e) { return null; }
+        try {
+          var m3 = mc();
+          if (!m3 || !m3.$currentScreen) return null;
+          return ctmClassName(m3.$currentScreen) || 'unnamed screen';
+        } catch (e) { return null; }
       })(),
+      joining: (function () { try { return ctmJoinScreen(mc()) || null; } catch (e) { return null; } })(),
       error: ctmState.error
     };
   };

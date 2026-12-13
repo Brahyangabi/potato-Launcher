@@ -232,7 +232,7 @@ try {
         + ' var mc = nmc_Minecraft_theMinecraft;'
         + ' mc.$loadingScreen = { resetProgressAndMessage: function () {} };'
         + ' mc.$world = { };'
-        + ' mc.$currentScreen = opts && opts.screen ? { $javaName: "GuiDownloadTerrain" } : null;'
+        + ' mc.$currentScreen = opts && opts.screen ? { $javaName: opts.screen } : null;'
         + ' },'
         + ' mountsForPage: function () {'
         + ' var cp = window.ForgeJS.require("tools/forgejs/forge/clientpacks.js");'
@@ -879,19 +879,19 @@ const waitFor = async (predicate, ms) => {
          * pack full of connected textures drew none of them while the report sat at
          * "waiting for the client to finish loading". */
         /* joining: the world exists and the download-terrain screen is over it */
-        sb.__rig.setCtmReadiness({ screen: true });
+        sb.__rig.setCtmReadiness({ screen: 'GuiDownloadTerrain' });
         const joining = sb.forgejsClient.ctmSummary();
         check('a client still putting its world up is not in game',
             joining.inGame === false, JSON.stringify({ inGame: joining.inGame, world: joining.world }));
-        check('and it says the world is there and a screen is over it',
-            joining.world === true && joining.screen === 'up',
-            JSON.stringify({ world: joining.world, screen: joining.screen }));
+        check('and it names the join screen rather than saying some screen is up',
+            joining.world === true && joining.joining === 'GuiDownloadTerrain',
+            JSON.stringify({ world: joining.world, joining: joining.joining, screen: joining.screen }));
 
-        /* in game: the same world, nothing over it */
-        sb.__rig.setCtmReadiness({ screen: false });
+        /* in game, with whatever screen this client keeps there while playing: not a join */
+        sb.__rig.setCtmReadiness({ screen: 'GuiIngameMenu' });
         const playing = sb.forgejsClient.ctmSummary();
-        check('a world with nothing over it is in game, loading screen or not',
-            playing.inGame === true, JSON.stringify({ inGame: playing.inGame, ready: playing.ready }));
+        check('a world with a screen that is not a join screen is in game',
+            playing.inGame === true, JSON.stringify({ inGame: playing.inGame, screen: playing.screen }));
         check('and the loading-screen field is still refusing, which is why it is not the signal',
             playing.ready === false, String(playing.ready));
     }

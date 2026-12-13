@@ -1483,7 +1483,8 @@
            * freezes the join on that screen. */
           if (summary && summary.inGame === false) {
             state.status = summary.world
-              ? 'the client is still loading this world (a screen is over it); the atlas follows'
+              ? 'the client is still joining this world (' + (summary.joining || summary.screen || 'a screen')
+                + '); the atlas follows'
               : 'waiting for a world — the atlas is built when it loads';
             setTimeout(function () { watch(tries); }, 1000);
             return;
