@@ -2407,22 +2407,27 @@
   }
 
   /** The quads for one block, with the faces the pack has a picture for pointed at it. */
+  var ctmTrace = Object.create(null);
+  function ctmCount(stage) {
+    ctmTrace[stage] = (ctmTrace[stage] || 0) + 1;
+  }
+
   function ctmSwap(state, pos, access, list) {
-    if (!list || !state || !pos) return null;
+    if (!list || !state || !pos) { ctmCount('missing inputs'); return null; }
     /* Not gated on the pictures being in yet. The faces are baked into a chunk's own
      * buffer the moment they are meshed, so the ask has to be recorded on the way past even
      * when there is nothing to answer it with -- that list of asks is what decides which
      * pictures are worth the atlas's few free texels. */
     var live = (ctmState.inAtlas | 0) > 0;
     var block = state.$block;
-    if (!block) return null;
+    if (!block) { ctmCount('missing block'); return null; }
     var blockId = null;
-    try { blockId = nmb_Block_getIdFromBlock(block) | 0; } catch (e) { return null; }
+    try { blockId = nmb_Block_getIdFromBlock(block) | 0; } catch (e) { ctmCount('block ID error'); return null; }
     var size = 0;
-    try { size = list.$size() | 0; } catch (e) { return null; }
-    if (!size) return null;
+    try { size = list.$size() | 0; } catch (e) { ctmCount('list size error'); return null; }
+    if (!size) { ctmCount('empty list'); return null; }
     var map = ctmBlocksMap();
-    if (!map) return null;
+    if (!map) { ctmCount('atlas unavailable'); return null; }
 
     var name = ctmBlockNames[blockId];
     if (name === undefined) {
@@ -2431,28 +2436,31 @@
         if (key) name = ctmBlockNames[blockId] = $rt_ustr(nmu_ResourceLocation_toString(key));
       } catch (e) { /* numeric and sprite matches still work */ }
     }
+    if (name == null) ctmCount('block name missing');
     var meta = null;
-    try { meta = block.$getMetaFromState(state); } catch (e) { /* state has no metadata */ }
+    try { meta = block.$getMetaFromState(state); } catch (e) { ctmCount('metadata error'); }
+    ctmCount('usable lists');
     var items = null;
     for (var i = 0; i < size; i++) {
       var quad = list.$get2(i);
-      if (!quad || !quad.$sprite) continue;
+      if (!quad || !quad.$sprite) { ctmCount('no sprite'); continue; }
       var face = ctmFace(quad.$face);
-      if (!face) continue;
+      if (!face) { ctmCount('unknown face'); continue; }
       var texture = null;
       try { texture = $rt_ustr(quad.$sprite.$iconName); } catch (e) { texture = null; }
+      if (texture == null) ctmCount('sprite name missing');
       var chosen = ctmResolve(blockId, texture, face, ctmSame(access, pos, blockId), name, meta);
-      if (!chosen || !chosen.tile) continue;
+      if (!chosen || !chosen.tile) { ctmCount('no tile selected'); continue; }
       ctmWant(chosen.tile);
-      if (!live) continue;
+      if (!live) { ctmCount('atlas not live'); continue; }
       var from = ctmBox(quad.$sprite);
-      if (!from) continue;
+      if (!from) { ctmCount('source UV missing'); continue; }
       /* a picture this page wrote into the atlas needs no sprite: the UVs are already in
        * the texture the quad is drawn with, so only the numbers move */
       var written = ctmState.pixels ? ctmState.pixels[chosen.tile] : null;
       if (written) {
         var pointed = ctmMove(quad, from, written);
-        if (!pointed) continue;
+        if (!pointed) { ctmCount('pixel remap failed'); continue; }
         if (!items) {
           items = new Array(size);
           for (var k0 = 0; k0 < size; k0++) items[k0] = list.$get2(k0);
@@ -2460,21 +2468,23 @@
         items[i] = pointed;
         ctmState.quads++;
         ctmState.pixelQuads++;
+        ctmCount('pixel remapped');
         continue;
       }
       var sprite = null;
       try { sprite = nmcrt_TextureMap_getAtlasSprite(map, $rt_str(chosen.tile)); } catch (e) { sprite = null; }
-      if (!sprite || sprite === map.$missingImage) continue;
+      if (!sprite || sprite === map.$missingImage) { ctmCount('tile absent from atlas'); continue; }
       var to = ctmBox(sprite);
-      if (!to) continue;
+      if (!to) { ctmCount('target UV missing'); continue; }
       var swapped = ctmMove(quad, from, to);
-      if (!swapped) continue;
+      if (!swapped) { ctmCount('sprite remap failed'); continue; }
       swapped.$sprite = sprite;
       if (!items) {
         items = new Array(size);
         for (var k = 0; k < size; k++) items[k] = list.$get2(k);
       }
       items[i] = swapped;
+      ctmCount('sprite remapped');
       ctmState.quads++;
     }
     ctmState.blocks++;
@@ -2501,6 +2511,7 @@
     ctmState.wanted = null;
     ctmState.wantTotal = 0;
     ctmState.blocks = 0;
+    ctmTrace = Object.create(null);
     ctmState.atlas = 'waiting';
     ctmState.inAtlas = 0;
     ctmState.missing = 0;
@@ -2607,6 +2618,7 @@
       wanted: ctmState.wanted ? Object.keys(ctmState.wanted).length : 0,
       wantTotal: ctmState.wantTotal | 0,
       asked: ctmState.blocks | 0,
+      trace: Object.assign({}, ctmTrace),
       pixelState: (function () {
         var asked = (ctmState.blocks | 0) + ' block(s) asked, ' + (ctmState.wantTotal | 0)
           + ' face(s) wanted a picture';
@@ -2759,7 +2771,7 @@
         return function ($this, $access, $state, $pos, $buffer, $list) {
           var swapped = null;
           try { swapped = ctmSwap($state, $pos, $access, $list); }
-          catch (e) { if (!ctmState.error) ctmState.error = 'smooth: ' + (e && e.message ? e.message : e); }
+          catch (e) { ctmCount('smooth exception'); if (!ctmState.error) ctmState.error = 'smooth: ' + (e && e.message ? e.message : e); }
           if (!swapped) return original.apply(this, arguments);
           var args = Array.prototype.slice.call(arguments);
           args[5] = swapped;
@@ -2770,7 +2782,7 @@
         return function ($this, $access, $state, $pos, $brightness, $own, $buffer, $list) {
           var swapped = null;
           try { swapped = ctmSwap($state, $pos, $access, $list); }
-          catch (e) { if (!ctmState.error) ctmState.error = 'flat: ' + (e && e.message ? e.message : e); }
+          catch (e) { ctmCount('flat exception'); if (!ctmState.error) ctmState.error = 'flat: ' + (e && e.message ? e.message : e); }
           if (!swapped) return original.apply(this, arguments);
           var args = Array.prototype.slice.call(arguments);
           args[7] = swapped;
