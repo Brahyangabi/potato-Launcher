@@ -56,19 +56,36 @@ The storage adapter has local protocol/format fixtures, not a verified hosted
 Supabase or Render recovery run. Delete disposable pilot objects after testing;
 there is no automatic cloud retention and project quota still applies.
 
-### Join from ForgeJS
+## Managed ForgeJS Realms (one-time operator setup)
 
-From the ForgeJS 1.12.2 title screen press **Right Shift → Realms Pilot**
-(or open **Crisps → Realms Pilot**). Enter the `.onrender.com` hostname and
-choose **Join active world**. This uses Minecraft's native connection screen;
-it does not verify which world is loaded. Do not join while the operator is
-switching worlds. No launcher account or storage tickets are needed to use this
-menu; the server's existing whitelist still applies.
+Managed mode replaces the manual ticket workflow for the existing Render service.
+Use a fresh ephemeral `/data`; back up any world you already care about before
+switching modes. This is a trusted two-name pilot, not a public hosting service.
 
-The two drafts below Join are kept separately in the current ForgeJS session.
-Use **Copy settings** to copy the realm ID, seed, world type, difficulty, and
-default game mode into Render. The draft ID must match the ticket's realm.
-The menu does not deploy, save on disconnect, or replace the operator steps above.
+1. Apply migrations 009 and 010, then allowlist the pilot operator by inserting
+   their Supabase Auth user UUID into `public.render_realm_operators` in the SQL
+   editor. This is an account-level permission to create/start/stop owned worlds;
+   the existing Paper whitelist separately controls Minecraft logins.
+2. Deploy the updated Docker image on the **existing** Render service and set
+   `REALMS_SLOT_MODE=managed`, `REALMS_STORAGE_PROJECT` to the Supabase project
+   reference, and `REALMS_STORAGE_SERVICE_KEY` to a server-only legacy service-role JWT.
+   Remove any old manual checkpoint ticket variables. Keep the existing `EULA`
+   and `WHITELIST`. Do not put the key in Git, the launcher, or chat. `/realms-wake`
+   is a public wake-up URL, not a control API. Leave the Render HTTP health-check
+   path unset: idle mode has an HTTP listener; Paper takes that port while active.
+3. Once deployed, sign in to the launcher and keep it open. In ForgeJS 1.12.2,
+   open **Right Shift → Realms → Create Realm**. Choose settings, click **Play**,
+   wait for readiness and click **Join** from the title screen. Use **Save & Stop**
+   from the Realms tab, wait for the saved checkpoint, then play another Realm.
+   There are no Render visits or signed tickets during normal use.
+
+Verify A → B → A on the hosted service with a block and inventory marker in A.
+The last committed checkpoint is the recovery point after container loss or
+Render spin-down. The pilot does not save when the last player disconnects; save
+explicitly before leaving. Do not use this with untrusted players: launcher
+permissions authorize slot operations, not individual Minecraft connections.
+The two trusted pilot names can connect directly to whichever world is running.
+Crisps and its storage are not changed by managed mode.
 
 ### Settings the pilot exposes
 

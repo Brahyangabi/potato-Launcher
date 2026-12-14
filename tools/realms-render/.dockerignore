@@ -2,3 +2,4 @@
 !Dockerfile
 !start.sh
 !cloud-slot.py
+!managed-slot.py
