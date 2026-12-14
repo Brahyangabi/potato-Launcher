@@ -18,6 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: python3 tools/realms-render/test-cloud-slot.py
       - run: docker build -t potato-realms-pilot tools/realms-render
       - name: Boot with the Render Free memory limit and check the gateway
         run: |
