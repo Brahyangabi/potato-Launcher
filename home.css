@@ -1534,3 +1534,8 @@ body.versions-dragging .versions-panel { transition: none; }
 .home .friends-view { padding: 10px 14px; min-height: 54px; }
 .home .friends-view > p { margin: 0 0 10px; }
 .home .friends-view form { padding: 0; }
+
+.home .friends-avatar {
+  flex: none; width: 24px; height: 24px; object-fit: cover; image-rendering: pixelated;
+  background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 3px;
+}

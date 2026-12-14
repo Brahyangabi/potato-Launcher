@@ -27,6 +27,8 @@ Run [`supabase/migrations/202612090002_launcher_friends.sql`](supabase/migration
 
 The account holder can see only their own relationship list. Only the recipient can accept; either side can remove a relationship. The Friends popup does not expose Google emails or account IDs. This step adds friendship only, not presence or world joining.
 
+To show skin pictures, also run [`supabase/migrations/202612090003_friend_avatars.sql`](supabase/migrations/202612090003_friend_avatars.sql). The launcher publishes only a small PNG head crop from the equipped launcher skin, not the full skin. Only accepted friends can fetch it; pending requests and guests use the placeholder. Without this migration, Friends still works with placeholders.
+
 ## Joining friends: two separate pieces
 
 - **Social and discovery (Supabase):** accounts, accepted friend invites, and short-lived joinable-world announcements. Use row-level policies so only accepted friends see a friends-only session. Host opt-in, expiry, and revocation are part of the design; never make IP addresses or session secrets public. The launcher can display a Join action once a compatible game client can consume the session ticket.
