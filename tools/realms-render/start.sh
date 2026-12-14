@@ -41,6 +41,24 @@ printf 'eula=true\n' > /data/eula.txt
 mkdir -p /data/plugins /data/cache
 cp /opt/paper-bootstrap/cache/patched_1.12.2.jar /data/cache/
 cp /opt/pilot-plugins/*.jar /data/plugins/
+# Legacy Paper uses integer values for these settings. Validate before writing.
+case ${REALMS_DIFFICULTY:-easy} in
+  peaceful) difficulty=0 ;; easy) difficulty=1 ;; normal) difficulty=2 ;; hard) difficulty=3 ;;
+  *) echo 'Invalid REALMS_DIFFICULTY' >&2; exit 1 ;;
+esac
+case ${REALMS_GAME_MODE:-survival} in
+  survival) game_mode=0 ;; creative) game_mode=1 ;; adventure) game_mode=2 ;; spectator) game_mode=3 ;;
+  *) echo 'Invalid REALMS_GAME_MODE' >&2; exit 1 ;;
+esac
+case ${REALMS_WORLD_TYPE:-default} in
+  default) world_type=DEFAULT ;; flat) world_type=FLAT ;; large-biomes) world_type=LARGEBIOMES ;; amplified) world_type=AMPLIFIED ;;
+  *) echo 'Invalid REALMS_WORLD_TYPE' >&2; exit 1 ;;
+esac
+seed=${REALMS_SEED:-}
+if [[ ! $seed =~ ^[a-zA-Z0-9_\ -]{0,64}$ ]]; then
+  echo 'Invalid REALMS_SEED (use up to 64 letters, digits, spaces, underscores, or hyphens)' >&2
+  exit 1
+fi
 cat > /data/server.properties <<EOF
 server-port=$SERVER_PORT
 server-ip=0.0.0.0
@@ -48,6 +66,10 @@ online-mode=false
 white-list=true
 max-players=2
 view-distance=3
+difficulty=$difficulty
+gamemode=$game_mode
+level-type=$world_type
+level-seed=$seed
 spawn-protection=0
 allow-flight=false
 enable-command-block=false

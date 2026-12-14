@@ -19,3 +19,53 @@ The `Render Realms pilot smoke test` GitHub workflow checks startup at 512 MiB a
 References: [EaglerXServer and 1.12.2 support](https://github.com/lax1dude/eaglerxserver), [Paper container settings](https://docker-minecraft-server.readthedocs.io/en/latest/types-and-platforms/server-types/paper/), [Render Free limitations](https://render.com/docs/free). Plugin jars are downloaded at image build with pinned release hashes, not committed to this repository.
 
 The image patches vanilla at build time: legacy Paperclip exceeded the runtime heap while applying that patch. The service starts from the prepared cache instead.
+
+## Next pilot: private cloud checkpoints (opt-in)
+
+This is an **operator-run** A → B → A rehearsal, not the launcher’s slot allocator.
+The normal service is unchanged unless `REALMS_SLOT_MODE` is set. Use disposable
+worlds. Do not enable this on top of an existing world you want to keep: the pilot
+requires an empty slot and will refuse to replace existing `/data/world*` folders.
+
+1. Apply [migration 009](../../supabase/migrations/202612090009_render_realms_pilot_bucket.sql)
+   to create a separate private 40 MiB bucket. It does not grant browser access or
+   change Crisps. In Supabase Storage, enable the project's S3 protocol and obtain
+   S3 credentials **for local use only**. Never paste those credentials into Render,
+   the launcher, or chat. Use the S3 region shown by Supabase.
+2. With `boto3` installed locally and the AWS credential provider configured, run
+   `python3 tools/realms-render/mint-ticket.py PROJECT REGION world-a`. The helper
+   prints a signed PUT ticket for a new random checkpoint ID. Set those variables
+   in Render's secret environment settings, excluding the comment. Keep the pilot's
+   existing EULA and whitelist. Signed URLs are secrets too; use a new output ticket
+   each run and don't put them in logs or Git. Turn off auto-deploy for the rehearsal.
+3. Play A, then stop the service gracefully within the ticket lifetime. The process
+   asks Paper to `stop`, waits for save/shutdown, compresses the three world folders,
+   and uploads the next checkpoint. Confirm **`REALM CHECKPOINT UPLOADED`** and the
+   new object in Storage before moving on. Render may cut shutdown short; if that
+   happens, do not treat the new checkpoint as saved. Prior generations use different
+   object names and aren't deleted by the pilot. This pilot doesn't back up plugin
+   credentials, enforce Crisp membership, or handle ungraceful process death.
+4. Start a fresh deployment with a `world-b` ticket (`new` mode). After B, do the
+   same for A with `mint-ticket.py PROJECT REGION world-a --restore CHECKPOINT_ID`,
+   where the ID is the printed name for the completed A upload, without `.tar.gz`.
+   `restore` refuses to generate a blank replacement if the download is denied,
+   missing, malformed, or belongs to a different world. Verify your blocks and
+   inventory. Return the service to normal by removing `REALMS_SLOT_MODE`.
+
+The storage adapter has local protocol/format fixtures, not a verified hosted
+Supabase or Render recovery run. Delete disposable pilot objects after testing;
+there is no automatic cloud retention and project quota still applies.
+
+### Settings the pilot exposes
+
+| Environment setting | Options | When it matters |
+| --- | --- | --- |
+| `REALMS_SEED` | Empty for random, or a number/text seed | New world only |
+| `REALMS_WORLD_TYPE` | `default`, `flat`, `large-biomes`, `amplified` | New world only; amplified is a heavier experiment |
+| `REALMS_DIFFICULTY` | `peaceful`, `easy` (default), `normal`, `hard` | Set on startup; Paper may retain a world's locked difficulty |
+| `REALMS_GAME_MODE` | `survival` (default), `creative`, `adventure`, `spectator` | Default mode; does not force a returning player's saved mode |
+
+Future per-Realm settings could include PvP, Keep Inventory, mob spawning/griefing,
+fire spread, day/night and weather cycles, structures, Nether access, and the world
+border. Keep player cap, view distance and resource-heavy knobs operator-controlled
+until there's a load test at the Free limit. The pilot still has two player slots.
