@@ -261,6 +261,12 @@ try {
         + ' screen.$actionPerformed(friends); screen.$actionPerformed({$id1: 2});'
         + ' return [$rt_ustr(credits.$displayString), credits.$xPosition2, credits.$width19, calls];'
         + ' } finally { window.forgejsUI.openOverlay = old; } },'
+        + ' crispNativeLevel: function () {'
+        + ' cjj_CRC32__clinit_(); cjj_Tree__clinit_(); cjj_StaticTree__clinit_(); cjj_Deflate__clinit_();'
+        + ' var root = nmn_NBTTagCompound__init_0(), data = nmn_NBTTagCompound__init_0(), player = nmn_NBTTagCompound__init_0();'
+        + ' nmn_NBTTagCompound_setTag(root, $rt_str("Data"), data); nmn_NBTTagCompound_setTag(data, $rt_str("Player"), player);'
+        + ' var out = nle_EaglerOutputStream__init_1(); nmn_CompressedStreamTools_writeCompressed(root, out);'
+        + ' return new Uint8Array(nle_EaglerOutputStream_toByteArray(out).data); },'
         + ' realmArchiveRoundTrip: function (level, prepared, oldLevel) {'
         + ' function bytes(values) { return $rt_createByteArrayFromData(Array.from(values)); }'
         + ' function file(path) { return { $path0: $rt_str(path) }; }'
@@ -558,7 +564,13 @@ async function checkRealmArchive() {
     const [epkSize, restored, archive] = sb.__rig.realmArchiveRoundTrip(level);
     const boot = fs.readFileSync(path.join(PAGE_DIR, 'boot.js'), 'utf8');
     const prepare = vm.runInNewContext('(' + boot.slice(boot.indexOf('async function prepareCrispArchive'),
-        boot.indexOf('  // Keep the lease only')).trim() + ')', { Blob, DataView, Uint8Array, Uint32Array, Set, TextDecoder, CompressionStream, DecompressionStream });
+        boot.indexOf('  // Keep the lease only')).trim() + ')', { Blob, DataView, Uint8Array, Uint32Array, Set, TextDecoder, global: { __forgejsCrispCodec: require('../vendor/pako-2.1.0.min.js') } });
+    const nativeLevel = sb.__rig.crispNativeLevel();
+    const [, , nativeArchive] = sb.__rig.realmArchiveRoundTrip(nativeLevel);
+    const nativePrepared = new Uint8Array(await prepare(new Blob([nativeArchive])));
+    const [, nativeFiles] = sb.__rig.realmArchiveRoundTrip(nativeLevel, nativePrepared);
+    check('the portable codec reads actual client-written gzip and the native importer accepts its output',
+        !gunzipSync(Buffer.from(new Map(nativeFiles).get('worlds/Destination/level.dat'))).includes(Buffer.from('Player')));
     const cleaned = new Uint8Array(await prepare(new Blob([archive])));
     const [, normalized] = sb.__rig.realmArchiveRoundTrip(level, cleaned);
     const cleanFiles = new Map(normalized);
