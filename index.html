@@ -40,7 +40,7 @@
   <link rel="stylesheet" href="styles.css?v=3">
   <script>try{document.documentElement.setAttribute('data-style', localStorage.getItem('launcherStyle') === 'minecraft' ? 'minecraft' : 'standard');}catch(e){}</script>
 
-  <link rel="stylesheet" href="home.css?v=13">
+  <link rel="stylesheet" href="home.css?v=14">
   <link rel="stylesheet" href="settings.css?v=5">
   <link rel="stylesheet" href="browse.css?v=3">
   <link rel="stylesheet" href="packs.css?v=3">
@@ -59,6 +59,9 @@
   <script src="versions-data.js?v=5" defer></script>
   <script src="versions.js?v=12" defer></script>
   <script src="skin-preview.js?v=3" defer></script>
+  <script src="account-config.js?v=1" defer></script>
+  <script src="vendor/supabase/supabase-2.120.0.js" defer></script>
+  <script src="account-auth.js?v=1" defer></script>
   <script src="account.js?v=5" defer></script>
   <script src="settings.js?v=6" defer></script>
   <script src="shell.js?v=1" defer></script>
@@ -129,6 +132,11 @@
           </div>
 
           <div class="account-links" role="none">
+            <button id="account-google" type="button" role="menuitem" disabled aria-describedby="account-auth-status">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h5v16h-5M3 12h12m-4-4 4 4-4 4"/></svg>
+              <span>Sign in with Google</span>
+            </button>
+            <div class="account-auth-status" id="account-auth-status" role="status">Checking account…</div>
             <button type="button" role="menuitem" onclick="redirectToSettings()">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
               Settings
