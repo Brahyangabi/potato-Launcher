@@ -21,6 +21,12 @@ Run [`supabase/migrations/202612090001_launcher_sync.sql`](supabase/migrations/2
 
 When cloud and browser data differ on sign-in or after **Check cloud settings**, choose which copy to use. Restoring reloads the launcher and keeps a local backup of the previous supported settings under `potato.accountSyncBackup`. Sync saves only locally changed keys during a session, with last write winning if two devices edit the same setting. Guest play never saves to the account. Worlds, mod JARs, pack ZIPs, and sign-in tokens are not part of the settings backup or sync payload.
 
+## Enable Friends
+
+Run [`supabase/migrations/202612090002_launcher_friends.sql`](supabase/migrations/202612090002_launcher_friends.sql) in the hosted project's **SQL Editor**. Signed-in players open the Friends icon next to the bell and claim a unique Friends name (3–24 letters, digits or underscores, case-insensitive). This is separate from their Minecraft username; share this name to receive a request. Use **Refresh** to check for updates while the popup is open.
+
+The account holder can see only their own relationship list. Only the recipient can accept; either side can remove a relationship. The Friends popup does not expose Google emails or account IDs. This step adds friendship only, not presence or world joining.
+
 ## Joining friends: two separate pieces
 
 - **Social and discovery (Supabase):** accounts, accepted friend invites, and short-lived joinable-world announcements. Use row-level policies so only accepted friends see a friends-only session. Host opt-in, expiry, and revocation are part of the design; never make IP addresses or session secrets public. The launcher can display a Join action once a compatible game client can consume the session ticket.

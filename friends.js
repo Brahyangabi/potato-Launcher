@@ -1,0 +1,130 @@
+(function () {
+    'use strict';
+    document.addEventListener('DOMContentLoaded', () => {
+        const wrap = document.getElementById('friends-wrap');
+        if (!wrap) return;
+        const toggle = wrap.querySelector('#friends-btn');
+        const panel = wrap.querySelector('#friends-panel');
+        const status = wrap.querySelector('[role=status]');
+        const content = wrap.querySelector('.friends-content');
+        const form = wrap.querySelector('form');
+        const input = form.querySelector('input');
+        const label = form.querySelector('label');
+        const submit = form.querySelector('button');
+        const own = wrap.querySelector('.friends-own');
+        const refresh = wrap.querySelector('[data-refresh]');
+        let session = null;
+        let result = null;
+        let busy = false;
+        const valid = /^[a-z0-9_]{3,24}$/;
+
+        function draw() {
+            form.hidden = !result;
+            refresh.hidden = !session;
+            content.hidden = !result || !result.handle;
+            own.textContent = result?.handle ? 'Your Friends name: ' + result.handle : '';
+            if (!result) {
+                content.querySelectorAll('ul').forEach(list => list.replaceChildren());
+                return;
+            }
+            label.textContent = result.handle ? 'Enter a player’s Friends name' : 'Choose your Friends name';
+            submit.textContent = result.handle ? 'Send request' : 'Claim name';
+            for (const state of ['friend', 'incoming', 'sent']) {
+                const list = content.querySelector('[data-list=' + state + ']');
+                list.replaceChildren();
+                for (const entry of result.entries) {
+                    if (entry.state !== state || typeof entry.handle !== 'string' || !valid.test(entry.handle)) continue;
+                    const row = document.createElement('li');
+                    const name = document.createElement('span');
+                    name.textContent = entry.handle;
+                    row.append(name);
+                    const actions = state === 'incoming' ? [['Accept', 'accept'], ['Decline', 'remove']]
+                        : [[state === 'friend' ? 'Remove' : 'Cancel', 'remove']];
+                    for (const [text, action] of actions) {
+                        const button = document.createElement('button');
+                        button.type = 'button';
+                        button.textContent = text;
+                        button.setAttribute('aria-label', text + ' ' + entry.handle);
+                        button.addEventListener('click', () => request(action, entry.handle));
+                        row.append(button);
+                    }
+                    list.append(row);
+                }
+                if (!list.children.length) {
+                    const empty = document.createElement('li');
+                    empty.textContent = { friend: 'No friends yet.', incoming: 'No incoming requests.', sent: 'No sent requests.' }[state];
+                    list.append(empty);
+                }
+            }
+        }
+
+        async function request(action, name = null) {
+            const current = session;
+            if (!current || busy) return;
+            busy = true;
+            panel.setAttribute('aria-busy', 'true');
+            status.textContent = 'Loading Friends…';
+            try {
+                const { data, error } = await current.client.rpc('launcher_friends', { action, name });
+                if (session !== current) return;
+                if (error) throw error;
+                if (!data || !Array.isArray(data.entries)) throw new Error('Invalid response');
+                result = data;
+                if (action === 'claim' || action === 'send') input.value = '';
+                draw();
+                status.textContent = { claim: 'Friends name claimed.', send: 'Friend request sent.', accept: 'Friend request accepted.', remove: 'List updated.' }[action] || '';
+            } catch (error) {
+                if (session !== current) return;
+                status.textContent = error.code === 'PGRST202' ? 'Friends is not set up on this site yet.'
+                    : error.code === 'P0001' ? error.message : 'Couldn’t load or update Friends. Try Refresh.';
+            } finally {
+                if (session === current) {
+                    busy = false;
+                    panel.removeAttribute('aria-busy');
+                }
+            }
+        }
+
+        function setOpen(open, focus = false) {
+            panel.hidden = !open;
+            toggle.setAttribute('aria-expanded', String(open));
+            if (open) {
+                panel.focus();
+                if (session) request('list');
+            } else if (focus) toggle.focus();
+        }
+        toggle.addEventListener('click', () => setOpen(panel.hidden));
+        refresh.addEventListener('click', () => request('list'));
+        document.addEventListener('click', event => {
+            if (!panel.hidden && !wrap.contains(event.target)) setOpen(false);
+        });
+        panel.addEventListener('keydown', event => {
+            if (event.key === 'Escape') {
+                event.stopPropagation();
+                setOpen(false, true);
+            }
+        });
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            const name = input.value.trim().toLowerCase();
+            if (!valid.test(name)) {
+                status.textContent = 'Use 3–24 letters, numbers, or underscores.';
+                return;
+            }
+            if (result) request(result.handle ? 'send' : 'claim', name);
+        });
+        window.addEventListener('potato-account-session', event => {
+            const { client, user } = event.detail;
+            if (session && user && session.id === user.id) return;
+            session = user ? { client, id: user.id } : null;
+            busy = false;
+            result = null;
+            input.value = '';
+            panel.removeAttribute('aria-busy');
+            status.textContent = session ? '' : 'Sign in with Google from your profile menu to use Friends.';
+            draw();
+            if (session && !panel.hidden) setTimeout(() => request('list'), 0);
+        });
+        draw();
+    });
+}());

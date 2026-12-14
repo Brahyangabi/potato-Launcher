@@ -1,0 +1,56 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { JSDOM } = require('jsdom');
+const file = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
+
+(async () => {
+    const dom = new JSDOM(file('index.html'), { runScripts: 'outside-only' });
+    const { window } = dom;
+    const { document } = window;
+    const ready = new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve));
+    window.eval(file('friends.js'));
+    await ready;
+    const panel = document.getElementById('friends-panel');
+    const toggle = document.getElementById('friends-btn');
+    const status = panel.querySelector('[role=status]');
+    const input = panel.querySelector('input');
+    const calls = [];
+    let handle = null;
+    const client = { async rpc(fn, args) {
+        assert.equal(fn, 'launcher_friends');
+        calls.push([args.action, args.name]);
+        if (args.action === 'claim') handle = args.name;
+        return { data: { handle, entries: args.action === 'accept'
+            ? [{ handle: 'alex', state: 'friend' }] : [{ handle: 'alex', state: 'incoming' }] } };
+    } };
+    const wait = () => new Promise(resolve => setTimeout(resolve, 10));
+    const session = user => window.dispatchEvent(new window.CustomEvent('potato-account-session', { detail: { client, user } }));
+    toggle.click();
+    assert.equal(panel.hidden, false);
+    assert.match(status.textContent, /Sign in/);
+    assert.equal(calls.length, 0);
+    session({ id: 'one' });
+    await wait();
+    assert.match(panel.querySelector('label').textContent, /Choose/);
+    input.value = 'Potato';
+    panel.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    await wait();
+    assert.deepEqual(calls[1], ['claim', 'potato']);
+    panel.querySelector('[aria-label="Accept alex"]').click();
+    await wait();
+    assert.deepEqual(calls[2], ['accept', 'alex']);
+    assert.match(panel.querySelector('[data-list=friend]').textContent, /alex/);
+    input.value = 'Other_Player';
+    panel.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+    await wait();
+    assert.deepEqual(calls[3], ['send', 'other_player']);
+    session(null);
+    assert.equal(panel.querySelector('form').hidden, true);
+    assert.equal(panel.querySelector('[data-list=friend]').textContent, '');
+    panel.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(panel.hidden, true);
+    window.close();
+    console.log('FRIENDS POPUP OK');
+})().catch(error => { console.error(error); process.exitCode = 1; });
