@@ -40,14 +40,17 @@
                     row.append(name);
                     const actions = state === 'incoming' ? [['Accept', 'accept'], ['Decline', 'remove']]
                         : [[state === 'friend' ? 'Remove' : 'Cancel', 'remove']];
+                    const controls = document.createElement('span');
+                    controls.className = 'account-links friends-actions';
                     for (const [text, action] of actions) {
                         const button = document.createElement('button');
                         button.type = 'button';
                         button.textContent = text;
                         button.setAttribute('aria-label', text + ' ' + entry.handle);
                         button.addEventListener('click', () => request(action, entry.handle));
-                        row.append(button);
+                        controls.append(button);
                     }
+                    row.append(controls);
                     list.append(row);
                 }
                 if (!list.children.length) {

@@ -1017,7 +1017,8 @@ body.versions-dragging .versions-panel { transition: none; }
 .home.account-open .topbar { z-index: 50; }
 
 /* --- dropdown --- */
-.home .account-menu {
+.home .account-menu,
+.home .friends-panel {
   position: absolute;
   top: calc(100% + 12px);
   right: 0;
@@ -1027,6 +1028,8 @@ body.versions-dragging .versions-panel { transition: none; }
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 4px;
   box-shadow: 0 26px 60px rgba(0, 0, 0, 0.62);
+}
+.home .account-menu {
   opacity: 0;
   transform: translateY(-6px);
   pointer-events: none;
@@ -1473,28 +1476,25 @@ body.versions-dragging .versions-panel { transition: none; }
 
 .home .account-links [hidden] { display: none; }
 
-/* Friends follows the notification dropdown's proportions and typography. */
+/* Friends shares the profile popup shell and account controls. */
 .home .friends-wrap { position: relative; }
 .home .friends-panel {
-  position: absolute; z-index: 60; right: 0; top: calc(100% + 12px);
   width: min(338px, calc(100vw - 72px)); max-height: min(440px, 75vh);
   overflow: auto; box-sizing: border-box; scrollbar-width: thin;
-  color: var(--text); background: var(--panel);
-  border: 1px solid var(--line2); border-radius: 4px;
-  box-shadow: 0 26px 60px rgba(0, 0, 0, 0.62);
+  color: rgba(255, 255, 255, 0.72);
   font-family: var(--sans); text-align: left;
 }
 .home .friends-panel [hidden] { display: none; }
 .home .friends-panel header, .home .friends-panel form div, .home .friends-panel li {
   display: flex; align-items: center; gap: 8px;
 }
-.home .friends-panel header { justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.home .friends-panel header { justify-content: space-between; }
 .home .friends-panel h2 { font-size: 13px; font-weight: 600; margin: 0; color: var(--text-bright); }
 .home .friends-panel form, .home .friends-panel .friends-content { padding: 10px 14px; }
-.home .friends-panel .friends-content { border-top: 1px solid var(--border); }
+.home .friends-panel .friends-content { border-top: 1px solid rgba(255, 255, 255, 0.08); }
 .home .friends-panel h3, .home .friends-panel label {
-  font: 11px var(--mono); letter-spacing: .06em; text-transform: uppercase;
-  color: var(--text); margin: 0 0 6px;
+  font: 600 12px var(--sans);
+  color: inherit; margin: 0 0 6px;
 }
 .home .friends-panel label { display: block; }
 .home .friends-panel p { margin: 10px 14px; font-size: 13px; line-height: 1.35; }
@@ -1502,16 +1502,17 @@ body.versions-dragging .versions-panel { transition: none; }
 .home .friends-panel p:empty { display: none; }
 .home .friends-panel ul { list-style: none; padding: 0; margin: 0 0 10px; }
 .home .friends-panel ul:last-child { margin-bottom: 0; }
-.home .friends-panel li { min-height: 28px; padding: 4px 0; font-size: 13px; border-bottom: 1px solid var(--border); }
+.home .friends-panel li { min-height: 28px; padding: 4px 0; font-size: 13px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
 .home .friends-panel li:last-child { border-bottom: 0; }
 .home .friends-panel li span { flex: 1; overflow-wrap: anywhere; min-width: 0; }
-.home .friends-panel button, .home .friends-panel input {
-  font: 600 12px var(--sans); padding: 5px 8px; color: var(--text);
-  background: var(--bg3); border: 1px solid var(--border); border-radius: 3px;
+.home .friends-panel input {
+  flex: 1; min-width: 0; padding: 7px 8px; font: inherit; color: #fff;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 3px;
 }
-.home .friends-panel button { cursor: pointer; white-space: nowrap; }
-.home .friends-panel button:hover { color: var(--text-bright); border-color: var(--line2); }
-.home .friends-panel button:focus-visible, .home .friends-panel input:focus-visible { outline: 2px solid var(--accent-hi); outline-offset: 2px; }
-.home .friends-panel input { flex: 1; min-width: 0; }
-.home .friends-panel button[type="submit"] { color: var(--text-bright); border-color: var(--accent-dim); }
-.home .friends-panel button[type="submit"]:hover { border-color: var(--accent-hi); background: var(--accent-glow); }
+.home .friends-panel .account-links button { width: auto; padding: 6px 8px; white-space: nowrap; }
+.home .friends-panel .account-links { padding: 0; }
+.home .friends-panel .account-links [hidden] { display: none; }
+.home .friends-panel :is(button, input):focus-visible { outline: 2px solid var(--accent-hi); outline-offset: 2px; }
+
+.home .friends-panel li .friends-actions { display: flex; flex: none; gap: 4px; }
