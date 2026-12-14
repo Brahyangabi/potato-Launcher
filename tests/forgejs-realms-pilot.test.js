@@ -18,11 +18,12 @@ async function test() {
         doc.querySelector('[data-tab=realms]').click();
         assert.match(doc.querySelector('.pot-content').textContent, /does not wake a specific world/);
         const address = doc.querySelector('.pot-realms-card input');
+        assert.equal(address.value, 'potato-launcher.onrender.com');
         const submit = () => address.form.dispatchEvent(new window.Event('submit', { cancelable: true }));
         address.value = 'wss://test.onrender.com/?secret=do-not-accept';
         submit();
         assert.match(doc.querySelector('form [role=status]').textContent, /no path or port/);
-        address.value = 'test.onrender.com';
+        address.value = 'potato-launcher.onrender.com';
         submit();
         assert.match(doc.querySelector('form [role=status]').textContent, /title screen/);
         assert.equal(calls.length, 0);
@@ -47,7 +48,7 @@ async function test() {
         title = true;
         submit(); submit();
         await new Promise((resolve) => setImmediate(resolve));
-        assert.deepEqual(calls, [['wss://test.onrender.com/', null]]);
+        assert.deepEqual(calls, [['wss://potato-launcher.onrender.com/', null]]);
         assert.equal(window.forgejsUI.isOverlayOpen(), false);
     } finally {
         window.close();
