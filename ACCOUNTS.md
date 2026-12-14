@@ -29,6 +29,12 @@ The account holder can see only their own relationship list. Only the recipient 
 
 To show skin pictures, also run [`supabase/migrations/202612090003_friend_avatars.sql`](supabase/migrations/202612090003_friend_avatars.sql). The launcher publishes only a small PNG head crop from the equipped launcher skin, not the full skin. Only accepted friends can fetch it; pending requests and guests use the placeholder. Without this migration, Friends still works with placeholders.
 
+## ForgeJS 1.12.2 Friends and public server join
+
+Run [`supabase/migrations/202612090004_forgejs_presence.sql`](supabase/migrations/202612090004_forgejs_presence.sql) after the Friends and avatar migrations. Keep the signed-in launcher tab open when launching ForgeJS. The title-screen **Friends** button takes the former Edit Profile slot; change the equipped profile from the launcher. Open ForgeJS Friends to see your accepted friends' avatars and online status. A client heartbeat expires after 75 seconds if it stops reaching the service. This status means ForgeJS is online, not simply that the account is signed in on the launcher.
+
+Players can opt in to sharing their current public server using the checkbox in the ForgeJS Friends menu. The address is visible to accepted friends only. The client does not advertise hidden or cookie-enabled servers, local/LAN games, addresses with credentials or queries, or endpoints without a public-looking hostname and secure WebSocket transport. Join is available from the title screen, checks the friend's current endpoint again and uses the client's normal multiplayer connection, so any server-side restrictions still apply. World invites and relay sharing are not included.
+
 ## Joining friends: two separate pieces
 
 - **Social and discovery (Supabase):** accounts, accepted friend invites, and short-lived joinable-world announcements. Use row-level policies so only accepted friends see a friends-only session. Host opt-in, expiry, and revocation are part of the design; never make IP addresses or session secrets public. The launcher can display a Join action once a compatible game client can consume the session ticket.
