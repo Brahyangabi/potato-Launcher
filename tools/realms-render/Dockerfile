@@ -6,7 +6,7 @@ ADD --chmod=644 --checksum=sha256:3a2041807f492dcdc34ebb324a287414946e3e05ec3df6
 COPY --chmod=755 start.sh /opt/realms-start.sh
 
 # Render supplies PORT; preserve the same non-root user in CI and on Render.
-RUN mkdir -p /data && chown 1000:1000 /data && chmod 0644 /opt/pilot-plugins/*.jar /opt/paper-1.12.2-1620.jar
+RUN mkdir -p /data && chown 1000:1000 /data && chmod 0755 /opt/pilot-plugins && chmod 0644 /opt/pilot-plugins/*.jar /opt/paper-1.12.2-1620.jar
 WORKDIR /data
 USER 1000:1000
 ENV MALLOC_ARENA_MAX=1
