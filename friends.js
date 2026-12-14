@@ -18,8 +18,38 @@
         let busy = false;
         const valid = /^[a-z0-9_]{3,24}$/;
 
+        const tabs = Array.from(content.querySelectorAll('[role=tab]'));
+        const setup = panel.querySelector('.friends-setup');
+        const addView = panel.querySelector('#friends-view-add');
+        const count = panel.querySelector('.friends-count');
+
+        function selectTab(name, focus = false) {
+            for (const tab of tabs) {
+                const selected = tab.dataset.tab === name;
+                tab.setAttribute('aria-selected', String(selected));
+                tab.tabIndex = selected ? 0 : -1;
+                document.getElementById(tab.getAttribute('aria-controls')).hidden = !selected;
+                if (selected && focus) tab.focus();
+            }
+        }
+        tabs.forEach((tab, index) => {
+            tab.addEventListener('click', () => selectTab(tab.dataset.tab));
+            tab.addEventListener('keydown', event => {
+                const next = { ArrowRight: (index + 1) % tabs.length,
+                    ArrowLeft: (index + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
+                if (next === undefined) return;
+                event.preventDefault();
+                selectTab(tabs[next].dataset.tab, true);
+            });
+        });
+
         function draw() {
             form.hidden = !result;
+            const destination = result?.handle ? addView : setup;
+            if (form.parentElement !== destination) destination.append(form);
+            const incoming = result?.entries.filter(entry => entry.state === 'incoming').length || 0;
+            count.textContent = String(incoming);
+            count.hidden = !incoming;
             refresh.hidden = !session;
             content.hidden = !result || !result.handle;
             own.textContent = result?.handle ? 'Your Friends name: ' + result.handle : '';
@@ -92,6 +122,7 @@
             panel.hidden = !open;
             toggle.setAttribute('aria-expanded', String(open));
             if (open) {
+                selectTab('list');
                 panel.focus();
                 if (session) request('list');
             } else if (focus) toggle.focus();
@@ -122,6 +153,7 @@
             session = user ? { client, id: user.id } : null;
             busy = false;
             result = null;
+            selectTab('list');
             input.value = '';
             panel.removeAttribute('aria-busy');
             status.textContent = session ? '' : 'Sign in with Google from your profile menu to use Friends.';
