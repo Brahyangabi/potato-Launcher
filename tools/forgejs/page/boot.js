@@ -1539,7 +1539,7 @@
   // Native format-1 exports use EPK v2 with uncompressed framing. Only accept
   // that dialect for automatic import; bound both archive and nested level NBT.
   async function prepareCrispArchive(blob) {
-    var max = 6291456;
+    var max = 20 * 1024 * 1024, maxMetadata = 6 * 1024 * 1024;
     if (!blob || blob.size > max) throw new Error('Checkpoint exceeds the size limit.');
     var bytes = new Uint8Array(await blob.arrayBuffer());
     var section = 'EPK header';
@@ -1576,7 +1576,7 @@
       var chunks = [], size = 0;
       inflater.onData = function (chunk) {
         size += chunk.length;
-        if (size > max) invalid(section + ' exceeds the decompressed size limit');
+        if (size > maxMetadata) invalid(section + ' exceeds the decompressed size limit');
         chunks.push(chunk);
       };
       if (!inflater.push(data, true) || !inflater.ended || inflater.err) invalid(section + ' has invalid or incomplete gzip data');
@@ -1745,12 +1745,13 @@
         var archive = host.backup || await client.crispSaveWorld(id);
         if (!archive) return 'Could not export the world. Your last cloud checkpoint is unchanged.';
         host.backup = archive;
-        if (archive.byteLength > 6291456) return 'The save exceeds 6 MiB. Download the local backup below.';
+        if (archive.byteLength > 20971520) return 'The save exceeds 20 MiB. Download the local backup below.';
         var ready = await channel.crispRelay('unpublish', id, host.lease);
         if (!ready || !ready.ok) return 'The reservation expired. Download the local backup below.';
         host.lan = null;
         progress('Uploading the saved world…');
-        var saved = await channel.crispUpload(id, host.lease, new Blob([archive], { type: 'application/octet-stream' }));
+        var saved = await channel.crispUpload(id, host.lease, new Blob([archive], { type: 'application/octet-stream' }),
+          function (sent, total) { progress('Uploading checkpoint… ' + Math.floor(100 * sent / total) + '%'); });
         if (!saved || !saved.ok) return 'Could not commit the checkpoint. Your local backup is available below.';
         if (crispHost === host) crispHost = null;
         return 'Checkpoint saved. A friend can now press Play to host it.';
@@ -1881,7 +1882,7 @@
       var size = state.checkpoint_bytes;
       if (Number.isInteger(size) && size > 0) {
         var displaySize = size < 1048576 ? Math.ceil(size / 1024) + ' KiB' : (size / 1048576).toFixed(2) + ' MiB';
-        sizeLabel.textContent = 'Saved EPK: ' + displaySize + ' / 6 MiB' + (size >= 5033165 ? ' · Near the upload limit' : '');
+        sizeLabel.textContent = 'Saved EPK: ' + displaySize + ' / 20 MiB' + (size >= 16777216 ? ' · Near the upload limit' : '');
       }
       button('Refresh', function () {});
       if (crispFollower && crispFollower.id === id) button('Cancel Auto Handoff', stopCrispFollowing);
@@ -1952,11 +1953,13 @@
         var client = global.forgejsClient;
         if (!client || !client.canJoinFriend || !client.canJoinFriend()) return 'Save and quit, export its EPK backup, then return to the title screen.';
         var file = upload.files && upload.files[0];
-        if (!file || file.size > 6291456) return 'Select an exported EPK up to 6 MiB.';
+        if (!file || file.size > 20971520) return 'Select an exported EPK up to 20 MiB.';
         var ready = await channel.crispRelay('unpublish', id, host.lease);
         if (!ready || !ready.ok) return 'Could not confirm your host reservation.';
         host.lan = null;
-        var result = await channel.crispUpload(id, host.lease, file);
+        var result = await channel.crispUpload(id, host.lease, file, function (sent, total) {
+          status.textContent = 'Uploading checkpoint… ' + Math.floor(100 * sent / total) + '%';
+        });
         if (!result || !result.ok) return 'Upload did not commit. The previous checkpoint stays available.';
         if (crispHost === host) crispHost = null;
         return 'Checkpoint saved. A friend can reserve the next host session.';

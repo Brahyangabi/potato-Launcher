@@ -908,7 +908,7 @@
     C.crispLaunchWorld = function (id, label, archive) {
       var game = mc();
       if (!launchHook || !tickHook || task || !game || game.$world || !C.canJoinFriend() ||
-          (archive && (!(archive instanceof ArrayBuffer) || archive.byteLength > 6291456))) return Promise.resolve(null);
+          (archive && (!(archive instanceof ArrayBuffer) || archive.byteLength > 20971520))) return Promise.resolve(null);
       // The importer uses the supplied name as its folder. Never reuse an old
       // local folder: if an import fails, it cannot replace a prior save.
       var salt = new Uint32Array(3); window.crypto.getRandomValues(salt);

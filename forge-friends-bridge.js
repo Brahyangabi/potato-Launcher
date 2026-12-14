@@ -7,6 +7,36 @@
         if (account && user && account.id === user.id) return;
         account = user ? { client, id: user.id } : null;
     });
+    const CHUNK_BYTES = 6 * 1024 * 1024;
+    const MAX_BYTES = 20 * 1024 * 1024;
+    function uploadLargeCheckpoint(active, path, file, progress) {
+        // Supabase recommends the direct storage endpoint for resumable uploads.
+        const base = window.PotatoAccountConfig?.supabaseUrl;
+        const project = typeof base === 'string' && /^https:\/\/([a-z0-9]+)\.supabase\.co\/?$/.exec(base);
+        if (!project || !window.tus?.Upload) return Promise.reject(new Error('Resumable uploads are unavailable'));
+        const origin = `https://${project[1]}.storage.supabase.co`;
+        return new Promise((resolve, reject) => {
+            const upload = new window.tus.Upload(file, {
+                endpoint: origin + '/storage/v1/upload/resumable',
+                chunkSize: CHUNK_BYTES,
+                retryDelays: [0, 1000, 3000, 5000, 10000],
+                storeFingerprintForResuming: false,
+                metadata: { bucketName: 'forgejs-crisps', objectName: path, contentType: 'application/octet-stream' },
+                async onBeforeRequest(request) {
+                    // Do not attach the opener's token to a different origin, even
+                    // if an upload URL returned by Storage is unexpected.
+                    if (active !== account || new URL(request.getURL(), origin).origin !== origin) throw new Error('Upload no longer authorized');
+                    const { data, error } = await active.client.auth.getSession();
+                    if (error || active !== account || !data?.session?.access_token || data.session.user?.id !== active.id) throw new Error('Upload no longer authorized');
+                    request.setHeader('Authorization', 'Bearer ' + data.session.access_token);
+                },
+                onProgress: progress,
+                onError: reject,
+                onSuccess: resolve
+            });
+            upload.start();
+        });
+    }
     window.PotatoForgeFriends = Object.freeze({
         open() {
             const active = account;
@@ -46,16 +76,21 @@
                     const { data, error } = await active.client.storage.from('forgejs-crisps').download(status.checkpoint);
                     return active === account && !error ? data : null;
                 },
-                async crispUpload(crisp, lease, file) {
+                async crispUpload(crisp, lease, file, progress) {
                     if (active !== account || !uuid(crisp) || !uuid(lease) ||
-                        !file || file.size < 16 || file.size > 6291456 || typeof file.slice !== 'function') return { failed: true };
+                        !file || file.size < 16 || file.size > MAX_BYTES || typeof file.slice !== 'function') return { failed: true };
                     const header = new Uint8Array(await file.slice(0, 8).arrayBuffer());
                     if (String.fromCharCode(...header) !== 'EAGPKG$$' || active !== account) return { failed: true };
                     const path = `${crisp}/${lease}.epk`;
                     const bucket = active.client.storage.from('forgejs-crisps');
-                    const { error } = await bucket.upload(path, file, { contentType: 'application/octet-stream', upsert: false });
+                    try {
+                        if (file.size > CHUNK_BYTES) await uploadLargeCheckpoint(active, path, file, progress);
+                        else {
+                            const { error } = await bucket.upload(path, file, { contentType: 'application/octet-stream', upsert: false });
+                            if (error) return { failed: true };
+                        }
+                    } catch (error) { return { failed: true }; }
                     if (active !== account) return { guest: true };
-                    if (error) return { failed: true };
                     const result = await relay('commit', crisp, lease);
                     if (result?.ok && active === account) {
                         if (result.previous && result.previous !== path) await bucket.remove([result.previous]).catch(() => {});
