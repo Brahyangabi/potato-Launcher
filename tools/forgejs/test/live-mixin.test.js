@@ -251,6 +251,28 @@ try {
         + ' return joined.then(function (ok) { return [ok, target.endpoint, target.code, game.$currentScreen.$relay ? $rt_ustr(game.$currentScreen.$relay.$address1) : window.forgejsBridge.error, game.$currentScreen.$code1 && $rt_ustr(game.$currentScreen.$code1)]; }).finally(function () {'
         + ' nmc_Minecraft_theMinecraft = previous; nmc_Minecraft_displayGuiScreen = display; nmcg_GuiScreen__init_ = initGui;'
         + ' nlesl_LANServerController_lanRelaySocket = previousSocket; nlesl_LANServerController_currentCode = previousCode; }); },'
+        + ' lanWhitelistTraffic: function () {'
+        + ' var saved = nlesi_ClientPlatformSingleplayer_sendPacketTeaVM;'
+        + ' var forwarded = [], kicked = [], closed = 0;'
+        + ' nlesi_ClientPlatformSingleplayer_sendPacketTeaVM = function (channel, data) { forwarded.push($rt_ustr(channel)); };'
+        + ' function peer(id) {'
+        + ' var listener = new nlei_PlatformWebRTC$LANPeer$lambda$new$4$lambda$_12_1;'
+        + ' listener.$_096 = new nlei_PlatformWebRTC$LANPeer;'
+        + ' listener.$_096.$ipcChannel = $rt_str(id);'
+        + ' listener.$_096.$dataChannel0 = { readyState: "open", send: function (bytes) { kicked.push(Array.from(new Uint8Array(bytes))); }, close: function () { closed++; } };'
+        + ' return otji_JS_function(listener, "$handleEvent$exported$0"); }'
+        + ' function packet(name) { return Uint8Array.from([0, 0, name.length].concat(Array.from(name, function (c) { return c.charCodeAt(0); }), [0])).buffer; }'
+        + ' var api = window.forgejsClient;'
+        + ' return new Promise(function (resolve) {'
+        + ' try {'
+        + ' api.writeLANWhitelist(true, ["Alex"]); api.testSnapshotLANWhitelist();'
+        + ' var yes = peer("allowed"), no = peer("denied"), bad = peer("invalid");'
+        + ' yes({ data: packet("aLeX") }); no({ data: packet("Steve") });'
+        + ' no({ data: packet("Alex") }); bad({ data: Uint8Array.from([0, 0, 16, 65]).buffer });'
+        + ' api.writeLANWhitelist(true, []); api.testSnapshotLANWhitelist(); peer("empty")({ data: packet("Alex") });'
+        + ' api.writeLANWhitelist(false, []); api.testSnapshotLANWhitelist(); peer("disabled")({ data: packet("Steve") });'
+        + ' setTimeout(function () { resolve([forwarded, kicked, closed]); }, 525);'
+        + ' } finally { nlesi_ClientPlatformSingleplayer_sendPacketTeaVM = saved; window.localStorage.removeItem("potato.forgejs.lanWhitelist"); api.testSnapshotLANWhitelist(); } }); },'
         + ' friendSocketCases: function () {'
         + ' var previous = nmc_Minecraft_theMinecraft;'
         + ' var ws = new nles_WebSocketNetworkManager();'
@@ -385,7 +407,8 @@ try {
             };
         };
     `;
-    const joinFixture = epilogue.replace('  function installScreenQueue() {', `
+    const joinFixture = epilogue.replace('  C.v = 2;',
+        '  C.testSnapshotLANWhitelist = snapshotLANWhitelist;\n  C.v = 2;').replace('  function installScreenQueue() {', `
       C.testCtmJoinGate = function () {
         var game = { $world: {}, $player: null, $currentScreen: null };
         ctmObserveJoin(game, true, 0);
@@ -463,6 +486,14 @@ const waitFor = async (predicate, ms) => {
     const lanJoin = await sb.__rig.friendLanCase();
     check('LAN Join opens the native relay screen with the live relay URI and code',
         JSON.stringify(lanJoin) === JSON.stringify([true, 'wss://relay.example.org/', 'ABC12', 'wss://relay.example.org/', 'ABC12']), JSON.stringify(lanJoin));
+
+    const lanTraffic = await sb.__rig.lanWhitelistTraffic();
+    check('LAN whitelist admits only matching usernames before IPC, and disabled mode passes through',
+        JSON.stringify(lanTraffic[0]) === JSON.stringify(['allowed', 'disabled']), JSON.stringify(lanTraffic[0]));
+    check('LAN whitelist rejects unmatched/malformed/empty-list logins with native disconnect frames and closes peers',
+        lanTraffic[1].length === 3 && lanTraffic[2] === 3 && lanTraffic[1].every(packet =>
+            packet[0] === 0 && packet[1] === 0 && packet[2] === packet.length - 3 &&
+            JSON.parse(String.fromCharCode(...packet.slice(3))).text === 'You are not white-listed on this server!'), JSON.stringify(lanTraffic));
 
     check('the client still loads with the epilogue spliced in', loadError === null,
         loadError && loadError.message);

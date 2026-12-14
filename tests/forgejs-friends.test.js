@@ -10,13 +10,14 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     const { window } = dom;
     const { document } = window;
     const heartbeats = [];
-    let joined, finishJoin, online = true, invites = [];
+    let joined, finishJoin, online = true, invites = [], savedWhitelist;
+    const customAvatar = 'data:image/png;base64,AAAA';
     const inviteCalls = [];
     window.console.log = () => {};
     window.opener = { PotatoForgeFriends: { open: () => ({ read(beat, endpoint) {
         heartbeats.push([beat, endpoint]);
         return { ready: true, invites, friends: [
-            { handle: 'alex', online, endpoint: 'wss://play.example.org/' },
+            { handle: 'alex', avatar: customAvatar, online, endpoint: 'wss://play.example.org/' },
             { handle: 'steve', online: false, endpoint: 'wss://play.example.org/' },
             { handle: 'local', online: true, endpoint: 'wss://127.0.0.1/' },
             { handle: 'private', online: true, endpoint: 'wss://play.example.org/?token=hidden' }
@@ -28,6 +29,8 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
         return action === 'accept' ? { endpoint: 'wss://relay.example.org/', lan_code: 'ABC12' } : {};
     } }) } };
     window.forgejsClient = { canJoinFriend: () => true, friendServer: () => 'wss://my.example.org/', joinFriend(endpoint, code) { joined = code ? [endpoint, code] : endpoint; return new Promise(resolve => { finishJoin = resolve; }); } };
+    Object.assign(window.forgejsClient, { readLANWhitelist: () => ({ enabled: false, names: [] }),
+        writeLANWhitelist: (enabled, names) => { savedWhitelist = [enabled, Array.from(names)]; return true; } });
     window.eval(boot);
     window.forgejsUI.openOverlay('friends');
     await tick();
@@ -62,6 +65,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     window.forgejsClient.friendLAN = () => ({ endpoint: 'wss://relay.example.org/', code: 'ABC12', hidden: true });
     window.forgejsUI.openOverlay('invite');
     await tick();
+    assert.equal(document.querySelector('[aria-label="Invite alex"]').closest('.pot-friend-row').querySelector('img').getAttribute('src'), customAvatar);
     document.querySelector('[aria-label="Invite alex"]').click();
     await tick();
     assert.deepEqual(inviteCalls[0], ['send', 'alex', 'wss://relay.example.org/', 'ABC12']);
@@ -70,12 +74,20 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     window.forgejsUI.openOverlay('friends');
     await tick();
     assert.match(document.querySelector('.pot-invite-toast').textContent, /alex invited you/);
+    assert.equal(document.querySelector('.pot-invite-toast img').getAttribute('src'), customAvatar);
     document.querySelector('.pot-invite-toast button').click();
     await tick();
     assert.deepEqual(joined, ['wss://relay.example.org/', 'ABC12']);
     finishJoin(true);
     await tick();
     assert.equal(document.querySelector('.pot-invite-toast'), null);
+    window.forgejsUI.openOverlay('whitelist');
+    const form = document.querySelector('.pot-whitelist');
+    form.querySelector('input').checked = true;
+    form.querySelector('textarea').value = 'Alex, alex, Steve';
+    form.dispatchEvent(new window.Event('submit', { cancelable: true }));
+    assert.deepEqual(savedWhitelist, [true, ['Alex', 'Steve']]);
+    assert.equal(window.forgejsUI.isOverlayOpen(), false);
     dom.window.close();
     console.log('FORGEJS FRIENDS OK');
 })().catch(error => { console.error(error); process.exitCode = 1; process.exit(); });

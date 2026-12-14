@@ -535,11 +535,104 @@
     };
   }
 
+  var WHITELIST_ID = 4246;
+  var LAN_WHITELIST_KEY = 'potato.forgejs.lanWhitelist';
+  var lanAllowed = null;
+  var lanWhitelistHooked = false;
+  function readLANWhitelist() {
+    try {
+      var value = JSON.parse(window.localStorage.getItem(LAN_WHITELIST_KEY) || 'null');
+      if (value && Array.isArray(value.names)) return { enabled: value.enabled === true,
+        names: value.names.filter(function (name) { return typeof name === 'string' && /^[A-Za-z0-9_]{1,16}$/.test(name); }).slice(0, 128) };
+    } catch (e) { /* No valid saved configuration. */ }
+    return { enabled: false, names: [] };
+  }
+  function writeLANWhitelist(enabled, names) {
+    if (!Array.isArray(names) || names.length > 128 || names.some(function (name) {
+      return typeof name !== 'string' || !/^[A-Za-z0-9_]{1,16}$/.test(name);
+    })) return false;
+    try { window.localStorage.setItem(LAN_WHITELIST_KEY, JSON.stringify({ enabled: enabled === true, names: names })); return true; }
+    catch (e) { return false; }
+  }
+  function snapshotLANWhitelist() {
+    var config = readLANWhitelist();
+    lanAllowed = config.enabled ? new Set(config.names.map(function (name) { return name.toLowerCase(); })) : null;
+  }
+  function lanLoginName(data) {
+    if (Object.prototype.toString.call(data) !== '[object ArrayBuffer]') return null;
+    var bytes = new Uint8Array(data);
+    // This build sends one uncompressed login frame: fragment flag 0, login-start id 0,
+    // a VarInt-length ASCII username (at most 16), then the skin/profile payload.
+    if (bytes.length < 4 || bytes[0] !== 0 || bytes[1] !== 0 || bytes[2] < 1 || bytes[2] > 16 || bytes.length < 3 + bytes[2]) return null;
+    var name = '';
+    for (var i = 0; i < bytes[2]; i++) name += String.fromCharCode(bytes[3 + i]);
+    return /^[A-Za-z0-9_]{1,16}$/.test(name) ? name.toLowerCase() : null;
+  }
+  function rejectLANLogin(peer) {
+    var channel = peer && peer.$dataChannel0;
+    if (!channel || channel.readyState !== 'open') return;
+    // Native uncompressed LOGIN Disconnect packet (frame flag 0, packet id 0).
+    var reason = JSON.stringify({ text: 'You are not white-listed on this server!' });
+    var packet = new Uint8Array(3 + reason.length);
+    packet[2] = reason.length;
+    for (var i = 0; i < reason.length; i++) packet[3 + i] = reason.charCodeAt(i);
+    try { channel.send(packet.buffer); } catch (e) { /* Still close the peer. */ }
+    setTimeout(function () { try { channel.close(); } catch (e) { /* Already closed. */ } }, 500);
+  }
+  function installLANWhitelist() {
+    var admitted = new WeakMap();
+    // The receive event is common to the worker's fast IPC path and the buffered
+    // LAN peer path. Guard before either can deliver a login to the server.
+    lanWhitelistHooked = C.wrapMethod('nlei_PlatformWebRTC$LANPeer$lambda$new$4$lambda$_12_1', '$handleEvent$exported$0', function (original) {
+      return function (event) {
+        if (!$rt_resuming()) {
+          var peer = this.$_096;
+          if (peer) {
+            if (admitted.get(peer) === false) return;
+            if (lanAllowed && !admitted.has(peer)) {
+              var name = lanLoginName(event && event.data);
+              var allowed = name !== null && lanAllowed.has(name);
+              admitted.set(peer, allowed);
+              if (!allowed) { rejectLANLogin(peer); return; }
+            }
+          }
+        }
+        return original.apply(this, arguments);
+      };
+    }) === 'wrapped';
+    if (lanWhitelistHooked) {
+      C.readLANWhitelist = readLANWhitelist;
+      C.writeLANWhitelist = writeLANWhitelist;
+    }
+  }
+  function installWhitelistButton(screen) {
+    if (!lanWhitelistHooked) return;
+    var list = screen.$buttonList, hidden = screen.$buttonHiddenToggle;
+    var buttons = list && arrOf(list);
+    if (!hidden || !buttons) return;
+    for (var i = 0; i < list.$size0; i++) if (buttons[i] && buttons[i].$id1 === WHITELIST_ID) return;
+    var b = Object.create(Object.getPrototypeOf(hidden));
+    Object.keys(hidden).forEach(function (key) { b[key] = hidden[key]; });
+    var center = screen.$width7 / 2 | 0;
+    b.$id1 = WHITELIST_ID;
+    b.$displayString = cstr('Whitelist', hidden.$displayString);
+    hidden.$xPosition2 = center - 150;
+    b.$xPosition2 = center + 5;
+    if (!appendButton(list, buttons, list.$size0, b)) { hidden.$xPosition2 = center - 75; return; }
+    if (screen.__potatoWhitelistAction) return;
+    var action = screen.$actionPerformed;
+    screen.__potatoWhitelistAction = true;
+    screen.$actionPerformed = function (button) {
+      if (button && button.$id1 === WHITELIST_ID && window.forgejsUI) return void window.forgejsUI.openOverlay('whitelist');
+      return action.apply(this, arguments);
+    };
+  }
+
   function installFriendConnection() {
     var lanHidden = true;
     C.wrap('nlesl_LANServerController_shareToLAN', function (original) {
       return function (progress, name, hidden) {
-        if (!$rt_resuming()) lanHidden = !!hidden;
+        if (!$rt_resuming()) { lanHidden = !!hidden; snapshotLANWhitelist(); }
         return original.apply(this, arguments);
       };
     });
@@ -3248,6 +3341,14 @@
    * Gated by the bisect: a bundle that is not this launch's is not installed at all. */
   if (C.only('menu')) {
     installScreenHooks();
+    installLANWhitelist();
+    C.wrapMethod('nlesg_GuiShareToLan', '$initGui', function (original) {
+      return function () {
+        var out = original.apply(this, arguments);
+        if (!$rt_suspending()) installWhitelistButton(this);
+        return out;
+      };
+    });
     try { installFriendConnection(); } catch (e) { fail('friend connection hooks', e); }
   }
   if (C.only('screen')) { installStartupSkip(); installScreenQueue(); }
