@@ -55,8 +55,12 @@ enable-query=false
 enable-rcon=false
 motd=Potato Realms - disposable test
 EOF
+# CI uses a predictable spawn so the block checks don't depend on a random seed.
+if [[ ${PILOT_FLAT_WORLD:-} == TRUE ]]; then
+  printf 'level-type=FLAT\ngenerate-structures=false\n' >> /data/server.properties
+fi
 # A 512 MiB container needs headroom for Netty, class metadata, and the JVM.
 exec java -Xms96M -Xmx240M -XX:+UseSerialGC -XX:ActiveProcessorCount=1 \
-  -Xss256k -XX:MaxMetaspaceSize=96M -XX:MaxDirectMemorySize=48M \
+  -Xss512k -XX:MaxMetaspaceSize=96M -XX:MaxDirectMemorySize=48M \
   -XX:ReservedCodeCacheSize=16M -DPaper.IgnoreJavaVersion=true \
   -jar /opt/paper-1.12.2-1620.jar nogui

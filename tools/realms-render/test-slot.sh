@@ -51,7 +51,7 @@ start() {
   phase="start $1"
   echo "$phase"
   docker run -dit --name "$slot" --memory=512m --memory-swap=512m --cpus=1 \
-    -e EULA=TRUE -e WHITELIST=PilotOne,PilotTwo -v "$active:/data" "$image" >/dev/null
+    -e EULA=TRUE -e WHITELIST=PilotOne,PilotTwo -e PILOT_FLAT_WORLD=TRUE -v "$active:/data" "$image" >/dev/null
   docker attach --sig-proxy=false --no-stdout --no-stderr "$slot" <"$work/console" 3>&- &
   attach_pid=$!
   wait_for_log 'Done ('
