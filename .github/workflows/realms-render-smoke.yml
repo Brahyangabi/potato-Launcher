@@ -34,5 +34,8 @@ jobs:
           ws.addEventListener('open', () => { clearTimeout(timer); ws.close(); });
           ws.addEventListener('error', () => process.exit(1));
           JS
-      - if: always()
-        run: docker logs realms; docker stats --no-stream realms; docker inspect -f '{{json .State}}' realms
+      - if: failure()
+        run: |
+          docker inspect -f 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}' realms | sed 's/^/::error::/'
+          docker logs realms 2>&1 | tail -22 | sed 's/%/%25/g; s/^/::error::/'
+          exit 0
