@@ -488,6 +488,75 @@
    * initGui is a resumable function, so the wrapper does its work after the original has run and
    * swallows anything it throws: a button that cannot be added must cost the button.
    */
+  /* This build's Edit Profile button is id 4. Keep its exact native bounds. */
+  function installFriendsButton(screen) {
+    if (!isTitleScreen(screen) || !screen.$buttonList) return;
+    var buttons = arrOf(screen.$buttonList);
+    for (var j = 0; buttons && j < screen.$buttonList.$size0; j++) {
+      var button = buttons[j];
+      if (button && button.$id1 === 4) button.$displayString = cstr('Friends', button.$displayString);
+    }
+    if (screen.__potatoFriendsAction) return;
+    var action = screen.$actionPerformed;
+    if (typeof action !== 'function') return;
+    screen.__potatoFriendsAction = true;
+    screen.$actionPerformed = function (button) {
+      if (button && button.$id1 === 4 && window.forgejsUI && window.forgejsUI.openOverlay) {
+        window.forgejsUI.openOverlay('friends');
+        return;
+      }
+      return action.apply(this, arguments);
+    };
+  }
+
+  var friendServer = null;
+  function installFriendConnection() {
+    var connect = nmcg_GuiMultiplayer_connectToServer;
+    nmcg_GuiMultiplayer_connectToServer = function (screen, server) {
+      if (!$rt_resuming()) friendServer = server;
+      return connect.apply(this, arguments);
+    };
+    C.friendServer = function () {
+      var m = mc(), s = m && m.$currentServerData;
+      // Require a joined player and the exact ServerData instance from normal Multiplayer.
+      if (!s || s !== friendServer || !m.$world || !m.$player || !m.$player.$connection || s.$hideAddress0 || s.$enableCookies) return null;
+      return $rt_ustr(s.$serverIP);
+    };
+    var connecting = false;
+    C.canJoinFriend = function () {
+      var m = mc();
+      return !connecting && !!m && isTitleScreen(m.$currentScreen);
+    };
+    C.joinFriend = function (endpoint) {
+      var m = mc(), parent = m && m.$currentScreen;
+      if (connecting || !isTitleScreen(parent)) return false;
+      var multiplayer, server, phase = 0;
+      connecting = true;
+      try {
+        $rt_startThread(function () {
+          try {
+            if (phase === 0) {
+              if (!multiplayer) multiplayer = new nmcg_GuiMultiplayer;
+              nmcg_GuiMultiplayer__init_(multiplayer, parent);
+              if ($rt_suspending()) return;
+              multiplayer.$mc1 = m;
+              phase = 1;
+            }
+            if (phase === 1) {
+              if (!server) server = new nmcm_ServerData;
+              nmcm_ServerData__init_(server, $rt_str('Friend server'), $rt_str(endpoint), 0);
+              if ($rt_suspending()) return;
+              phase = 2;
+            }
+            nmcg_GuiMultiplayer_connectToServer(multiplayer, server);
+            if (!$rt_suspending()) connecting = false;
+          } catch (e) { connecting = false; fail('connect to friend', e); }
+        });
+      } catch (e) { connecting = false; fail('start friend connection', e); return false; }
+      return true;
+    };
+  }
+
   function installScreenHooks() {
     var screens = ['nmcg_GuiMainMenu', 'nmcg_GuiIngameMenu'];
     var installed = 0;
@@ -499,6 +568,7 @@
           try {
             var result = addButton(this);
             if (result === 'added') B.state.when = 'initGui';
+            if (!$rt_suspending()) installFriendsButton(this);
           } catch (e) {
             fail('initGui hook', e);
           }
@@ -3101,7 +3171,10 @@
 
   /* last, because these need C.wrapMethod and C.wrap and the helpers above them.
    * Gated by the bisect: a bundle that is not this launch's is not installed at all. */
-  if (C.only('menu')) installScreenHooks();
+  if (C.only('menu')) {
+    installScreenHooks();
+    try { installFriendConnection(); } catch (e) { fail('friend connection hooks', e); }
+  }
   if (C.only('screen')) { installStartupSkip(); installScreenQueue(); }
   /* The connected-texture seam is installed here, at the end of the client's own body,
    * and not once the page decides the client is "up".

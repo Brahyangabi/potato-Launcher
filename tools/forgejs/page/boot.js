@@ -126,6 +126,15 @@
       '.fj-n{color:#e6e6e6;font-size:15px;line-height:1.25}',
       '.fj-row.sel .fj-n{color:#ffff55}',
       '.fj-v{color:#9a9a9a;font-size:11px;line-height:1.3}',
+      '.pot-friend-row{display:flex;align-items:center;gap:12px;padding:10px 4px;border-bottom:1px solid #393939}',
+      '.pot-friend-name{flex:1;min-width:0;overflow-wrap:anywhere}',
+      '.pot-friend-face{position:relative;flex:none;width:32px;height:32px}',
+      '.pot-friend-face img{width:100%;height:100%;image-rendering:pixelated}',
+      '.pot-friend-marker{position:absolute;right:-3px;bottom:-3px;width:9px;height:9px;background:#d44747;border:2px solid #161616}',
+      '.pot-friend-marker.online{background:#49c35e}',
+      '.pot-content.pot-friends-content{overflow-y:auto}',
+      '.pot-friend-row .pot-friend-join{width:75px;flex:none;margin:0}',
+      '.pot-friend-share{color:#ccc;font-size:12px;display:flex;align-items:center;gap:6px}',
       '.fj-detail{flex:1;overflow-y:auto;padding-right:4px;color:#e6e6e6}',
       '.fj-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}',
       '.fj-head img{width:32px;height:32px;image-rendering:pixelated;border:1px solid #000;background:#000}',
@@ -1228,6 +1237,122 @@
     }
   }
 
+  /* Friends uses the same panel, font and close behavior as the other tabs. */
+  var friendData = null, friendRequest = null, lastFriendBeat = 0, lastFriendEndpoint = null;
+  function friendsBridge() {
+    try { return global.opener && !global.opener.closed && global.opener.PotatoForgeFriends; }
+    catch (e) { return null; }
+  }
+  var friendChannel = null;
+  function friendEndpoint(raw) {
+    if (typeof raw !== 'string' || !raw || raw.length > 240 || /[\s?#@\\%]/.test(raw)) return null;
+    try {
+      var url = new URL(raw.indexOf('://') < 0 ? 'wss://' + raw : raw);
+      var host = url.hostname;
+      // Share only public DNS names, no LAN names, IP literals or credential-bearing endpoints.
+      if (url.protocol !== 'wss:' || url.username || url.password || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)
+          || /\.(localhost|local|internal|lan|home|test|invalid|onion)$/i.test(host)) return null;
+      return url.href.length <= 256 ? url.href : null;
+    } catch (e) { return null; }
+  }
+  function shareFriendServer(value) {
+    var key = 'potato.forgejs.shareFriendServer';
+    try {
+      if (typeof value === 'boolean') global.localStorage.setItem(key, value ? '1' : '0');
+      return global.localStorage.getItem(key) === '1';
+    } catch (e) { return false; }
+  }
+  function updateFriends(force) {
+    if (friendRequest) return friendRequest;
+    var bridge = friendsBridge(), client = global.forgejsClient;
+    var endpoint = null;
+    try { if (client && client.friendServer && shareFriendServer()) endpoint = friendEndpoint(client.friendServer()); }
+    catch (e) { /* Client may still be loading or disconnecting. */ }
+    var now = Date.now();
+    if (!force && now - lastFriendBeat < 25000 && endpoint === lastFriendEndpoint) return Promise.resolve(friendData);
+    lastFriendBeat = now;
+    lastFriendEndpoint = endpoint;
+    friendRequest = Promise.resolve().then(function () {
+      if (!bridge) return { guest: true };
+      if (!friendChannel) friendChannel = bridge.open();
+      return friendChannel ? friendChannel.read(true, endpoint) : { guest: true };
+    }).catch(function () { return { unavailable: true }; }).then(function (data) {
+      friendRequest = null;
+      var next = data || { unavailable: true };
+      var changed = JSON.stringify(friendData) !== JSON.stringify(next);
+      friendData = next;
+      if (changed && overlay.back && overlay.tab === 'friends') paint();
+      return friendData;
+    });
+    return friendRequest;
+  }
+  function renderFriends(body) {
+    body.appendChild(el('div', 'fj-title', 'Friends'));
+    var data = friendData;
+    if (!data || data.guest || data.unavailable || !data.ready) {
+      body.appendChild(el('p', 'fj-v', !data ? 'Loading friends…' : data.guest
+        ? 'Sign in in the launcher and keep its tab open.' : data.unavailable
+        ? 'Friends is unavailable. The launcher may need the presence migration.'
+        : 'Choose a Friends name in the launcher first.'));
+      return;
+    }
+    var share = el('label', 'pot-friend-share');
+    var check = doc.createElement('input');
+    check.type = 'checkbox';
+    check.checked = shareFriendServer();
+    check.addEventListener('change', function () { shareFriendServer(check.checked); updateFriends(true); });
+    share.appendChild(check);
+    share.appendChild(doc.createTextNode(' Let friends join my current public server'));
+    body.appendChild(share);
+    var status = el('p', 'fj-v', '');
+    status.setAttribute('role', 'status');
+    body.appendChild(status);
+    var entries = Array.isArray(data.friends) ? data.friends : [];
+    if (!entries.length) body.appendChild(el('p', 'fj-v', 'No friends yet. Add players in the launcher.'));
+    entries.forEach(function (entry) {
+      var row = el('div', 'pot-friend-row');
+      var face = el('span', 'pot-friend-face');
+      var image = doc.createElement('img');
+      image.alt = '';
+      image.src = typeof entry.avatar === 'string' && entry.avatar.length <= 2048 && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(entry.avatar)
+        ? entry.avatar : (cfg.assetBase || '').replace(/fonts\/$/, '') + 'pfp-placeholder.png?v=3';
+      face.appendChild(image);
+      var online = entry.online === true;
+      var marker = el('span', 'pot-friend-marker' + (online ? ' online' : ''));
+      marker.setAttribute('aria-hidden', 'true');
+      face.appendChild(marker);
+      row.appendChild(face);
+      var text = el('div', 'pot-friend-name');
+      text.appendChild(el('div', 'fj-n', String(entry.handle || 'Player')));
+      var endpoint = online && friendEndpoint(entry.endpoint);
+      text.appendChild(el('div', 'fj-v', endpoint ? 'On a server' : online ? 'Online' : 'Offline'));
+      row.appendChild(text);
+      if (endpoint && global.forgejsClient && global.forgejsClient.canJoinFriend()) {
+        var join = el('button', 'fj-done pot-friend-join', 'Join');
+        join.type = 'button';
+        join.setAttribute('aria-label', 'Join ' + entry.handle);
+        join.addEventListener('click', function () {
+          join.disabled = true;
+          updateFriends(true).then(function (fresh) {
+            if (!overlay.back || overlay.tab !== 'friends') return;
+            var current = fresh.friends && fresh.friends.find(function (other) { return other.handle === entry.handle; });
+            var client = global.forgejsClient;
+            if (current && current.online && friendEndpoint(current.endpoint) === endpoint && client && client.joinFriend && client.joinFriend(endpoint)) {
+              api.closeOverlay();
+            } else {
+              var visibleStatus = overlay.body && overlay.body.querySelector('[role=status]');
+              if (visibleStatus) visibleStatus.textContent = 'Could not join. Check that your friend is still on the server.';
+              join.disabled = false;
+            }
+          });
+        });
+        row.appendChild(join);
+      }
+      body.appendChild(row);
+    });
+  }
+  if (global.setInterval && friendsBridge()) global.setInterval(function () { updateFriends(false); }, 3000);
+
   function paint() {
     if (!overlay.back || !overlay.body) return;
     while (overlay.body.firstChild) overlay.body.removeChild(overlay.body.firstChild);
@@ -1236,7 +1361,9 @@
       tabs[i].classList.toggle('sel', tabs[i].getAttribute('data-tab') === overlay.tab);
     }
     overlay.search.style.display = overlay.tab === 'mods' ? '' : 'none';
-    if (overlay.tab === 'tweaks') renderTweaks(overlay.body);
+    overlay.body.classList.toggle('pot-friends-content', overlay.tab === 'friends');
+    if (overlay.tab === 'friends') renderFriends(overlay.body);
+    else if (overlay.tab === 'tweaks') renderTweaks(overlay.body);
     else renderMods(overlay.body);
   }
 
@@ -1245,7 +1372,7 @@
     if (overlay.back) api.closeOverlay();
     leaveFullscreenForPanel();
     css();
-    overlay.tab = (tab === 'tweaks') ? 'tweaks' : 'mods';
+    overlay.tab = (tab === 'tweaks' || tab === 'friends') ? tab : 'mods';
     overlay.filter = '';
     overlay.category = 'all';
     overlay.selected = 0;
@@ -1278,12 +1405,13 @@
 
     var main = el('div', 'pot-main');
     var side = el('div', 'pot-side');
-    [{ id: 'mods', name: 'Mods' }, { id: 'tweaks', name: 'Tweaks' }].forEach(function (entry) {
+    [{ id: 'mods', name: 'Mods' }, { id: 'tweaks', name: 'Tweaks' }, { id: 'friends', name: 'Friends' }].forEach(function (entry) {
       var tabEl = el('div', 'pot-tab', entry.name);
       tabEl.setAttribute('data-tab', entry.id);
       tabEl.addEventListener('click', function () {
         overlay.tab = entry.id;
         paint();
+        if (entry.id === 'friends') updateFriends(true);
       });
       side.appendChild(tabEl);
     });
@@ -1298,6 +1426,7 @@
     (doc.body || doc.documentElement).appendChild(back);
     overlay.back = back;
     paint();
+    if (overlay.tab === 'friends') updateFriends(true);
     text('client menu open (' + overlay.tab + ')');
     return true;
   }
