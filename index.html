@@ -40,7 +40,7 @@
   <link rel="stylesheet" href="styles.css?v=3">
   <script>try{document.documentElement.setAttribute('data-style', localStorage.getItem('launcherStyle') === 'minecraft' ? 'minecraft' : 'standard');}catch(e){}</script>
 
-  <link rel="stylesheet" href="home.css?v=18">
+  <link rel="stylesheet" href="home.css?v=19">
   <link rel="stylesheet" href="settings.css?v=5">
   <link rel="stylesheet" href="browse.css?v=3">
   <link rel="stylesheet" href="packs.css?v=3">
@@ -62,7 +62,7 @@
   <script src="account-config.js?v=2" defer></script>
   <script src="vendor/supabase/supabase-2.120.0.js" defer></script>
   <script src="account-sync.js?v=1" defer></script>
-  <script src="friends.js?v=2" defer></script>
+  <script src="friends.js?v=3" defer></script>
   <script src="account-auth.js?v=2" defer></script>
   <script src="account.js?v=5" defer></script>
   <script src="settings.js?v=6" defer></script>
@@ -115,18 +115,31 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M17 4a3 3 0 0 1 0 6m1 4a4 4 0 0 1 3 4v2"/></svg>
         </button>
         <section id="friends-panel" class="friends-panel" role="dialog" aria-labelledby="friends-title" tabindex="-1" hidden>
-          <header class="account-user"><h2 id="friends-title">Friends</h2><div class="account-links"><button type="button" data-refresh hidden>Refresh</button></div></header>
-          <p class="friends-own"></p>
+          <header class="account-user">
+            <div><h2 id="friends-title">Friends</h2><p class="friends-own"></p></div>
+            <div class="account-links"><button type="button" data-refresh hidden>Refresh</button></div>
+          </header>
+          <p class="friends-status" role="status">Sign in with Google from your profile menu to use Friends.</p>
+          <div class="friends-setup"></div>
+          <div class="friends-content" hidden>
+            <div class="friends-tabs" role="tablist" aria-label="Friends views">
+              <button type="button" role="tab" id="friends-tab-list" aria-controls="friends-view-list" aria-selected="true" data-tab="list">Friends</button>
+              <button type="button" role="tab" id="friends-tab-requests" aria-controls="friends-view-requests" aria-selected="false" tabindex="-1" data-tab="requests">Requests <span class="friends-count" hidden></span></button>
+              <button type="button" role="tab" id="friends-tab-add" aria-controls="friends-view-add" aria-selected="false" tabindex="-1" data-tab="add">Add friend</button>
+            </div>
+            <div id="friends-view-list" class="friends-view" role="tabpanel" aria-labelledby="friends-tab-list" tabindex="0"><ul data-list="friend"></ul></div>
+            <div id="friends-view-requests" class="friends-view" role="tabpanel" aria-labelledby="friends-tab-requests" tabindex="0" hidden>
+              <h3>Incoming</h3><ul data-list="incoming"></ul>
+              <h3>Sent</h3><ul data-list="sent"></ul>
+            </div>
+            <div id="friends-view-add" class="friends-view" role="tabpanel" aria-labelledby="friends-tab-add" tabindex="0" hidden>
+              <p>Ask your friend for their Friends name, then enter it here.</p>
+            </div>
+          </div>
           <form hidden>
             <label for="friends-name">Friends name</label>
             <div><input id="friends-name" required maxlength="24" autocomplete="off" autocapitalize="none" spellcheck="false"><span class="account-links"><button type="submit">Send request</button></span></div>
           </form>
-          <p role="status">Sign in with Google from your profile menu to use Friends.</p>
-          <div class="friends-content" hidden>
-            <h3>Friends</h3><ul data-list="friend"></ul>
-            <h3>Incoming requests</h3><ul data-list="incoming"></ul>
-            <h3>Sent requests</h3><ul data-list="sent"></ul>
-          </div>
         </section>
       </div>
 
