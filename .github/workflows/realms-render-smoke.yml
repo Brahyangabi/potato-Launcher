@@ -27,6 +27,7 @@ jobs:
           docker logs realms 2>&1 | grep -F 'Enabling EaglercraftXServer'
           docker logs realms 2>&1 | grep -F 'Enabling LoginSecurity'
           docker exec realms grep -x 'white-list=true' /data/server.properties
+          docker exec realms grep -F '"name":"PilotOne"' /data/whitelist.json
           node --input-type=module <<'JS'
           const ws = new WebSocket('ws://127.0.0.1:10000/');
           const timer = setTimeout(() => process.exit(1), 15000);
