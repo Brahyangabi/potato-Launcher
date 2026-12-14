@@ -56,6 +56,20 @@ The storage adapter has local protocol/format fixtures, not a verified hosted
 Supabase or Render recovery run. Delete disposable pilot objects after testing;
 there is no automatic cloud retention and project quota still applies.
 
+### Join from ForgeJS
+
+From the ForgeJS 1.12.2 title screen press **Right Shift → Realms Pilot**
+(or open **Crisps → Realms Pilot**). Enter the `.onrender.com` hostname and
+choose **Join active world**. This uses Minecraft's native connection screen;
+it does not verify which world is loaded. Do not join while the operator is
+switching worlds. No launcher account or storage tickets are needed to use this
+menu; the server's existing whitelist still applies.
+
+The two drafts below Join are kept separately in the current ForgeJS session.
+Use **Copy settings** to copy the realm ID, seed, world type, difficulty, and
+default game mode into Render. The draft ID must match the ticket's realm.
+The menu does not deploy, save on disconnect, or replace the operator steps above.
+
 ### Settings the pilot exposes
 
 | Environment setting | Options | When it matters |

@@ -139,6 +139,7 @@
       '.pot-crisps{display:grid;gap:10px}',
       '.pot-crisp-world{display:grid;gap:8px}',
       '.pot-crisp-card{display:grid;gap:8px;border:2px solid #090909;background:#1a1a1a;padding:12px}',
+      '.pot-realms-card label{display:grid;gap:4px}.pot-realms-card input,.pot-realms-card select,.pot-realms-card textarea{min-width:0;background:#0d0d0d;color:#eee;border:2px solid #000;font:inherit;padding:7px}',
       '.pot-crisp-form{display:flex;align-items:end;flex-wrap:wrap;gap:8px}',
       '.pot-crisp-form label{display:grid;gap:4px;flex:1;min-width:130px}',
       '.pot-crisp-form input{background:#0d0d0d;color:#eee;border:2px solid #000;font:inherit;padding:7px}',
@@ -2024,6 +2025,104 @@
     request('list');
   }
 
+  var realmPilotDrafts = Object.create(null);
+  var realmPilotSelected = 'world-a';
+  var realmPilotAddress = '';
+  var realmPilotJoining = false;
+  function renderRealmPilot(body) {
+    body.appendChild(el('h2', 'fj-n', 'Render Realms Pilot'));
+    body.appendChild(el('p', 'fj-v', 'One shared Render slot · two players. Join connects to whatever world is running. This menu does not wake a specific world, switch saves, or checkpoint on disconnect.'));
+    var joinForm = el('form', 'pot-crisp-card pot-realms-card');
+    var joinLabel = el('label', 'fj-v', 'Render service address');
+    var address = el('input');
+    address.type = 'text'; address.required = true; address.maxLength = 240;
+    address.placeholder = 'your-service.onrender.com'; address.value = realmPilotAddress;
+    address.addEventListener('input', function () { realmPilotAddress = address.value; });
+    joinLabel.appendChild(address); joinForm.appendChild(joinLabel);
+    var join = el('button', 'fj-done', 'Join active world');
+    join.type = 'submit'; joinForm.appendChild(join);
+    var status = el('p', 'fj-v'); status.setAttribute('role', 'status'); joinForm.appendChild(status);
+    joinForm.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      if (realmPilotJoining) return;
+      var endpoint = friendEndpoint(address.value.trim());
+      if (!endpoint || !/^wss:\/\/[a-z0-9-]+\.onrender\.com\/$/i.test(endpoint)) {
+        status.textContent = 'Use your Render .onrender.com service address with no path or port.';
+        return;
+      }
+      var client = global.forgejsClient;
+      if (!client || !client.canJoinFriend || !client.canJoinFriend() || !client.joinFriend) {
+        status.textContent = 'Return to the Minecraft title screen to join.';
+        return;
+      }
+      join.disabled = realmPilotJoining = true;
+      status.textContent = 'Opening the Minecraft connection…';
+      try {
+        if (!await client.joinFriend(endpoint, null)) throw new Error('Join did not start');
+        if (joinForm.isConnected) api.closeOverlay();
+      } catch (e) {
+        status.textContent = 'Could not start the connection. Return to the title screen and try again.';
+      } finally {
+        join.disabled = realmPilotJoining = false;
+      }
+    });
+    body.appendChild(joinForm);
+
+    var card = el('section', 'pot-crisp-card pot-realms-card');
+    card.appendChild(el('h3', 'fj-n', 'World settings drafts'));
+    card.appendChild(el('p', 'fj-v', 'Keep separate A and B drafts for this session. Copy the settings into Render with the matching checkpoint tickets. Seed and world type apply only to new worlds.'));
+    function field(label, input) {
+      var row = el('label', 'fj-v', label + ' ');
+      row.appendChild(input); card.appendChild(row);
+      return input;
+    }
+    function select(label, options) {
+      var input = el('select');
+      options.forEach(function (pair) {
+        var option = el('option', '', pair[1]); option.value = pair[0]; input.appendChild(option);
+      });
+      return field(label, input);
+    }
+    var profile = select('Pilot world', [['world-a', 'World A'], ['world-b', 'World B']]);
+    profile.value = realmPilotSelected;
+    var seed = field('Seed (optional)', el('input'));
+    seed.type = 'text'; seed.maxLength = 64; seed.placeholder = 'Random';
+    var world = select('World type', [['default', 'Default'], ['flat', 'Superflat'], ['large-biomes', 'Large Biomes'], ['amplified', 'Amplified']]);
+    var difficulty = select('Difficulty', [['easy', 'Easy'], ['peaceful', 'Peaceful'], ['normal', 'Normal'], ['hard', 'Hard']]);
+    var mode = select('Default game mode', [['survival', 'Survival'], ['creative', 'Creative'], ['adventure', 'Adventure'], ['spectator', 'Spectator']]);
+    var settings = field('Render environment settings (no secrets)', el('textarea'));
+    settings.readOnly = true; settings.rows = 5; settings.spellcheck = false;
+    var notice = el('p', 'fj-v'); notice.setAttribute('role', 'status'); card.appendChild(notice);
+    var copy = el('button', 'fj-done', 'Copy settings'); copy.type = 'button'; card.appendChild(copy);
+    function refresh() {
+      realmPilotDrafts[profile.value] = [seed.value, world.value, difficulty.value, mode.value];
+      var valid = /^[a-zA-Z0-9_ -]{0,64}$/.test(seed.value);
+      notice.textContent = valid ? '' : 'Seed must use up to 64 letters, digits, spaces, underscores, or hyphens.';
+      copy.disabled = !valid;
+      settings.value = valid ? ['REALMS_SLOT_WORLD=' + profile.value, 'REALMS_SEED=' + seed.value,
+        'REALMS_WORLD_TYPE=' + world.value, 'REALMS_DIFFICULTY=' + difficulty.value, 'REALMS_GAME_MODE=' + mode.value].join('\n') : '';
+    }
+    function load() {
+      realmPilotSelected = profile.value;
+      var values = realmPilotDrafts[profile.value] || ['', 'default', 'easy', 'survival'];
+      [seed, world, difficulty, mode].forEach(function (input, i) { input.value = values[i]; });
+      refresh();
+    }
+    profile.addEventListener('change', load);
+    seed.addEventListener('input', refresh);
+    [world, difficulty, mode].forEach(function (input) { input.addEventListener('change', refresh); });
+    copy.addEventListener('click', async function () {
+      try {
+        await global.navigator.clipboard.writeText(settings.value);
+        notice.textContent = 'Settings copied.';
+      } catch (e) {
+        settings.focus(); settings.select(); notice.textContent = 'Copy the selected settings manually.';
+      }
+    });
+    body.appendChild(card);
+    load();
+  }
+
   function paint() {
     if (!overlay.back || !overlay.body) return;
     while (overlay.body.firstChild) overlay.body.removeChild(overlay.body.firstChild);
@@ -2032,8 +2131,9 @@
       tabs[i].classList.toggle('sel', tabs[i].getAttribute('data-tab') === overlay.tab);
     }
     overlay.search.style.display = overlay.tab === 'mods' ? '' : 'none';
-    overlay.body.classList.toggle('pot-friends-content', overlay.tab === 'friends' || overlay.tab === 'invite' || overlay.tab === 'whitelist' || overlay.tab === 'crisps');
-    if (overlay.tab === 'crisps') renderCrisps(overlay.body);
+    overlay.body.classList.toggle('pot-friends-content', overlay.tab === 'friends' || overlay.tab === 'invite' || overlay.tab === 'whitelist' || overlay.tab === 'crisps' || overlay.tab === 'realms');
+    if (overlay.tab === 'realms') renderRealmPilot(overlay.body);
+    else if (overlay.tab === 'crisps') renderCrisps(overlay.body);
     else if (overlay.tab === 'whitelist') renderWhitelist(overlay.body);
     else if (overlay.tab === 'invite') renderInvite(overlay.body);
     else if (overlay.tab === 'friends') renderFriends(overlay.body);
@@ -2046,7 +2146,7 @@
     if (overlay.back) api.closeOverlay();
     leaveFullscreenForPanel();
     css();
-    overlay.tab = (tab === 'tweaks' || tab === 'friends' || tab === 'invite' || tab === 'whitelist' || tab === 'crisps') ? tab : 'mods';
+    overlay.tab = (tab === 'tweaks' || tab === 'friends' || tab === 'invite' || tab === 'whitelist' || tab === 'crisps' || tab === 'realms') ? tab : 'mods';
     overlay.filter = '';
     overlay.category = 'all';
     overlay.selected = 0;
@@ -2079,7 +2179,7 @@
 
     var main = el('div', 'pot-main');
     var side = el('div', 'pot-side');
-    [{ id: 'mods', name: 'Mods' }, { id: 'tweaks', name: 'Tweaks' }, { id: 'friends', name: 'Friends' }, { id: 'crisps', name: 'Crisps' }].forEach(function (entry) {
+    [{ id: 'mods', name: 'Mods' }, { id: 'tweaks', name: 'Tweaks' }, { id: 'friends', name: 'Friends' }, { id: 'crisps', name: 'Crisps' }, { id: 'realms', name: 'Realms Pilot' }].forEach(function (entry) {
       var tabEl = el('div', 'pot-tab', entry.name);
       tabEl.setAttribute('data-tab', entry.id);
       tabEl.addEventListener('click', function () {
