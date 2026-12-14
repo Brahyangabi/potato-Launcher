@@ -53,6 +53,25 @@ start() {
   wait_for_log 'Done ('
 }
 
+spawn_position() {
+  command_to_server 'save-all flush'
+  wait_for_log 'Saved the world' 15
+  python3 - "$active/world/level.dat" <<'PYTHON'
+import gzip
+import struct
+import sys
+
+# Paper's freshly generated fixture writes SpawnX and SpawnZ as named TAG_Ints.
+data = gzip.decompress(open(sys.argv[1], 'rb').read())
+def coord(name):
+    tag = b'\x03\x00\x06' + name
+    if data.count(tag) != 1:
+        raise ValueError('Missing or ambiguous spawn coordinate')
+    return struct.unpack_from('>i', data, data.index(tag) + len(tag))[0]
+print(coord(b'SpawnX'), 250, coord(b'SpawnZ'))
+PYTHON
+}
+
 checkpoint() {
   local world=$1 exit_code
   phase="save $world"
@@ -70,17 +89,19 @@ checkpoint() {
 
 start A
 phase='check diamond in A'
-command_to_server 'setblock 0 250 0 minecraft:diamond_block'
+position_a=$(spawn_position)
+command_to_server "setblock $position_a minecraft:diamond_block"
 wait_for_log 'Block placed' 15
-command_to_server 'testforblock 0 250 0 minecraft:diamond_block'
+command_to_server "testforblock $position_a minecraft:diamond_block"
 wait_for_log 'Successfully found the block at' 15
 checkpoint A
 
 start B
 phase='check emerald in B'
-command_to_server 'setblock 0 250 0 minecraft:emerald_block'
+position_b=$(spawn_position)
+command_to_server "setblock $position_b minecraft:emerald_block"
 wait_for_log 'Block placed' 15
-command_to_server 'testforblock 0 250 0 minecraft:emerald_block'
+command_to_server "testforblock $position_b minecraft:emerald_block"
 wait_for_log 'Successfully found the block at' 15
 checkpoint B
 
@@ -88,7 +109,7 @@ tar -C "$active" -xf "$work/A.tar" --no-same-owner
 chmod -R ugo+rwX "$active/world" "$active/world_nether" "$active/world_the_end"
 start restored-A
 phase='check diamond in restored A'
-command_to_server 'testforblock 0 250 0 minecraft:diamond_block'
+command_to_server "testforblock $position_a minecraft:diamond_block"
 wait_for_log 'Successfully found the block at' 15
 checkpoint restored-A
 printf 'PASS: same slot served world A (diamond), world B (emerald), then restored world A (diamond).\n'
