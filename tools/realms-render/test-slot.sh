@@ -7,9 +7,6 @@ slot=realms-swap-test
 work=$(mktemp -d)
 active=$work/slot
 phase=setup
-attach_pid=
-mkfifo "$work/console"
-exec 3<>"$work/console"
 mkdir -m 777 "$active"
 if docker container inspect "$slot" >/dev/null 2>&1; then
   echo 'An A/B test slot already exists; refusing to replace it.' >&2
@@ -22,7 +19,6 @@ cleanup() {
     docker logs "$slot" 2>&1 | tail -22 | python3 -c 'import sys; print("::error::"+sys.stdin.read().replace("%","%25").replace("\n","%0A").replace("\r","%0D"))' || true
     docker inspect -f 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}' "$slot" 2>/dev/null || true
   fi
-  if [[ -n $attach_pid ]]; then kill "$attach_pid" 2>/dev/null || true; fi
   docker rm -fv "$slot" >/dev/null 2>&1 || true
   # Remove fixture files as the UID that wrote them; no host sudo needed.
   docker run --rm --entrypoint bash -v "$active:/fixture" "$image" \
@@ -44,16 +40,16 @@ wait_for_log() {
 }
 
 command_to_server() {
-  printf "%s\n" "$1" >&3
+  timeout 10 docker exec "$slot" bash -c 'printf "%s\n" "$1" > /tmp/slot-console' _ "$1"
 }
 
 start() {
   phase="start $1"
   echo "$phase"
-  docker run -dit --name "$slot" --memory=512m --memory-swap=512m --cpus=1 \
-    -e EULA=TRUE -e WHITELIST=PilotOne,PilotTwo -e PILOT_FLAT_WORLD=TRUE -v "$active:/data" "$image" >/dev/null
-  docker attach --sig-proxy=false --no-stdout --no-stderr "$slot" <"$work/console" 3>&- &
-  attach_pid=$!
+  docker run -d --name "$slot" --memory=512m --memory-swap=512m --cpus=1 \
+    -e EULA=TRUE -e WHITELIST=PilotOne,PilotTwo -e PILOT_FLAT_WORLD=TRUE \
+    -v "$active:/data" --entrypoint bash "$image" \
+    -c 'mkfifo /tmp/slot-console; exec 3<>/tmp/slot-console; exec /opt/realms-start.sh -nojline <&3' >/dev/null
   wait_for_log 'Done ('
 }
 
@@ -67,8 +63,6 @@ checkpoint() {
   docker logs "$slot" 2>&1 | grep -F 'Saving worlds' >/dev/null
   tar -C "$active" -cf "$work/$world.next.tar" world world_nether world_the_end
   mv "$work/$world.next.tar" "$work/$world.tar"
-  wait "$attach_pid" || true
-  attach_pid=
   docker rm "$slot" >/dev/null
   docker run --rm --entrypoint bash -v "$active:/fixture" "$image" \
     -c 'find /fixture -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +'

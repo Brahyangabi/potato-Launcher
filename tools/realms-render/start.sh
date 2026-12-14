@@ -63,4 +63,4 @@ fi
 exec java -Xms96M -Xmx240M -XX:+UseSerialGC -XX:ActiveProcessorCount=1 \
   -Xss512k -XX:MaxMetaspaceSize=96M -XX:MaxDirectMemorySize=48M \
   -XX:ReservedCodeCacheSize=16M -DPaper.IgnoreJavaVersion=true \
-  -jar /opt/paper-1.12.2-1620.jar nogui
+  -jar /opt/paper-1.12.2-1620.jar nogui "$@"
