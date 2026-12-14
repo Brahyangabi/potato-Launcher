@@ -2027,7 +2027,7 @@
 
   var realmPilotDrafts = Object.create(null);
   var realmPilotSelected = 'world-a';
-  var realmPilotAddress = '';
+  var realmPilotAddress = 'potato-launcher.onrender.com';
   var realmPilotJoining = false;
   function renderRealmPilot(body) {
     body.appendChild(el('h2', 'fj-n', 'Render Realms Pilot'));
@@ -2036,7 +2036,7 @@
     var joinLabel = el('label', 'fj-v', 'Render service address');
     var address = el('input');
     address.type = 'text'; address.required = true; address.maxLength = 240;
-    address.placeholder = 'your-service.onrender.com'; address.value = realmPilotAddress;
+    address.placeholder = 'potato-launcher.onrender.com'; address.value = realmPilotAddress;
     address.addEventListener('input', function () { realmPilotAddress = address.value; });
     joinLabel.appendChild(address); joinForm.appendChild(joinLabel);
     var join = el('button', 'fj-done', 'Join active world');
