@@ -679,7 +679,10 @@
     if (ev) ev.stopPropagation();
     var panel = $('notif-panel');
     if (!panel) return;
-    var open = panel.classList.toggle('is-open');
+    var open = !panel.classList.contains('is-open');
+    if (open) global.dispatchEvent(new CustomEvent('potato-topbar-popup', { detail: 'notifications' }));
+    panel.classList.toggle('is-open', open);
+    if ($('bell-btn')) $('bell-btn').setAttribute('aria-expanded', String(open));
     panel.setAttribute('aria-hidden', open ? 'false' : 'true');
     if (open) {
       notifs = notifs.map(function (n) { return Object.assign({}, n, { read: true }); });
@@ -694,6 +697,7 @@
     if (!panel) return;
     panel.classList.remove('is-open');
     panel.setAttribute('aria-hidden', 'true');
+    if ($('bell-btn')) $('bell-btn').setAttribute('aria-expanded', 'false');
   }
 
   function clearNotifications(ev) {
@@ -716,6 +720,9 @@
   }
 
   function init() {
+    global.addEventListener('potato-topbar-popup', function (event) {
+      if (event.detail !== 'notifications') closeNotifications();
+    });
     renderSelectionState();
     renderBell();
     renderNotifications();

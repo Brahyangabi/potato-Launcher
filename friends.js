@@ -16,6 +16,33 @@
         let session = null;
         let result = null;
         let busy = false;
+        let thumbnail;
+        let avatars = {};
+        let avatarQueue = Promise.resolve();
+        const validAvatar = value => typeof value === 'string' && value.length <= 2048
+            && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(value);
+
+        function updateAvatars(current) {
+            avatarQueue = avatarQueue.then(async () => {
+                if (!current || current !== session) return;
+                const { data, error } = await current.client.rpc('launcher_friend_avatars_sync', {
+                    upload: thumbnail !== undefined,
+                    thumbnail: thumbnail ?? null
+                });
+                if (error || current !== session || !data || typeof data !== 'object') return;
+                avatars = data;
+                // Do not replace focused action buttons just to update an image.
+                for (const image of panel.querySelectorAll('[data-avatar]')) {
+                    const src = avatars[image.dataset.avatar];
+                    image.src = validAvatar(src) ? src : 'resources/pfp-placeholder.png?v=3';
+                }
+            }).catch(() => { /* Avatars are optional and must not break Friends. */ });
+        }
+        window.addEventListener('potato-skin-avatar', event => {
+            if (event.detail !== null && !validAvatar(event.detail)) return;
+            thumbnail = event.detail;
+            updateAvatars(session);
+        });
         const valid = /^[a-z0-9_]{3,24}$/;
 
         const tabs = Array.from(content.querySelectorAll('[role=tab]'));
@@ -67,7 +94,14 @@
                     const row = document.createElement('li');
                     const name = document.createElement('span');
                     name.textContent = entry.handle;
-                    row.append(name);
+                    const avatar = document.createElement('img');
+                    avatar.className = 'friends-avatar';
+                    avatar.alt = '';
+                    avatar.width = avatar.height = 24;
+                    if (state === 'friend') avatar.dataset.avatar = entry.handle;
+                    const src = state === 'friend' && avatars[entry.handle];
+                    avatar.src = validAvatar(src) ? src : 'resources/pfp-placeholder.png?v=3';
+                    row.append(avatar, name);
                     const actions = state === 'incoming' ? [['Accept', 'accept'], ['Decline', 'remove']]
                         : [[state === 'friend' ? 'Remove' : 'Cancel', 'remove']];
                     const controls = document.createElement('span');
@@ -105,6 +139,7 @@
                 result = data;
                 if (action === 'claim' || action === 'send') input.value = '';
                 draw();
+                if (result.handle) updateAvatars(current);
                 status.textContent = { claim: 'Friends name claimed.', send: 'Friend request sent.', accept: 'Friend request accepted.', remove: 'List updated.' }[action] || '';
             } catch (error) {
                 if (session !== current) return;
@@ -122,16 +157,20 @@
             panel.hidden = !open;
             toggle.setAttribute('aria-expanded', String(open));
             if (open) {
+                window.dispatchEvent(new CustomEvent('potato-topbar-popup', { detail: 'friends' }));
                 selectTab('list');
                 panel.focus();
                 if (session) request('list');
             } else if (focus) toggle.focus();
         }
+        window.addEventListener('potato-topbar-popup', event => {
+            if (event.detail !== 'friends' && !panel.hidden) setOpen(false);
+        });
         toggle.addEventListener('click', () => setOpen(panel.hidden));
         refresh.addEventListener('click', () => request('list'));
         document.addEventListener('click', event => {
             if (!panel.hidden && !wrap.contains(event.target)) setOpen(false);
-        });
+        }, true);
         panel.addEventListener('keydown', event => {
             if (event.key === 'Escape') {
                 event.stopPropagation();
@@ -153,6 +192,8 @@
             session = user ? { client, id: user.id } : null;
             busy = false;
             result = null;
+            avatars = {};
+            updateAvatars(session);
             selectTab('list');
             input.value = '';
             panel.removeAttribute('aria-busy');

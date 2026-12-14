@@ -81,13 +81,17 @@ function skinHeadUrl(img) {
         if (!ctx) return null;
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(img, 8 * k, 8 * k, 8 * k, 8 * k, 0, 0, 8, 8);
+        // Modern skins store the hat layer at x=40; old skins can use an opaque unused region.
+        if (img.height === img.width) ctx.drawImage(img, 40 * k, 8 * k, 8 * k, 8 * k, 0, 0, 8, 8);
         return canvas.toDataURL('image/png');
     } catch (e) {
         return null;
     }
 }
 
+let skinPreviewRevision = 0;
 function applySkin(dataUrl) {
+    const revision = ++skinPreviewRevision;
     const scene = document.getElementById('skin-scene');
     const root = document.getElementById('sp-root');
     const hint = document.getElementById('preview-hint');
@@ -98,14 +102,19 @@ function applySkin(dataUrl) {
         if (hint) hint.textContent = 'No skin yet — upload one to see it here.';
         if (removeBtn) removeBtn.hidden = true;
         if (scene && root && typeof SkinPreview !== 'undefined') SkinPreview.render(scene, root, null, { slim: isSlimSkin() });
+        window.dispatchEvent(new CustomEvent('potato-skin-avatar', { detail: null }));
         return;
     }
 
     const img = new Image();
     img.onload = () => {
+        if (revision !== skinPreviewRevision) return;
         if (scene && root && typeof SkinPreview !== 'undefined') SkinPreview.render(scene, root, img, { slim: isSlimSkin() });
         const head = skinHeadUrl(img);
-        if (head) avatarImages().forEach(im => { im.src = head; });
+        if (head) {
+            avatarImages().forEach(im => { im.src = head; });
+            window.dispatchEvent(new CustomEvent('potato-skin-avatar', { detail: head }));
+        }
     };
     img.onerror = () => {
         if (hint) hint.textContent = 'That skin could not be read.';
@@ -182,6 +191,7 @@ function isAccountMenuOpen() {
 function openAccountMenu() {
     const home = document.getElementById('home');
     if (!home) return;
+    window.dispatchEvent(new CustomEvent('potato-topbar-popup', { detail: 'account' }));
     home.classList.add('account-open');
     const chip = document.getElementById('profile-chip');
     if (chip) chip.setAttribute('aria-expanded', 'true');
@@ -219,6 +229,7 @@ function openCustomize() {
     const modal = document.getElementById('customize-modal');
     if (!home || !modal) return;
 
+    window.dispatchEvent(new CustomEvent('potato-topbar-popup', { detail: 'customize' }));
     closeAccountMenu();
     home.classList.add('customize-open');
     modal.setAttribute('aria-hidden', 'false');
@@ -280,6 +291,11 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
     }
+});
+
+window.addEventListener('potato-topbar-popup', event => {
+    if (event.detail !== 'account') closeAccountMenu();
+    if (event.detail !== 'customize') closeCustomize();
 });
 
 // clicks anywhere outside the chip/menu close the menu
