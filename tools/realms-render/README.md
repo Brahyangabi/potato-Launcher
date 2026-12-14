@@ -17,3 +17,5 @@ Two players should join and explore in different directions for 10–15 minutes.
 The `Render Realms pilot smoke test` GitHub workflow checks startup at 512 MiB and 0.1 CPU, plugin startup, the enabled whitelist setting, and a WebSocket upgrade. It does not test Render networking or authenticate a ForgeJS player.
 
 References: [EaglerXServer and 1.12.2 support](https://github.com/lax1dude/eaglerxserver), [Paper container settings](https://docker-minecraft-server.readthedocs.io/en/latest/types-and-platforms/server-types/paper/), [Render Free limitations](https://render.com/docs/free). Plugin jars are downloaded at image build with pinned release hashes, not committed to this repository.
+
+The image patches vanilla at build time: legacy Paperclip exceeded the runtime heap while applying that patch. The service starts from the prepared cache instead.

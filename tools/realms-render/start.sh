@@ -38,7 +38,8 @@ printf '[{"name":"%s","uuid":"%s"},{"name":"%s","uuid":"%s"}]\n' \
 # No operators, RCON, query, or public player list management for this pilot.
 printf '[]\n' > /data/ops.json
 printf 'eula=true\n' > /data/eula.txt
-mkdir -p /data/plugins
+mkdir -p /data/plugins /data/cache
+cp /opt/paper-bootstrap/cache/patched_1.12.2.jar /data/cache/
 cp /opt/pilot-plugins/*.jar /data/plugins/
 cat > /data/server.properties <<EOF
 server-port=$SERVER_PORT
