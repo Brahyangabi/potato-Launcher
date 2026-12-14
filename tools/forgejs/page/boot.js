@@ -136,6 +136,12 @@
       '.pot-friend-row .pot-friend-join{width:75px;flex:none;margin:0}',
       '.pot-invite-toast{position:fixed;z-index:2147483500;top:12px;right:12px;max-width:90vw;padding:12px;background:#1b1b1b;border:2px solid #000;box-shadow:inset 0 0 0 2px #3a3a3a;font-family:ForgeJS,monospace;animation:pot-invite-in .25s ease-out}',
       '.pot-invite-heading{display:flex;align-items:center;gap:10px}',
+      '.pot-crisps{display:grid;gap:10px}',
+      '.pot-crisp-world{display:grid;gap:8px}',
+      '.pot-crisp-card{display:grid;gap:8px;border:2px solid #090909;background:#1a1a1a;padding:12px}',
+      '.pot-crisp-form{display:flex;align-items:end;flex-wrap:wrap;gap:8px}',
+      '.pot-crisp-form label{display:grid;gap:4px;flex:1;min-width:130px}',
+      '.pot-crisp-form input{background:#0d0d0d;color:#eee;border:2px solid #000;font:inherit;padding:7px}',
       '.pot-whitelist{display:flex;flex-direction:column;gap:10px}',
       '.pot-whitelist textarea{background:#0d0d0d;color:#eee;border:2px solid #000;box-shadow:inset 0 0 0 1px #555;font:inherit;padding:8px;resize:vertical}',
       '.pot-invite-toast .fj-done{display:inline-block;margin:8px 6px 0 0;width:80px}',
@@ -1528,6 +1534,453 @@
   }
   if (global.setInterval && friendsBridge()) global.setInterval(function () { updateFriends(false); }, 3000);
 
+  // Native format-1 exports use EPK v2 with uncompressed framing. Only accept
+  // that dialect for automatic import; bound both archive and nested level NBT.
+  async function prepareCrispArchive(blob) {
+    var max = 6291456;
+    if (!blob || blob.size > max) throw new Error('Checkpoint exceeds the size limit.');
+    var bytes = new Uint8Array(await blob.arrayBuffer());
+    function invalid() { throw new Error('This checkpoint is not a supported ForgeJS world archive.'); }
+    function ascii(b) { return String.fromCharCode.apply(null, b); }
+    if (bytes.length > max || ascii(bytes.subarray(0, 8)) !== 'EAGPKG$$' || ascii(bytes.subarray(-8)) !== ':::YEE:>') invalid();
+    var view = new DataView(bytes.buffer), p = 8, end = bytes.length - 8;
+    function take(n) { if (n < 0 || p + n > end) invalid(); var b = bytes.subarray(p, p + n); p += n; return b; }
+    function integer() { var at = p; take(4); return view.getUint32(at); }
+    function short() { var at = p; take(2); return view.getUint16(at); }
+    if (ascii(take(take(1)[0])) !== 'ver2.0') invalid();
+    take(take(1)[0]); take(short()); take(8);
+    var count = integer();
+    if (!count || count > 20000 || take(1)[0] !== 48) invalid();
+    var parts = [bytes.subarray(0, p)], names = new Set(), crc = new Uint32Array(256), found = false;
+    for (var i = 0; i < crc.length; i++) {
+      var value = i; for (var j = 0; j < 8; j++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
+      crc[i] = value;
+    }
+    function checksum(data) {
+      var c = -1; for (var i = 0; i < data.length; i++) c = (c >>> 8) ^ crc[(c ^ data[i]) & 255];
+      return (c ^ -1) >>> 0;
+    }
+    async function gzip(data, decompress) {
+      var stream = new Blob([data]).stream().pipeThrough(decompress ? new DecompressionStream('gzip') : new CompressionStream('gzip'));
+      var reader = stream.getReader(), chunks = [], size = 0;
+      try {
+        for (;;) {
+          var next = await reader.read(); if (next.done) break;
+          size += next.value.length; if (size > max) invalid(); chunks.push(next.value);
+        }
+      } finally { await reader.cancel().catch(function () {}); reader.releaseLock(); }
+      return new Uint8Array(await new Blob(chunks).arrayBuffer());
+    }
+    async function withoutHostPlayer(data) {
+      var nbt = await gzip(data, true), offset = 0, fields = 0, cuts = [], raw = new DataView(nbt.buffer);
+      function move(n) { if (n < 0 || offset + n > nbt.length) invalid(); var at = offset; offset += n; return at; }
+      function u8() { return nbt[move(1)]; }
+      function str() { var n = raw.getUint16(move(2)), at = move(n); return n <= 16 ? ascii(nbt.subarray(at, at + n)) : ''; }
+      function payload(type, depth, inData) {
+        if (depth > 48 || ++fields > 250000) invalid();
+        var lengths = [0,1,2,4,8,4,8];
+        if (type >= 1 && type <= 6) { move(lengths[type]); return; }
+        if (type === 8) { str(); return; }
+        if (type === 7 || type === 11 || type === 12) { move(raw.getInt32(move(4)) * (type === 7 ? 1 : type === 11 ? 4 : 8)); return; }
+        if (type === 9) {
+          var child = u8(), len = raw.getInt32(move(4));
+          if (len < 0 || len > 250000 || (!child && len)) invalid();
+          for (var k = 0; k < len; k++) payload(child, depth + 1, false);
+          return;
+        }
+        if (type !== 10) invalid();
+        for (;;) {
+          var begin = offset, tag = u8(); if (!tag) break;
+          var name = str();
+          payload(tag, depth + 1, depth === 0 && name === 'Data');
+          if (inData && name === 'Player') cuts.push([begin, offset]);
+        }
+      }
+      if (u8() !== 10) invalid(); str(); payload(10, 0, false);
+      if (offset !== nbt.length) invalid();
+      if (!cuts.length) return data;
+      var chunks = [], start = 0;
+      cuts.forEach(function (cut) { chunks.push(nbt.subarray(start, cut[0])); start = cut[1]; });
+      chunks.push(nbt.subarray(start));
+      return gzip(new Uint8Array(await new Blob(chunks).arrayBuffer()), false);
+    }
+    for (var entry = 0; entry < count; entry++) {
+      var start = p, kind = ascii(take(4)), name = ascii(take(take(1)[0])), meta = p, length = integer();
+      if (kind !== 'HEAD' && kind !== 'FILE') invalid();
+      var data = take(kind === 'FILE' ? length - 1 : length);
+      if (kind === 'FILE' && take(1)[0] !== 58) invalid();
+      if (take(1)[0] !== 62) invalid();
+      if (kind === 'HEAD') {
+        if (entry === 0 && (name !== 'file-type' || ascii(data) !== 'epk/world188')) invalid();
+      } else {
+        if (!/^[A-Za-z0-9._/-]{1,220}$/.test(name) || name.split('/').some(function (s) { return !s || s === '.' || s === '..'; }) || names.has(name) || length < 5) invalid();
+        names.add(name);
+        var payload = data.subarray(4);
+        if (new DataView(data.buffer, data.byteOffset, 4).getUint32(0) !== checksum(payload)) invalid();
+        if (name === 'level.dat' || name === 'level.dat_old') {
+          if (name === 'level.dat') found = true;
+          var clean = await withoutHostPlayer(payload), fields = new Uint8Array(8), fieldView = new DataView(fields.buffer);
+          fieldView.setUint32(0, clean.length + 5); fieldView.setUint32(4, checksum(clean));
+          parts.push(bytes.subarray(start, meta), fields, clean, new Uint8Array([58, 62]));
+          continue;
+        }
+      }
+      if (!entry && kind !== 'HEAD') invalid();
+      parts.push(bytes.subarray(start, p));
+    }
+    if (!found || ascii(take(4)) !== 'END$' || p !== end) invalid();
+    parts.push(bytes.subarray(end - 4));
+    var cleaned = new Blob(parts);
+    if (cleaned.size > max) invalid();
+    return cleaned.arrayBuffer();
+  }
+
+  // Keep the lease only in this tab. Another tab on the same account cannot
+  // silently take it over, and a closed/crashed tab stops renewing it.
+  var crispHost = null, crispAcquiring = false;
+  function crispChannel() {
+    var bridge = friendsBridge();
+    return bridge && bridge.open();
+  }
+  function crispLAN() {
+    var client = global.forgejsClient;
+    try {
+      var lan = client && client.friendLAN && client.friendLAN();
+      var endpoint = lan && friendEndpoint(lan.endpoint), code = lan && inviteCode(lan.code);
+      return endpoint && code && lan.hidden === true ? { endpoint: endpoint, code: code } : null;
+    } catch (e) { return null; }
+  }
+  function renewCrispHost() {
+    var host = crispHost, channel = crispChannel();
+    if (!host || !channel || !channel.crispRelay || host.pending) return;
+    var lan = crispLAN();
+    var sameLAN = host.lan && lan && host.lan.endpoint === lan.endpoint && host.lan.code === lan.code;
+    host.pending = true;
+    Promise.resolve(channel.crispRelay(sameLAN ? 'publish' : host.lan ? 'unpublish' : 'renew',
+      host.id, host.lease, sameLAN ? lan.endpoint : null, sameLAN ? lan.code : null)).then(function (result) {
+      if (crispHost !== host) return;
+      if (result && (result.denied || result.guest)) crispHost = null;
+      else if (result && result.ok && !sameLAN) host.lan = null;
+    }).catch(function () {}).finally(function () { host.pending = false; });
+  }
+  if (global.setInterval) global.setInterval(renewCrispHost, 25000);
+
+  async function startCrispSession(channel, id, name, client, progress, cancelled) {
+    if (!client.canJoinFriend()) return 'Return to the title screen to start a sleeping Crisp.';
+    if (crispHost || crispAcquiring) return 'This tab already has a host reservation.';
+    crispAcquiring = true;
+    var acquired = null, started = false;
+    try {
+      var result = await channel.crispRelay('acquire', id);
+      if (!result || !result.lease) return 'Another friend is starting this Crisp. Refresh to join.';
+      acquired = crispHost = { id: id, lease: result.lease, lan: null };
+      var archive = null;
+      if (result.checkpoint) {
+        progress('Downloading and checking the world…');
+        var file = await channel.crispDownload(id);
+        if (!file) return 'Could not download the checkpoint. No new world was started.';
+        archive = await prepareCrispArchive(file);
+      }
+      if (cancelled && cancelled()) return 'Start cancelled.';
+      progress('Opening the world and starting hidden LAN…');
+      var launched = await client.crispLaunchWorld(id, name, archive);
+      started = !!(launched && launched.hosted) || client.crispLocalWorld(id);
+      if (!started) return 'The game could not open this world.';
+      var lan = crispLAN();
+      if (!lan) return 'The world is open but no relay connected. Try starting hidden LAN and publishing it manually.';
+      var published = await channel.crispRelay('publish', id, acquired.lease, lan.endpoint, lan.code);
+      if (!published || !published.ok) return 'The world is open, but the relay could not be published.';
+      acquired.lan = lan;
+      return null;
+    } catch (e) {
+      return 'Could not check or open this checkpoint. The saved version was not changed.';
+    } finally {
+      crispAcquiring = false;
+      if (acquired && !started) {
+        await channel.crispRelay('release', id, acquired.lease).catch(function () {});
+        if (crispHost === acquired) crispHost = null;
+      }
+    }
+  }
+  async function saveCrispSession(channel, host, client, progress) {
+    var id = host.id;
+    if (host.saving) return 'Already saving this Crisp.';
+    host.saving = true;
+    try {
+        progress('Saving the world and preparing the checkpoint…');
+        var archive = host.backup || await client.crispSaveWorld(id);
+        if (!archive) return 'Could not export the world. Your last cloud checkpoint is unchanged.';
+        host.backup = archive;
+        if (archive.byteLength > 6291456) return 'The save exceeds 6 MiB. Download the local backup below.';
+        var ready = await channel.crispRelay('unpublish', id, host.lease);
+        if (!ready || !ready.ok) return 'The reservation expired. Download the local backup below.';
+        host.lan = null;
+        progress('Uploading the saved world…');
+        var saved = await channel.crispUpload(id, host.lease, new Blob([archive], { type: 'application/octet-stream' }));
+        if (!saved || !saved.ok) return 'Could not commit the checkpoint. Your local backup is available below.';
+        if (crispHost === host) crispHost = null;
+        return 'Checkpoint saved. A friend can now press Play to host it.';
+    } finally { host.saving = false; }
+  }
+  var crispSaveNotice = null;
+  function leaveCrisp() {
+    var host = crispHost, client = global.forgejsClient, channel = crispChannel();
+    if (!host || !client || !client.crispLocalWorld || !client.crispLocalWorld(host.id) || !channel || !channel.crispUpload) return false;
+    if (host.saving) return true;
+    crispSaveNotice = 'Saving your Crisp…';
+    openOverlay('crisps');
+    saveCrispSession(channel, host, client, function (text) {
+      crispSaveNotice = text;
+      var banner = overlay.body && overlay.body.querySelector('.pot-crisp-save-notice');
+      if (banner) banner.textContent = text;
+    }).catch(function () { return 'Could not finish saving. Your last cloud checkpoint is unchanged.'; }).then(function (message) {
+      crispSaveNotice = message;
+      if (overlay.tab === 'crisps') paint();
+    });
+    return true;
+  }
+  var crispFollower = null;
+  async function followCrisp() {
+    var follow = crispFollower, client = global.forgejsClient;
+    if (!follow || follow.pending || !client || !client.crispGuest) return;
+    var game = client.crispGuest();
+    if (game === follow.code) { follow.played = true; follow.until = Date.now() + 180000; return; }
+    if (Date.now() > follow.until) { crispFollower = null; return; }
+    if (!follow.played) return;
+    if (game === 'disconnected') follow.handoff = true;
+    if (!follow.handoff) { crispFollower = null; return; } // Intentional quit.
+    if (game !== 'disconnected' && !client.canJoinFriend()) { crispFollower = null; return; }
+    var channel = crispChannel();
+    if (!channel || !channel.crispRelay) { crispFollower = null; return; }
+    follow.pending = true;
+    try {
+      var state = await channel.crispRelay('status', follow.id);
+      if (crispFollower !== follow) return;
+      if (!state || state.denied || state.guest) { crispFollower = null; return; }
+      var relay = friendEndpoint(state.endpoint), code = inviteCode(state.code);
+      var successor = relay && code && code !== follow.code;
+      // Never generate a replacement world after a disconnect. Wait until a
+      // committed save exists, and leave the prior host time to finish saving.
+      if (!successor && (state.busy || !state.checkpoint || state.failed)) return;
+      if (game === 'disconnected' && !await client.crispReturnTitle()) return;
+      if (crispFollower !== follow || !client.canJoinFriend()) return;
+      if (successor) {
+        if (await client.joinFriend(relay, code)) {
+          follow.code = code; follow.played = false; follow.handoff = false;
+        }
+      } else {
+        // Stagger eligible guests. Supabase remains the single winner, even
+        // when background timer throttling makes two attempts arrive together.
+        await new Promise(function (resolve) { global.setTimeout(resolve, 500 + Math.floor(Math.random() * 3500)); });
+        if (crispFollower !== follow || !client.canJoinFriend()) return;
+        var result = await startCrispSession(channel, follow.id, follow.name, client, function () {},
+          function () { return crispFollower !== follow; });
+        if (!result || crispHost) crispFollower = null;
+      }
+    } catch (e) { /* Retry on the next poll while the handoff is still active. */ }
+    finally { follow.pending = false; }
+  }
+  if (global.setInterval) global.setInterval(followCrisp, 5000);
+
+  function crispWorldControls(card, id, name) {
+    var area = el('div', 'pot-crisp-world'), status = el('div', 'fj-v', 'Checking world…');
+    status.setAttribute('role', 'status');
+    area.appendChild(status); card.appendChild(area);
+    var sizeLabel = el('div', 'fj-v pot-crisp-size'); area.appendChild(sizeLabel);
+    var actions = el('div', 'pot-crisp-form'); area.appendChild(actions);
+    var busy = false;
+    function button(label, run) {
+      var node = el('button', 'fj-done', label); node.type = 'button'; actions.appendChild(node);
+      node.addEventListener('click', function () {
+        if (busy) return;
+        busy = true; status.textContent = 'Working…';
+        Promise.resolve().then(run).catch(function () { return 'Could not finish. Try again.'; }).then(function (message) {
+          busy = false;
+          if (area.isConnected) refresh(message);
+        });
+      });
+    }
+    async function refresh(message) {
+      var channel = crispChannel();
+      var state = channel && channel.crispRelay ? await channel.crispRelay('status', id).catch(function () { return null; }) : null;
+      if (!area.isConnected) return;
+      actions.textContent = '';
+      sizeLabel.textContent = '';
+      if (!state || state.failed || state.setup || state.guest || state.denied) {
+        status.textContent = state && state.setup ? 'Relay save storage is not configured yet.' : 'World connection is unavailable.';
+        return;
+      }
+      var host = crispHost && crispHost.id === id ? crispHost : null;
+      var endpoint = friendEndpoint(state.endpoint), code = inviteCode(state.code);
+      status.textContent = message || (endpoint && code ? 'Online · Relay LAN' : state.busy ? 'Host is preparing or saving the world' : state.checkpoint ? 'Sleeping · Saved checkpoint' : 'No world save yet');
+      var size = state.checkpoint_bytes;
+      if (Number.isInteger(size) && size > 0) {
+        var displaySize = size < 1048576 ? Math.ceil(size / 1024) + ' KiB' : (size / 1048576).toFixed(2) + ' MiB';
+        sizeLabel.textContent = 'Saved EPK: ' + displaySize + ' / 6 MiB' + (size >= 5033165 ? ' · Near the upload limit' : '');
+      }
+      button('Refresh', function () {});
+      if (crispFollower && crispFollower.id === id) button('Cancel Auto Handoff', function () { crispFollower = null; });
+      if (state.checkpoint) button('Download EPK', async function () {
+        var data = await channel.crispDownload(id);
+        if (!data) return 'Could not download the checkpoint.';
+        var url = global.URL.createObjectURL(data), link = doc.createElement('a');
+        link.href = url; link.download = 'crisp-' + id.slice(0, 8) + '.epk';
+        doc.body.appendChild(link); link.click(); link.remove();
+        global.setTimeout(function () { global.URL.revokeObjectURL(url); }, 30000);
+        return 'Import the EPK as a new world from Singleplayer.';
+      });
+      if (endpoint && code && !host) button('Join', async function () {
+        var client = global.forgejsClient;
+        if (!client || !client.canJoinFriend || !client.canJoinFriend()) return 'Return to the ForgeJS title screen to join.';
+        var fresh = await channel.crispRelay('status', id);
+        var relay = fresh && friendEndpoint(fresh.endpoint), joinCode = fresh && inviteCode(fresh.code);
+        if (!relay || !joinCode) return 'The host is no longer online.';
+        if (!await client.joinFriend(relay, joinCode)) return 'Could not start the relay connection.';
+        crispFollower = client.crispGuest ? { id: id, name: name, code: joinCode, until: Date.now() + 180000 } : null;
+        api.closeOverlay();
+      });
+      var client = global.forgejsClient;
+      if (!host && !state.busy && !crispHost && client && client.crispLaunchWorld) button('Play', async function () {
+        var result = await startCrispSession(channel, id, name, client,
+          function (text) { status.textContent = text; }, function () { return !area.isConnected; });
+        if (!result) api.closeOverlay();
+        return result;
+      });
+      if (!host && !state.busy && !crispHost) button('Reserve Host (manual)', async function () {
+        if (crispHost || crispAcquiring) return 'This tab already has a host reservation.';
+        crispAcquiring = true;
+        var result;
+        try { result = await channel.crispRelay('acquire', id); }
+        finally { crispAcquiring = false; }
+        if (!result || !result.lease) return 'Someone else may already be hosting.';
+        crispHost = { id: id, lease: result.lease, lan: null };
+        return result.checkpoint ? 'Download and import the latest EPK, start hidden LAN, then open Crisps from Right Shift to publish.'
+          : 'Create or open your world, start hidden LAN, then open Crisps from Right Shift to publish.';
+      });
+      if (!host) return;
+      if (client && client.crispLocalWorld && client.crispLocalWorld(id)) button('Save & Exit', async function () {
+        return saveCrispSession(channel, host, client, function (text) { status.textContent = text; });
+      });
+      if (host.backup) button('Download Local Backup', function () {
+        var url = global.URL.createObjectURL(new Blob([host.backup])), link = doc.createElement('a');
+        link.href = url; link.download = 'crisp-local-backup.epk';
+        doc.body.appendChild(link); link.click(); link.remove();
+        global.setTimeout(function () { global.URL.revokeObjectURL(url); }, 30000);
+      });
+      button('Publish LAN', async function () {
+        var lan = crispLAN();
+        if (!lan) return 'Start sharing this world over hidden relay LAN first.';
+        var result = await channel.crispRelay('publish', id, host.lease, lan.endpoint, lan.code);
+        if (!result || !result.ok) return 'Could not publish. Check that you still hold the host reservation.';
+        host.lan = lan;
+        return 'Online · Relay code shared with this Crisp’s members.';
+      });
+      button('Release Host', async function () {
+        var result = await channel.crispRelay('release', id, host.lease);
+        if (result && (result.ok || result.denied) && crispHost === host) crispHost = null;
+        return result && result.ok ? 'Host released. The last saved checkpoint is unchanged.' : 'Could not release the host reservation.';
+      });
+      var upload = doc.createElement('input'); upload.type = 'file'; upload.accept = '.epk';
+      upload.setAttribute('aria-label', 'Upload world checkpoint EPK'); actions.appendChild(upload);
+      button('Save & Release', async function () {
+        var client = global.forgejsClient;
+        if (!client || !client.canJoinFriend || !client.canJoinFriend()) return 'Save and quit, export its EPK backup, then return to the title screen.';
+        var file = upload.files && upload.files[0];
+        if (!file || file.size > 6291456) return 'Select an exported EPK up to 6 MiB.';
+        var ready = await channel.crispRelay('unpublish', id, host.lease);
+        if (!ready || !ready.ok) return 'Could not confirm your host reservation.';
+        host.lan = null;
+        var result = await channel.crispUpload(id, host.lease, file);
+        if (!result || !result.ok) return 'Upload did not commit. The previous checkpoint stays available.';
+        if (crispHost === host) crispHost = null;
+        return 'Checkpoint saved. A friend can reserve the next host session.';
+      });
+    }
+    refresh().catch(function () { status.textContent = 'Could not load world status.'; });
+  }
+
+  function renderCrisps(body) {
+    body.appendChild(el('div', 'fj-title', 'Crisps'));
+    if (crispSaveNotice) {
+      var banner = el('p', 'fj-v pot-crisp-save-notice', crispSaveNotice);
+      banner.setAttribute('role', 'status'); body.appendChild(banner);
+    }
+    body.appendChild(el('p', 'fj-v', 'Friends-only relay worlds. Play wakes a sleeping Crisp, and Join can follow a dropped host. Use Save & Exit to checkpoint before leaving.'));
+    var view = el('div', 'pot-crisps');
+    body.appendChild(view);
+    var busy = false;
+    function request(action, value) {
+      if (busy) return;
+      busy = true;
+      view.setAttribute('aria-busy', 'true');
+      var prior = view.querySelector('[role=status]');
+      if (prior) prior.textContent = 'Syncing…';
+      Promise.resolve().then(function () {
+        var bridge = friendsBridge(), channel = bridge && bridge.open();
+        if (!channel) return { guest: true };
+        if (!channel.crisps) return { reload: true };
+        return channel.crisps(action, value);
+      }).catch(function () { return { failed: true }; }).then(function (data) {
+        busy = false;
+        if (!view.isConnected) return;
+        view.removeAttribute('aria-busy');
+        if (action !== 'list' && (!data || data.failed)) {
+          if (prior) prior.textContent = 'Could not save the change. Check that the player is still an accepted friend and the Crisp has room.';
+          return;
+        }
+        show(data || { failed: true });
+      });
+    }
+    function fieldForm(parent, label, buttonLabel, maxLength, action) {
+      var form = el('form', 'pot-crisp-form');
+      var field = el('label', 'fj-v', label);
+      var input = doc.createElement('input');
+      input.type = 'text'; input.required = true; input.maxLength = maxLength;
+      field.appendChild(input); form.appendChild(field);
+      var button = el('button', 'fj-done', buttonLabel);
+      button.type = 'submit'; form.appendChild(button);
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var value = input.value.trim();
+        if (value && value.length <= maxLength) request(action, value);
+      });
+      parent.appendChild(form);
+    }
+    function show(data) {
+      view.textContent = '';
+      var status = el('p', 'fj-v'); status.setAttribute('role', 'status'); view.appendChild(status);
+      if (!data.ready) {
+        status.textContent = data.guest ? 'Sign in on the launcher and keep that tab open.' : data.reload ? 'Refresh the launcher and reopen ForgeJS.'
+          : data.setup ? 'Crisps is not configured on Supabase yet.' : data.failed ? 'Could not load Crisps.' : 'Set a Friends handle in the launcher first.';
+        return;
+      }
+      var crisps = Array.isArray(data.crisps) ? data.crisps : [];
+      var owned = crisps.find(function (entry) { return entry.owned; });
+      if (!owned) fieldForm(view, 'Name your Crisp', 'Create Crisp', 40, 'create');
+      crisps.forEach(function (entry) {
+        var card = el('section', 'pot-crisp-card');
+        card.appendChild(el('div', 'fj-n', entry.name));
+        card.appendChild(el('div', 'fj-v', entry.owned ? 'Your Crisp · Friends only' : 'Shared by ' + entry.owner));
+        crispWorldControls(card, entry.id, entry.name);
+        if (entry.owned) {
+          var members = Array.isArray(entry.members) ? entry.members : [];
+          members.forEach(function (handle) {
+            var row = el('div', 'pot-friend-row');
+            row.appendChild(el('span', 'pot-friend-name', handle));
+            var remove = el('button', 'fj-done', 'Remove'); remove.type = 'button';
+            remove.setAttribute('aria-label', 'Remove ' + handle);
+            remove.addEventListener('click', function () { request('remove', handle); });
+            row.appendChild(remove); card.appendChild(row);
+          });
+          if (members.length < 8) fieldForm(card, 'Friend’s launcher handle', 'Add Friend', 24, 'add');
+        }
+        view.appendChild(card);
+      });
+    }
+    show({ failed: true });
+    request('list');
+  }
+
   function paint() {
     if (!overlay.back || !overlay.body) return;
     while (overlay.body.firstChild) overlay.body.removeChild(overlay.body.firstChild);
@@ -1536,8 +1989,9 @@
       tabs[i].classList.toggle('sel', tabs[i].getAttribute('data-tab') === overlay.tab);
     }
     overlay.search.style.display = overlay.tab === 'mods' ? '' : 'none';
-    overlay.body.classList.toggle('pot-friends-content', overlay.tab === 'friends' || overlay.tab === 'invite' || overlay.tab === 'whitelist');
-    if (overlay.tab === 'whitelist') renderWhitelist(overlay.body);
+    overlay.body.classList.toggle('pot-friends-content', overlay.tab === 'friends' || overlay.tab === 'invite' || overlay.tab === 'whitelist' || overlay.tab === 'crisps');
+    if (overlay.tab === 'crisps') renderCrisps(overlay.body);
+    else if (overlay.tab === 'whitelist') renderWhitelist(overlay.body);
     else if (overlay.tab === 'invite') renderInvite(overlay.body);
     else if (overlay.tab === 'friends') renderFriends(overlay.body);
     else if (overlay.tab === 'tweaks') renderTweaks(overlay.body);
@@ -1549,7 +2003,7 @@
     if (overlay.back) api.closeOverlay();
     leaveFullscreenForPanel();
     css();
-    overlay.tab = (tab === 'tweaks' || tab === 'friends' || tab === 'invite' || tab === 'whitelist') ? tab : 'mods';
+    overlay.tab = (tab === 'tweaks' || tab === 'friends' || tab === 'invite' || tab === 'whitelist' || tab === 'crisps') ? tab : 'mods';
     overlay.filter = '';
     overlay.category = 'all';
     overlay.selected = 0;
@@ -1582,7 +2036,7 @@
 
     var main = el('div', 'pot-main');
     var side = el('div', 'pot-side');
-    [{ id: 'mods', name: 'Mods' }, { id: 'tweaks', name: 'Tweaks' }, { id: 'friends', name: 'Friends' }].forEach(function (entry) {
+    [{ id: 'mods', name: 'Mods' }, { id: 'tweaks', name: 'Tweaks' }, { id: 'friends', name: 'Friends' }, { id: 'crisps', name: 'Crisps' }].forEach(function (entry) {
       var tabEl = el('div', 'pot-tab', entry.name);
       tabEl.setAttribute('data-tab', entry.id);
       tabEl.addEventListener('click', function () {
@@ -1643,6 +2097,7 @@
   }
 
   var api = {
+    leaveCrisp: leaveCrisp,
     openMods: function () {
       if (!doc || !doc.createElement) return false;
       if (ui.back) { api.closeMods(); }

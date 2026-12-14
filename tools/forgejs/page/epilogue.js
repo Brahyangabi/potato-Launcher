@@ -488,21 +488,22 @@
    * initGui is a resumable function, so the wrapper does its work after the original has run and
    * swallows anything it throws: a button that cannot be added must cost the button.
    */
-  /* This build's Edit Profile button is id 4. Keep its exact native bounds. */
+  /* Preserve the native Edit Profile (4) and Credits (14) slots. */
   function installFriendsButton(screen) {
     if (!isTitleScreen(screen) || !screen.$buttonList) return;
     var buttons = arrOf(screen.$buttonList);
     for (var j = 0; buttons && j < screen.$buttonList.$size0; j++) {
       var button = buttons[j];
       if (button && button.$id1 === 4) button.$displayString = cstr('Friends', button.$displayString);
+      if (button && button.$id1 === 14) button.$displayString = cstr('Crisps', button.$displayString);
     }
     if (screen.__potatoFriendsAction) return;
     var action = screen.$actionPerformed;
     if (typeof action !== 'function') return;
     screen.__potatoFriendsAction = true;
     screen.$actionPerformed = function (button) {
-      if (button && button.$id1 === 4 && window.forgejsUI && window.forgejsUI.openOverlay) {
-        window.forgejsUI.openOverlay('friends');
+      if (button && (button.$id1 === 4 || button.$id1 === 14) && window.forgejsUI && window.forgejsUI.openOverlay) {
+        window.forgejsUI.openOverlay(button.$id1 === 14 ? 'crisps' : 'friends');
         return;
       }
       return action.apply(this, arguments);
@@ -730,6 +731,184 @@
           if (pending === task && !task.thread) finish(task, false);
         }, 5000);
       });
+    };
+  }
+
+  // Run native world IO on Minecraft's existing resumable tick thread. The
+  // worker acknowledgements are consumed by normal intervening ticks.
+  function installCrispWorldQueue() {
+    var task = null, local = null;
+    function complete(value) {
+      var done = task; task = null; clearTimeout(done.timer); done.resolve(value);
+    }
+    function perform(t, game) {
+      var state = nles_SingleplayerServerController_statusState;
+      switch (t.phase) {
+        case 'returnTitle':
+          nmcg_GuiMainMenu__init_(t.title);
+          if (!$rt_suspending()) t.phase = 'displayTitle';
+          return true;
+        case 'displayTitle':
+          nmc_Minecraft_displayGuiScreen(game, t.title);
+          if (!$rt_suspending()) complete(isTitleScreen(game.$currentScreen));
+          return true;
+        case 'worker':
+          if (state === -2 || t.invoking) {
+            nles_SingleplayerServerController_startIntegratedServerWorker(0);
+            if ($rt_suspending()) return true;
+            return true;
+          }
+          if (state !== 0) return false;
+          t.phase = t.bytes ? 'import' : 'gameType';
+          return false;
+        case 'import':
+          if (!t.packet) {
+            t.packet = new nlesi_IPCPacket07ImportWorld;
+            t.packet.$worldName1 = t.folder;
+            t.packet.$worldData = $rt_createByteArray(t.bytes.byteLength);
+            t.packet.$worldData.data.set(t.bytes);
+            t.packet.$worldFormat = 0;
+            t.packet.$gameRules = 0;
+            t.bytes = null;
+            nles_SingleplayerServerController_callFailed = 0;
+            nles_SingleplayerServerController_statusState = 12;
+          }
+          nles_SingleplayerServerController_sendIPCPacket(t.packet);
+          if (!$rt_suspending()) t.phase = 'imported';
+          return true;
+        case 'imported':
+          if (state !== 0) return false;
+          if (nles_SingleplayerServerController_callFailed) complete(null);
+          else t.phase = 'launch';
+          return false;
+        case 'gameType':
+          nmw_GameType_$callClinit();
+          if (!$rt_suspending()) t.phase = 'worldType';
+          return true;
+        case 'worldType':
+          nmw_WorldType_$callClinit();
+          if (!$rt_suspending()) t.phase = 'settings';
+          return true;
+        case 'settings':
+          if (!t.settings) t.settings = new nmw_WorldSettings;
+          nmw_WorldSettings__init_(t.settings, t.seed, nmw_GameType_SURVIVAL, 1, 0, nmw_WorldType_DEFAULT);
+          if (!$rt_suspending()) t.phase = 'launch';
+          return true;
+        case 'launch':
+          nmc_Minecraft_launchIntegratedServer(game, t.folder, t.label, t.settings);
+          if (!$rt_suspending()) t.phase = 'world';
+          return true;
+        case 'world':
+          if (!game.$world || !game.$player || !game.$player.$connection || !game.$player.$connection.$isIntegratedServer || game.$currentScreen) return false;
+          local = { game: game, id: t.id, folder: t.folder };
+          t.phase = 'lanInit';
+          return false;
+        case 'lanInit':
+          if (!t.lanScreen) t.lanScreen = new nlesg_GuiShareToLan;
+          nmcg_GuiScreen__init_(t.lanScreen);
+          if (!$rt_suspending()) {
+            t.lanScreen.$mc1 = game;
+            t.lanScreen.$codeTextField = { $text1: t.label };
+            t.lanScreen.$gameMode = $rt_str('survival');
+            t.lanScreen.$hiddenToggle = 1;
+            t.phase = 'lan';
+          }
+          return true;
+        case 'lan':
+          nlesg_GuiShareToLan_actionPerformed(t.lanScreen, t.start);
+          if (!$rt_suspending()) complete({ hosted: true, lan: C.friendLAN() });
+          return true;
+        case 'quit':
+          if (!t.pause) { t.pause = new nmcg_GuiIngameMenu; t.pause.$mc1 = game; }
+          nmcg_GuiIngameMenu_actionPerformed(t.pause, t.quit);
+          if (!$rt_suspending()) t.phase = 'saved';
+          return true;
+        case 'saved':
+          if (state !== 0 || game.$world || !isTitleScreen(game.$currentScreen)) return false;
+          nles_SingleplayerServerController_exportResponse = null;
+          nles_SingleplayerServerController_callFailed = 0;
+          t.phase = 'export';
+          return false;
+        case 'export':
+          nles_SingleplayerServerController_exportWorld(t.folder, 1);
+          if (!$rt_suspending()) t.phase = 'archive';
+          return true;
+        case 'archive':
+          if (state !== 0) return false;
+          var archive = nles_SingleplayerServerController_exportResponse;
+          nles_SingleplayerServerController_exportResponse = null;
+          complete(archive && archive.data ? new Uint8Array(archive.data).buffer : null);
+          return false;
+      }
+      return false;
+    }
+    var launchHook = C.wrap('nmc_Minecraft_launchIntegratedServer', function (original) {
+      return function () {
+        if (!$rt_resuming() && (!task || task.phase !== 'launch')) local = null;
+        return original.apply(this, arguments);
+      };
+    }) === 'wrapped';
+    var tickHook = C.wrap('nmc_Minecraft_runTick', function (original) {
+      return function (game) {
+        var t = task, thread = $rt_nativeThread();
+        if (!t || game !== t.game || !thread || ($rt_resuming() && t.thread !== thread)) return original.apply(this, arguments);
+        if (!t.invoking && (Date.now() > t.deadline || (t.phase === 'worker' && !isTitleScreen(game.$currentScreen)))) {
+          complete(null); return original.apply(this, arguments);
+        }
+        try {
+          if (perform(t, game)) {
+            t.invoking = $rt_suspending();
+            t.thread = t.invoking ? thread : null;
+            return;
+          }
+        } catch (e) { complete(null); fail('Crisp world operation', e); return; }
+        return original.apply(this, arguments);
+      };
+    }) === 'wrapped';
+    function schedule(t) {
+      return new Promise(function (resolve) {
+        t.resolve = resolve; t.deadline = Date.now() + 120000; task = t;
+        // If rendering is suspended and no tick ever starts, fail visibly.
+        t.timer = setTimeout(function () { if (task === t && !t.invoking) complete(null); }, 125000);
+      });
+    }
+    C.wrapMethod('nmcg_GuiIngameMenu', '$actionPerformed', function (original) {
+      return function (button) {
+        var ui = window.forgejsUI;
+        if (!$rt_resuming() && button && button.$id1 === 1 && ui && ui.leaveCrisp && ui.leaveCrisp()) return;
+        return original.apply(this, arguments);
+      };
+    });
+    C.crispGuest = function () {
+      var game = mc(), player = game && game.$world && game.$player;
+      var network = player && player.$connection && player.$connection.$netManager0;
+      if (network instanceof nlesl_LANClientNetworkManager && network.$displayCode) return $rt_ustr(network.$displayCode);
+      if (game && !game.$world && game.$currentScreen instanceof nmcg_GuiDisconnected) return 'disconnected';
+      return null;
+    };
+    C.crispReturnTitle = function () {
+      var game = mc();
+      if (!tickHook || task || !game || game.$world || !(game.$currentScreen instanceof nmcg_GuiDisconnected)) return Promise.resolve(false);
+      return schedule({ game: game, phase: 'returnTitle', title: new nmcg_GuiMainMenu });
+    };
+    C.crispLocalWorld = function (id) { return !!(local && local.id === id && local.game === mc()); };
+    C.crispLaunchWorld = function (id, label, archive) {
+      var game = mc();
+      if (!launchHook || !tickHook || task || !game || game.$world || !C.canJoinFriend() ||
+          (archive && (!(archive instanceof ArrayBuffer) || archive.byteLength > 6291456))) return Promise.resolve(null);
+      // The importer uses the supplied name as its folder. Never reuse an old
+      // local folder: if an import fails, it cannot replace a prior save.
+      var salt = new Uint32Array(3); window.crypto.getRandomValues(salt);
+      return schedule({ id: id, game: game, phase: 'worker', folder: $rt_str('crisp_' + Array.from(salt, function (n) { return n.toString(16).padStart(8, '0'); }).join('')),
+        label: $rt_str(String(label).slice(0, 40)), bytes: archive ? new Uint8Array(archive) : null,
+        seed: Long_fromInt(salt[0] | 0), settings: null, start: { $id1: 101 } });
+    };
+    C.crispSaveWorld = function (id) {
+      var game = mc();
+      if (task || !game || !C.crispLocalWorld(id) || (game.$world && (!game.$player || !game.$player.$connection ||
+          !game.$player.$connection.$isIntegratedServer || (game.$currentScreen && !isPauseMenu(game.$currentScreen)))) ||
+          (!game.$world && !isTitleScreen(game.$currentScreen))) return Promise.resolve(null);
+      return schedule({ id: id, game: game, folder: local.folder, phase: game.$world ? 'quit' : 'saved', quit: { $id1: 1 } });
     };
   }
 
@@ -3358,6 +3537,7 @@
       };
     });
     try { installFriendConnection(); } catch (e) { fail('friend connection hooks', e); }
+  try { installCrispWorldQueue(); } catch (e) { fail('Crisp world hooks', e); }
   }
   if (C.only('screen')) { installStartupSkip(); installScreenQueue(); }
   /* The connected-texture seam is installed here, at the end of the client's own body,

@@ -13,6 +13,10 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     let joined, finishJoin, online = true, invites = [], savedWhitelist;
     const customAvatar = 'data:image/png;base64,AAAA';
     const inviteCalls = [];
+    let crisp = null, crispBusy = false, crispOnline = false, checkpointBytes = null;
+    const relayCalls = [];
+    const checkpointUploads = [];
+    const crispCalls = [];
     window.console.log = () => {};
     window.opener = { PotatoForgeFriends: { open: () => ({ read(beat, endpoint) {
         heartbeats.push([beat, endpoint]);
@@ -22,6 +26,23 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
             { handle: 'local', online: true, endpoint: 'wss://127.0.0.1/' },
             { handle: 'private', online: true, endpoint: 'wss://play.example.org/?token=hidden' }
         ] };
+    }, crisps(action, value) {
+        crispCalls.push([action, value]);
+        if (action === 'create') crisp = { id: 'crisp-fixture', owned: true, name: value, members: [] };
+        if (action === 'add') crisp.members.push(value);
+        if (action === 'remove') crisp.members = crisp.members.filter(handle => handle !== value);
+        return { ready: true, crisps: crisp ? [crisp] : [] };
+    }, async crispRelay(action, id, lease, endpoint, code) {
+        relayCalls.push([action, id, lease, endpoint, code]);
+        if (action === 'acquire') { crispBusy = true; return { lease: 'test-lease' }; }
+        if (action === 'publish') { crispOnline = true; return { ok: true }; }
+        if (action === 'release') { crispOnline = crispBusy = false; return { ok: true }; }
+        if (action === 'unpublish') { crispOnline = false; return { ok: true }; }
+        return { busy: crispBusy, checkpoint_bytes: checkpointBytes, endpoint: crispOnline ? 'wss://relay.example.org/' : null, code: crispOnline ? 'ABC12' : null };
+    }, async crispUpload(id, lease, archive) {
+        checkpointUploads.push([id, lease, archive.size]);
+        crispOnline = crispBusy = false;
+        return { ok: true };
     }, invite(action, target, endpoint, code) {
         inviteCalls.push([action, target, endpoint, code]);
         if (action === 'send') return { sent: true };
@@ -100,6 +121,62 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     form.dispatchEvent(new window.Event('submit', { cancelable: true }));
     assert.deepEqual(savedWhitelist, [true, ['Alex', 'Steve']]);
     assert.equal(window.forgejsUI.isOverlayOpen(), false);
+    window.forgejsUI.openOverlay('crisps');
+    await tick();
+    function submitCrisp(value) {
+        const form = document.querySelector('form.pot-crisp-form');
+        form.querySelector('input').value = value;
+        form.dispatchEvent(new window.Event('submit', { cancelable: true }));
+    }
+    submitCrisp('Hash Brown Hollow');
+    await tick();
+    assert.match(document.querySelector('.pot-crisp-card').textContent, /Hash Brown Hollow.*No world save yet/);
+    submitCrisp('alex');
+    await tick();
+    document.querySelector('[aria-label="Remove alex"]').click();
+    await tick();
+    assert.equal(document.querySelector('[aria-label="Remove alex"]'), null);
+    assert.deepEqual(crispCalls, [['list', undefined], ['create', 'Hash Brown Hollow'], ['add', 'alex'], ['remove', 'alex']]);
+    function crispButton(label) {
+        return Array.from(document.querySelectorAll('.pot-crisp-world button')).find(button => button.textContent === label);
+    }
+    crispButton('Reserve Host (manual)').click();
+    await tick();
+    crispButton('Publish LAN').click();
+    await tick();
+    assert.deepEqual(relayCalls.find(call => call[0] === 'publish'), ['publish', 'crisp-fixture', 'test-lease', 'wss://relay.example.org/', 'ABC12']);
+    crispButton('Release Host').click();
+    await tick();
+    crispOnline = crispBusy = true; // Simulate a different member starting a session.
+    checkpointBytes = 5242880;
+    crispButton('Refresh').click();
+    await tick();
+    assert.match(document.querySelector('.pot-crisp-size').textContent, /5\.00 MiB \/ 6 MiB.*Near the upload limit/);
+    crispButton('Join').click();
+    await tick();
+    assert.deepEqual(joined, ['wss://relay.example.org/', 'ABC12']);
+    finishJoin(true);
+    await tick();
+    assert.equal(window.forgejsUI.isOverlayOpen(), false);
+    crispOnline = crispBusy = false;
+    let openedCrisp;
+    const client = window.forgejsClient;
+    client.crispLaunchWorld = async (id, title, archive) => {
+        openedCrisp = [id, title, archive];
+        return { hosted: true };
+    };
+    client.crispLocalWorld = id => openedCrisp && openedCrisp[0] === id;
+    client.crispSaveWorld = async () => new Uint8Array([1,2,3]).buffer;
+    window.forgejsUI.openOverlay('crisps');
+    await tick();
+    crispButton('Play').click();
+    await tick();
+    assert.deepEqual(openedCrisp, ['crisp-fixture', 'Hash Brown Hollow', null]);
+    assert.equal(window.forgejsUI.isOverlayOpen(), false);
+    assert.equal(window.forgejsUI.leaveCrisp(), true);
+    await tick();
+    assert.deepEqual(checkpointUploads, [['crisp-fixture', 'test-lease', 3]]);
+    assert.match(document.querySelector('.pot-crisp-save-notice').textContent, /Checkpoint saved/);
     dom.window.close();
     console.log('FORGEJS FRIENDS OK');
 })().catch(error => { console.error(error); process.exitCode = 1; process.exit(); });

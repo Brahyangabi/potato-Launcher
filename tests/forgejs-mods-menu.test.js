@@ -282,8 +282,8 @@ check('and nothing of it is on screen yet', mdoc.querySelector('.pot-back') === 
 mw.forgejsUI.openOverlay('mods');
 check('opening it puts a window over the game', !!mdoc.querySelector('.pot-back .pot-win'));
 const tabs = [...mdoc.querySelectorAll('.pot-tab')].map(t => t.textContent);
-check('the tabs are the mods and the client\'s own switches',
-    tabs.length === 2 && tabs[0] === 'Mods' && tabs[1] === 'Tweaks', JSON.stringify(tabs));
+check('the tabs expose Mods, Tweaks, Friends, and Crisps',
+    JSON.stringify(tabs) === JSON.stringify(['Mods', 'Tweaks', 'Friends', 'Crisps']), JSON.stringify(tabs));
 check('the Mods tab is the one it opened on',
     mdoc.querySelector('.pot-tab.sel').getAttribute('data-tab') === 'mods');
 
