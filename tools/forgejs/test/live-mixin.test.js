@@ -213,6 +213,29 @@ try {
         + ' nmc_Minecraft_theMinecraft = m; return true; },'
         + ' setKeyDown: function (fn) { nlei_PlatformInput_keyboardIsKeyDown = fn; return true; },'
         + ' screen: function (name) { return eval("new " + name); },'
+        + ' friendJoinQueue: function () {'
+        + ' var saved = [nmc_Minecraft_theMinecraft, nmcg_GuiMultiplayer__init_, nmcm_ServerData__init_, nmcg_GuiMultiplayer_connectToServer];'
+        + ' var parent = new nmcg_GuiMainMenu(), game = { $currentScreen: parent };'
+        + ' var resumeTick, resumeConnect, calls = [], tickThread;'
+        + ' nmc_Minecraft_theMinecraft = game;'
+        + ' nmcg_GuiMultiplayer__init_ = function () {};'
+        + ' nmcm_ServerData__init_ = function (server, name, address) { server.testAddress = $rt_ustr(address); };'
+        + ' nmcg_GuiMultiplayer_connectToServer = function (multi, server) {'
+        + ' calls.push([$rt_nativeThread() === tickThread, $rt_resuming(), server.testAddress, server.$enableCookies]);'
+        + ' if (!$rt_resuming()) { $rt_suspend(function (resume) { resumeConnect = resume; }); return; }'
+        + ' $rt_nativeThread().status = 0; game.$currentScreen = {}; };'
+        + ' $rt_startThread(function () {'
+        + ' tickThread = $rt_nativeThread();'
+        + ' if (!resumeTick) { $rt_suspend(function (resume) { resumeTick = resume; }); return; }'
+        + ' if (!resumeConnect) tickThread.status = 0;'
+        + ' parent.$updateScreen(); });'
+        + ' var answer = window.forgejsClient.joinFriend("wss://public.example.org/play");'
+        + ' var callsWhileFrameWaiting = calls.length;'
+        + ' if (callsWhileFrameWaiting === 0) resumeTick();'
+        + ' if (resumeConnect) resumeConnect();'
+        + ' return answer.then(function (ok) { return [ok, callsWhileFrameWaiting, calls]; }).finally(function () {'
+        + ' nmc_Minecraft_theMinecraft = saved[0]; nmcg_GuiMultiplayer__init_ = saved[1];'
+        + ' nmcm_ServerData__init_ = saved[2]; nmcg_GuiMultiplayer_connectToServer = saved[3]; }); },'
         + ' friendSocketCases: function () {'
         + ' var previous = nmc_Minecraft_theMinecraft;'
         + ' var ws = new nles_WebSocketNetworkManager();'
@@ -413,6 +436,14 @@ const waitFor = async (predicate, ms) => {
         friendSockets[0] === 'wss://public.example.org/play', JSON.stringify(friendSockets));
     check('Friends excludes hidden, closed, LAN and non-WebSocket connections',
         friendSockets.slice(1).every(value => value === null), JSON.stringify(friendSockets));
+
+    const joinQueue = await sb.__rig.friendJoinQueue();
+    check('Join waits for the game tick rather than starting a competing thread',
+        joinQueue[1] === 0, JSON.stringify(joinQueue));
+    check('Join resumes on the same TeaVM thread and preserves native connection state',
+        joinQueue[0] === true && JSON.stringify(joinQueue[2]) === JSON.stringify([
+            [true, false, 'wss://public.example.org/play', 0], [true, true, 'wss://public.example.org/play', 0]
+        ]), JSON.stringify(joinQueue));
 
     check('the client still loads with the epilogue spliced in', loadError === null,
         loadError && loadError.message);

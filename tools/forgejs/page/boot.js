@@ -1346,18 +1346,23 @@
         join.setAttribute('aria-label', 'Join ' + entry.handle);
         join.addEventListener('click', function () {
           join.disabled = true;
+          var view = overlay.back;
+          function joinFailed() {
+            if (overlay.back !== view || overlay.tab !== 'friends') return;
+            var visibleStatus = overlay.body && overlay.body.querySelector('[role=status]');
+            if (visibleStatus) visibleStatus.textContent = 'Could not join. Check that your friend is still on the server.';
+            join.disabled = false;
+          }
           updateFriends(true).then(function (fresh) {
-            if (!overlay.back || overlay.tab !== 'friends') return;
+            if (overlay.back !== view || overlay.tab !== 'friends') return;
             var current = fresh.friends && fresh.friends.find(function (other) { return other.handle === entry.handle; });
             var client = global.forgejsClient;
-            if (current && current.online && friendEndpoint(current.endpoint) === endpoint && client && client.joinFriend && client.joinFriend(endpoint)) {
-              api.closeOverlay();
-            } else {
-              var visibleStatus = overlay.body && overlay.body.querySelector('[role=status]');
-              if (visibleStatus) visibleStatus.textContent = 'Could not join. Check that your friend is still on the server.';
-              join.disabled = false;
-            }
-          });
+            if (!(current && current.online && friendEndpoint(current.endpoint) === endpoint && client && client.joinFriend)) return joinFailed();
+            return Promise.resolve(client.joinFriend(endpoint)).then(function (started) {
+              if (!started) return joinFailed();
+              if (overlay.back === view && overlay.tab === 'friends') api.closeOverlay();
+            });
+          }).catch(joinFailed);
         });
         row.appendChild(join);
       }
