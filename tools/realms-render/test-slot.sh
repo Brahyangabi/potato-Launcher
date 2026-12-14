@@ -6,6 +6,10 @@ image=${1:-potato-realms-pilot}
 slot=realms-swap-test
 work=$(mktemp -d)
 active=$work/slot
+phase=setup
+attach_pid=
+mkfifo "$work/console"
+exec 3<>"$work/console"
 mkdir -m 777 "$active"
 if docker container inspect "$slot" >/dev/null 2>&1; then
   echo 'An A/B test slot already exists; refusing to replace it.' >&2
@@ -14,9 +18,11 @@ fi
 cleanup() {
   local result=$?
   if (( result != 0 )); then
-    docker logs "$slot" 2>&1 | tail -40 | sed 's/%/%25/g; s/^/::error::/' || true
+    echo "::error::Slot test failed during $phase"
+    docker logs "$slot" 2>&1 | tail -22 | python3 -c 'import sys; print("::error::"+sys.stdin.read().replace("%","%25").replace("\n","%0A").replace("\r","%0D"))' || true
     docker inspect -f 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}' "$slot" 2>/dev/null || true
   fi
+  if [[ -n $attach_pid ]]; then kill "$attach_pid" 2>/dev/null || true; fi
   docker rm -fv "$slot" >/dev/null 2>&1 || true
   # Remove fixture files as the UID that wrote them; no host sudo needed.
   docker run --rm --entrypoint bash -v "$active:/fixture" "$image" \
@@ -26,8 +32,8 @@ cleanup() {
 trap cleanup EXIT
 
 wait_for_log() {
-  local wanted=$1
-  for ((i=0; i<120; i++)); do
+  local wanted=$1 attempts=${2:-120}
+  for ((i=0; i<attempts; i++)); do
     # Read the whole output so grep cannot trigger a SIGPIPE under pipefail.
     if docker logs "$slot" 2>&1 | grep -F "$wanted" >/dev/null; then return; fi
     [[ $(docker inspect -f '{{.State.Running}}' "$slot") == true ]] || break
@@ -38,46 +44,57 @@ wait_for_log() {
 }
 
 command_to_server() {
-  docker exec "$slot" bash -c 'printf "%s\n" "$1" > /proc/1/fd/0' _ "$1"
+  printf "%s\n" "$1" >&3
 }
 
 start() {
-  docker run -di --name "$slot" --memory=512m --memory-swap=512m --cpus=1 \
+  phase="start $1"
+  echo "$phase"
+  docker run -dit --name "$slot" --memory=512m --memory-swap=512m --cpus=1 \
     -e EULA=TRUE -e WHITELIST=PilotOne,PilotTwo -v "$active:/data" "$image" >/dev/null
+  docker attach --sig-proxy=false --no-stdout --no-stderr "$slot" <"$work/console" 3>&- &
+  attach_pid=$!
   wait_for_log 'Done ('
 }
 
 checkpoint() {
   local world=$1 exit_code
+  phase="save $world"
+  echo "$phase"
   command_to_server stop
   exit_code=$(timeout 75 docker wait "$slot")
   [[ $exit_code == 0 ]]
   docker logs "$slot" 2>&1 | grep -F 'Saving worlds' >/dev/null
   tar -C "$active" -cf "$work/$world.next.tar" world world_nether world_the_end
   mv "$work/$world.next.tar" "$work/$world.tar"
+  wait "$attach_pid" || true
+  attach_pid=
   docker rm "$slot" >/dev/null
   docker run --rm --entrypoint bash -v "$active:/fixture" "$image" \
     -c 'find /fixture -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +'
 }
 
-start
+start A
+phase='check diamond in A'
 command_to_server 'setblock 0 250 0 minecraft:diamond_block'
-wait_for_log 'Block placed'
+wait_for_log 'Block placed' 15
 command_to_server 'testforblock 0 250 0 minecraft:diamond_block'
-wait_for_log 'Successfully found the block at'
+wait_for_log 'Successfully found the block at' 15
 checkpoint A
 
-start
+start B
+phase='check emerald in B'
 command_to_server 'setblock 0 250 0 minecraft:emerald_block'
-wait_for_log 'Block placed'
+wait_for_log 'Block placed' 15
 command_to_server 'testforblock 0 250 0 minecraft:emerald_block'
-wait_for_log 'Successfully found the block at'
+wait_for_log 'Successfully found the block at' 15
 checkpoint B
 
 tar -C "$active" -xf "$work/A.tar" --no-same-owner
 chmod -R ugo+rwX "$active/world" "$active/world_nether" "$active/world_the_end"
-start
+start restored-A
+phase='check diamond in restored A'
 command_to_server 'testforblock 0 250 0 minecraft:diamond_block'
-wait_for_log 'Successfully found the block at'
+wait_for_log 'Successfully found the block at' 15
 checkpoint restored-A
 printf 'PASS: same slot served world A (diamond), world B (emerald), then restored world A (diamond).\n'
