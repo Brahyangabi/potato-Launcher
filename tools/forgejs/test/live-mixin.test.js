@@ -213,6 +213,23 @@ try {
         + ' nmc_Minecraft_theMinecraft = m; return true; },'
         + ' setKeyDown: function (fn) { nlei_PlatformInput_keyboardIsKeyDown = fn; return true; },'
         + ' screen: function (name) { return eval("new " + name); },'
+        + ' friendSocketCases: function () {'
+        + ' var previous = nmc_Minecraft_theMinecraft;'
+        + ' var ws = new nles_WebSocketNetworkManager();'
+        + ' var sock = { url: "wss://public.example.org/play", readyState: 1 };'
+        + ' ws.$webSocketClient = { $sock1: sock };'
+        + ' var handler = { $netManager0: ws, $isIntegratedServer: 0 };'
+        + ' var server = { $enableCookies: 1, $serverIP: $rt_str("stale.example.org") };'
+        + ' var game = { $currentServerData: server, $world: {}, $player: { $connection: handler } };'
+        + ' nmc_Minecraft_theMinecraft = game;'
+        + ' try {'
+        + ' var read = window.forgejsClient.friendServer;'
+        + ' var live = read(); server.$hideAddress0 = 1; var hidden = read();'
+        + ' server.$hideAddress0 = 0; sock.readyState = 3; var closed = read();'
+        + ' sock.readyState = 1; handler.$isIntegratedServer = 1; var lan = read();'
+        + ' handler.$isIntegratedServer = 0; handler.$netManager0 = {}; var local = read();'
+        + ' return [live, hidden, closed, lan, local];'
+        + ' } finally { nmc_Minecraft_theMinecraft = previous; } },'
         /* a ResourceLocation built with the client's own constructor, for the seam that
          * answers the resource manager: it reads two fields off exactly this object */
         + ' manyNames: function (count) {'
@@ -391,6 +408,11 @@ const waitFor = async (predicate, ms) => {
 
     const R = run();
     const bridge = sb.forgejsClient || {};
+    const friendSockets = sb.__rig.friendSocketCases();
+    check('Friends publishes the active public socket even if the entry permits cookies',
+        friendSockets[0] === 'wss://public.example.org/play', JSON.stringify(friendSockets));
+    check('Friends excludes hidden, closed, LAN and non-WebSocket connections',
+        friendSockets.slice(1).every(value => value === null), JSON.stringify(friendSockets));
 
     check('the client still loads with the epilogue spliced in', loadError === null,
         loadError && loadError.message);

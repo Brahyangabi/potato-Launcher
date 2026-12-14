@@ -1262,11 +1262,16 @@
       return global.localStorage.getItem(key) === '1';
     } catch (e) { return false; }
   }
+  var friendShareStatus = '';
   function updateFriends(force) {
     if (friendRequest) return friendRequest;
     var bridge = friendsBridge(), client = global.forgejsClient;
-    var endpoint = null;
-    try { if (client && client.friendServer && shareFriendServer()) endpoint = friendEndpoint(client.friendServer()); }
+    var address = null, endpoint = null;
+    var sharing = shareFriendServer();
+    try {
+      if (sharing && client && client.friendServer) address = client.friendServer();
+      endpoint = friendEndpoint(address);
+    }
     catch (e) { /* Client may still be loading or disconnecting. */ }
     var now = Date.now();
     if (!force && now - lastFriendBeat < 25000 && endpoint === lastFriendEndpoint) return Promise.resolve(friendData);
@@ -1281,7 +1286,14 @@
       var next = data || { unavailable: true };
       var changed = JSON.stringify(friendData) !== JSON.stringify(next);
       friendData = next;
-      if (changed && overlay.back && overlay.tab === 'friends') paint();
+      friendShareStatus = !sharing ? '' : !next.ready ? 'Server sharing could not sync.'
+        : endpoint ? 'Your public server is shared with friends.'
+        : address ? 'This server address can’t be shared.' : 'No shareable multiplayer connection is active.';
+      if (overlay.back && overlay.tab === 'friends') {
+        if (changed) paint();
+        var shareStatus = overlay.body && overlay.body.querySelector('.pot-friend-share-status');
+        if (shareStatus) shareStatus.textContent = friendShareStatus;
+      }
       return friendData;
     });
     return friendRequest;
@@ -1304,6 +1316,7 @@
     share.appendChild(check);
     share.appendChild(doc.createTextNode(' Let friends join my current public server'));
     body.appendChild(share);
+    body.appendChild(el('div', 'fj-v pot-friend-share-status', friendShareStatus));
     var status = el('p', 'fj-v', '');
     status.setAttribute('role', 'status');
     body.appendChild(status);
