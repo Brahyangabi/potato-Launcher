@@ -134,6 +134,9 @@
       '.pot-friend-marker.online{background:#49c35e}',
       '.pot-content.pot-friends-content{overflow-y:auto}',
       '.pot-friend-row .pot-friend-join{width:75px;flex:none;margin:0}',
+      '.pot-invite-toast{position:fixed;z-index:2147483500;top:12px;right:12px;max-width:90vw;padding:12px;background:#1b1b1b;border:2px solid #000;box-shadow:inset 0 0 0 2px #3a3a3a;font-family:ForgeJS,monospace;animation:pot-invite-in .25s ease-out}',
+      '.pot-invite-toast .fj-done{display:inline-block;margin:8px 6px 0 0;width:80px}',
+      '@keyframes pot-invite-in{from{transform:translateX(110%)}to{transform:translateX(0)}}',
       '.pot-friend-share{color:#ccc;font-size:12px;display:flex;align-items:center;gap:6px}',
       '.fj-detail{flex:1;overflow-y:auto;padding-right:4px;color:#e6e6e6}',
       '.fj-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}',
@@ -1238,7 +1241,7 @@
   }
 
   /* Friends uses the same panel, font and close behavior as the other tabs. */
-  var friendData = null, friendRequest = null, lastFriendBeat = 0, lastFriendEndpoint = null;
+  var friendData = null, friendRequest = null, lastFriendBeat = 0, lastPresenceWrite = 0, lastFriendEndpoint = null, lastFriendCode = null;
   function friendsBridge() {
     try { return global.opener && !global.opener.closed && global.opener.PotatoForgeFriends; }
     catch (e) { return null; }
@@ -1266,30 +1269,32 @@
   function updateFriends(force) {
     if (friendRequest) return friendRequest;
     var bridge = friendsBridge(), client = global.forgejsClient;
-    var address = null, endpoint = null;
     var sharing = shareFriendServer();
-    try {
-      if (sharing && client && client.friendServer) address = client.friendServer();
-      endpoint = friendEndpoint(address);
-    }
-    catch (e) { /* Client may still be loading or disconnecting. */ }
+    var target = gameInviteTarget(false);
+    var address = target && target.endpoint;
+    var endpoint = sharing && address || null;
+    var code = endpoint && target.code || null;
     var now = Date.now();
-    if (!force && now - lastFriendBeat < 25000 && endpoint === lastFriendEndpoint) return Promise.resolve(friendData);
+    if (!force && now - lastFriendBeat < 6000 && endpoint === lastFriendEndpoint && code === lastFriendCode) return Promise.resolve(friendData);
+    var heartbeat = now - lastPresenceWrite >= 24000 || endpoint !== lastFriendEndpoint || code !== lastFriendCode;
     lastFriendBeat = now;
     lastFriendEndpoint = endpoint;
+    lastFriendCode = code;
     friendRequest = Promise.resolve().then(function () {
       if (!bridge) return { guest: true };
       if (!friendChannel) friendChannel = bridge.open();
-      return friendChannel ? friendChannel.read(true, endpoint) : { guest: true };
+      return friendChannel ? friendChannel.read(heartbeat, endpoint, code) : { guest: true };
     }).catch(function () { return { unavailable: true }; }).then(function (data) {
       friendRequest = null;
       var next = data || { unavailable: true };
+      if (heartbeat && next.ready) lastPresenceWrite = now;
       var changed = JSON.stringify(friendData) !== JSON.stringify(next);
       friendData = next;
       friendShareStatus = !sharing ? '' : !next.ready ? 'Server sharing could not sync.'
-        : endpoint ? 'Your public server is shared with friends.'
+        : endpoint ? code ? 'Your LAN world is shared with friends.' : 'Your public server is shared with friends.'
         : address ? 'This server address can’t be shared.' : 'No shareable multiplayer connection is active.';
-      if (overlay.back && overlay.tab === 'friends') {
+      updateInviteToast(next.invites);
+      if (overlay.back && (overlay.tab === 'friends' || overlay.tab === 'invite')) {
         if (changed) paint();
         var shareStatus = overlay.body && overlay.body.querySelector('.pot-friend-share-status');
         if (shareStatus) shareStatus.textContent = friendShareStatus;
@@ -1297,6 +1302,96 @@
       return friendData;
     });
     return friendRequest;
+  }
+  function inviteCode(value) {
+    return typeof value === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(value) ? value : null;
+  }
+  function gameInviteTarget(explicit) {
+    var client = global.forgejsClient;
+    try {
+      var lan = client && client.friendLAN && client.friendLAN();
+      if (lan && (explicit || !lan.hidden)) {
+        var relay = friendEndpoint(lan.endpoint), code = inviteCode(lan.code);
+        if (relay && code) return { endpoint: relay, code: code };
+      }
+      var server = client && client.friendServer && friendEndpoint(client.friendServer());
+      return server ? { endpoint: server, code: null } : null;
+    } catch (e) { return null; }
+  }
+  function renderInvite(body) {
+    body.appendChild(el('div', 'fj-title', 'Invite Friends'));
+    var target = gameInviteTarget(true);
+    if (!target || !friendData || !friendData.ready) {
+      body.appendChild(el('p', 'fj-v', !friendData || !friendData.ready
+        ? 'Sign in and set up Friends in the launcher.' : 'Join a public server or start sharing your LAN world first.'));
+      return;
+    }
+    var status = el('p', 'fj-v', 'Choose a friend to invite.');
+    status.setAttribute('role', 'status');
+    body.appendChild(status);
+    friendData.friends.forEach(function (entry) {
+      var row = el('div', 'pot-friend-row');
+      row.appendChild(el('span', 'pot-friend-name', entry.handle));
+      var send = el('button', 'fj-done pot-friend-join', 'Invite');
+      send.type = 'button';
+      send.setAttribute('aria-label', 'Invite ' + entry.handle);
+      send.addEventListener('click', function () {
+        var current = gameInviteTarget(true);
+        if (!current || !friendChannel || !friendChannel.invite) {
+          status.textContent = 'Invites are unavailable.';
+          return;
+        }
+        send.disabled = true;
+        Promise.resolve(friendChannel.invite('send', entry.handle, current.endpoint, current.code)).then(function (result) {
+          status.textContent = result && result.sent ? 'Invite sent to ' + entry.handle + '.' : 'Could not send invite (it may already be pending).';
+        }).catch(function () { status.textContent = 'Could not send invite.'; }).finally(function () { send.disabled = false; });
+      });
+      row.appendChild(send);
+      body.appendChild(row);
+    });
+  }
+  var inviteToast = null, toastId = null, ignoredInvite = null;
+  function updateInviteToast(entries) {
+    var invite = Array.isArray(entries) && entries.find(function (item) { return item.id && item.id !== ignoredInvite; });
+    if (inviteToast && (!invite || invite.id !== toastId)) {
+      inviteToast.remove(); inviteToast = null;
+    }
+    if (!invite || inviteToast || !doc.body) return;
+    css();
+    toastId = invite.id;
+    var toast = inviteToast = el('aside', 'pot-invite-toast');
+    toast.setAttribute('aria-label', 'Game invite');
+    var message = el('div', 'fj-n', invite.handle + ' invited you to join them!');
+    message.setAttribute('role', 'status');
+    toast.appendChild(message);
+    function respond(action) {
+      var client = global.forgejsClient;
+      if (action === 'accept' && (!client || !client.canJoinFriend())) {
+        message.textContent = 'Return to the title screen to accept this invite.';
+        return;
+      }
+      if (!friendChannel || !friendChannel.invite) return;
+      accept.disabled = decline.disabled = true;
+      Promise.resolve(friendChannel.invite(action, invite.id)).then(function (target) {
+        if (!target) throw new Error('Invite unavailable');
+        ignoredInvite = invite.id;
+        if (action === 'decline') { updateInviteToast([]); return; }
+        var endpoint = friendEndpoint(target.endpoint);
+        if (!endpoint) throw new Error('Invite expired');
+        return client.joinFriend(endpoint, inviteCode(target.lan_code)).then(function (started) {
+          if (!started) throw new Error('Join failed');
+          updateInviteToast([]);
+        });
+      }).catch(function () { message.textContent = 'Could not use this invite.'; })
+        .finally(function () { accept.disabled = decline.disabled = false; });
+    }
+    var accept = el('button', 'fj-done pot-friend-join', 'Accept');
+    var decline = el('button', 'fj-done pot-friend-join', 'Decline');
+    accept.type = decline.type = 'button';
+    accept.addEventListener('click', function () { respond('accept'); });
+    decline.addEventListener('click', function () { respond('decline'); });
+    toast.appendChild(accept); toast.appendChild(decline);
+    doc.body.appendChild(toast);
   }
   function renderFriends(body) {
     body.appendChild(el('div', 'fj-title', 'Friends'));
@@ -1314,7 +1409,7 @@
     check.checked = shareFriendServer();
     check.addEventListener('change', function () { shareFriendServer(check.checked); updateFriends(true); });
     share.appendChild(check);
-    share.appendChild(doc.createTextNode(' Let friends join my current public server'));
+    share.appendChild(doc.createTextNode(' Let friends join my current server or shared LAN world'));
     body.appendChild(share);
     body.appendChild(el('div', 'fj-v pot-friend-share-status', friendShareStatus));
     var status = el('p', 'fj-v', '');
@@ -1338,7 +1433,7 @@
       var text = el('div', 'pot-friend-name');
       text.appendChild(el('div', 'fj-n', String(entry.handle || 'Player')));
       var endpoint = online && friendEndpoint(entry.endpoint);
-      text.appendChild(el('div', 'fj-v', endpoint ? 'On a server' : online ? 'Online' : 'Offline'));
+      text.appendChild(el('div', 'fj-v', endpoint ? entry.lan_code ? 'Hosting a LAN world' : 'On a server' : online ? 'Online' : 'Offline'));
       row.appendChild(text);
       if (endpoint && global.forgejsClient && global.forgejsClient.canJoinFriend()) {
         var join = el('button', 'fj-done pot-friend-join', 'Join');
@@ -1357,8 +1452,8 @@
             if (overlay.back !== view || overlay.tab !== 'friends') return;
             var current = fresh.friends && fresh.friends.find(function (other) { return other.handle === entry.handle; });
             var client = global.forgejsClient;
-            if (!(current && current.online && friendEndpoint(current.endpoint) === endpoint && client && client.joinFriend)) return joinFailed();
-            return Promise.resolve(client.joinFriend(endpoint)).then(function (started) {
+            if (!(current && current.online && friendEndpoint(current.endpoint) === endpoint && current.lan_code === entry.lan_code && client && client.joinFriend)) return joinFailed();
+            return Promise.resolve(client.joinFriend(endpoint, inviteCode(entry.lan_code))).then(function (started) {
               if (!started) return joinFailed();
               if (overlay.back === view && overlay.tab === 'friends') api.closeOverlay();
             });
@@ -1379,8 +1474,9 @@
       tabs[i].classList.toggle('sel', tabs[i].getAttribute('data-tab') === overlay.tab);
     }
     overlay.search.style.display = overlay.tab === 'mods' ? '' : 'none';
-    overlay.body.classList.toggle('pot-friends-content', overlay.tab === 'friends');
-    if (overlay.tab === 'friends') renderFriends(overlay.body);
+    overlay.body.classList.toggle('pot-friends-content', overlay.tab === 'friends' || overlay.tab === 'invite');
+    if (overlay.tab === 'invite') renderInvite(overlay.body);
+    else if (overlay.tab === 'friends') renderFriends(overlay.body);
     else if (overlay.tab === 'tweaks') renderTweaks(overlay.body);
     else renderMods(overlay.body);
   }
@@ -1390,7 +1486,7 @@
     if (overlay.back) api.closeOverlay();
     leaveFullscreenForPanel();
     css();
-    overlay.tab = (tab === 'tweaks' || tab === 'friends') ? tab : 'mods';
+    overlay.tab = (tab === 'tweaks' || tab === 'friends' || tab === 'invite') ? tab : 'mods';
     overlay.filter = '';
     overlay.category = 'all';
     overlay.selected = 0;
@@ -1444,7 +1540,7 @@
     (doc.body || doc.documentElement).appendChild(back);
     overlay.back = back;
     paint();
-    if (overlay.tab === 'friends') updateFriends(true);
+    if (overlay.tab === 'friends' || overlay.tab === 'invite') updateFriends(true);
     text('client menu open (' + overlay.tab + ')');
     return true;
   }

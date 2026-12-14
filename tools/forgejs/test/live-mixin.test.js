@@ -236,6 +236,21 @@ try {
         + ' return answer.then(function (ok) { return [ok, callsWhileFrameWaiting, calls]; }).finally(function () {'
         + ' nmc_Minecraft_theMinecraft = saved[0]; nmcg_GuiMultiplayer__init_ = saved[1];'
         + ' nmcm_ServerData__init_ = saved[2]; nmcg_GuiMultiplayer_connectToServer = saved[3]; }); },'
+        + ' friendLanCase: function () {'
+        + ' var previous = nmc_Minecraft_theMinecraft, display = nmc_Minecraft_displayGuiScreen, initGui = nmcg_GuiScreen__init_;'
+        + ' var previousSocket = nlesl_LANServerController_lanRelaySocket, previousCode = nlesl_LANServerController_currentCode;'
+        + ' var parent = new nmcg_GuiMainMenu(), game = { $currentScreen: parent, $world: {}, $player: {} };'
+        + ' nmc_Minecraft_theMinecraft = game;'
+        + ' nlesl_LANServerController_lanRelaySocket = { $uri: $rt_str("wss://relay.example.org/"), $sock: { $sock1: { readyState: 1 } } };'
+        + ' nlesl_LANServerController_currentCode = $rt_str("ABC12");'
+        + ' nmcg_GuiScreen__init_ = function () {}; '
+        + ' nmc_Minecraft_displayGuiScreen = function (m, screen) { m.$currentScreen = screen; };'
+        + ' var target = window.forgejsClient.friendLAN();'
+        + ' var joined = window.forgejsClient.joinFriend(target.endpoint, target.code);'
+        + ' $rt_startThread(function () { parent.$updateScreen(); });'
+        + ' return joined.then(function (ok) { return [ok, target.endpoint, target.code, game.$currentScreen.$relay ? $rt_ustr(game.$currentScreen.$relay.$address1) : window.forgejsBridge.error, game.$currentScreen.$code1 && $rt_ustr(game.$currentScreen.$code1)]; }).finally(function () {'
+        + ' nmc_Minecraft_theMinecraft = previous; nmc_Minecraft_displayGuiScreen = display; nmcg_GuiScreen__init_ = initGui;'
+        + ' nlesl_LANServerController_lanRelaySocket = previousSocket; nlesl_LANServerController_currentCode = previousCode; }); },'
         + ' friendSocketCases: function () {'
         + ' var previous = nmc_Minecraft_theMinecraft;'
         + ' var ws = new nles_WebSocketNetworkManager();'
@@ -444,6 +459,10 @@ const waitFor = async (predicate, ms) => {
         joinQueue[0] === true && JSON.stringify(joinQueue[2]) === JSON.stringify([
             [true, false, 'wss://public.example.org/play', 0], [true, true, 'wss://public.example.org/play', 0]
         ]), JSON.stringify(joinQueue));
+
+    const lanJoin = await sb.__rig.friendLanCase();
+    check('LAN Join opens the native relay screen with the live relay URI and code',
+        JSON.stringify(lanJoin) === JSON.stringify([true, 'wss://relay.example.org/', 'ABC12', 'wss://relay.example.org/', 'ABC12']), JSON.stringify(lanJoin));
 
     check('the client still loads with the epilogue spliced in', loadError === null,
         loadError && loadError.message);

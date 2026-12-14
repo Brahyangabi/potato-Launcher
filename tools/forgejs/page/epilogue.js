@@ -509,7 +509,48 @@
     };
   }
 
+  var INVITE_ID = 4245;
+  function installInviteButton(screen) {
+    if (!isPauseMenu(screen)) return;
+    var list = screen.$buttonList, arr = list && arrOf(list);
+    if (!arr || !list.$size0) return;
+    var n = list.$size0, donor = arr[0], width = 94, x = (screen.$width7 | 0) - width - 6;
+    var y = (screen.$height10 / 2 | 0) - 10;
+    if (!donor || !donor.$displayString || x < 0 || y < 0) return;
+    for (var i = 0; i < n; i++) {
+      if (arr[i] && (arr[i].$id1 === INVITE_ID || (arr[i].$visible0 && overlaps(arr[i], x, y, width, 20)))) return;
+    }
+    var b = Object.create(Object.getPrototypeOf(donor));
+    Object.keys(donor).forEach(function (key) { b[key] = donor[key]; });
+    b.$id1 = INVITE_ID;
+    b.$displayString = cstr('Invite Friends', donor.$displayString);
+    b.$xPosition2 = x; b.$yPosition = y; b.$width19 = width; b.$height21 = 20;
+    b.$leftIcon = b.$rightIcon = null; b.$visible0 = b.$enabled1 = 1; b.$hovered = 0;
+    if (!appendButton(list, arr, n, b) || screen.__potatoInviteAction) return;
+    var action = screen.$actionPerformed;
+    screen.__potatoInviteAction = true;
+    screen.$actionPerformed = function (button) {
+      if (button && button.$id1 === INVITE_ID && window.forgejsUI) return void window.forgejsUI.openOverlay('invite');
+      return action.apply(this, arguments);
+    };
+  }
+
   function installFriendConnection() {
+    var lanHidden = true;
+    C.wrap('nlesl_LANServerController_shareToLAN', function (original) {
+      return function (progress, name, hidden) {
+        if (!$rt_resuming()) lanHidden = !!hidden;
+        return original.apply(this, arguments);
+      };
+    });
+    C.friendLAN = function () {
+      var m = mc(), relay = nlesl_LANServerController_lanRelaySocket;
+      var code = nlesl_LANServerController_currentCode;
+      if (!m || !m.$world || !m.$player || !relay || relay.$failed || !code) return null;
+      var socket = relay.$sock && relay.$sock.$sock1;
+      if (!socket || socket.readyState !== 1 || !relay.$uri) return null;
+      return { endpoint: $rt_ustr(relay.$uri), code: $rt_ustr(code), hidden: lanHidden };
+    };
     C.friendServer = function () {
       var m = mc();
       var server = m && m.$currentServerData;
@@ -528,6 +569,20 @@
       task.resolve(ok);
     }
     function connectOnTick(task) {
+      if (task.code) {
+        if (!task.lan) task.lan = new nlesg_GuiScreenLANConnecting;
+        if (task.phase === 0) {
+          nmcg_GuiScreen__init_(task.lan);
+          if ($rt_suspending()) return;
+          task.lan.$parent5 = task.parent;
+          task.lan.$code1 = $rt_str(task.code);
+          task.lan.$relay = nlesr_RelayServer__init_2($rt_str(task.endpoint), $rt_str('Friend relay'), 0);
+          task.phase = 1;
+        }
+        nmc_Minecraft_displayGuiScreen(task.game, task.lan);
+        if (!$rt_suspending()) finish(task, task.game.$currentScreen === task.lan);
+        return;
+      }
       if (task.phase === 0) {
         if (!task.multiplayer) task.multiplayer = new nmcg_GuiMultiplayer;
         nmcg_GuiMultiplayer__init_(task.multiplayer, task.parent);
@@ -565,11 +620,11 @@
       var m = mc();
       return hooked && !pending && !!m && isTitleScreen(m.$currentScreen);
     };
-    C.joinFriend = function (endpoint) {
+    C.joinFriend = function (endpoint, code) {
       if (!C.canJoinFriend()) return Promise.resolve(false);
       var m = mc();
       return new Promise(function (resolve) {
-        var task = pending = { game: m, parent: m.$currentScreen, endpoint: endpoint, phase: 0, resolve: resolve };
+        var task = pending = { game: m, parent: m.$currentScreen, endpoint: endpoint, code: code, phase: 0, resolve: resolve };
         task.timeout = setTimeout(function () {
           if (pending === task && !task.thread) finish(task, false);
         }, 5000);
@@ -588,7 +643,7 @@
           try {
             var result = addButton(this);
             if (result === 'added') B.state.when = 'initGui';
-            if (!$rt_suspending()) installFriendsButton(this);
+            if (!$rt_suspending()) { installFriendsButton(this); installInviteButton(this); }
           } catch (e) {
             fail('initGui hook', e);
           }
