@@ -213,6 +213,88 @@ try {
         + ' nmc_Minecraft_theMinecraft = m; return true; },'
         + ' setKeyDown: function (fn) { nlei_PlatformInput_keyboardIsKeyDown = fn; return true; },'
         + ' screen: function (name) { return eval("new " + name); },'
+        // The native converter runs unchanged; the CLI fixture supplies file IO,
+        // logging, and UTF-8/date services normally initialized during startup.
+        + ' crispNativeQueue: async function () {'
+        + ' var c = window.forgejsClient, keys = ["crispLocalWorld", "crispLaunchWorld", "crispSaveWorld", "crispGuest", "crispReturnTitle", "friendLAN"];'
+        + ' var apis = keys.map(function (k) { return c[k]; });'
+        + ' var old = [nmc_Minecraft_theMinecraft, nmc_Minecraft_runTick, nmc_Minecraft_launchIntegratedServer,'
+        + ' nles_SingleplayerServerController_statusState, nles_SingleplayerServerController_callFailed, nles_SingleplayerServerController_exportResponse,'
+        + ' nles_SingleplayerServerController_sendIPCPacket, nles_SingleplayerServerController_exportWorld,'
+        + ' nmcg_GuiScreen__init_, nlesg_GuiShareToLan_actionPerformed, nmcg_GuiIngameMenu_actionPerformed, window.crypto];'
+        + ' var title = new nmcg_GuiMainMenu(), game = { $currentScreen: title, $world: null }, trace = [], resume, thread, sameThread = false;'
+        + ' nmc_Minecraft_theMinecraft = game; nles_SingleplayerServerController_statusState = 0;'
+        + ' window.crypto = { getRandomValues: function (arr) { arr.set([1,2,3]); } };'
+        + ' nmc_Minecraft_runTick = function () {}; nmcg_GuiScreen__init_ = function () {};'
+        + ' nles_SingleplayerServerController_sendIPCPacket = function (packet) {'
+        + ' if ($rt_resuming()) { sameThread = $rt_nativeThread() === thread; $rt_nativeThread().status = 0;'
+        + ' nles_SingleplayerServerController_statusState = 0; return; }'
+        + ' thread = $rt_nativeThread(); trace.push(["import", packet.$worldFormat, Array.from(packet.$worldData.data)]);'
+        + ' $rt_suspend(function (again) { resume = again; }); };'
+        + ' nmc_Minecraft_launchIntegratedServer = function (m, folder) {'
+        + ' trace.push(["launch", $rt_ustr(folder)]); m.$world = {}; m.$currentScreen = null;'
+        + ' m.$player = { $connection: { $isIntegratedServer: 1 } }; };'
+        + ' nlesg_GuiShareToLan_actionPerformed = function (screen, button) { trace.push(["LAN", screen.$hiddenToggle, button.$id1]); };'
+        + ' c.friendLAN = function () { return { endpoint: "wss://relay.example.org/", code: "CRISP", hidden: true }; };'
+        + ' nmcg_GuiIngameMenu_actionPerformed = function (screen, button) {'
+        + ' trace.push(["quit", button.$id1]); screen.$mc1.$world = null; screen.$mc1.$currentScreen = title; };'
+        + ' nles_SingleplayerServerController_exportWorld = function (folder, format) {'
+        + ' trace.push(["export", $rt_ustr(folder), format]); nles_SingleplayerServerController_exportResponse = $rt_createByteArrayFromData([1,2,3]); };'
+        + ' function ticks() { for (var i = 0; i < 10; i++) { $rt_startThread(function () { nmc_Minecraft_runTick(game); });'
+        + ' if (resume) { var again = resume; resume = null; again(); } } }'
+        + ' try { c.testInstallCrispQueue(); var queued = c.crispLaunchWorld("test", "Hollow", new Uint8Array([4,5,6]).buffer);'
+        + ' ticks(); var launched = await queued; var saved = c.crispSaveWorld("test"); ticks();'
+        + ' return [trace, sameThread, launched && launched.lan.code, Array.from(new Uint8Array(await saved))];'
+        + ' } finally { keys.forEach(function (k, i) { c[k] = apis[i]; });'
+        + ' [nmc_Minecraft_theMinecraft, nmc_Minecraft_runTick, nmc_Minecraft_launchIntegratedServer,'
+        + ' nles_SingleplayerServerController_statusState, nles_SingleplayerServerController_callFailed, nles_SingleplayerServerController_exportResponse,'
+        + ' nles_SingleplayerServerController_sendIPCPacket, nles_SingleplayerServerController_exportWorld,'
+        + ' nmcg_GuiScreen__init_, nlesg_GuiShareToLan_actionPerformed, nmcg_GuiIngameMenu_actionPerformed, window.crypto] = old; } },'
+        + ' crispsTitleSlot: function () {'
+        + ' var screen = new nmcg_GuiMainMenu(), calls = [], old = window.forgejsUI.openOverlay;'
+        + ' var credits = { $id1: 14, $displayString: $rt_str("Credits"), $xPosition2: 252, $width19: 98 };'
+        + ' var friends = { $id1: 4, $displayString: $rt_str("Edit Profile") };'
+        + ' screen.$buttonList = { $array1: { data: [credits, friends] }, $size0: 2 };'
+        + ' screen.$actionPerformed = function (button) { calls.push(button.$id1); };'
+        + ' window.forgejsUI.openOverlay = function (name) { calls.push(name); };'
+        + ' try { window.forgejsClient.testInstallTitleActions(screen); screen.$actionPerformed(credits);'
+        + ' screen.$actionPerformed(friends); screen.$actionPerformed({$id1: 2});'
+        + ' return [$rt_ustr(credits.$displayString), credits.$xPosition2, credits.$width19, calls];'
+        + ' } finally { window.forgejsUI.openOverlay = old; } },'
+        + ' realmArchiveRoundTrip: function (level, prepared) {'
+        + ' function bytes(values) { return $rt_createByteArrayFromData(Array.from(values)); }'
+        + ' function file(path) { return { $path0: $rt_str(path) }; }'
+        + ' function path(f) { return $rt_ustr(f.$path0); }'
+        + ' var source = new Map([["worlds/Origin/level.dat", bytes(level)],'
+        + ' ["worlds/Origin/level.dat_old", bytes(level)],'
+        + ' ["worlds/Origin/level0/0/0.dat", bytes([1, 3, 7])],'
+        + ' ["worlds/Origin/player/first.dat", bytes([13, 21])],'
+        + ' ["worlds/Origin/player/second.dat", bytes([34, 55])]]);'
+        + ' var files = source, target = new Map();'
+        + ' var saved = [nless_EaglerSaveFormat_getSaveLoader, nleiv_VFile2_listFiles,'
+        + ' nleiv_VFile2_getAllBytes, nleiv_VFile2_setAllBytes, nleiv_VFile2_exists,'
+        + ' nleiv_VFile2_setAllChars, npeu_WorldsDB_newVFile, oall_Logger_info0, oall_LogManager_getLogger, jl_String_getBytes0, jl_String__init_8, jt_SimpleDateFormat__init_, jt_DateFormat_format];'
+        + ' nless_EaglerSaveFormat_getSaveLoader = function (_, name) { return { $worldDirectory: file("worlds/" + $rt_ustr(name)) }; };'
+        + ' npeu_WorldsDB_newVFile = function (parts) { return file(parts.data.map(function (part) {'
+        + ' return part.$path0 ? path(part) : $rt_ustr(part); }).join("/")); };'
+        + ' nleiv_VFile2_listFiles = function (dir) { var entries = [...files.keys()].filter(k => k.startsWith(path(dir) + "/")).map(file);'
+        + ' return { $size0: entries.length, $array1: { data: entries } }; };'
+        + ' nleiv_VFile2_getAllBytes = function (f) { return files.get(path(f)) || null; };'
+        + ' nleiv_VFile2_setAllBytes = function (f, data) { files.set(path(f), data); };'
+        + ' nleiv_VFile2_exists = function (f) { return files.has(path(f)) ? 1 : 0; };'
+        + ' nleiv_VFile2_setAllChars = function (f) { files.set(path(f), bytes([])); };'
+        + ' oall_Logger_info0 = function () {};'
+        + ' oall_LogManager_getLogger = function () { return null; };'
+        + ' jt_SimpleDateFormat__init_ = function () {}; jt_DateFormat_format = function () { return $rt_str("fixture"); };'
+        + ' jl_String_getBytes0 = function (value) { return bytes(new TextEncoder().encode($rt_ustr(value))); };'
+        + ' jl_String__init_8 = function (result, input, offset, count) {'
+        + ' result.$characters = $rt_str(new TextDecoder().decode(input.data.subarray(offset, offset + count))).$characters; };'
+        + ' try { cjj_CRC32__clinit_(); cjj_InfCodes__clinit_(); cjj_InfTree__clinit_(); cjj_InfBlocks__clinit_(); cjj_Inflate__clinit_(); cjj_Tree__clinit_(); cjj_StaticTree__clinit_(); cjj_Deflate__clinit_(); var archive = nlesse_WorldConverterEPK_exportWorld($rt_str("Origin"));'
+        + '  files = target; nlesse_WorldConverterEPK_importWorld(bytes(prepared || archive.data), $rt_str("Destination"));'
+        + ' return [archive.data.length, Array.from(target, ([key, val]) => [key, Array.from(val.data)]), new Uint8Array(archive.data)];'
+        + ' } finally { [nless_EaglerSaveFormat_getSaveLoader, nleiv_VFile2_listFiles,'
+        + ' nleiv_VFile2_getAllBytes, nleiv_VFile2_setAllBytes, nleiv_VFile2_exists,'
+        + ' nleiv_VFile2_setAllChars, npeu_WorldsDB_newVFile, oall_Logger_info0, oall_LogManager_getLogger, jl_String_getBytes0, jl_String__init_8, jt_SimpleDateFormat__init_, jt_DateFormat_format] = saved; } },'
         + ' friendJoinQueue: function () {'
         + ' var saved = [nmc_Minecraft_theMinecraft, nmcg_GuiMultiplayer__init_, nmcm_ServerData__init_, nmcg_GuiMultiplayer_connectToServer];'
         + ' var parent = new nmcg_GuiMainMenu(), game = { $currentScreen: parent };'
@@ -408,7 +490,7 @@ try {
         };
     `;
     const joinFixture = epilogue.replace('  C.v = 2;',
-        '  C.testSnapshotLANWhitelist = snapshotLANWhitelist;\n  C.v = 2;').replace('  function installScreenQueue() {', `
+        '  C.testSnapshotLANWhitelist = snapshotLANWhitelist;\n  C.testInstallTitleActions = installFriendsButton;\n  C.testInstallCrispQueue = installCrispWorldQueue;\n  C.v = 2;').replace('  function installScreenQueue() {', `
       C.testCtmJoinGate = function () {
         var game = { $world: {}, $player: null, $currentScreen: null };
         ctmObserveJoin(game, true, 0);
@@ -460,12 +542,57 @@ const waitFor = async (predicate, ms) => {
     return predicate();
 };
 
+async function checkRealmArchive() {
+    const native = await sb.__rig.crispNativeQueue();
+    const folder = 'crisp_000000010000000200000003';
+    check('automatic Crisp import resumes on the native tick, launches hidden LAN and exports the same world after quit',
+        JSON.stringify(native) === JSON.stringify([[['import', 0, [4,5,6]], ['launch', folder], ['LAN', 1, 101],
+            ['quit', 1], ['export', folder, 1]], true, 'CRISP', [1,2,3]]), JSON.stringify(native));
+    const title = sb.__rig.crispsTitleSlot();
+    check('Crisps replaces Credits in place without changing Friends or other title actions',
+        JSON.stringify(title) === JSON.stringify(['Crisps', 252, 98, ['crisps', 'friends', 2]]), JSON.stringify(title));
+    // A host-only Data.Player compound and separate per-player files.
+    const { gzipSync, gunzipSync } = require('node:zlib');
+    const level = gzipSync(Buffer.concat([Buffer.from([10, 0, 0, 10, 0, 4]), Buffer.from('Data'),
+        Buffer.from([10, 0, 6]), Buffer.from('Player'), Buffer.from([0, 0, 0])]));
+    const [epkSize, restored, archive] = sb.__rig.realmArchiveRoundTrip(level);
+    const boot = fs.readFileSync(path.join(PAGE_DIR, 'boot.js'), 'utf8');
+    const prepare = vm.runInNewContext('(' + boot.slice(boot.indexOf('async function prepareCrispArchive'),
+        boot.indexOf('  // Keep the lease only')).trim() + ')', { Blob, DataView, Uint8Array, Uint32Array, Set, CompressionStream, DecompressionStream });
+    const cleaned = new Uint8Array(await prepare(new Blob([archive])));
+    const [, normalized] = sb.__rig.realmArchiveRoundTrip(level, cleaned);
+    const cleanFiles = new Map(normalized);
+    check('automatic handoff removes the embedded host player tag, not the individual player files',
+        !gunzipSync(Buffer.from(cleanFiles.get('worlds/Destination/level.dat'))).includes(Buffer.from('Player'))
+        && JSON.stringify(cleanFiles.get('worlds/Destination/player/first.dat')) === '[13,21]'
+        && JSON.stringify(cleanFiles.get('worlds/Destination/player/second.dat')) === '[34,55]');
+    const invalid = Buffer.from(archive), unsafe = invalid.indexOf('level0/0/0.dat');
+    invalid.write('../bad/0.dat', unsafe);
+    let rejected = false;
+    try { await prepare(new Blob([invalid])); } catch (e) { rejected = true; }
+    check('automatic handoff rejects traversal paths before native import', rejected);
+    const realmFiles = new Map(restored);
+    check('native EPK export/import transfers terrain and both player files to a separate store',
+        epkSize > 0 && JSON.stringify(realmFiles.get('worlds/Destination/level0/0/0.dat')) === '[1,3,7]'
+        && JSON.stringify(realmFiles.get('worlds/Destination/player/first.dat')) === '[13,21]'
+        && JSON.stringify(realmFiles.get('worlds/Destination/player/second.dat')) === '[34,55]'
+        && realmFiles.get('worlds/Destination/level.dat')?.length > 0,
+        JSON.stringify(Array.from(realmFiles.keys())));
+}
+
 (async () => {
     const run = () => sb.__forgejsRun || {};
     await waitFor(() => {
         const r = run();
         return r && (r.ok === true || r.error || r.stage === 'hud');
     }, 60000);
+
+    if (process.argv.includes('--realm-archive-only')) {
+        await checkRealmArchive();
+        failures.forEach(f => console.error(f));
+        if (!failures.length) console.log('REALM ARCHIVE OK — native EPK round trip across isolated fixture stores');
+        process.exit(failures.length ? 1 : 0);
+    }
 
     const R = run();
     const bridge = sb.forgejsClient || {};
@@ -1554,6 +1681,8 @@ const waitFor = async (predicate, ms) => {
         check('and their folder names are the names the packs are stored under',
             folders.join(',') === 'Glass,RemSky,BetterLeaves,FancyUI', folders.join(','));
     }
+
+    await checkRealmArchive();
 
     if (failures.length) {
         failures.forEach(f => console.log('  FAIL ' + f));
