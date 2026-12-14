@@ -551,8 +551,11 @@
     if (!Array.isArray(names) || names.length > 128 || names.some(function (name) {
       return typeof name !== 'string' || !/^[A-Za-z0-9_]{1,16}$/.test(name);
     })) return false;
-    try { window.localStorage.setItem(LAN_WHITELIST_KEY, JSON.stringify({ enabled: enabled === true, names: names })); return true; }
+    try { window.localStorage.setItem(LAN_WHITELIST_KEY, JSON.stringify({ enabled: enabled === true, names: names })); }
     catch (e) { return false; }
+    var game = mc(), screen = game && game.$currentScreen;
+    if (screen && screen.__potatoWhitelistButton) labelLANWhitelistButton(screen.__potatoWhitelistButton);
+    return true;
   }
   function snapshotLANWhitelist() {
     var config = readLANWhitelist();
@@ -605,6 +608,10 @@
       C.writeLANWhitelist = writeLANWhitelist;
     }
   }
+  function labelLANWhitelistButton(button) {
+    var config = readLANWhitelist();
+    button.$displayString = cstr(config.enabled ? 'Whitelist: ON (' + config.names.length + ')' : 'Whitelist: OFF', button.$displayString);
+  }
   function installWhitelistButton(screen) {
     if (!lanWhitelistHooked) return;
     var list = screen.$buttonList, hidden = screen.$buttonHiddenToggle;
@@ -615,10 +622,11 @@
     Object.keys(hidden).forEach(function (key) { b[key] = hidden[key]; });
     var center = screen.$width7 / 2 | 0;
     b.$id1 = WHITELIST_ID;
-    b.$displayString = cstr('Whitelist', hidden.$displayString);
+    labelLANWhitelistButton(b);
     hidden.$xPosition2 = center - 150;
     b.$xPosition2 = center + 5;
     if (!appendButton(list, buttons, list.$size0, b)) { hidden.$xPosition2 = center - 75; return; }
+    screen.__potatoWhitelistButton = b;
     if (screen.__potatoWhitelistAction) return;
     var action = screen.$actionPerformed;
     screen.__potatoWhitelistAction = true;
