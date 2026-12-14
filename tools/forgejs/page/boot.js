@@ -688,15 +688,6 @@
       }
       /* The picture the sky is made of, verified in its own right: the Texture row
        * shows whichever texture uploaded last, which is usually a mod's. */
-      /* The game's own answer to "which packs are on", read from its objects one
-       * frame in. Printed even when nothing else works: a pack the player is
-       * wearing that does not appear here is not loaded by the client at all, and
-       * that is a different problem from a sky this port cannot draw. */
-      if (state && state.mounts && state.mounts.length) {
-        line += ' — the game has '
-          + state.mounts.map(function (m) { return m.name || m.file || '?'; }).join(', ')
-          + ' on';
-      }
       if (state && run.skyTextureCheck) line += ' — its picture: ' + run.skyTextureCheck;
       /* Did the draw reach the screen? The pixel at the top of the frame, before and
        * after the first layer draw with a picture in it. */
@@ -729,26 +720,9 @@
             + ' (the frame carries on)');
         }
       }
-      /* The page would rather not choose a pack at all than choose one the player
-       * does not have, so a pack read that is *not* the client's own list says so. */
-      /* the client can be asked at any time; ask before reporting it could not be */
-      var asked = null;
-      if (run.packSource && run.packSource.fromGame === false && typeof run.askGamePacks === 'function') {
-        /* forced: a cached list is the answer from before the player switched packs */
-        try { asked = run.askGamePacks(true); } catch (e) { asked = null; }
-      }
-      if (asked) {
-        add('Packs', 'the game\'s own list names ' + asked.length + ' pack(s); reading again');
-      } else if (run.packSource && run.packSource.fromGame === false && !(run.packSource.problems || []).length) {
-        add('Packs', 'the game\'s own pack list could not be read ('
-          + ((run.skyState && run.skyState.mountsWhy) || 'the sky hook has not run yet')
-          + '), so packs were read from storage ('
-          + ((run.packSource.folders || []).length) + ' found)');
-      }
-      if (run.packSource && run.packSource.databases && run.packSource.databases.length > 2) {
-        add('Packs', (run.packSource.folders || []).length + ' pack(s) from '
-          + run.packSource.databases.length + ' pack storage(s): '
-          + (run.packSource.folders || []).join(', '));
+      if (run.packSource) {
+        add('Packs', run.packSource.source + ' · ' + run.packSource.state + ' · '
+          + ((run.packSource.folders || []).join(', ') || 'no mounted folder packs'));
       }
       /* The frame, in the client's own numbers and in ours: a single FPS figure
        * cannot say whether the frame is the client's or ours, and that has been the

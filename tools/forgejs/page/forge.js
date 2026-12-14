@@ -742,316 +742,67 @@
     return null;
   }
 
-  /**
-   * Read the player's resource packs out of the client's own storage.
-   *
-   * The client keeps them in its own IndexedDB filesystem — the launcher writes
-   * there, the client reads there, so the page reads there too rather than
-   * inventing a second home for packs. Which database that is depends on the build
-   * (see `readPackRows`), so they all are read and the first copy of a path wins.
-   *
-   * Nothing about this is fatal. A browser that has never run this build has no
-   * database, a locked database is a browser with two tabs open, and neither is a
-   * reason for a launch to fail — the sky then simply has the jars to look at.
-   *
-   * What is read is the client's storage, and only that: no settings files, no
-   * launcher wish list, no scanning of other builds' keys. Which packs are *on* is
-   * the client's own answer (see `run.onMounts`), not something inferred here.
-   */
-  function readPacks(packsModule, packList, fromGame) {
-    var sourceModule = window.ForgeJS.require('tools/forgejs/forge/packsource.js');
-    /*
-     * The game's own mounted pack list when there is one, and otherwise no filter at
-     * all. The page does not read the player's settings, their options blobs or the
-     * launcher's wish list: the client is the authority on what it has on, and it
-     * answers one frame after the first read (the page has no client object before
-     * then). Note `undefined` rather than `[]` — no list means "read what is there",
-     * while an empty one means "the player has nothing on".
-     */
-    var early = Array.isArray(fromGame) && fromGame.length ? fromGame : null;
-    if (!early && run.gameMounts) {
-      /* "everything installed" is a list of packs, not a list of packs that are on:
-       * filtering by it would read exactly what reading nothing reads */
-      var source = run.gameMounts.source;
-      if (source === 'selected' || source === 'settings') {
-        var named = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js').folderNames(run.gameMounts);
-        if (named.length) early = named;
+  // Custom Sky receives only bytes from the exact mounted handles captured by
+  // Minecraft's resource manager; no display-name lookups or storage scans.
+  function watchMountedSky(bridge, packsModule, skyModule, skyPacks, textureModule) {
+    var observed = null;
+    function scan() {
+      var snapshot = bridge.ctmMountedPacks();
+      if (!snapshot || snapshot === observed) return;
+      observed = snapshot;
+      skyPacks.userPacks = [];
+      var oldTextures = run.skyTextures;
+      run.skyTextures = null;
+      if (oldTextures && bridge.skyReleaseTextures) {
+        var handles = [];
+        oldTextures.entries().forEach(function (entry) { if (entry.handle) handles.push(entry.handle); });
+        bridge.skyReleaseTextures(handles);
       }
-    }
-    var listed = early ? Promise.resolve(early) : Promise.resolve(undefined);
-    listed.then(function (enabled) {
-      return sourceModule.createPackSource({
-        rows: readPackRows,
-        unzip: unzip,
-        pack: packsModule.openPack,
-        enabled: enabled,
-        /* When the list is the client's own, it is the truth and there is no
-         * falling back to "everything on the disk" if it names a pack this page
-         * cannot find. That fallback is how a build ended up drawing a sky from a
-         * pack that belongs to another version entirely. */
-        strict: !!enabled,
-        note: noteDetail
-      }).read();
-    }).then(function (found) {
-      run.packSource = { folders: found.folders, problems: found.problems,
-        filtered: found.filtered, ignored: found.ignored || [],
-        databases: readPackRows.databases || [], fromGame: !!early,
-        mountSource: (run.gameMounts && run.gameMounts.source) || null };
-      /* a re-read replaces the packs the first read added rather than stacking them.
-       * `fromGame` says whether the client's own list named this pack: without that,
-       * two packs shipping a sky is ambiguous and the reader refuses to pick. */
-      /* `fromGame` says the client named *this* pack, and only a list that was
-       * honoured can say that. When the read fell back to what storage holds, none of
-       * these packs is known to be one the player has on, and marking them anyway is
-       * how a sky got drawn out of a pack that was never equipped. */
-      packList.userPacks = found.packs.map(function (pack) {
-        try { pack.fromGame = !!early && !found.filtered; } catch (e) { /* a plain object */ }
-        return pack;
-      });
-      /* the reader may have answered before these packs existed, or with the
-       * previous set: ask it again either way */
-      if (run.sky && typeof run.sky.refresh === 'function') run.sky.refresh();
-      noteDetail('sky', run.sky ? run.sky.summary() : 'no sky reader');
-      /* the rules are read from these packs, and they were scanned once at boot --
-       * before any of them had been opened. Without this the connected-texture reader
-       * keeps the answer it gave to an empty pack list for the rest of the session:
-       * 41 packs read, and "0 rules, no installed pack has been read yet". */
-      if (run.ctmRefresh) {
-        try { run.ctmRefresh(); } catch (ctmError) {
-          note('ctm', 'the rules could not be read after the packs: '
-            + String(ctmError && ctmError.message || ctmError));
-        }
-      }
-      if (!found.packs.length) return;
-    }).catch(function (error) {
-      run.packSource = { problems: [String(error && error.message || error)] };
-    });
-
-    /*
-     * ...and the game's own list, once the sky hook has seen it.
-     *
-     * This is the point of the whole exercise: the page can guess at a build's
-     * storage and at which options blob is its, and the game knows. When the two
-     * disagree the game wins, and the packs are read again against its list — once,
-     * which is why the re-read passes `fromGame` and cannot re-enter here.
-     */
-    if (!fromGame) {
-      /**
-       * Ask the client for its pack list from *here*, not only from inside a frame.
-       *
-       * The sky hook is the usual place, and it is the wrong place to depend on: a
-       * build that never calls the method it was wrapped round (another spelling of
-       * `renderSky`, a different seam) leaves the page with nothing but the disk, and
-       * the panel then says "the sky hook has not run yet" forever. The console
-       * proves the list is readable at any time — it is a static field — so it is read
-       * here as well, at boot, from the same scope the console uses.
-       */
-      run.askGamePacks = function () {
-        if (run.gameMounts && (run.gameMounts.source === 'selected' || run.gameMounts.source === 'settings')) {
-          return run.gameMounts;
-        }
-        var clientBridge = window.forgejsClient;
-        if (!clientBridge || typeof clientBridge.lookup !== 'function') return null;
-        var clientPacks = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
-        var table = run.classTable || (window.__forgejsRun && window.__forgejsRun.classTable) || null;
-        var found = null;
-        try { found = clientPacks.readMounts(null, clientBridge, table); } catch (e) { /* nothing yet */ }
-        if (!found || (found.source !== 'selected' && found.source !== 'settings')) return null;
-        run.gameMounts = found;
-        if (run.skyState) run.skyState.mounts = found;
-        if (typeof run.onMounts === 'function') {
-          try { run.onMounts(found); } catch (e) { /* the re-read is already queued */ }
-        }
-        return found;
-      };
-      /* once early, and then on a slow timer until the client answers: the game
-       * instance is constructed after this runs on this build */
-      run.askGamePacks();
-      var tries = 0;
-      var timer = setInterval(function () {
-        if (run.gameMounts || ++tries > 60) return clearInterval(timer);
-        run.askGamePacks();
-      }, 1000);
-
-      run.onMounts = function (mounts) {
-        if (!mounts || (mounts.source !== 'selected' && mounts.source !== 'settings')) {
-          noteDetail('packs', 'the client lists ' + ((mounts && mounts.length) || 0)
-            + ' pack(s) and none of the lists says which are switched on');
-          return;
-        }
-        var clientPacks = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
-        var names = clientPacks.folderNames(mounts);
-        if (!names.length) return;
-        var have = (run.packSource && run.packSource.folders) || [];
-        var same = have.length === names.length && names.every(function (name) {
-          return have.some(function (folder) { return folder.toLowerCase() === name.toLowerCase(); });
+      run.sky.refresh();
+      var loaded = [], problems = [];
+      run.packSource = { source: 'running resource manager: mounted folder handles',
+        folders: Array.from(snapshot, function (item) { return item.name; }), state: 'reading', problems: problems };
+      var report = run.packSource;
+      snapshot.reduce(function (chain, item) {
+        return chain.then(function () {
+          if (snapshot !== observed || snapshot !== bridge.ctmMountedPacks()) return;
+          return bridge.skyReadMountedPack(item, function (files) {
+            var paths = [];
+            files.forEach(function (bytes, path) {
+              var match = /^assets\/minecraft\/((?:mcpatcher|optifine)\/sky\/)(.+\/sky\d+)\.properties$/i.exec(path);
+              if (!match) return;
+              var source = skyModule.parseProperties(new TextDecoder().decode(bytes)).source;
+              var location = source === undefined ? 'minecraft:' + match[1] + match[2] + '.png'
+                : skyModule.resolveSource(source, match[2] + '.properties', match[1]);
+              if (location) paths.push('assets/' + location.replace(':', '/'));
+            });
+            return paths;
+          }).then(function (files) {
+            var pack = packsModule.openPack({ name: item.name, files: files });
+            pack.fromGame = true;
+            loaded.push(pack);
+          }, function (error) { problems.push(item.name + ': ' + error.message); });
         });
-        if (same) return;
-        noteDetail('packs', 'the game has ' + names.join(', ') + ' on, so that is what is read');
-        readPacks(packsModule, packList, names);
-      };
+      }, Promise.resolve()).then(function () {
+        if (snapshot !== observed || snapshot !== bridge.ctmMountedPacks()) return;
+        skyPacks.userPacks = loaded;
+        var cache = textureModule.createTextureCache({
+          upload: function (shown) {
+            var bytes = skyPacks.getResource(shown, 'assets');
+            if (!bytes) return null;
+            return uploadAssetBytes(bytes, shown, function () { return run.skyTextures === cache; });
+          }, note: note
+        });
+        run.skyTextures = cache;
+        report.state = 'finished';
+        run.sky.refresh();
+        noteDetail('sky', run.sky.summary());
+      }).catch(function (error) { report.state = 'failed'; problems.push(String(error)); });
     }
+    scan();
+    setInterval(scan, 1500);
   }
 
-  /* The client's pack storage: every database a client of this family keeps its
-   * resource packs in.
-   *
-   * The launcher does not put packs in one place. `packs.js` writes into
-   * `…_PlatformFilesystem_<platform>_resourcePacks`, and the platform comes from
-   * the *build*, so a 1.8.8 build and a 1.12.2 build have one each and a custom
-   * client keeps a third under its own prefix. Reading one hard-coded name is how
-   * a player's own pack stayed invisible while an unrelated leftover on the other
-   * platform was the only thing the reader ever saw — and the report then named a
-   * pack the player had not installed on that build at all.
-   *
-   * So: every `*_resourcePacks` database the browser has, plus the two this
-   * package makes. Rows say which database they came from; the first copy of a
-   * path wins, because the client itself reads exactly one of them.
-   */
-  function readPackRows() {
-    var DEFAULTS = [
-      '_net_lax1dude_eaglercraft_v1_8_internal_PlatformFilesystem_1_12_2_resourcePacks',
-      '_net_lax1dude_eaglercraft_v1_8_internal_PlatformFilesystem_1_8_8_resourcePacks',
-      /* EagRuntimeX and the builds that take their database names from the client's own
-       * options (`resourcePacksDB`) do not use the platform class path above at all, and a
-       * scan that only knows the old names reports an empty pack list while the client is
-       * drawing two packs: 37 packs from the old database, none of them the two the game
-       * had on. These are the names those builds use. */
-      'resourcePacks',
-      '_eaglercraftX.resourcePacks',
-      '_eaglercraftX_resourcePacks'
-    ];
-    var idb = window.indexedDB;
-    if (!idb) return Promise.reject(new Error('this browser has no IndexedDB'));
-
-    /**
-     * The path a pack lives at, or null.
-     *
-     * The client keeps the packs it has on under `resourcepacks/`, and the launcher
-     * has a second place it writes the same files — `file/<folder>.zip` and
-     * `file/<folder>/…`, which is what `forge/clientpacks.js` means by "the two are
-     * one pack". A scan that only knew `resourcepacks/` reported 37 packs and not one
-     * of the two the game had mounted, which is the difference between reading the
-     * player's packs and reading some of them.
-     */
-    function asPackPath(path) {
-      var text = String(path || '');
-      if (text.indexOf('resourcepacks/') === 0) return text;
-      if (text.indexOf('file/') !== 0) return null;
-      var rest = text.slice('file/'.length);
-      if (!rest) return null;
-      var slash = rest.indexOf('/');
-      if (slash < 0) return /\.zip$/i.test(rest) ? 'resourcepacks/' + rest : null;
-      var inside = rest.slice(slash + 1);
-      if (!inside) return null;
-      /* a pack has its root files at the top of its folder: a world or a screenshot
-       * folder under `file/` is not one, and guessing that it is would put a zip's
-       * worth of nothing in front of the player's real packs */
-      if (/(^|\/)(pack\.mcmeta|pack\.png)$/i.test(inside)) return 'resourcepacks/' + rest;
-      if (inside.indexOf('assets/') === 0) return 'resourcepacks/' + rest;
-      return null;
-    }
-
-    /** one database's `resourcepacks/…` rows, or [] when it cannot be opened */
-    function rowsOf(name) {
-      return new Promise(function (resolve) {
-        var request;
-        try { request = idb.open(name); } catch (e) { resolve([]); return; }
-        request.onupgradeneeded = function () { /* never ran a client here: no packs */ };
-        request.onblocked = function () { resolve([]); };
-        request.onerror = function () { resolve([]); };
-        request.onsuccess = function () {
-          var db = request.result;
-          /* Every store the database has, not the one this page expected to find.
-           * A client's filesystem is a store of path -> bytes, and the builds do not
-           * all call that store `filesystem`: requiring the name meant a database
-           * full of packs read as an empty one, with no error to look at, which is
-           * how the two packs the game had on came back as none. */
-          var stores = [];
-          try {
-            for (var s = 0; s < db.objectStoreNames.length; s++) stores.push(db.objectStoreNames.item(s));
-          } catch (e) { stores = []; }
-          if (!stores.length) { db.close(); resolve([]); return; }
-          var rows = [];
-          var at = 0;
-          var nextStore = function () {
-            if (at >= stores.length) { db.close(); resolve(rows); return; }
-            var cursor;
-            try { cursor = db.transaction(stores[at], 'readonly').objectStore(stores[at]).openCursor(); }
-            catch (e) { at++; nextStore(); return; }
-            cursor.onsuccess = function () {
-              var current = cursor.result;
-              if (!current) { at++; nextStore(); return; }
-              var record = current.value || {};
-              var key = current.key;
-              /* zips *and* exploded files: the launcher keeps either, and a pack
-               * stored as a folder was as invisible as one on another platform */
-              var path = typeof record.path === 'string' ? record.path
-                : typeof key === 'string' ? key
-                : (key && typeof key[0] === 'string') ? key[0] : '';
-              var packPath = asPackPath(path);
-              if (packPath) {
-                rows.push({ path: packPath, data: record.data, db: name, store: stores[at] });
-              }
-              current.continue();
-            };
-            cursor.onerror = function () { at++; nextStore(); };
-          };
-          nextStore();
-        };
-      });
-    }
-
-    var names = DEFAULTS.slice();
-    var listed = Promise.resolve([]);
-    try {
-      if (typeof idb.databases === 'function') {
-        listed = idb.databases().then(function (all) {
-          return (all || []).map(function (d) { return (d && d.name) || ''; });
-        });
-      }
-    } catch (e) { listed = Promise.resolve([]); }
-
-    return listed.catch(function () { return []; }).then(function (all) {
-      all.forEach(function (name) {
-        if (typeof name === 'string' && /resourcepacks/i.test(name) && names.indexOf(name) < 0) {
-          names.push(name);
-        }
-      });
-      var out = [];
-      var seen = Object.create(null);
-      var used = Object.create(null);
-      var sample = [];
-      var next = function (at) {
-        if (at >= names.length) {
-          readPackRows.databases = Object.keys(used);
-          readPackRows.sample = sample;
-          return Promise.resolve(out);
-        }
-        return rowsOf(names[at]).then(function (rows) {
-          rows.forEach(function (row) {
-            if (seen[row.path]) return;      /* the client reads one of them */
-            if (seen[row.path]) return;      /* the client reads one of them */
-            seen[row.path] = true;
-            used[names[at]] = true;
-            if (sample.length < 12 && sample.indexOf(row.path) < 0) sample.push(row.path);
-            out.push(row);
-          });
-          return next(at + 1);
-        });
-      };
-      return next(0);
-    });
-  }
-
-  /**
-   * `assets/<domain>/<path>` in a resource pack, or null.
-   *
-   * Packs come first and jars second, which is the order the client's own resource
-   * manager searches in: a player's pack overrides a mod's texture, and a mod's jar
-   * is a *default* pack that is always on. Getting this backwards is why "my pack
-   * doesn't retexture this mod" happens.
-   */
   function assetIn(files, shown) {
     var text = String(shown);
     var colon = text.indexOf(':');
@@ -1157,8 +908,10 @@
    * has never heard of. Uploading the pixels is then a plain WebGL call on that same
    * object — no client code reads anything, so nothing can suspend.
    */
-  function uploadAsset(files, shown, done) {
-    var bytes = assetIn(files, shown);
+  function uploadAsset(files, shown) {
+    return uploadAssetBytes(assetIn(files, shown), shown);
+  }
+  function uploadAssetBytes(bytes, shown, stillCurrent) {
     if (!bytes) return null;                       /* not our asset: reported as a miss */
     var gl = clientContext() || gameContext();
     if (!gl) {
@@ -1173,6 +926,7 @@
       throw new Error('the client does not answer generateTexture/bindTexture');
     }
     return decodeImage(bytes).then(function (image) {
+      if (stillCurrent && !stillCurrent()) throw new Error('mounted sky pack changed');
       var handle = generate();
       if (!handle) throw new Error('the client refused to generate a texture');
       bind(handle);
@@ -1337,63 +1091,9 @@
           atlas: 'idle', inAtlas: 0, quads: 0, error: null, summary: null
         };
 
-        /**
-         * Where the packs came from, in one line.
-         *
-         * This is the same read the custom sky uses, in the same order: the client is
-         * asked which pack folders it has on (`forge/clientpacks.js`, a field read of its
-         * own repository), and those folders are read out of the client's storage by
-         * `forge/packsource.js`. `run.packSource` is what that read left behind, so the
-         * line names the list, the folders, and the first problem if there was one —
-         * instead of a pack count that could be counting the mod jar.
-         */
         function packReport() {
-          var source = run.packSource || null;
-          var jars = 0;
-          try { jars = run.packs && run.packs.packs ? run.packs.packs().length : 0; } catch (e) { jars = 0; }
-          var installed = 0;
-          try { installed = (run.packs && run.packs.userPacks) ? run.packs.userPacks.length : 0; } catch (e) { installed = 0; }
-          if (!source) {
-            return 'the client has not said which packs it has on yet ('
-              + jars + ' mod jar' + (jars === 1 ? '' : 's') + ' read)';
-          }
-          var folders = source.folders || [];
-          var parts = [];
-          parts.push((source.fromGame ? 'the client\'s own list: '
-            : (source.asked ? 'storage, and none of it is a pack the game has on: ' : 'its storage: '))
-            + (folders.length ? folders.join(', ') : 'no pack folder'));
-          if (!installed) {
-            /* the difference that matters: the client knows what is on, and none of it
-             * was opened. Saying so is what makes the next report answerable. */
-            var mounted = 0;
-            try {
-              mounted = run.gameMounts
-                ? window.ForgeJS.require('tools/forgejs/forge/clientpacks.js')
-                  .folderNames(run.gameMounts).length
-                : 0;
-            } catch (e) { mounted = 0; }
-            parts.push(mounted
-              ? 'the client lists ' + mounted + ' pack' + (mounted === 1 ? '' : 's')
-                + ' on, none of them read'
-              : 'no pack opened');
-          }
-          /* What storage actually held, whether or not any of it matched: "no pack
-           * folder" on its own cannot be answered, and the difference between an empty
-           * database and a name that does not match is the whole question. */
-          var sample = readPackRows.sample || [];
-          var databases = readPackRows.databases || [];
-          parts.push(sample.length
-            ? 'storage holds ' + sample.length + ' pack file'
-              + (sample.length === 1 ? '' : 's') + ': ' + sample.slice(0, 2).join(', ')
-              + (sample.length > 2 ? '…' : '')
-            : 'storage holds no pack file'
-              + (databases.length ? ' in ' + databases.join(', ') : ' in any database this page can open'));
-          if (source.missing && source.missing.length) {
-            parts.push('the client names ' + source.missing.join(', ')
-              + ' and storage has no folder by that name');
-          }
-          if (source.problems && source.problems.length) parts.push(source.problems[0]);
-          return parts.join(' · ');
+          if (!appliedSnapshot) return 'waiting for the running resource manager';
+          return 'running resource manager: ' + (appliedSnapshot.map(function (item) { return item.name; }).join(', ') || 'no mounted folder packs');
         }
 
         /** the rule files one pack carries, in the two folder layouts the format allows */
@@ -1409,44 +1109,22 @@
           return out;
         }
 
-        /**
-         * Every rule file the packs the client has on carry.
-         *
-         * The client's own pack list is the only list: the packs the player installed are
-         * the packs the game reads its textures from, so those are the packs whose rules
-         * describe what is on screen. A pack the client does not have on cannot be the
-         * reason a face looks bare.
-         */
-        var ctmMounts = null;
-        var ctmMountStamp = null;
-        var ctmMountChecked = 0;
-        var ctmPackScan = null;
-        function refreshCtmMounts() {
-          var now = Date.now();
-          if (ctmMountChecked && now - ctmMountChecked < 1500) return false;
-          ctmMountChecked = now;
-          var reader = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
-          var fresh = reader.readMounts(null, bridge, run.classTable);
-          ctmMounts = fresh && (fresh.source === 'selected' || fresh.source === 'settings') ? fresh : null;
-          var stamp = JSON.stringify(ctmMounts);
-          if (stamp === ctmMountStamp) return false;
-          ctmMountStamp = stamp;
-          return true;
-        }
-
         var appliedSnapshot = null;
+        var ctmPackScan = null;
         var appliedPacks = [];
         var appliedRead = { state: 'waiting for the resource manager', packs: [] };
         function refreshAppliedPacks() {
           var snapshot = typeof bridge.ctmMountedPacks === 'function' && bridge.ctmMountedPacks();
           if (!snapshot || snapshot === appliedSnapshot) return;
+          ctm = ctmModule.createCtm({ note: note });
+          bridge.ctmFeed([], null);
           appliedSnapshot = snapshot;
           appliedPacks = [];
           var progress = appliedRead = { state: 'reading mounted files', packs: [] };
           var loaded = [];
           snapshot.reduce(function (chain, item) {
             return chain.then(function () {
-              if (appliedSnapshot !== snapshot) return;
+              if (appliedSnapshot !== snapshot || snapshot !== bridge.ctmMountedPacks()) return;
               return bridge.ctmReadMountedPack(item, function (files) {
                 var rules = [];
                 files.forEach(function (bytes, path) {
@@ -1461,7 +1139,7 @@
               });
             });
           }, Promise.resolve()).then(function () {
-            if (appliedSnapshot !== snapshot) return;
+            if (appliedSnapshot !== snapshot || snapshot !== bridge.ctmMountedPacks()) return;
             appliedPacks = loaded;
             progress.state = 'finished';
             if (state.enabled) scan();
@@ -1475,29 +1153,13 @@
 
         function ruleFiles() {
           var out = [];
-          var packs = run.packs;
-          if (!packs) return out;
-          var list = packs.packs ? packs.packs() : [packs];
-          var users = packs.userPacks || [];
-          var selected = new Set();
           var rows = [];
-          var reader = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
-          (ctmMounts || []).forEach(function (entry) {
-            var aliases = reader.folderNames([{ file: entry.file }, { name: entry.name }]);
-            aliases.forEach(function (name) { selected.add(name.toLowerCase()); });
-          });
-          appliedPacks.concat(list).forEach(function (pack) {
-            var name = ctmPackName(pack);
-            var mounted = appliedPacks.indexOf(pack) >= 0;
-            var storage = users.indexOf(pack) >= 0;
-            var eligible = !storage;
-            var files = eligible ? filesOf(pack) : [];
-            rows.push({ pack: name, user: mounted || storage, mounted: mounted,
-              eligible: eligible, ruleFiles: eligible ? files.length : null });
+          appliedPacks.forEach(function (pack) {
+            var files = filesOf(pack);
+            rows.push({ pack: ctmPackName(pack), user: true, mounted: true, eligible: true, ruleFiles: files.length });
             out = out.concat(files);
           });
-          ctmPackScan = { source: ctmMounts && ctmMounts.source, field: ctmMounts && ctmMounts.at,
-            entries: ctmMounts, aliases: Array.from(selected), openedPacks: rows };
+          ctmPackScan = { source: 'running resource manager: mounted folder handles', openedPacks: rows };
           return out;
         }
 
@@ -1653,7 +1315,6 @@
         var pictureInventory = [];
 
         function scan() {
-          refreshCtmMounts();
           refreshAppliedPacks();
           var files = ruleFiles();
           // Replace, rather than append to, the active rules when the game changes packs.
@@ -1697,7 +1358,7 @@
           if (appliedRead.state !== 'finished') return 'CTM: ' + appliedRead.state;
           var opened = ctmPackScan.openedPacks.filter(function (row) { return row.user && row.eligible; });
           if (!opened.length) return 'no mounted folder packs could be read for CTM';
-          return 'no CTM rule files in the matched user packs: '
+          return 'no CTM rule files in the mounted packs: '
             + opened.map(function (row) { return row.pack; }).join(', ');
         }
 
@@ -1741,8 +1402,7 @@
             state.status += ', ' + (names.length - state.held) + ' unreadable in the pack';
           }
           state.status += '; writing them into the atlas, no rebuild asked for';
-          /* name the packs the rules came out of: the same list the custom sky reads,
-           * which is the client's own pack list plus the jars, so a report that says
+          /* Name the mounted packs the rules came from, so a report that says
            * "the rules came out of these" can be checked against the sky's line */
           var from = [];
           files.forEach(function (file) {
@@ -1821,11 +1481,10 @@
 
         run.ctmDiagnostics = function () {
           refreshAppliedPacks();
-          if (refreshCtmMounts()) scan();
           report();
           var snapshot = typeof bridge.ctmPictureTrace === 'function' ? bridge.ctmPictureTrace() : null;
           return {
-            source: 'Folder packs applied by the running resource manager and loaded mod resources',
+            source: 'Folder packs applied by the running resource manager',
             packSelection: ctmPackScan,
             appliedPackRead: appliedRead,
             status: state.status, error: state.error, packReport: packReport(),
@@ -1843,7 +1502,7 @@
         run.ctmStatus = function () {
           /* asked now rather than remembered: the write pass finishes after the scan, and
            * a panel that showed the numbers from the scan would never say it happened */
-          try { refreshAppliedPacks(); if (refreshCtmMounts()) scan(); report(); } catch (e) { /* the panel still has something to show */ }
+          try { refreshAppliedPacks(); report(); } catch (e) { /* the panel still has something to show */ }
           var parts = [];
           parts.push(state.rules + ' rule' + (state.rules === 1 ? '' : 's'));
           parts.push(state.pictures + ' picture' + (state.pictures === 1 ? '' : 's'));
@@ -1886,35 +1545,22 @@
           return JSON.stringify(files.map(function (entry) { return [ctmPackName(entry.pack), entry.path]; }));
         }
 
-        /**
-         * Read the rules again, because the packs changed.
-         *
-         * The player's packs are read after the launch (a zip per pack, out of the client's
-         * own storage), and the client's own list arrives after that. A scan that ran
-         * before they landed would otherwise keep its answer for the rest of the session —
-         * which is exactly how a launch with four packs on reported the one mod jar.
-         */
+        // Check the handle snapshot without recompiling rules every poll.
+        run.ctmWatchPacks = function () { if (state.enabled) refreshAppliedPacks(); };
         run.ctmRefresh = function () {
           if (!state.enabled) return;
           refreshAppliedPacks();
-          var mountsChanged = refreshCtmMounts();
           var files = [];
           try { files = ruleFiles(); } catch (e) { files = []; }
           var stamp = signature(files);
-          if (!mountsChanged && state.signature === stamp) return;
+          if (state.signature === stamp) return;
           noteDetail('ctm', 'the packs changed (' + files.length + ' rule file(s)), reading again');
           try { scan(); } catch (e) { state.error = String(e && e.message || e); }
         };
 
         run.ctmScan = function () { return scan(); };
         note('ctm', 'reading connected-texture rules from the packs');
-        /* The player's own packs are read out of the client's filesystem after the jars, and that
-         * is a zip read and an inflate per pack, so the list is not complete on the first frame.
-         * Looking once would report an empty pack list for a launch that is simply still reading;
-         * looking again until something turns up does not. */
-        /* Late on purpose: the pack read itself now waits for the client's loading
-         * screen to go, so a scan before that has nothing to scan and only costs the
-         * launch. These are the fallback for a client that never says it is up. */
+        // Late retries handle a client that reaches its initial reload slowly.
         var ATTEMPTS = [30000, 45000];
         function attempt(index) {
           try { scan(); } catch (e) { state.error = String(e && e.message || e); }
@@ -1937,17 +1583,8 @@
       var ctmOn = inGroup('ctm');               /* the connected-texture reader */
       if (GROUP !== 'all') note('page', 'bisect: this launch installs "' + GROUP + '"');
 
-      /* ---------- the packs, as the client searches them ----------
-       *
-       * Custom sky is read out of a resource pack, so it has to be asked the same
-       * question the client's own resource manager asks: which packs exist, in what
-       * order, and which of them ships the sky textures (the folder layout is
-       * `forge/customsky.js`'s to read — this file only hands it the pack list).
-       * Right now that list is the mod jars this launch loaded — each one is a *default* pack, exactly as Forge registers
-       * it. The player's own packs live in the client's own filesystem and are
-       * added to the same list once they are read; until then the sky says what
-       * the jars hold, which is the truth and not a guess. */
-      var packList = null;
+      /* Mod resource registration is separate from Sky/CTM's mounted-pack source. */
+      var packList = null, startMountedPacks = null;
       run.packs = null;
       try {
         var packsModule = window.ForgeJS.require('tools/forgejs/forge/packs.js');
@@ -1959,29 +1596,13 @@
           packList.add(packsModule.openPack({ modid: modid, name: from.name || modid, files: one }));
         });
         run.packs = packList;
-        if (generalOn) run.sky = skyModule.createCustomSky({ packs: packList, note: note });
+        var skyPacks = new packsModule.ClientResourcePacks();
+        if (generalOn) run.sky = skyModule.createCustomSky({ packs: skyPacks, note: note });
         /* the client menu's switch is the truth, not the default: a launch that turned
          * custom skies off must not draw one for the frames before anyone opens the menu */
         if (window.__potatoCustomSky === false && run.sky) run.sky.setEnabled(false);
         if (run.sky) note('sky', run.sky.summary());
-        /* and then the player's own packs, out of the client's filesystem.
-         *
-         * Not yet, though. This read is the most expensive thing the page does — a
-         * cursor over every pack the browser has, a zip inflate per pack, and then a
-         * scan of every connected-texture rule and every picture in them — and it used
-         * to run in the same seconds as the client's own `Reloading ResourceManager`,
-         * on the same thread. A launch that does all of that beside the client arrives
-         * at the title screen late, and on a slow machine it does not arrive at all.
-         *
-         * None of it is needed to draw the title screen, so none of it runs until the
-         * title screen is there: `ctmCanFlush()` is the client saying its loading
-         * screen is gone. The read then happens with nothing above it, and the packs,
-         * the sky and the connected-texture rules all report a second later.
-         *
-         * ...and if the client never says so (a build with no such field, a seam this
-         * page did not find), the read happens anyway after a while: the panel must
-         * not be able to stay empty because a readiness check guessed wrong. */
-        function readPacksWhenClientIsUp(tries) {
+        startMountedPacks = function readMountedPacksWhenClientIsUp(tries) {
           var bridge = window.forgejsClient;
           /* Up means on its own title screen, or in a world. Not "a screen is on
            * display": the client displays one while it is still loading, and answering
@@ -1999,27 +1620,11 @@
           if (!up && (tries | 0) > 0) {
             if ((tries | 0) === 60) note('packs', 'the client is still loading: nothing is read and '
               + 'nothing is installed until it is on its title screen');
-            setTimeout(function () { readPacksWhenClientIsUp((tries | 0) - 1); }, 500);
+            setTimeout(function () { readMountedPacksWhenClientIsUp((tries | 0) - 1); }, 500);
             return;
           }
-          note('packs', up ? 'the client is up: reading the packs now'
-            : 'the client never reached its title screen: reading the packs anyway, installing nothing');
-          /* The seam's client-side wrappers are installed here, not at boot, and only
-           * when the client is really up: the startup reload asks getResource for every
-           * resource it loads and builds the splash atlas, and that is the one place our
-           * code must not be. Installed now, they are seen by the next reload or world
-           * load, which calls them anyway. */
-          if (up) {
-            /* the game's own answer, printed once: whatever this page believes about
-             * the packs, this is what the client has mounted and the files it read
-             * them from, so the two can be compared instead of argued about */
-            var theirs = null;
-            try { theirs = (bridge && typeof bridge.packDump === 'function') ? bridge.packDump() : null; }
-            catch (e3) { theirs = 'cannot be asked: ' + String(e3 && e3.message || e3); }
-            if (theirs) note('packs', 'what the game itself has: \n' + theirs);
-            var sample = readPackRows.sample || [];
-            note('packs', 'what this page found: ' + ((readPackRows.databases || []).join(', ') || 'no database')
-              + (sample.length ? '\n  ' + sample.slice(0, 8).join('\n  ') : ' · no pack file'));
+          if (up && run.sky && bridge && bridge.ctmMountedPacks && bridge.skyReadMountedPack) {
+            watchMountedSky(bridge, packsModule, skyModule, skyPacks, textureModule);
           }
           if (up && run.ctm && run.ctm.enabled) {
             var hooked = 'no seam';
@@ -2033,9 +1638,11 @@
           } else {
             note('ctm', 'connected textures are off in the tweaks: nothing installed');
           }
-          readPacks(packsModule, packList);
-        }
-        if (generalOn || ctmOn) readPacksWhenClientIsUp(60);   /* then read anyway */
+          if (up && run.ctm && run.ctm.enabled && run.ctmRefresh) {
+            run.ctmRefresh();
+            setInterval(run.ctmWatchPacks, 1500);
+          }
+        };
       } catch (skyError) {
         run.sky = null;
         note('sky', 'no sky reader: ' + String(skyError && skyError.message || skyError));
@@ -2045,6 +1652,7 @@
           note('ctm', 'no connected textures: ' + String(ctmError && ctmError.message || ctmError));
         }
       }
+      if (startMountedPacks && (generalOn || ctmOn)) startMountedPacks(60);
       /* LWJGL's GL functions, over the client's own GPU state: a mod that reads a
        * texture back (`glGetTexImage`) gets the pixels the client uploaded, because
        * the seam attaches that texture to a framebuffer and reads it. */
@@ -3260,7 +2868,7 @@
     if (!gl) return 'no-gl';
     var blend = BLEND_FUNCS[layer.blend];
     if (!blend) return 'skipped';
-    var texture = run.textures ? run.textures.lookup(layer.source) : null;
+    var texture = run.skyTextures ? run.skyTextures.lookup(layer.source) : null;
     if (!texture || texture.state === 'pending') return 'pending';
     if (texture.state !== 'bound' || !texture.handle) {
       state.missing = state.missing || (layer.source + ': ' + (texture && (texture.message || texture.state)));
@@ -3364,7 +2972,6 @@
     if (!state) return out;
     if (!run.sky) { state.waiting = 'no sky reader'; return out; }
     if (!run.sky.isEnabled()) { state.waiting = 'custom sky is off'; return out; }
-    if (!run.textures) { state.waiting = 'no texture cache, so no picture can be uploaded'; return out; }
     /* `RenderGlobal` builds its sky geometry in its constructor, so `renderSky` runs
      * during `startGame`, before there is a world, a player or a camera. Drawing then
      * is drawing into the title screen's frame at best; the honest answer is that
@@ -3373,6 +2980,7 @@
       state.waiting = 'no world yet';
       return out;
     }
+    if (!run.skyTextures) { state.waiting = 'waiting for the mounted sky textures'; return out; }
     var plan;
     try {
       plan = run.sky.plan(skyDimension(), skyWorld());
@@ -3641,14 +3249,6 @@
       return null;
     }
     var name = have[0];
-    var gamePacks = window.ForgeJS.require('tools/forgejs/forge/clientpacks.js');
-    /* Ask before the first frame: the client's list is a static field, so `lookup`
-     * answers it without waiting for a call — and asking early is the difference
-     * between reading the packs the player has and reading every pack on the disk. */
-    try {
-      var early = gamePacks.readMounts(null, bridge, run.classTable);
-      if (early) run.gameMounts = early;
-    } catch (e) { /* asked too early: the frame will ask again */ }
     var state = { hooked: name, hook: 'wrapped', installed: [], hits: {}, asked: 0,
       layersDrawn: 0, framesDrawn: 0, pending: false, failures: 0, error: null,
       waiting: null, noClock: false, missing: null, probes: 0, lastProbe: null, passes: 0,
@@ -3708,25 +3308,6 @@
      */
     function frame(original, self, args, where) {
       state.hits[where] = (state.hits[where] || 0) + 1;
-      if (!state.mounts) {
-        /* the RenderGlobal is the receiver, or the first argument, or the second —
-         * a build that calls its own methods as plain functions puts `$this` in the
-         * arguments, and which slot it is in is one line to try all of */
-        var candidates = [self];
-        for (var ci = 0; ci < args.length && ci < 3; ci++) candidates.push(args[ci]);
-        var mounts = null;
-        for (var cj = 0; cj < candidates.length && !mounts; cj++) {
-          mounts = gamePacks.readMounts(candidates[cj], bridge, run.classTable);
-        }
-        if (mounts) {
-          state.mounts = mounts;
-          if (typeof run.onMounts === 'function') {
-            try { run.onMounts(mounts); } catch (e) { /* never break a frame over a report */ }
-          }
-        } else if (!state.mountsWhy) {
-          state.mountsWhy = gamePacks.diagnose(candidates[0], bridge, run.classTable);
-        }
-      }
       var pass = args[args.length - 1];
       var ticks = args[args.length - 2];
       state.lastPass = pass;

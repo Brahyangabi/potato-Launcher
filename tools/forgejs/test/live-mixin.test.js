@@ -489,9 +489,15 @@ try {
                 file.$path0 = $rt_str(file.fixturePath);
             };
             nleiv_VFile2_listFilenames = function (folder) {
-                if (!/assets\\/minecraft\\/(mcpatcher|optifine)\\/ctm$/.test(folder.fixturePath)) throw Error(folder.fixturePath);
-                var entries = folder.fixturePath.includes('/mcpatcher/')
-                    ? [$rt_str(folder.fixturePath + '/glass/glass.properties')] : [];
+                var path = folder.fixturePath;
+                if (path.endsWith('/optifine/sky')) {
+                    var skyEntries = [$rt_str(path + '/world0/sky0.properties')];
+                    return { $size0: 1, $array1: { data: skyEntries } };
+                }
+                if (path.endsWith('/mcpatcher/sky')) return { $size0: 0, $array1: { data: [] } };
+                if (!/assets\\/minecraft\\/(mcpatcher|optifine)\\/ctm$/.test(path)) throw Error(path);
+                var entries = path.includes('/mcpatcher/')
+                    ? [$rt_str(path + '/glass/glass.properties')] : [];
                 return { $size0: entries.length, $array1: { data: entries } };
             };
             nleiv_VFile2_getAllBytes = function (file) {
@@ -763,6 +769,23 @@ async function checkRealmArchive() {
             check('CTM reads the applied pack handle and exact rule and picture paths',
                 pack.name === 'Actual Mounted Glass' && files.get(base + 'glass.properties')[0] === 255
                 && files.get(base + '0.png')[1] === 2, JSON.stringify(Array.from(files.keys())));
+        } finally { restore(); }
+    }
+    {
+        const restore = sb.__mountCtmFixture();
+        try {
+            const [pack] = sb.forgejsClient.ctmMountedPacks();
+            const base = 'assets/minecraft/optifine/sky/world0/';
+            const skyFiles = await sb.forgejsClient.skyReadMountedPack(pack, files => {
+                assertMountedSkyInput(files);
+                return [base + 'sky0.png'];
+            });
+            function assertMountedSkyInput(files) {
+                if (files.size !== 1 || !files.has(base + 'sky0.properties')) throw new Error('wrong mounted sky inputs');
+            }
+            check('sky discovers and reads files from the same exact mounted native VFS handle as CTM',
+                pack.name === 'Actual Mounted Glass' && skyFiles.get(base + 'sky0.png')?.[1] === 2
+                && skyFiles.has('assets/minecraft/textures/environment/clouds.png'), JSON.stringify([...skyFiles.keys()]));
         } finally { restore(); }
     }
     {
