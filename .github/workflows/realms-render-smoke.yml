@@ -1,0 +1,44 @@
+name: Render Realms pilot smoke test
+on:
+  push:
+    paths:
+      - 'tools/realms-render/**'
+      - '.github/workflows/realms-render-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/realms-render
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: docker build -t potato-realms-pilot tools/realms-render
+      - name: Boot with the Render Free memory limit and check the gateway
+        run: |
+          docker run -d --name realms --memory=512m --memory-swap=512m --cpus=0.1 \
+            -e EULA=TRUE -e WHITELIST=PilotOne,PilotTwo -p 127.0.0.1:10000:10000 potato-realms-pilot
+          timeout 480 bash -c 'until docker logs realms 2>&1 | grep -q "Done ("; do
+            test "$(docker inspect -f "{{.State.Running}}" realms)" = true || exit 1
+            sleep 5
+          done'
+          docker logs realms 2>&1 | grep -F 'Enabling EaglercraftXServer'
+          docker logs realms 2>&1 | grep -F 'Enabling LoginSecurity'
+          docker exec realms grep -x 'white-list=true' /data/server.properties
+          docker exec realms grep -F '"name":"PilotOne"' /data/whitelist.json
+          node --input-type=module <<'JS'
+          const ws = new WebSocket('ws://127.0.0.1:10000/');
+          const timer = setTimeout(() => process.exit(1), 15000);
+          ws.addEventListener('open', () => { clearTimeout(timer); ws.close(); });
+          ws.addEventListener('error', () => process.exit(1));
+          JS
+      - if: failure()
+        run: |
+          docker inspect -f 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}' realms | sed 's/^/::error::/'
+          docker logs realms 2>&1 | tail -50 | sed 's/%/%25/g; s/^/::error::/'
+          exit 0
