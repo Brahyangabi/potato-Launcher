@@ -1663,7 +1663,7 @@
       else if (result && result.ok && !sameLAN) host.lan = null;
     }).catch(function () {}).finally(function () { host.pending = false; });
   }
-  global.setInterval(renewCrispHost, 25000);
+  if (global.setInterval) global.setInterval(renewCrispHost, 25000);
 
   async function startCrispSession(channel, id, name, client, progress, cancelled) {
     if (!client.canJoinFriend()) return 'Return to the title screen to start a sleeping Crisp.';
@@ -1780,7 +1780,7 @@
     } catch (e) { /* Retry on the next poll while the handoff is still active. */ }
     finally { follow.pending = false; }
   }
-  global.setInterval(followCrisp, 5000);
+  if (global.setInterval) global.setInterval(followCrisp, 5000);
 
   function crispWorldControls(card, id, name) {
     var area = el('div', 'pot-crisp-world'), status = el('div', 'fj-v', 'Checking world…');
