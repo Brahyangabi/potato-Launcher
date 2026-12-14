@@ -2025,102 +2025,111 @@
     request('list');
   }
 
-  var realmPilotDrafts = Object.create(null);
-  var realmPilotSelected = 'world-a';
-  var realmPilotAddress = 'potato-launcher.onrender.com';
-  var realmPilotJoining = false;
+  var managedRealmOrigin = 'https://potato-launcher.onrender.com';
   function renderRealmPilot(body) {
-    body.appendChild(el('h2', 'fj-n', 'Render Realms Pilot'));
-    body.appendChild(el('p', 'fj-v', 'One shared Render slot · two players. Join connects to whatever world is running. This menu does not wake a specific world, switch saves, or checkpoint on disconnect.'));
-    var joinForm = el('form', 'pot-crisp-card pot-realms-card');
-    var joinLabel = el('label', 'fj-v', 'Render service address');
-    var address = el('input');
-    address.type = 'text'; address.required = true; address.maxLength = 240;
-    address.placeholder = 'potato-launcher.onrender.com'; address.value = realmPilotAddress;
-    address.addEventListener('input', function () { realmPilotAddress = address.value; });
-    joinLabel.appendChild(address); joinForm.appendChild(joinLabel);
-    var join = el('button', 'fj-done', 'Join active world');
-    join.type = 'submit'; joinForm.appendChild(join);
-    var status = el('p', 'fj-v'); status.setAttribute('role', 'status'); joinForm.appendChild(status);
-    joinForm.addEventListener('submit', async function (event) {
-      event.preventDefault();
-      if (realmPilotJoining) return;
-      var endpoint = friendEndpoint(address.value.trim());
-      if (!endpoint || !/^wss:\/\/[a-z0-9-]+\.onrender\.com\/$/i.test(endpoint)) {
-        status.textContent = 'Use your Render .onrender.com service address with no path or port.';
-        return;
-      }
-      var client = global.forgejsClient;
-      if (!client || !client.canJoinFriend || !client.canJoinFriend() || !client.joinFriend) {
-        status.textContent = 'Return to the Minecraft title screen to join.';
-        return;
-      }
-      join.disabled = realmPilotJoining = true;
-      status.textContent = 'Opening the Minecraft connection…';
-      try {
-        if (!await client.joinFriend(endpoint, null)) throw new Error('Join did not start');
-        if (joinForm.isConnected) api.closeOverlay();
-      } catch (e) {
-        status.textContent = 'Could not start the connection. Return to the title screen and try again.';
-      } finally {
-        join.disabled = realmPilotJoining = false;
-      }
-    });
-    body.appendChild(joinForm);
-
-    var card = el('section', 'pot-crisp-card pot-realms-card');
-    card.appendChild(el('h3', 'fj-n', 'World settings drafts'));
-    card.appendChild(el('p', 'fj-v', 'Keep separate A and B drafts for this session. Copy the settings into Render with the matching checkpoint tickets. Seed and world type apply only to new worlds.'));
+    body.appendChild(el('h2', 'fj-n', 'Realms'));
+    body.appendChild(el('p', 'fj-v', 'One shared server · two players. Use Save & Stop before switching worlds. Disconnecting alone does not save a checkpoint.'));
+    var view = el('div', 'pot-crisps'); body.appendChild(view);
+    var status = el('p', 'fj-v', 'Loading Realms…'); status.setAttribute('role', 'status'); view.appendChild(status);
+    var list = el('div', 'pot-crisps'); view.appendChild(list);
+    var form = el('form', 'pot-crisp-card pot-realms-card'); form.hidden = true; view.appendChild(form);
+    form.style.display = 'none';
+    form.appendChild(el('h3', 'fj-n', 'Create a Realm'));
     function field(label, input) {
       var row = el('label', 'fj-v', label + ' ');
-      row.appendChild(input); card.appendChild(row);
+      row.appendChild(input); form.appendChild(row);
       return input;
     }
-    function select(label, options) {
+    function select(label, values) {
       var input = el('select');
-      options.forEach(function (pair) {
+      values.forEach(function (pair) {
         var option = el('option', '', pair[1]); option.value = pair[0]; input.appendChild(option);
       });
       return field(label, input);
     }
-    var profile = select('Pilot world', [['world-a', 'World A'], ['world-b', 'World B']]);
-    profile.value = realmPilotSelected;
-    var seed = field('Seed (optional)', el('input'));
-    seed.type = 'text'; seed.maxLength = 64; seed.placeholder = 'Random';
+    var name = field('Name', el('input')); name.required = true; name.maxLength = 40;
+    var seed = field('Seed (optional)', el('input')); seed.maxLength = 64; seed.pattern = '[a-zA-Z0-9_ \\-]{0,64}';
     var world = select('World type', [['default', 'Default'], ['flat', 'Superflat'], ['large-biomes', 'Large Biomes'], ['amplified', 'Amplified']]);
     var difficulty = select('Difficulty', [['easy', 'Easy'], ['peaceful', 'Peaceful'], ['normal', 'Normal'], ['hard', 'Hard']]);
-    var mode = select('Default game mode', [['survival', 'Survival'], ['creative', 'Creative'], ['adventure', 'Adventure'], ['spectator', 'Spectator']]);
-    var settings = field('Render environment settings (no secrets)', el('textarea'));
-    settings.readOnly = true; settings.rows = 5; settings.spellcheck = false;
-    var notice = el('p', 'fj-v'); notice.setAttribute('role', 'status'); card.appendChild(notice);
-    var copy = el('button', 'fj-done', 'Copy settings'); copy.type = 'button'; card.appendChild(copy);
-    function refresh() {
-      realmPilotDrafts[profile.value] = [seed.value, world.value, difficulty.value, mode.value];
-      var valid = /^[a-zA-Z0-9_ -]{0,64}$/.test(seed.value);
-      notice.textContent = valid ? '' : 'Seed must use up to 64 letters, digits, spaces, underscores, or hyphens.';
-      copy.disabled = !valid;
-      settings.value = valid ? ['REALMS_SLOT_WORLD=' + profile.value, 'REALMS_SEED=' + seed.value,
-        'REALMS_WORLD_TYPE=' + world.value, 'REALMS_DIFFICULTY=' + difficulty.value, 'REALMS_GAME_MODE=' + mode.value].join('\n') : '';
+    var mode = select('Game mode', [['survival', 'Survival'], ['creative', 'Creative'], ['adventure', 'Adventure'], ['spectator', 'Spectator']]);
+    var create = el('button', 'fj-done', 'Create Realm'); create.type = 'submit'; form.appendChild(create);
+    var busy = false, timer, message = '', pendingJoin = false, lastWake = 0;
+    function wake() {
+      if (Date.now() - lastWake < 20000) return;
+      lastWake = Date.now();
+      global.fetch(managedRealmOrigin + '/realms-wake', { mode: 'no-cors', cache: 'no-store', credentials: 'omit' }).catch(function () {});
     }
-    function load() {
-      realmPilotSelected = profile.value;
-      var values = realmPilotDrafts[profile.value] || ['', 'default', 'easy', 'survival'];
-      [seed, world, difficulty, mode].forEach(function (input, i) { input.value = values[i]; });
-      refresh();
+    function button(card, label, handler, disabled) {
+      var b = el('button', 'fj-done', label); b.type = 'button'; b.disabled = !!disabled;
+      b.addEventListener('click', handler); card.appendChild(b);
     }
-    profile.addEventListener('change', load);
-    seed.addEventListener('input', refresh);
-    [world, difficulty, mode].forEach(function (input) { input.addEventListener('change', refresh); });
-    copy.addEventListener('click', async function () {
-      try {
-        await global.navigator.clipboard.writeText(settings.value);
-        notice.textContent = 'Settings copied.';
-      } catch (e) {
-        settings.focus(); settings.select(); notice.textContent = 'Copy the selected settings manually.';
+    function show(data) {
+      list.textContent = '';
+      form.hidden = !Array.isArray(data.realms);
+      form.style.display = form.hidden ? 'none' : '';
+      if (form.hidden) {
+        status.textContent = data.guest ? 'Sign in to the launcher and keep that tab open.' :
+          data.setup ? 'Managed Realms hasn’t been set up yet.' : data.denied ? 'This account is not on the Realms pilot allowlist.' : 'Could not load Realms. Retrying…';
+        return;
       }
+      var states = { queued: 'Waking the server…', starting: 'Restoring and starting the world…', ready: 'Realm online.',
+        saving: 'Saving the world to private storage…', save_failed: 'Checkpoint upload failed. Retry Save & Stop before switching.', idle: 'Server slot available.', error: 'The last Realm session failed. The previous checkpoint is unchanged.' };
+      status.textContent = message || (data.active || data.state === 'idle' || data.state === 'error' ? states[data.state] : 'The shared server slot is busy.');
+      data.realms.forEach(function (realm) {
+        var card = el('section', 'pot-crisp-card'); list.appendChild(card);
+        card.appendChild(el('div', 'fj-n', realm.name));
+        card.appendChild(el('div', 'fj-v', realm.saved ? 'Checkpoint saved' : 'No checkpoint yet'));
+        if (data.state === 'idle' || data.state === 'error') button(card, 'Play', function () { request('play', realm.id); });
+        else if (realm.id === data.active && data.state === 'ready') {
+          button(card, 'Join', async function () {
+            if (busy || pendingJoin) return;
+            var client = global.forgejsClient;
+            if (!client || !client.canJoinFriend()) { status.textContent = 'Return to the Minecraft title screen to join.'; return; }
+            pendingJoin = true;
+            try {
+              var current = await fetchRealms('list');
+              if (!view.isConnected) return;
+              if (current.active !== realm.id || current.state !== 'ready') { show(current); return; }
+              if (await client.joinFriend(managedRealmOrigin.replace(/^https:/, 'wss:'), null)) {
+                if (view.isConnected) api.closeOverlay();
+              } else status.textContent = 'Could not open the Minecraft connection.';
+            } catch (e) { status.textContent = 'Could not check whether the Realm is ready.'; }
+            finally { pendingJoin = false; }
+          });
+          button(card, 'Save & Stop', function () { request('stop', realm.id); });
+        } else if (realm.id === data.active && data.state === 'save_failed') {
+          button(card, 'Retry Save & Stop', function () { request('stop', realm.id); });
+        }
+      });
+    }
+    async function fetchRealms(action, target, title, settings) {
+      var bridge = friendsBridge(), channel = bridge && bridge.open();
+      return !channel ? { guest: true } : !channel.realms ? { setup: true } : channel.realms(action, target, title, settings);
+    }
+    async function request(action, target, title, settings) {
+      if (!view.isConnected) return;
+      if (busy || pendingJoin) { if (action === 'list') timer = setTimeout(function () { request('list'); }, 3000); return; }
+      clearTimeout(timer);
+      busy = create.disabled = true;
+      if (action !== 'list') message = '';
+      try {
+        var data = await fetchRealms(action, target, title, settings);
+        if (!view.isConnected) return;
+        if (data.active && data.state === 'queued') wake();
+        if (action === 'create' && !data.failed && Array.isArray(data.realms)) form.reset();
+        if (data.failed && action !== 'list') { message = 'The request failed. Check your settings and try again.'; status.textContent = message; }
+        else show(data);
+      } catch (e) { status.textContent = 'Could not reach Realms. Retrying…'; }
+      finally {
+        busy = create.disabled = false;
+        if (view.isConnected) timer = setTimeout(function () { request('list'); }, 3000);
+      }
+    }
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      request('create', null, name.value, { seed: seed.value, world: world.value, difficulty: difficulty.value, mode: mode.value });
     });
-    body.appendChild(card);
-    load();
+    request('list');
   }
 
   function paint() {
@@ -2179,7 +2188,7 @@
 
     var main = el('div', 'pot-main');
     var side = el('div', 'pot-side');
-    [{ id: 'mods', name: 'Mods' }, { id: 'tweaks', name: 'Tweaks' }, { id: 'friends', name: 'Friends' }, { id: 'crisps', name: 'Crisps' }, { id: 'realms', name: 'Realms Pilot' }].forEach(function (entry) {
+    [{ id: 'mods', name: 'Mods' }, { id: 'tweaks', name: 'Tweaks' }, { id: 'friends', name: 'Friends' }, { id: 'crisps', name: 'Crisps' }, { id: 'realms', name: 'Realms' }].forEach(function (entry) {
       var tabEl = el('div', 'pot-tab', entry.name);
       tabEl.setAttribute('data-tab', entry.id);
       tabEl.addEventListener('click', function () {

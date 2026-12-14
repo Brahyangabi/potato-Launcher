@@ -53,6 +53,16 @@
                 return error ? { failed: true } : data;
             };
             return Object.freeze({
+                async realms(action, target, title, options) {
+                    if (active !== account) return { guest: true };
+                    if (!['list', 'create', 'play', 'stop'].includes(action) || (target != null && !uuid(target))) return { failed: true };
+                    const { data, error } = await active.client.rpc('launcher_render_realms', {
+                        action, target: target || null, title: title || null, options: options || null
+                    });
+                    if (active !== account) return { guest: true };
+                    if (error?.code === 'PGRST202') return { setup: true };
+                    return error ? { failed: true } : data;
+                },
                 async read(heartbeat, endpoint, code) {
                     if (active !== account) return { guest: true };
                     let { data, error } = await active.client.rpc('launcher_forgejs_social', {

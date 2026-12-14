@@ -118,7 +118,7 @@ def restore(source, root, realm):
                         or not (member.isfile() or member.isdir()) or member.issparse()):
                     raise ValueError('unsafe checkpoint member')
                 seen.add(name)
-                if name == ID_FILE and member.isfile() and member.size <= 32:
+                if name == ID_FILE and member.isfile() and member.size <= 36:
                     valid_id = archive.extractfile(member).read() == realm.encode('ascii')
                     continue
                 if bits[0] not in WORLD_DIRS or bits[-1] == 'session.lock':
@@ -139,6 +139,8 @@ def restore(source, root, realm):
 
 def run():
     mode = os.environ.get('REALMS_SLOT_MODE', 'off')
+    if mode == "managed":
+        os.execv(sys.executable, [sys.executable, "/opt/managed-slot.py"])
     if mode == 'off':
         os.execv('/opt/realms-start.sh', ['/opt/realms-start.sh'])
     realm = os.environ.get('REALMS_SLOT_WORLD', '')

@@ -7,55 +7,51 @@ const { JSDOM } = require('jsdom');
 async function test() {
     const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
     const { window } = dom;
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
     try {
+        const calls = [], joins = [], wakes = [];
+        let state = 'idle', active = null, realms = [];
+        window.fetch = async (url) => { wakes.push(url); };
+        window.opener = { PotatoForgeFriends: { open: () => ({
+            async realms(action, id, title, settings) {
+                calls.push({ action, id, title, settings });
+                if (action === 'create') realms.push({ id: 'a', name: title, saved: false });
+                if (action === 'play') { state = 'queued'; active = id; }
+                if (action === 'stop') state = 'saving';
+                return { realms, state, active };
+            }
+        }) } };
+        window.forgejsClient = { canJoinFriend: () => true, joinFriend: async (url) => { joins.push(url); return true; } };
         window.eval(fs.readFileSync(path.join(__dirname, '../tools/forgejs/page/boot.js'), 'utf8'));
         const doc = window.document;
-        const calls = [];
-        let title = false;
-        window.forgejsClient = { canJoinFriend: () => title, joinFriend: (...args) => { calls.push(args); return Promise.resolve(true); } };
+        const button = (label) => Array.from(doc.querySelectorAll('.pot-content button')).find((b) => b.textContent === label);
         window.forgejsUI.openOverlay('mods');
         assert.ok(doc.querySelector('[data-tab=crisps]'));
         doc.querySelector('[data-tab=realms]').click();
-        assert.match(doc.querySelector('.pot-content').textContent, /does not wake a specific world/);
-        const address = doc.querySelector('.pot-realms-card input');
-        assert.equal(address.value, 'potato-launcher.onrender.com');
-        const submit = () => address.form.dispatchEvent(new window.Event('submit', { cancelable: true }));
-        address.value = 'wss://test.onrender.com/?secret=do-not-accept';
-        submit();
-        assert.match(doc.querySelector('form [role=status]').textContent, /no path or port/);
-        address.value = 'potato-launcher.onrender.com';
-        submit();
-        assert.match(doc.querySelector('form [role=status]').textContent, /title screen/);
-        assert.equal(calls.length, 0);
-
-        const [profile, world, difficulty, mode] = doc.querySelectorAll('.pot-realms-card select');
-        const seed = doc.querySelector('section.pot-realms-card input');
-        const settings = doc.querySelector('textarea');
-        function set(field, value, event = 'change') {
-            field.value = value;
-            field.dispatchEvent(new window.Event(event));
-        }
-        set(seed, '-123', 'input');
-        set(world, 'flat'); set(difficulty, 'hard'); set(mode, 'creative');
-        assert.equal(settings.value, 'REALMS_SLOT_WORLD=world-a\nREALMS_SEED=-123\nREALMS_WORLD_TYPE=flat\nREALMS_DIFFICULTY=hard\nREALMS_GAME_MODE=creative');
-        set(profile, 'world-b');
-        assert.match(settings.value, /^REALMS_SLOT_WORLD=world-b\nREALMS_SEED=\nREALMS_WORLD_TYPE=default/);
-        set(seed, 'x=invalid', 'input');
-        assert.equal(settings.value, '');
-        assert.ok(doc.querySelector('section.pot-realms-card button').disabled);
-        set(profile, 'world-a');
-        assert.equal(seed.value, '-123');
-        title = true;
-        submit(); submit();
-        await new Promise((resolve) => setImmediate(resolve));
-        assert.deepEqual(calls, [['wss://potato-launcher.onrender.com/', null]]);
+        await tick();
+        const form = doc.querySelector('.pot-content form');
+        const [title, seed] = form.querySelectorAll('input');
+        title.value = 'World A'; seed.value = '123';
+        form.dispatchEvent(new window.Event('submit', { cancelable: true }));
+        await tick();
+        assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).settings)), { seed: '123', world: 'default', difficulty: 'easy', mode: 'survival' });
+        button('Play').click();
+        await tick();
+        assert.deepEqual(wakes, ['https://potato-launcher.onrender.com/realms-wake']);
+        assert.equal(button('Join'), undefined);
+        state = 'ready';
+        window.forgejsUI.openOverlay('realms'); await tick();
+        button('Join').click(); await tick();
+        assert.deepEqual(joins, ['wss://potato-launcher.onrender.com']);
         assert.equal(window.forgejsUI.isOverlayOpen(), false);
-    } finally {
-        window.close();
-    }
+        window.forgejsUI.openOverlay('realms'); await tick();
+        button('Save & Stop').click(); await tick();
+        assert.equal(calls.at(-1).action, 'stop');
+        assert.match(doc.querySelector('.pot-content [role=status]').textContent, /Saving the world/);
+    } finally { window.close(); }
 }
 
-test().then(() => console.log('Realms pilot menu passed'), (error) => {
+test().then(() => console.log('Managed Realms menu passed'), (error) => {
     console.error(error);
     process.exitCode = 1;
 });

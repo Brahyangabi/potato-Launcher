@@ -5,6 +5,7 @@ ADD --chmod=644 --checksum=sha256:4dc2d19d81a0577230c0b3c06a9563c7c9aceb44acc196
 ADD --chmod=644 --checksum=sha256:3a2041807f492dcdc34ebb324a287414946e3e05ec3df6fd03f5b5f7d9afc210 https://fill-data.papermc.io/v1/objects/3a2041807f492dcdc34ebb324a287414946e3e05ec3df6fd03f5b5f7d9afc210/paper-1.12.2-1620.jar /opt/paper-1.12.2-1620.jar
 COPY --chmod=755 start.sh /opt/realms-start.sh
 COPY --chmod=644 cloud-slot.py /opt/cloud-slot.py
+COPY --chmod=644 managed-slot.py /opt/managed-slot.py
 RUN apt-get update && apt-get install --no-install-recommends -y python3 && rm -rf /var/lib/apt/lists/*
 
 # Legacy Paperclip needs more heap to patch the vanilla JAR than the free
