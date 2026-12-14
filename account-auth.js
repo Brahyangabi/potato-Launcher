@@ -50,6 +50,7 @@
 
         client.auth.onAuthStateChange(function (event, session) {
             user = session && session.user || null;
+            window.dispatchEvent(new CustomEvent('potato-account-session', { detail: { client, user } }));
             render(event === 'INITIAL_SESSION' && callbackError && !user
                 ? 'Google sign-in didn’t complete. You can try again or keep playing as a guest.' : '');
         });

@@ -1470,3 +1470,5 @@ body.versions-dragging .versions-panel { transition: none; }
   .home .hero-actions { flex-wrap: wrap; }
   .home .version-card { flex: 0 0 64%; }
 }
+
+.home .account-links [hidden] { display: none; }
