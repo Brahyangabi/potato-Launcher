@@ -135,6 +135,9 @@
       '.pot-content.pot-friends-content{overflow-y:auto}',
       '.pot-friend-row .pot-friend-join{width:75px;flex:none;margin:0}',
       '.pot-invite-toast{position:fixed;z-index:2147483500;top:12px;right:12px;max-width:90vw;padding:12px;background:#1b1b1b;border:2px solid #000;box-shadow:inset 0 0 0 2px #3a3a3a;font-family:ForgeJS,monospace;animation:pot-invite-in .25s ease-out}',
+      '.pot-invite-heading{display:flex;align-items:center;gap:10px}',
+      '.pot-whitelist{display:flex;flex-direction:column;gap:10px}',
+      '.pot-whitelist textarea{background:#0d0d0d;color:#eee;border:2px solid #000;box-shadow:inset 0 0 0 1px #555;font:inherit;padding:8px;resize:vertical}',
       '.pot-invite-toast .fj-done{display:inline-block;margin:8px 6px 0 0;width:80px}',
       '@keyframes pot-invite-in{from{transform:translateX(110%)}to{transform:translateX(0)}}',
       '.pot-friend-share{color:#ccc;font-size:12px;display:flex;align-items:center;gap:6px}',
@@ -1318,6 +1321,69 @@
       return server ? { endpoint: server, code: null } : null;
     } catch (e) { return null; }
   }
+  function friendFace(entry, marker) {
+    var face = el('span', 'pot-friend-face');
+    var image = doc.createElement('img');
+    image.alt = '';
+    image.src = typeof entry.avatar === 'string' && entry.avatar.length <= 2048 && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(entry.avatar)
+      ? entry.avatar : (cfg.assetBase || '').replace(/fonts\/$/, '') + 'pfp-placeholder.png?v=3';
+    face.appendChild(image);
+    if (marker) {
+      var square = el('span', 'pot-friend-marker' + (entry.online === true ? ' online' : ''));
+      square.setAttribute('aria-hidden', 'true');
+      face.appendChild(square);
+    }
+    return face;
+  }
+  function renderWhitelist(body) {
+    var client = global.forgejsClient;
+    body.appendChild(el('div', 'fj-title', 'LAN Whitelist'));
+    if (!client || !client.readLANWhitelist || !client.writeLANWhitelist) {
+      body.appendChild(el('p', 'fj-v', 'LAN whitelist is not available in this client.'));
+      return;
+    }
+    var config = client.readLANWhitelist();
+    var form = el('form', 'pot-whitelist');
+    var enabled = doc.createElement('input');
+    enabled.type = 'checkbox';
+    enabled.checked = config.enabled;
+    var toggle = el('label', 'pot-friend-share');
+    toggle.appendChild(enabled);
+    toggle.appendChild(doc.createTextNode(' Enable whitelist'));
+    form.appendChild(toggle);
+    var label = el('label', 'fj-v', 'Minecraft usernames (one per line or separated by commas)');
+    label.htmlFor = 'forge-lan-whitelist';
+    form.appendChild(label);
+    var input = doc.createElement('textarea');
+    input.id = label.htmlFor;
+    input.rows = 6;
+    input.maxLength = 4096;
+    input.spellcheck = false;
+    input.value = config.names.join('\n');
+    form.appendChild(input);
+    form.appendChild(el('div', 'fj-v', 'Applies the next time you start sharing. An enabled empty list blocks all guests.'));
+    var status = el('p', 'fj-v');
+    status.setAttribute('role', 'status');
+    form.appendChild(status);
+    var done = el('button', 'fj-done', 'Save');
+    done.type = 'submit';
+    form.appendChild(done);
+    body.appendChild(form);
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var names = [], seen = new Set();
+      for (var name of input.value.split(/[\s,]+/).filter(Boolean)) {
+        if (!/^[A-Za-z0-9_]{1,16}$/.test(name)) {
+          status.textContent = 'Use valid Minecraft usernames (1–16 letters, numbers, or underscores).';
+          return;
+        }
+        if (!seen.has(name.toLowerCase())) { seen.add(name.toLowerCase()); names.push(name); }
+      }
+      if (names.length > 128) { status.textContent = 'The whitelist supports up to 128 names.'; return; }
+      if (!client.writeLANWhitelist(enabled.checked, names)) { status.textContent = 'Could not save the LAN whitelist.'; return; }
+      api.closeOverlay();
+    });
+  }
   function renderInvite(body) {
     body.appendChild(el('div', 'fj-title', 'Invite Friends'));
     var target = gameInviteTarget(true);
@@ -1331,6 +1397,7 @@
     body.appendChild(status);
     friendData.friends.forEach(function (entry) {
       var row = el('div', 'pot-friend-row');
+      row.appendChild(friendFace(entry, true));
       row.appendChild(el('span', 'pot-friend-name', entry.handle));
       var send = el('button', 'fj-done pot-friend-join', 'Invite');
       send.type = 'button';
@@ -1363,7 +1430,11 @@
     toast.setAttribute('aria-label', 'Game invite');
     var message = el('div', 'fj-n', invite.handle + ' invited you to join them!');
     message.setAttribute('role', 'status');
-    toast.appendChild(message);
+    var heading = el('div', 'pot-invite-heading');
+    var sender = friendData && Array.isArray(friendData.friends) && friendData.friends.find(function (entry) { return entry.handle === invite.handle; });
+    heading.appendChild(friendFace(sender || {}, false));
+    heading.appendChild(message);
+    toast.appendChild(heading);
     function respond(action) {
       var client = global.forgejsClient;
       if (action === 'accept' && (!client || !client.canJoinFriend())) {
@@ -1419,17 +1490,8 @@
     if (!entries.length) body.appendChild(el('p', 'fj-v', 'No friends yet. Add players in the launcher.'));
     entries.forEach(function (entry) {
       var row = el('div', 'pot-friend-row');
-      var face = el('span', 'pot-friend-face');
-      var image = doc.createElement('img');
-      image.alt = '';
-      image.src = typeof entry.avatar === 'string' && entry.avatar.length <= 2048 && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(entry.avatar)
-        ? entry.avatar : (cfg.assetBase || '').replace(/fonts\/$/, '') + 'pfp-placeholder.png?v=3';
-      face.appendChild(image);
       var online = entry.online === true;
-      var marker = el('span', 'pot-friend-marker' + (online ? ' online' : ''));
-      marker.setAttribute('aria-hidden', 'true');
-      face.appendChild(marker);
-      row.appendChild(face);
+      row.appendChild(friendFace(entry, true));
       var text = el('div', 'pot-friend-name');
       text.appendChild(el('div', 'fj-n', String(entry.handle || 'Player')));
       var endpoint = online && friendEndpoint(entry.endpoint);
@@ -1474,8 +1536,9 @@
       tabs[i].classList.toggle('sel', tabs[i].getAttribute('data-tab') === overlay.tab);
     }
     overlay.search.style.display = overlay.tab === 'mods' ? '' : 'none';
-    overlay.body.classList.toggle('pot-friends-content', overlay.tab === 'friends' || overlay.tab === 'invite');
-    if (overlay.tab === 'invite') renderInvite(overlay.body);
+    overlay.body.classList.toggle('pot-friends-content', overlay.tab === 'friends' || overlay.tab === 'invite' || overlay.tab === 'whitelist');
+    if (overlay.tab === 'whitelist') renderWhitelist(overlay.body);
+    else if (overlay.tab === 'invite') renderInvite(overlay.body);
     else if (overlay.tab === 'friends') renderFriends(overlay.body);
     else if (overlay.tab === 'tweaks') renderTweaks(overlay.body);
     else renderMods(overlay.body);
@@ -1486,7 +1549,7 @@
     if (overlay.back) api.closeOverlay();
     leaveFullscreenForPanel();
     css();
-    overlay.tab = (tab === 'tweaks' || tab === 'friends' || tab === 'invite') ? tab : 'mods';
+    overlay.tab = (tab === 'tweaks' || tab === 'friends' || tab === 'invite' || tab === 'whitelist') ? tab : 'mods';
     overlay.filter = '';
     overlay.category = 'all';
     overlay.selected = 0;
