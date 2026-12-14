@@ -553,16 +553,17 @@ async function forgeJsPageSource() {
     /* One version for every page file. The runtime already carried one because a
      * stale bundle is obviously wrong; a stale *boot* is worse in a quieter way —
      * the panel keeps printing the old sentence for a bug that is already fixed,
-     * which reads as "still broken". All five move together. */
-    const v = '?v=152';
+     * which reads as "still broken". The page files move together. */
+    const v = '?v=153';
     const all = await Promise.all([
         get('tools/forgejs/page/epilogue.js' + v),
         get('tools/forgejs/page/boot.js' + v),
         get('tools/forgejs/page/forge.js' + v),
         get('tools/forgejs/page/runtime.js' + v),
-        get('tools/forgejs/jar-meta.js' + v)
+        get('tools/forgejs/jar-meta.js' + v),
+        get('tools/forgejs/vendor/pako-2.1.0.min.js')
     ]);
-    return { epilogue: all[0], boot: all[1], forge: all[2], runtime: all[3], jarMeta: all[4] };
+    return { epilogue: all[0], boot: all[1], forge: all[2], runtime: all[3], jarMeta: all[4], crispCodec: all[5] };
 }
 
 /**
@@ -646,7 +647,8 @@ function injectForgeJsIntoHtml(html, versionId, page) {
         + ';window.__forgejsModNotes = ' + asJson(mods.notes || []) + ';</script>';
     let loader;
     if (sources.boot) {
-        loader = '<script data-forgejs="' + patch.instance + '">' + sources.boot + '</script>';
+        const codec = sources.crispCodec ? '(function(){var module={exports:{}},exports=module.exports;\n' + sources.crispCodec + '\nwindow.__forgejsCrispCodec=module.exports;})();\n' : '';
+        loader = '<script data-forgejs="' + patch.instance + '">' + codec + sources.boot + '</script>';
         notes.push('boot inline');
     } else {
         let src = 'tools/forgejs/page/boot.js';

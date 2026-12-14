@@ -1566,20 +1566,24 @@
       var c = -1; for (var i = 0; i < data.length; i++) c = (c >>> 8) ^ crc[(c ^ data[i]) & 255];
       return (c ^ -1) >>> 0;
     }
-    async function gzip(data, decompress) {
-      if (typeof CompressionStream !== 'function' || typeof DecompressionStream !== 'function') invalid('this browser does not support gzip streams');
-      var stream = new Blob([data]).stream().pipeThrough(decompress ? new DecompressionStream('gzip') : new CompressionStream('gzip'));
-      var reader = stream.getReader(), chunks = [], size = 0;
-      try {
-        for (;;) {
-          var next = await reader.read(); if (next.done) break;
-          size += next.value.length; if (size > max) invalid(); chunks.push(next.value);
-        }
-      } finally { await reader.cancel().catch(function () {}); reader.releaseLock(); }
-      return new Uint8Array(await new Blob(chunks).arrayBuffer());
+    function readWorldMetadata(data) {
+      var codec = global.__forgejsCrispCodec;
+      if (!codec) invalid('world decoder unavailable; reopen ForgeJS from the launcher');
+      if (data[0] !== 31 || data[1] !== 139) invalid(section + ' is not gzip');
+      var inflater = new codec.Inflate({ windowBits: 31, chunkSize: 32768 });
+      var chunks = [], size = 0;
+      inflater.onData = function (chunk) {
+        size += chunk.length;
+        if (size > max) invalid(section + ' exceeds the decompressed size limit');
+        chunks.push(chunk);
+      };
+      if (!inflater.push(data, true) || !inflater.ended || inflater.err) invalid(section + ' has invalid or incomplete gzip data');
+      var bytes = new Uint8Array(size), position = 0;
+      chunks.forEach(function (chunk) { bytes.set(chunk, position); position += chunk.length; });
+      return bytes;
     }
     async function withoutHostPlayer(data) {
-      var nbt = await gzip(data, true), offset = 0, fields = 0, cuts = [], raw = new DataView(nbt.buffer);
+      var nbt = readWorldMetadata(data), offset = 0, fields = 0, cuts = [], raw = new DataView(nbt.buffer);
       function move(n) { if (n < 0 || offset + n > nbt.length) invalid(); var at = offset; offset += n; return at; }
       function u8() { return nbt[move(1)]; }
       function str() { var n = raw.getUint16(move(2)), at = move(n); return n <= 16 ? ascii(nbt.subarray(at, at + n)) : ''; }
@@ -1609,7 +1613,7 @@
       var chunks = [], start = 0;
       cuts.forEach(function (cut) { chunks.push(nbt.subarray(start, cut[0])); start = cut[1]; });
       chunks.push(nbt.subarray(start));
-      return gzip(new Uint8Array(await new Blob(chunks).arrayBuffer()), false);
+      return global.__forgejsCrispCodec.gzip(new Uint8Array(await new Blob(chunks).arrayBuffer()));
     }
     for (var entry = 0; entry < count; entry++) {
       section = 'EPK entry framing';
@@ -1634,7 +1638,7 @@
           section = name + ' world metadata';
           var clean;
           try { clean = await withoutHostPlayer(payload); } catch (e) {
-            if (name === 'level.dat' || (e && e.crispCheckpointIssue && e.message === 'this browser does not support gzip streams')) invalid(e?.crispCheckpointIssue ? e.message : section + ' could not be decompressed');
+            if (name === 'level.dat') invalid(e?.crispCheckpointIssue ? e.message : section + ' could not be decompressed');
             // Native import uses level.dat. Never restore a broken backup or
             // retain its embedded player data as an unchecked fallback.
             skipped++; continue;
