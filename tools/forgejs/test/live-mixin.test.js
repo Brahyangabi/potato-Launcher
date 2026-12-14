@@ -261,12 +261,12 @@ try {
         + ' screen.$actionPerformed(friends); screen.$actionPerformed({$id1: 2});'
         + ' return [$rt_ustr(credits.$displayString), credits.$xPosition2, credits.$width19, calls];'
         + ' } finally { window.forgejsUI.openOverlay = old; } },'
-        + ' realmArchiveRoundTrip: function (level, prepared) {'
+        + ' realmArchiveRoundTrip: function (level, prepared, oldLevel) {'
         + ' function bytes(values) { return $rt_createByteArrayFromData(Array.from(values)); }'
         + ' function file(path) { return { $path0: $rt_str(path) }; }'
         + ' function path(f) { return $rt_ustr(f.$path0); }'
         + ' var source = new Map([["worlds/Origin/level.dat", bytes(level)],'
-        + ' ["worlds/Origin/level.dat_old", bytes(level)],'
+        + ' ["worlds/Origin/level.dat_old", bytes(oldLevel || level)],'
         + ' ["worlds/Origin/level0/0/0.dat", bytes([1, 3, 7])],'
         + ' ["worlds/Origin/player/first.dat", bytes([13, 21])],'
         + ' ["worlds/Origin/player/second.dat", bytes([34, 55])]]);'
@@ -558,7 +558,7 @@ async function checkRealmArchive() {
     const [epkSize, restored, archive] = sb.__rig.realmArchiveRoundTrip(level);
     const boot = fs.readFileSync(path.join(PAGE_DIR, 'boot.js'), 'utf8');
     const prepare = vm.runInNewContext('(' + boot.slice(boot.indexOf('async function prepareCrispArchive'),
-        boot.indexOf('  // Keep the lease only')).trim() + ')', { Blob, DataView, Uint8Array, Uint32Array, Set, CompressionStream, DecompressionStream });
+        boot.indexOf('  // Keep the lease only')).trim() + ')', { Blob, DataView, Uint8Array, Uint32Array, Set, TextDecoder, CompressionStream, DecompressionStream });
     const cleaned = new Uint8Array(await prepare(new Blob([archive])));
     const [, normalized] = sb.__rig.realmArchiveRoundTrip(level, cleaned);
     const cleanFiles = new Map(normalized);
@@ -566,6 +566,15 @@ async function checkRealmArchive() {
         !gunzipSync(Buffer.from(cleanFiles.get('worlds/Destination/level.dat'))).includes(Buffer.from('Player'))
         && JSON.stringify(cleanFiles.get('worlds/Destination/player/first.dat')) === '[13,21]'
         && JSON.stringify(cleanFiles.get('worlds/Destination/player/second.dat')) === '[34,55]');
+    const [, , brokenBackup] = sb.__rig.realmArchiveRoundTrip(level, archive, [1, 2, 3]);
+    const recovered = new Uint8Array(await prepare(new Blob([brokenBackup])));
+    const [, recoveredFiles] = sb.__rig.realmArchiveRoundTrip(level, recovered);
+    const recovery = new Map(recoveredFiles);
+    check('a damaged level.dat_old does not block a valid primary checkpoint',
+        recovery.has('worlds/Destination/level.dat') && !Buffer.from(recovered).includes(Buffer.from('level.dat_old'))
+        && JSON.stringify(recovery.get('worlds/Destination/level0/0/0.dat')) === '[1,3,7]', JSON.stringify([...recovery.keys()]));
+    const [, , brokenPrimary] = sb.__rig.realmArchiveRoundTrip([1, 2, 3], archive, level);
+    await require('node:assert/strict').rejects(prepare(new Blob([brokenPrimary])), /level.dat world metadata/);
     const invalid = Buffer.from(archive), unsafe = invalid.indexOf('level0/0/0.dat');
     invalid.write('../bad/0.dat', unsafe);
     let rejected = false;

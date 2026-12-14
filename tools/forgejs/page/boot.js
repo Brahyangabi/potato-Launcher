@@ -1540,7 +1540,12 @@
     var max = 6291456;
     if (!blob || blob.size > max) throw new Error('Checkpoint exceeds the size limit.');
     var bytes = new Uint8Array(await blob.arrayBuffer());
-    function invalid() { throw new Error('This checkpoint is not a supported ForgeJS world archive.'); }
+    var section = 'EPK header';
+    function invalid(reason) {
+      var error = new Error(reason || section);
+      error.crispCheckpointIssue = true;
+      throw error;
+    }
     function ascii(b) { return String.fromCharCode.apply(null, b); }
     if (bytes.length > max || ascii(bytes.subarray(0, 8)) !== 'EAGPKG$$' || ascii(bytes.subarray(-8)) !== ':::YEE:>') invalid();
     var view = new DataView(bytes.buffer), p = 8, end = bytes.length - 8;
@@ -1551,7 +1556,8 @@
     take(take(1)[0]); take(short()); take(8);
     var count = integer();
     if (!count || count > 20000 || take(1)[0] !== 48) invalid();
-    var parts = [bytes.subarray(0, p)], names = new Set(), crc = new Uint32Array(256), found = false;
+    var header = bytes.slice(0, p), parts = [header], names = new Set(), crc = new Uint32Array(256), found = false, skipped = 0;
+    var decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     for (var i = 0; i < crc.length; i++) {
       var value = i; for (var j = 0; j < 8; j++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
       crc[i] = value;
@@ -1561,6 +1567,7 @@
       return (c ^ -1) >>> 0;
     }
     async function gzip(data, decompress) {
+      if (typeof CompressionStream !== 'function' || typeof DecompressionStream !== 'function') invalid('this browser does not support gzip streams');
       var stream = new Blob([data]).stream().pipeThrough(decompress ? new DecompressionStream('gzip') : new CompressionStream('gzip'));
       var reader = stream.getReader(), chunks = [], size = 0;
       try {
@@ -1605,21 +1612,34 @@
       return gzip(new Uint8Array(await new Blob(chunks).arrayBuffer()), false);
     }
     for (var entry = 0; entry < count; entry++) {
-      var start = p, kind = ascii(take(4)), name = ascii(take(take(1)[0])), meta = p, length = integer();
+      section = 'EPK entry framing';
+      var start = p, kind = ascii(take(4)), rawName = take(take(1)[0]), meta = p, length = integer();
+      var name;
+      try { name = decoder.decode(rawName); } catch (e) { invalid('EPK filename encoding'); }
       if (kind !== 'HEAD' && kind !== 'FILE') invalid();
       var data = take(kind === 'FILE' ? length - 1 : length);
       if (kind === 'FILE' && take(1)[0] !== 58) invalid();
       if (take(1)[0] !== 62) invalid();
       if (kind === 'HEAD') {
-        if (entry === 0 && (name !== 'file-type' || ascii(data) !== 'epk/world188')) invalid();
+        if (entry === 0 && (name !== 'file-type' || (length !== 12 && length !== 13 || !['epk/world188', 'epk/world1122'].includes(ascii(data))))) invalid();
       } else {
-        if (!/^[A-Za-z0-9._/-]{1,220}$/.test(name) || name.split('/').some(function (s) { return !s || s === '.' || s === '..'; }) || names.has(name) || length < 5) invalid();
+        if (/[\\:\x00-\x1f\x7f-\x9f]/.test(name) || name.split('/').some(function (s) {
+          return !s || s !== s.trim() || s === '.' || s === '..';
+        }) || names.has(name) || length < 5) invalid('unsafe, duplicate, or malformed EPK file entry');
         names.add(name);
         var payload = data.subarray(4);
-        if (new DataView(data.buffer, data.byteOffset, 4).getUint32(0) !== checksum(payload)) invalid();
+        if (new DataView(data.buffer, data.byteOffset, 4).getUint32(0) !== checksum(payload)) invalid('EPK file checksum mismatch');
         if (name === 'level.dat' || name === 'level.dat_old') {
           if (name === 'level.dat') found = true;
-          var clean = await withoutHostPlayer(payload), fields = new Uint8Array(8), fieldView = new DataView(fields.buffer);
+          section = name + ' world metadata';
+          var clean;
+          try { clean = await withoutHostPlayer(payload); } catch (e) {
+            if (name === 'level.dat' || (e && e.crispCheckpointIssue && e.message === 'this browser does not support gzip streams')) invalid(e?.crispCheckpointIssue ? e.message : section + ' could not be decompressed');
+            // Native import uses level.dat. Never restore a broken backup or
+            // retain its embedded player data as an unchecked fallback.
+            skipped++; continue;
+          }
+          var fields = new Uint8Array(8), fieldView = new DataView(fields.buffer);
           fieldView.setUint32(0, clean.length + 5); fieldView.setUint32(4, checksum(clean));
           parts.push(bytes.subarray(start, meta), fields, clean, new Uint8Array([58, 62]));
           continue;
@@ -1628,7 +1648,10 @@
       if (!entry && kind !== 'HEAD') invalid();
       parts.push(bytes.subarray(start, p));
     }
-    if (!found || ascii(take(4)) !== 'END$' || p !== end) invalid();
+    if (!found) invalid('missing level.dat');
+    section = 'EPK footer';
+    if (ascii(take(4)) !== 'END$' || p !== end) invalid();
+    if (skipped) new DataView(header.buffer).setUint32(header.length - 5, count - skipped);
     parts.push(bytes.subarray(end - 4));
     var cleaned = new Blob(parts);
     if (cleaned.size > max) invalid();
@@ -1669,7 +1692,7 @@
     if (!client.canJoinFriend()) return 'Return to the title screen to start a sleeping Crisp.';
     if (crispHost || crispAcquiring) return 'This tab already has a host reservation.';
     crispAcquiring = true;
-    var acquired = null, started = false;
+    var acquired = null, started = false, stage = 'reserve a host slot';
     try {
       var result = await channel.crispRelay('acquire', id);
       if (!result || !result.lease) return 'Another friend is starting this Crisp. Refresh to join.';
@@ -1677,23 +1700,28 @@
       var archive = null;
       if (result.checkpoint) {
         progress('Downloading and checking the world…');
+        stage = 'download the checkpoint';
         var file = await channel.crispDownload(id);
         if (!file) return 'Could not download the checkpoint. No new world was started.';
+        stage = 'read the checkpoint';
         archive = await prepareCrispArchive(file);
       }
       if (cancelled && cancelled()) return 'Start cancelled.';
       progress('Opening the world and starting hidden LAN…');
+      stage = 'open the world in ForgeJS';
       var launched = await client.crispLaunchWorld(id, name, archive);
       started = !!(launched && launched.hosted) || client.crispLocalWorld(id);
       if (!started) return 'The game could not open this world.';
       var lan = crispLAN();
       if (!lan) return 'The world is open but no relay connected. Try starting hidden LAN and publishing it manually.';
+      stage = 'publish the relay';
       var published = await channel.crispRelay('publish', id, acquired.lease, lan.endpoint, lan.code);
       if (!published || !published.ok) return 'The world is open, but the relay could not be published.';
       acquired.lan = lan;
       return null;
     } catch (e) {
-      return 'Could not check or open this checkpoint. The saved version was not changed.';
+      var detail = e && e.crispCheckpointIssue ? ' (' + e.message + ')' : '';
+      return 'Could not ' + stage + detail + '. The saved version was not changed.';
     } finally {
       crispAcquiring = false;
       if (acquired && !started) {
