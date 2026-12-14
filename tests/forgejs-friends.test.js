@@ -10,6 +10,9 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     const { window } = dom;
     const { document } = window;
     const heartbeats = [];
+    const intervals = new Map();
+    window.setInterval = (fn, ms) => intervals.set(ms, fn);
+    let guestState = null, relayCode = 'ABC12';
     let joined, finishJoin, online = true, invites = [], savedWhitelist;
     const customAvatar = 'data:image/png;base64,AAAA';
     const inviteCalls = [];
@@ -38,7 +41,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
         if (action === 'publish') { crispOnline = true; return { ok: true }; }
         if (action === 'release') { crispOnline = crispBusy = false; return { ok: true }; }
         if (action === 'unpublish') { crispOnline = false; return { ok: true }; }
-        return { busy: crispBusy, checkpoint_bytes: checkpointBytes, endpoint: crispOnline ? 'wss://relay.example.org/' : null, code: crispOnline ? 'ABC12' : null };
+        return { busy: crispBusy, checkpoint_bytes: checkpointBytes, endpoint: crispOnline ? 'wss://relay.example.org/' : null, code: crispOnline ? relayCode : null };
     }, async crispUpload(id, lease, archive) {
         checkpointUploads.push([id, lease, archive.size]);
         crispOnline = crispBusy = false;
@@ -152,12 +155,34 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     crispButton('Refresh').click();
     await tick();
     assert.match(document.querySelector('.pot-crisp-size').textContent, /5\.00 MiB \/ 6 MiB.*Near the upload limit/);
+    window.forgejsClient.crispGuest = () => guestState;
+    window.forgejsClient.crispReturnTitle = async () => { guestState = null; return true; };
     crispButton('Join').click();
     await tick();
     assert.deepEqual(joined, ['wss://relay.example.org/', 'ABC12']);
     finishJoin(true);
     await tick();
     assert.equal(window.forgejsUI.isOverlayOpen(), false);
+    const observeGuest = intervals.get(250), pollHandoff = intervals.get(5000);
+    const switchOverlay = () => document.querySelector('.pot-crisp-switch');
+    guestState = 'ABC12'; observeGuest();
+    assert.equal(switchOverlay(), null);
+    guestState = 'disconnected'; observeGuest();
+    assert.equal(switchOverlay().textContent, 'Switching hosts...');
+    await pollHandoff(); // Old host is still saving.
+    assert.equal(switchOverlay().textContent, 'Switching hosts...');
+    relayCode = 'XYZ98';
+    const switching = pollHandoff();
+    await tick();
+    assert.deepEqual(joined, ['wss://relay.example.org/', 'XYZ98']);
+    finishJoin(true);
+    await switching;
+    assert.notEqual(switchOverlay(), null, 'connection started, but terrain is not loaded yet');
+    guestState = 'XYZ98'; observeGuest();
+    assert.equal(switchOverlay(), null);
+    guestState = null;
+    await pollHandoff();
+    assert.equal(switchOverlay(), null, 'voluntarily leaving does not switch hosts');
     crispOnline = crispBusy = false;
     let openedCrisp;
     const client = window.forgejsClient;

@@ -872,17 +872,30 @@
         t.timer = setTimeout(function () { if (task === t && !t.invoking) complete(null); }, 125000);
       });
     }
+    function crispSharing(game) {
+      return !!(local && local.game === game && game.$world && nlesl_LANServerController_lanRelaySocket);
+    }
+    C.wrapMethod('nmcg_GuiIngameMenu', '$initGui', function (original) {
+      return function () {
+        var out = original.apply(this, arguments);
+        var button = this.$lanButton;
+        if (!$rt_suspending() && button && button.$id1 === 7 && crispSharing(this.$mc1)) button.$enabled1 = 0;
+        return out;
+      };
+    });
     C.wrapMethod('nmcg_GuiIngameMenu', '$actionPerformed', function (original) {
       return function (button) {
         var ui = window.forgejsUI;
+        if (!$rt_resuming() && button && button.$id1 === 7 && crispSharing(this.$mc1)) return;
         if (!$rt_resuming() && button && button.$id1 === 1 && ui && ui.leaveCrisp && ui.leaveCrisp()) return;
         return original.apply(this, arguments);
       };
     });
     C.crispGuest = function () {
       var game = mc(), player = game && game.$world && game.$player;
-      var network = player && player.$connection && player.$connection.$netManager0;
-      if (network instanceof nlesl_LANClientNetworkManager && network.$displayCode) return $rt_ustr(network.$displayCode);
+      var connection = player && player.$connection;
+      var network = connection && connection.$netManager0;
+      if (network instanceof nlesl_LANClientNetworkManager && connection.$doneLoadingTerrain && network.$displayCode) return $rt_ustr(network.$displayCode);
       if (game && !game.$world && game.$currentScreen instanceof nmcg_GuiDisconnected) return 'disconnected';
       return null;
     };
