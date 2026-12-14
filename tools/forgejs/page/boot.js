@@ -1604,34 +1604,42 @@
     overlay.back = back;
     paint();
     if (overlay.tab === 'friends' || overlay.tab === 'invite') updateFriends(true);
+    if (overlay.tab === 'whitelist') {
+      var names = overlay.body.querySelector('#forge-lan-whitelist');
+      if (names) names.focus();
+    }
     text('client menu open (' + overlay.tab + ')');
     return true;
   }
 
   if (global.addEventListener) {
+    function isolateOverlayKey(e) {
+      // The native window listener calls preventDefault on all keys, including
+      // keys targeted at a textarea. Stop it without cancelling browser editing.
+      if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+      else if (e.stopPropagation) e.stopPropagation();
+    }
     overlay.keys = function (e) {
+      var target = e.target;
+      var inField = overlay.back && target && target.tagName && overlay.back.contains(target)
+        && /^(INPUT|TEXTAREA|SELECT)$/i.test(target.tagName);
       var rightShift = (e.code === 'ShiftRight') || (e.keyCode === 16 && e.location === 2);
-      if (rightShift) {
+      if (rightShift && !inField) {
         if (e.preventDefault) e.preventDefault();
-        if (e.stopPropagation) e.stopPropagation();
+        isolateOverlayKey(e);
         if (!overlay.back) openOverlay('mods');
         else api.closeOverlay();
         return;
       }
       if (!overlay.back) return;
-      if ((e.key || '') === 'Escape') {
+      isolateOverlayKey(e);
+      if ((e.key || '') === 'Escape' && !e.isComposing) {
         if (e.preventDefault) e.preventDefault();
-        if (e.stopPropagation) e.stopPropagation();
         api.closeOverlay();
-        return;
       }
-      /* the game must not act on keys typed at this window; the filter box is the one
-       * place a keystroke is meant to do something */
-      var target = e.target;
-      var inField = target && target.tagName && /^(INPUT|TEXTAREA|SELECT)$/i.test(target.tagName);
-      if (!inField && e.stopPropagation) e.stopPropagation();
     };
     global.addEventListener('keydown', overlay.keys, true);
+    global.addEventListener('keyup', function (e) { if (overlay.back) isolateOverlayKey(e); }, true);
   }
 
   var api = {

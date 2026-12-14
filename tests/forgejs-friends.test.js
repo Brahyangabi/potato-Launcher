@@ -83,6 +83,18 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(document.querySelector('.pot-invite-toast'), null);
     window.forgejsUI.openOverlay('whitelist');
     const form = document.querySelector('.pot-whitelist');
+    const namesField = form.querySelector('textarea');
+    assert.equal(document.activeElement, namesField);
+    let gameKeys = 0;
+    for (const type of ['keydown', 'keyup']) {
+        window.addEventListener(type, event => { gameKeys++; event.preventDefault(); });
+        const event = new window.KeyboardEvent(type, { key: 'A', code: 'KeyA', bubbles: true, cancelable: true });
+        namesField.dispatchEvent(event);
+        assert.equal(event.defaultPrevented, false);
+    }
+    namesField.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Shift', code: 'ShiftRight', bubbles: true }));
+    assert.equal(gameKeys, 0);
+    assert.equal(window.forgejsUI.isOverlayOpen(), true);
     form.querySelector('input').checked = true;
     form.querySelector('textarea').value = 'Alex, alex, Steve';
     form.dispatchEvent(new window.Event('submit', { cancelable: true }));
