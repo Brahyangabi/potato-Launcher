@@ -877,3 +877,15 @@ gap" and "loads and behaves wrong".
   Options row) is reported instead of drawn over.
 - `test/run.js` — runs the whole thing in a sandbox with **no Buffer, no process,
   no require**, on the real AppleSkin jar. That is the page constraint, enforced.
+
+### Custom Skies and connected-texture pack source
+
+Both features use the pack objects passed to the running client's
+`SimpleReloadableResourceManager.reloadResources`, in the manager's highest-first
+priority order. For each supported mounted folder pack, reads use the game's
+`VFile2` with that object's exact `$prefix` and `$resourcePackFile` — the same
+path construction the native folder pack uses. No IndexedDB discovery, repository
+packs, launcher settings, name matching, or mod-JAR fallback is used by these
+features. Unmounted or unsupported packs are not substituted. File reads wait
+until the client is up, and a new resource reload replaces the previous snapshot.
+CTM still writes to the live atlas without requesting an atlas rebuild.

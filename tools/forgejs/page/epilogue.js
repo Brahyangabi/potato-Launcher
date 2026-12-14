@@ -3245,19 +3245,28 @@
 
   /* ---------- the hooks ---------- */
 
-  /**
-   * The client-side wrappers the connected-texture seam needs.
-   *
-   * Installed only when the page asks for them, which is after the client's own loading
-   * screen is gone. Every one of these runs inside the client's startup: getResource on
-   * every resource the initial reload asks for, the atlas build on the one that draws the
-   * splash, the block renderers on every quad. A launch that hangs on the splash screen is
-   * a launch where something of ours is in that path, and the way to find out is to not be
-   * in it: the client comes up with none of this installed, and the seam is added
-   * afterwards, where a reload or a world load will call it anyway.
-   */
   var ctmMounted = null;
   C.ctmMountedPacks = function () { return ctmMounted; };
+
+  // Capture handles during the real reload, including the first boot reload.
+  // This wrapper only reads fields; no file I/O runs on the reload thread.
+  C.wrap('nmcr_SimpleReloadableResourceManager_reloadResources', function (original) {
+    return function (manager, list) {
+      var result = original.apply(this, arguments);
+      try { if (!$rt_suspending() && list && list.$array1 && list.$array1.data) {
+        var mounted = [];
+        // The resource manager searches the most recently added pack first.
+        for (var i = list.$size0 - 1; i >= 0; i--) {
+          var pack = list.$array1.data[i];
+          if (pack && pack.$prefix && pack.$resourcePackFile) {
+            mounted.push({ name: $rt_ustr(pack.$displayName || pack.$resourcePackFile), handle: pack });
+          }
+        }
+        ctmMounted = mounted;
+      } } catch (e) { /* observation must not break the client reload */ }
+      return result;
+    };
+  });
 
   // Each VFS operation gets its own resumable TeaVM thread. Do not invoke these
   // methods from a render wrapper or chain two resumable calls in one runner.
@@ -3273,29 +3282,37 @@
       }, 0);
     });
   }
+  C.skyReleaseTextures = function (handles) {
+    handles.reduce(function (chain, handle) {
+      return chain.then(function () {
+        return ctmFilesystemCall(function () { return nleo_GlStateManager_deleteTexture(handle); });
+      });
+    }, Promise.resolve()).catch(function () { /* leave cleanup to the client at exit */ });
+  };
   function ctmMountedFile(pack, path) {
     var file = new nleiv_VFile2();
     var parts = $rt_createArrayFromData(jl_Object, [pack.$prefix, pack.$resourcePackFile, $rt_str(path)]);
     return ctmFilesystemCall(function () { return nleiv_VFile2__init_(file, parts); })
       .then(function () { return file; });
   }
-  C.ctmReadMountedPack = function (item, picturesFor) {
+  function readMountedPack(item, picturesFor, sky) {
     if (!ctmMounted || ctmMounted.indexOf(item) < 0) return Promise.reject(new Error('pack is no longer mounted'));
     var pack = item.handle;
     var files = new Map();
     var size = 0;
     function readPaths(paths) {
-      if (paths.length > 4096) throw new Error('mounted CTM pack exceeds 4096 files per stage');
+      if (paths.length > 4096) throw new Error('mounted pack exceeds 4096 files per stage');
       return paths.reduce(function (chain, path) {
         return chain.then(function () {
-          if (!ctmMounted || ctmMounted.indexOf(item) < 0) throw new Error('pack changed during CTM read');
-          if (!/^assets\/[^/]+\//.test(path) || /(?:^|\/)\.\.(?:\/|$)|\\/.test(path)) return;
+          if (!ctmMounted || ctmMounted.indexOf(item) < 0) throw new Error('pack changed during mounted read');
+          if (files.has(path) || !/^assets\/[^/]+\//.test(path) || /[\\\x00-\x1f]/.test(path) ||
+              path.split('/').some(function (part) { return !part || part !== part.trim() || part === '.' || part === '..'; })) return;
           return ctmMountedFile(pack, path).then(function (file) {
             return ctmFilesystemCall(function () { return nleiv_VFile2_getAllBytes(file); });
           }).then(function (bytes) {
             if (!bytes || !bytes.data) return;
             size += bytes.data.length;
-            if (size > 32 * 1024 * 1024) throw new Error('mounted CTM pack exceeds 32 MiB');
+            if (size > 32 * 1024 * 1024) throw new Error('mounted pack exceeds 32 MiB');
             files.set(path, new Uint8Array(bytes.data));
           });
         });
@@ -3309,7 +3326,8 @@
       return /^assets\/[^/]+\/(?:optifine|mcpatcher)\/ctm\/.*\.properties$/i.test(path);
     }
     var stats = { indexEntries: 0, indexRules: 0, folderRules: 0, usedFolderFallback: false };
-    item.readStats = stats;
+    if (sky) item.skyReadStats = stats;
+    else item.readStats = stats;
     function readFolder(path) {
       return ctmMountedFile(pack, path).then(function (folder) {
         return ctmFilesystemCall(function () { return nleiv_VFile2_listFilenames(folder, 1); })
@@ -3319,12 +3337,19 @@
             listValues(list, function (name) {
               if (name.indexOf(base) !== 0) return;
               var relative = path + '/' + name.slice(base.length);
-              if (isRule(relative)) paths.push(relative);
+              if (sky ? /\.properties$/i.test(relative) : isRule(relative)) paths.push(relative);
             });
             stats.folderRules += paths.length;
             return readPaths(paths);
           });
       });
+    }
+    if (sky) {
+      return readFolder('assets/minecraft/mcpatcher/sky').then(function () {
+        return readFolder('assets/minecraft/optifine/sky');
+      }).then(function () {
+        return readPaths(picturesFor(files).concat('assets/minecraft/textures/environment/clouds.png'));
+      }).then(function () { return files; });
     }
     var index = pack.$resourceIndex
       ? ctmFilesystemCall(function () { return nlem_ResourceIndex_getPropertiesFiles(pack.$resourceIndex); })
@@ -3347,30 +3372,15 @@
       });
     }).then(function () { return readPaths(picturesFor(files)); })
       .then(function () { return files; });
-  };
+  }
+  C.ctmReadMountedPack = function (item, picturesFor) { return readMountedPack(item, picturesFor, false); };
+  C.skyReadMountedPack = function (item, picturesFor) { return readMountedPack(item, picturesFor, true); };
 
   var ctmInstalled = false;
   function installCtm() {
     if (ctmInstalled) return ctmState.hooked;
     ctmInstalled = true;
     ctmState.installed = true;
-    C.wrap('nmcr_SimpleReloadableResourceManager_reloadResources', function (original) {
-      return function (manager, list) {
-        var result = original.apply(this, arguments);
-        try { if (!$rt_suspending() && list && list.$array1 && list.$array1.data) {
-          var mounted = [];
-          // The resource manager searches the most recently added pack first.
-          for (var i = list.$size0 - 1; i >= 0; i--) {
-            var pack = list.$array1.data[i];
-            if (pack && pack.$prefix && pack.$resourcePackFile) {
-              mounted.push({ name: $rt_ustr(pack.$displayName || pack.$resourcePackFile), handle: pack });
-            }
-          }
-          ctmMounted = mounted;
-        } } catch (e) { /* a CTM observation must not break the client reload */ }
-        return result;
-      };
-    });
     /* the client asks its resource manager for the file behind a sprite's name; for the pictures
      * this seam holds, the answer is here rather than "not found" */
     ctmState.resourceHook = C.wrap('nmcr_SimpleReloadableResourceManager_getResource', function (original) {
