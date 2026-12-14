@@ -509,18 +509,18 @@
     };
   }
 
-  var friendServer = null;
   function installFriendConnection() {
-    var connect = nmcg_GuiMultiplayer_connectToServer;
-    nmcg_GuiMultiplayer_connectToServer = function (screen, server) {
-      if (!$rt_resuming()) friendServer = server;
-      return connect.apply(this, arguments);
-    };
     C.friendServer = function () {
-      var m = mc(), s = m && m.$currentServerData;
-      // Require a joined player and the exact ServerData instance from normal Multiplayer.
-      if (!s || s !== friendServer || !m.$world || !m.$player || !m.$player.$connection || s.$hideAddress0 || s.$enableCookies) return null;
-      return $rt_ustr(s.$serverIP);
+      var m = mc();
+      var server = m && m.$currentServerData;
+      var handler = m && m.$world && m.$player && m.$player.$connection;
+      var network = handler && handler.$netManager0;
+      // ServerData is menu metadata. The active PLAY socket is the source of truth.
+      // A server's cookie preference is not part of its URL and is never shared.
+      if (!server || server.$hideAddress0 || !handler || handler.$isIntegratedServer
+          || !(network instanceof nles_WebSocketNetworkManager)) return null;
+      var socket = network.$webSocketClient && network.$webSocketClient.$sock1;
+      return socket && socket.readyState === 1 && typeof socket.url === 'string' ? socket.url : null;
     };
     var connecting = false;
     C.canJoinFriend = function () {
@@ -546,6 +546,7 @@
               if (!server) server = new nmcm_ServerData;
               nmcm_ServerData__init_(server, $rt_str('Friend server'), $rt_str(endpoint), 0);
               if ($rt_suspending()) return;
+              server.$enableCookies = 0;
               phase = 2;
             }
             nmcg_GuiMultiplayer_connectToServer(multiplayer, server);

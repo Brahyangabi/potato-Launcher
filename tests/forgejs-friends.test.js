@@ -32,6 +32,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     document.querySelector('.pot-friend-share input').click();
     await tick();
     assert.deepEqual(heartbeats.at(-1), [true, 'wss://my.example.org/']);
+    assert.match(document.querySelector('.pot-friend-share-status').textContent, /public server is shared/);
     online = false;
     document.querySelector('[aria-label="Join alex"]').click();
     await tick();
