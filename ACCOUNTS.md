@@ -1,6 +1,6 @@
 # Launcher accounts
 
-The GitHub Pages launcher supports optional Google sign-in via hosted Supabase Auth. Guest play, the local Minecraft name and skin, packs, and worlds are not affected. Sign-in creates a stable launcher identity; it does not create a Minecraft account, sync game files, or let users join a world yet.
+The GitHub Pages launcher supports optional Google sign-in via hosted Supabase Auth. Guest play remains available. Sign-in creates a stable launcher identity; it does not create a Minecraft account, sync world files, or let users join a world yet.
 
 ## Enable Google sign-in
 
@@ -10,6 +10,16 @@ The GitHub Pages launcher supports optional Google sign-in via hosted Supabase A
 4. Fill `account-config.js` with the public HTTPS project URL and **publishable** key (`sb_publishable_…`), then deploy. Never put the Google secret, database password, `service_role` key, or Supabase secret key in the repo or in browser code. Until the public config is filled in, the menu explains that sign-in is not set up and the launcher remains playable.
 
 The SDK is vendored from the npm release `@supabase/supabase-js@2.120.0` (UMD build); its license is included. No extra service or database schema is required for sign-in.
+
+## Enable profile and settings sync
+
+Run [`supabase/migrations/202612090001_launcher_sync.sql`](supabase/migrations/202612090001_launcher_sync.sql) in the hosted project’s **SQL Editor**. It creates the settings table and enables row-level security: signed-in players can read and write only rows with their own user ID. Without this migration, sign-in still works and the menu reports that cloud sync is unavailable.
+
+- **Launcher profile:** username, uploaded skin, and slim/classic choice. The existing profile bridge applies them to supported Minecraft clients at launch. Changes in a client’s separate skin/profile editor do not flow back to the launcher.
+- **Launcher preferences:** theme, launcher style, UI scale, launch method, and sprint key. Custom connection URLs and credentials stay local.
+- **Game options:** native settings for each supported storage namespace, including options written by the in-game menus. Several builds intentionally share a namespace. Options can include local resource pack names, but do not include the pack files. Leave the signed-in launcher open while playing to upload changes automatically. The running client will not hot-reload restored settings; close it before restoring, then launch it again.
+
+When cloud and browser data differ on sign-in or after **Check cloud settings**, choose which copy to use. Restoring reloads the launcher and keeps a local backup of the previous supported settings under `potato.accountSyncBackup`. Sync saves only locally changed keys during a session, with last write winning if two devices edit the same setting. Guest play never saves to the account. Worlds, mod JARs, pack ZIPs, and sign-in tokens are not part of the settings backup or sync payload.
 
 ## Joining friends: two separate pieces
 

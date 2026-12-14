@@ -16,13 +16,13 @@ function fixture(config, href = 'https://example.github.io/potato-Launcher/?code
         addEventListener: (event, callback) => { if (event === 'click') click = callback; }
     };
     const context = {
-        URL, URLSearchParams,
+        URL, URLSearchParams, CustomEvent: class {},
         document: {
             getElementById: id => id === 'account-google' ? button : status,
             addEventListener: (event, callback) => { if (event === 'DOMContentLoaded') ready = callback; }
         },
         window: {
-            location: { href }, PotatoAccountConfig: config,
+            dispatchEvent() {}, location: { href }, PotatoAccountConfig: config,
             supabase: { createClient(url, key, options) {
                 calls.push(['client', url, key, options.auth.flowType]);
                 return { auth: {

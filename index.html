@@ -40,7 +40,7 @@
   <link rel="stylesheet" href="styles.css?v=3">
   <script>try{document.documentElement.setAttribute('data-style', localStorage.getItem('launcherStyle') === 'minecraft' ? 'minecraft' : 'standard');}catch(e){}</script>
 
-  <link rel="stylesheet" href="home.css?v=14">
+  <link rel="stylesheet" href="home.css?v=15">
   <link rel="stylesheet" href="settings.css?v=5">
   <link rel="stylesheet" href="browse.css?v=3">
   <link rel="stylesheet" href="packs.css?v=3">
@@ -61,7 +61,8 @@
   <script src="skin-preview.js?v=3" defer></script>
   <script src="account-config.js?v=2" defer></script>
   <script src="vendor/supabase/supabase-2.120.0.js" defer></script>
-  <script src="account-auth.js?v=1" defer></script>
+  <script src="account-sync.js?v=1" defer></script>
+  <script src="account-auth.js?v=2" defer></script>
   <script src="account.js?v=5" defer></script>
   <script src="settings.js?v=6" defer></script>
   <script src="shell.js?v=1" defer></script>
@@ -137,6 +138,12 @@
               <span>Sign in with Google</span>
             </button>
             <div class="account-auth-status" id="account-auth-status" role="status">Checking account…</div>
+            <div id="account-sync" hidden>
+              <div class="account-auth-status" role="status"></div>
+              <button type="button" role="menuitem" data-check hidden>Check cloud settings</button>
+              <button type="button" role="menuitem" data-cloud hidden>Restore cloud settings</button>
+              <button type="button" role="menuitem" data-local hidden>Keep this browser’s settings</button>
+            </div>
             <button type="button" role="menuitem" onclick="redirectToSettings()">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
               Settings
@@ -851,7 +858,7 @@
             <span class="srow-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg></span>
             <div class="srow-text">
               <div class="srow-title">Signed in as</div>
-              <div class="srow-desc">Your name and skin live in this browser only — open Customize on the profile chip to change them.</div>
+              <div class="srow-desc">Open Customize to change your name and skin. Sign in to sync them across browsers.</div>
             </div>
             <div class="srow-control">
               <button class="set-btn" type="button" onclick="openCustomize()">Customize</button>
