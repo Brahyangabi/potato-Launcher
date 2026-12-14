@@ -522,39 +522,58 @@
       var socket = network.$webSocketClient && network.$webSocketClient.$sock1;
       return socket && socket.readyState === 1 && typeof socket.url === 'string' ? socket.url : null;
     };
-    var connecting = false;
+    var pending = null;
+    function finish(task, ok) {
+      pending = null;
+      task.resolve(ok);
+    }
+    function connectOnTick(task) {
+      if (task.phase === 0) {
+        if (!task.multiplayer) task.multiplayer = new nmcg_GuiMultiplayer;
+        nmcg_GuiMultiplayer__init_(task.multiplayer, task.parent);
+        if ($rt_suspending()) return;
+        task.multiplayer.$mc1 = task.game;
+        task.phase = 1;
+      }
+      if (task.phase === 1) {
+        if (!task.server) task.server = new nmcm_ServerData;
+        nmcm_ServerData__init_(task.server, $rt_str('Friend server'), $rt_str(task.endpoint), 0);
+        if ($rt_suspending()) return;
+        task.server.$enableCookies = 0;
+        task.phase = 2;
+      }
+      nmcg_GuiMultiplayer_connectToServer(task.multiplayer, task.server);
+      if (!$rt_suspending()) finish(task, task.game.$currentScreen !== task.parent);
+    }
+    // The compiled runTick caller already suspends/resumes around this virtual method.
+    // Starting a separate TeaVM thread can collide with the single VSync waiter.
+    var hooked = C.wrapMethod('nmcg_GuiMainMenu', '$updateScreen', function (original) {
+      return function () {
+        var task = pending;
+        var thread = $rt_nativeThread();
+        if (!task || !thread || this !== task.parent || (task.thread && task.thread !== thread)
+            || (!task.thread && $rt_resuming())) return original.apply(this, arguments);
+        if (!task.thread) {
+          clearTimeout(task.timeout);
+          task.thread = thread;
+        }
+        try { connectOnTick(task); }
+        catch (e) { finish(task, false); fail('connect to friend', e); }
+      };
+    }) === 'wrapped';
     C.canJoinFriend = function () {
       var m = mc();
-      return !connecting && !!m && isTitleScreen(m.$currentScreen);
+      return hooked && !pending && !!m && isTitleScreen(m.$currentScreen);
     };
     C.joinFriend = function (endpoint) {
-      var m = mc(), parent = m && m.$currentScreen;
-      if (connecting || !isTitleScreen(parent)) return false;
-      var multiplayer, server, phase = 0;
-      connecting = true;
-      try {
-        $rt_startThread(function () {
-          try {
-            if (phase === 0) {
-              if (!multiplayer) multiplayer = new nmcg_GuiMultiplayer;
-              nmcg_GuiMultiplayer__init_(multiplayer, parent);
-              if ($rt_suspending()) return;
-              multiplayer.$mc1 = m;
-              phase = 1;
-            }
-            if (phase === 1) {
-              if (!server) server = new nmcm_ServerData;
-              nmcm_ServerData__init_(server, $rt_str('Friend server'), $rt_str(endpoint), 0);
-              if ($rt_suspending()) return;
-              server.$enableCookies = 0;
-              phase = 2;
-            }
-            nmcg_GuiMultiplayer_connectToServer(multiplayer, server);
-            if (!$rt_suspending()) connecting = false;
-          } catch (e) { connecting = false; fail('connect to friend', e); }
-        });
-      } catch (e) { connecting = false; fail('start friend connection', e); return false; }
-      return true;
+      if (!C.canJoinFriend()) return Promise.resolve(false);
+      var m = mc();
+      return new Promise(function (resolve) {
+        var task = pending = { game: m, parent: m.$currentScreen, endpoint: endpoint, phase: 0, resolve: resolve };
+        task.timeout = setTimeout(function () {
+          if (pending === task && !task.thread) finish(task, false);
+        }, 5000);
+      });
     };
   }
 
