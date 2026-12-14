@@ -10,7 +10,7 @@ permissions:
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,7 +22,7 @@ jobs:
       - name: Boot with the Render Free memory limit and check the gateway
         run: |
           docker run -d --name realms --memory=512m --memory-swap=512m --cpus=0.1 \
-            -e EULA=TRUE -e WHITELIST=PilotOne,PilotTwo -p 127.0.0.1:10000:10000 potato-realms-pilot
+            -e EULA=TRUE -e WHITELIST=PilotOne,PilotTwo -e PILOT_FLAT_WORLD=TRUE -p 127.0.0.1:10000:10000 potato-realms-pilot
           timeout 480 bash -c 'until docker logs realms 2>&1 | grep -q "Done ("; do
             test "$(docker inspect -f "{{.State.Running}}" realms)" = true || exit 1
             sleep 5
@@ -37,6 +37,10 @@ jobs:
           ws.addEventListener('open', () => { clearTimeout(timer); ws.close(); });
           ws.addEventListener('error', () => process.exit(1));
           JS
+      - name: Swap two saved worlds through one disposable slot
+        run: |
+          docker stop --time 45 realms
+          bash tools/realms-render/test-slot.sh potato-realms-pilot
       - if: failure()
         run: |
           docker inspect -f 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}' realms | sed 's/^/::error::/'
