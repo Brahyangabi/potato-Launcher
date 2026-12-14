@@ -151,10 +151,10 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     crispButton('Release Host').click();
     await tick();
     crispOnline = crispBusy = true; // Simulate a different member starting a session.
-    checkpointBytes = 5242880;
+    checkpointBytes = 17825792;
     crispButton('Refresh').click();
     await tick();
-    assert.match(document.querySelector('.pot-crisp-size').textContent, /5\.00 MiB \/ 6 MiB.*Near the upload limit/);
+    assert.match(document.querySelector('.pot-crisp-size').textContent, /17\.00 MiB \/ 20 MiB.*Near the upload limit/);
     window.forgejsClient.crispGuest = () => guestState;
     window.forgejsClient.crispReturnTitle = async () => { guestState = null; return true; };
     crispButton('Join').click();
