@@ -1,0 +1,2 @@
+# Keep the published UMD bundle byte-for-byte, including upstream whitespace.
+supabase-*.js -whitespace
