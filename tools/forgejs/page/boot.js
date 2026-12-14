@@ -171,6 +171,8 @@
       /* ---------- the client menu (Right Shift) ----------
        * Same stock as the menu above: the client's own font, black borders, an inset
        * bevel instead of a shadow, and yellow for the thing that is selected. */
+      '.pot-crisp-switch{position:fixed;inset:0;z-index:2147483400;display:grid;place-items:center;background:#0009;pointer-events:none}',
+      '.pot-crisp-switch div{background:#1b1b1b;color:white;padding:18px 26px;border:2px solid #000;box-shadow:inset 0 0 0 2px #3a3a3a;font:16px ForgeJS,monospace}',
       '.pot-back{position:fixed;inset:0;z-index:2147483200;background:rgba(0,0,0,.62);'
         + 'display:flex;align-items:center;justify-content:center;'
         + 'font-family:ForgeJS,\"Minecraft\",ui-monospace,monospace;color:#e6e6e6}',
@@ -1771,24 +1773,53 @@
     });
     return true;
   }
-  var crispFollower = null;
-  async function followCrisp() {
+  var crispFollower = null, crispSwitchOverlay = null;
+  function showCrispSwitch(show) {
+    if (show === !!crispSwitchOverlay) return;
+    if (!show) { crispSwitchOverlay.remove(); crispSwitchOverlay = null; return; }
+    css();
+    crispSwitchOverlay = el('div', 'pot-crisp-switch');
+    crispSwitchOverlay.setAttribute('role', 'status');
+    crispSwitchOverlay.appendChild(el('div', '', 'Switching hosts...'));
+    doc.body.appendChild(crispSwitchOverlay);
+  }
+  function stopCrispFollowing() {
+    crispFollower = null;
+    showCrispSwitch(false);
+  }
+  function observeCrispGuest() {
     var follow = crispFollower, client = global.forgejsClient;
-    if (!follow || follow.pending || !client || !client.crispGuest) return;
+    if (!follow || !client || !client.crispGuest) return null;
     var game = client.crispGuest();
-    if (game === follow.code) { follow.played = true; follow.until = Date.now() + 180000; return; }
-    if (Date.now() > follow.until) { crispFollower = null; return; }
-    if (!follow.played) return;
-    if (game === 'disconnected') follow.handoff = true;
-    if (!follow.handoff) { crispFollower = null; return; } // Intentional quit.
-    if (game !== 'disconnected' && !client.canJoinFriend()) { crispFollower = null; return; }
+    if (game === (follow.nextCode || follow.code)) {
+      follow.code = game; follow.nextCode = null;
+      follow.played = true; follow.handoff = false; follow.until = Date.now() + 180000;
+      showCrispSwitch(false);
+    } else if (Date.now() > follow.until) {
+      stopCrispFollowing();
+    } else if (follow.handoff && client.crispLocalWorld && client.crispLocalWorld(follow.id)) {
+      showCrispSwitch(false); // This guest took over and the local world is ready.
+    } else if (follow.played && game === 'disconnected' && !follow.handoff) {
+      follow.handoff = true; follow.until = Date.now() + 180000;
+      showCrispSwitch(true);
+    }
+    return game;
+  }
+  async function followCrisp() {
+    var game = observeCrispGuest(), follow = crispFollower, client = global.forgejsClient;
+    if (!follow || follow.pending || !follow.played) return;
+    if (!follow.handoff) {
+      if (game !== follow.code) stopCrispFollowing(); // Intentional quit.
+      return;
+    }
+    if (game !== 'disconnected' && !client.canJoinFriend()) return; // Still connecting.
     var channel = crispChannel();
-    if (!channel || !channel.crispRelay) { crispFollower = null; return; }
+    if (!channel || !channel.crispRelay) { stopCrispFollowing(); return; }
     follow.pending = true;
     try {
       var state = await channel.crispRelay('status', follow.id);
       if (crispFollower !== follow) return;
-      if (!state || state.denied || state.guest) { crispFollower = null; return; }
+      if (!state || state.denied || state.guest) { stopCrispFollowing(); return; }
       var relay = friendEndpoint(state.endpoint), code = inviteCode(state.code);
       var successor = relay && code && code !== follow.code;
       // Never generate a replacement world after a disconnect. Wait until a
@@ -1797,9 +1828,8 @@
       if (game === 'disconnected' && !await client.crispReturnTitle()) return;
       if (crispFollower !== follow || !client.canJoinFriend()) return;
       if (successor) {
-        if (await client.joinFriend(relay, code)) {
-          follow.code = code; follow.played = false; follow.handoff = false;
-        }
+        follow.nextCode = code;
+        if (!await client.joinFriend(relay, code)) follow.nextCode = null;
       } else {
         // Stagger eligible guests. Supabase remains the single winner, even
         // when background timer throttling makes two attempts arrive together.
@@ -1807,12 +1837,15 @@
         if (crispFollower !== follow || !client.canJoinFriend()) return;
         var result = await startCrispSession(channel, follow.id, follow.name, client, function () {},
           function () { return crispFollower !== follow; });
-        if (!result || crispHost) crispFollower = null;
+        if (crispFollower === follow && (!result || crispHost)) stopCrispFollowing();
       }
     } catch (e) { /* Retry on the next poll while the handoff is still active. */ }
     finally { follow.pending = false; }
   }
-  if (global.setInterval) global.setInterval(followCrisp, 5000);
+  if (global.setInterval) {
+    global.setInterval(observeCrispGuest, 250);
+    global.setInterval(followCrisp, 5000);
+  }
 
   function crispWorldControls(card, id, name) {
     var area = el('div', 'pot-crisp-world'), status = el('div', 'fj-v', 'Checking world…');
@@ -1851,7 +1884,7 @@
         sizeLabel.textContent = 'Saved EPK: ' + displaySize + ' / 6 MiB' + (size >= 5033165 ? ' · Near the upload limit' : '');
       }
       button('Refresh', function () {});
-      if (crispFollower && crispFollower.id === id) button('Cancel Auto Handoff', function () { crispFollower = null; });
+      if (crispFollower && crispFollower.id === id) button('Cancel Auto Handoff', stopCrispFollowing);
       if (state.checkpoint) button('Download EPK', async function () {
         var data = await channel.crispDownload(id);
         if (!data) return 'Could not download the checkpoint.';
@@ -1868,6 +1901,7 @@
         var relay = fresh && friendEndpoint(fresh.endpoint), joinCode = fresh && inviteCode(fresh.code);
         if (!relay || !joinCode) return 'The host is no longer online.';
         if (!await client.joinFriend(relay, joinCode)) return 'Could not start the relay connection.';
+        stopCrispFollowing();
         crispFollower = client.crispGuest ? { id: id, name: name, code: joinCode, until: Date.now() + 180000 } : null;
         api.closeOverlay();
       });

@@ -218,6 +218,10 @@ try {
         + ' crispNativeQueue: async function () {'
         + ' var c = window.forgejsClient, keys = ["crispLocalWorld", "crispLaunchWorld", "crispSaveWorld", "crispGuest", "crispReturnTitle", "friendLAN"];'
         + ' var apis = keys.map(function (k) { return c[k]; });'
+        + ' var pauseProto = nmcg_GuiIngameMenu.prototype, initPause = pauseProto.$initGui, actPause = pauseProto.$actionPerformed;'
+        + ' var socket = nlesl_LANServerController_lanRelaySocket, lanActions = 0;'
+        + ' pauseProto.$initGui = function () { this.$lanButton = { $id1: 7, $enabled1: 1 }; };'
+        + ' pauseProto.$actionPerformed = function () { lanActions++; };'
         + ' var old = [nmc_Minecraft_theMinecraft, nmc_Minecraft_runTick, nmc_Minecraft_launchIntegratedServer,'
         + ' nles_SingleplayerServerController_statusState, nles_SingleplayerServerController_callFailed, nles_SingleplayerServerController_exportResponse,'
         + ' nles_SingleplayerServerController_sendIPCPacket, nles_SingleplayerServerController_exportWorld,'
@@ -243,9 +247,15 @@ try {
         + ' function ticks() { for (var i = 0; i < 10; i++) { $rt_startThread(function () { nmc_Minecraft_runTick(game); });'
         + ' if (resume) { var again = resume; resume = null; again(); } } }'
         + ' try { c.testInstallCrispQueue(); var queued = c.crispLaunchWorld("test", "Hollow", new Uint8Array([4,5,6]).buffer);'
-        + ' ticks(); var launched = await queued; var saved = c.crispSaveWorld("test"); ticks();'
-        + ' return [trace, sameThread, launched && launched.lan.code, Array.from(new Uint8Array(await saved))];'
+        + ' ticks(); var launched = await queued; var pause = new nmcg_GuiIngameMenu(); pause.$mc1 = game;'
+        + ' nlesl_LANServerController_lanRelaySocket = {}; pause.$initGui(); pause.$actionPerformed(pause.$lanButton);'
+        + ' var locked = [pause.$lanButton.$enabled1, lanActions];'
+        + ' nlesl_LANServerController_lanRelaySocket = null; pause.$initGui(); pause.$actionPerformed(pause.$lanButton);'
+        + ' locked.push(pause.$lanButton.$enabled1, lanActions);'
+        + ' var saved = c.crispSaveWorld("test"); ticks();'
+        + ' return [trace, sameThread, launched && launched.lan.code, Array.from(new Uint8Array(await saved)), locked];'
         + ' } finally { keys.forEach(function (k, i) { c[k] = apis[i]; });'
+        + ' pauseProto.$initGui = initPause; pauseProto.$actionPerformed = actPause; nlesl_LANServerController_lanRelaySocket = socket;'
         + ' [nmc_Minecraft_theMinecraft, nmc_Minecraft_runTick, nmc_Minecraft_launchIntegratedServer,'
         + ' nles_SingleplayerServerController_statusState, nles_SingleplayerServerController_callFailed, nles_SingleplayerServerController_exportResponse,'
         + ' nles_SingleplayerServerController_sendIPCPacket, nles_SingleplayerServerController_exportWorld,'
@@ -552,8 +562,10 @@ async function checkRealmArchive() {
     const native = await sb.__rig.crispNativeQueue();
     const folder = 'crisp_000000010000000200000003';
     check('automatic Crisp import resumes on the native tick, launches hidden LAN and exports the same world after quit',
-        JSON.stringify(native) === JSON.stringify([[['import', 0, [4,5,6]], ['launch', folder], ['LAN', 1, 101],
+        JSON.stringify(native.slice(0, 4)) === JSON.stringify([[['import', 0, [4,5,6]], ['launch', folder], ['LAN', 1, 101],
             ['quit', 1], ['export', folder, 1]], true, 'CRISP', [1,2,3]]), JSON.stringify(native));
+    check('Crisp pause menu blocks Stop Sharing but allows LAN setup without an active relay',
+        JSON.stringify(native[4]) === '[0,0,1,1]', JSON.stringify(native[4]));
     const title = sb.__rig.crispsTitleSlot();
     check('Crisps replaces Credits in place without changing Friends or other title actions',
         JSON.stringify(title) === JSON.stringify(['Crisps', 252, 98, ['crisps', 'friends', 2]]), JSON.stringify(title));
