@@ -55,7 +55,7 @@
             return Object.freeze({
                 async realms(action, target, title, options) {
                     if (active !== account) return { guest: true };
-                    if (!['list', 'create', 'play', 'stop'].includes(action) || (target != null && !uuid(target))) return { failed: true, code: 'INVALID_REALM_REQUEST' };
+                    if (!['list', 'create', 'edit', 'play', 'stop'].includes(action) || (target != null && !uuid(target))) return { failed: true, code: 'INVALID_REALM_REQUEST' };
                     const { data, error } = await active.client.rpc('launcher_render_realms', {
                         action, target: target || null, title: title || null, options: options || null
                     });

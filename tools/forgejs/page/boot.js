@@ -1944,7 +1944,7 @@
   }
 
   function renderCrisps(body) {
-    body.appendChild(el('div', 'fj-title', 'Crisps'));
+    body.appendChild(el('div', 'fj-title', 'Legacy Crisps'));
     if (crispSaveNotice) {
       var banner = el('p', 'fj-v pot-crisp-save-notice', crispSaveNotice);
       banner.setAttribute('role', 'status'); body.appendChild(banner);
@@ -2034,7 +2034,7 @@
     var list = el('div', 'pot-crisps'); view.appendChild(list);
     var form = el('form', 'pot-crisp-card pot-realms-card'); form.hidden = true; view.appendChild(form);
     form.style.display = 'none';
-    form.appendChild(el('h3', 'fj-n', 'Create a Realm'));
+    var heading = el('h3', 'fj-n', 'Create a Realm'); form.appendChild(heading);
     function field(label, input) {
       var row = el('label', 'fj-v', label + ' ');
       row.appendChild(input); form.appendChild(row);
@@ -2052,8 +2052,44 @@
     var world = select('World type', [['default', 'Default'], ['flat', 'Superflat'], ['large-biomes', 'Large Biomes'], ['amplified', 'Amplified']]);
     var difficulty = select('Difficulty', [['easy', 'Easy'], ['peaceful', 'Peaceful'], ['normal', 'Normal'], ['hard', 'Hard']]);
     var mode = select('Game mode', [['survival', 'Survival'], ['creative', 'Creative'], ['adventure', 'Adventure'], ['spectator', 'Spectator']]);
+    var flags = [
+      ['structures', 'Generate structures', true], ['pvp', 'Player versus player', true],
+      ['nether', 'Allow Nether access', true], ['flight', 'Allow client flight (does not grant flying)', false],
+      ['keepInventory', 'Keep inventory on death', false], ['mobGriefing', 'Mob griefing', true],
+      ['doMobSpawning', 'Natural mob spawning', true], ['doFireTick', 'Fire spread', true],
+      ['doDaylightCycle', 'Daylight cycle', true], ['doWeatherCycle', 'Weather cycle', true],
+      ['naturalRegeneration', 'Natural health regeneration', true], ['showDeathMessages', 'Show death messages', true]
+    ];
+    flags.forEach(function (entry) {
+      var input = el('input'); input.type = 'checkbox'; input.name = entry[0]; input.defaultChecked = entry[2];
+      entry[3] = field(entry[1], input);
+    });
+    form.appendChild(el('p', 'fj-v', 'Seed, world type, and structures are set at creation. Other settings apply the next time this Realm starts. Game-rule toggles apply to the Overworld.'));
     var create = el('button', 'fj-done', 'Create Realm'); create.type = 'submit'; form.appendChild(create);
     var busy = false, timer, message = '', pendingJoin = false, lastWake = 0;
+    var editing = null;
+    var cancel = el('button', 'fj-done', 'Cancel edit'); cancel.type = 'button'; cancel.hidden = true;
+    form.appendChild(cancel);
+    function edit(realm) {
+      editing = realm ? realm.id : null;
+      form.reset();
+      heading.textContent = realm ? 'Edit Realm settings' : 'Create a Realm';
+      create.textContent = realm ? 'Save settings' : 'Create Realm';
+      cancel.hidden = !realm;
+      var settings = realm && realm.settings || {};
+      if (realm) name.value = realm.name;
+      seed.value = settings.seed || '';
+      world.value = settings.world || 'default';
+      difficulty.value = settings.difficulty || 'easy';
+      mode.value = settings.mode || 'survival';
+      seed.disabled = world.disabled = !!realm;
+      flags.forEach(function (entry) {
+        entry[3].checked = typeof settings[entry[0]] === 'boolean' ? settings[entry[0]] : entry[2];
+        if (entry[0] === 'structures') entry[3].disabled = !!realm;
+      });
+      if (realm) name.focus();
+    }
+    cancel.addEventListener('click', function () { if (!busy) edit(null); });
     function wake() {
       if (Date.now() - lastWake < 20000) return;
       lastWake = Date.now();
@@ -2079,6 +2115,9 @@
         var card = el('section', 'pot-crisp-card'); list.appendChild(card);
         card.appendChild(el('div', 'fj-n', realm.name));
         card.appendChild(el('div', 'fj-v', realm.saved ? 'Checkpoint saved' : 'No checkpoint yet'));
+        if (realm.settings && (realm.id !== data.active || data.state === 'error')) {
+          button(card, 'Edit settings', function () { if (!busy) edit(realm); });
+        }
         if (data.state === 'idle' || data.state === 'error') button(card, 'Play', function () { request('play', realm.id); });
         else if (realm.id === data.active && data.state === 'ready') {
           button(card, 'Join', async function () {
@@ -2116,8 +2155,12 @@
         var data = await fetchRealms(action, target, title, settings);
         if (!view.isConnected) return;
         if (data.active && data.state === 'queued') wake();
-        if (action === 'create' && !data.failed && Array.isArray(data.realms)) form.reset();
-        if (data.failed && action !== 'list') { var label = { create: 'Create Realm', play: 'Play', stop: 'Save & Stop' }[action]; message = label + ' failed' + (data.code ? ' (' + data.code + ')' : '') + '. Try again.'; status.textContent = message; }
+        if ((action === 'create' || action === 'edit') && Array.isArray(data.realms)) {
+          edit(null);
+          if (action === 'edit') message = 'Settings saved. They apply on the next start.';
+        }
+        if (data.busy) { status.textContent = 'Save & Stop this Realm before editing its settings.'; return; }
+        if (data.failed && action !== 'list') { var label = { create: 'Create Realm', edit: 'Save settings', play: 'Play', stop: 'Save & Stop' }[action]; message = label + ' failed' + (data.code ? ' (' + data.code + ')' : '') + '. Try again.'; status.textContent = message; }
         else show(data);
       } catch (e) { status.textContent = 'Could not reach Realms. Retrying…'; }
       finally {
@@ -2127,7 +2170,9 @@
     }
     form.addEventListener('submit', function (event) {
       event.preventDefault();
-      request('create', null, name.value, { seed: seed.value, world: world.value, difficulty: difficulty.value, mode: mode.value });
+      var settings = { seed: seed.value, world: world.value, difficulty: difficulty.value, mode: mode.value };
+      flags.forEach(function (entry) { settings[entry[0]] = entry[3].checked; });
+      request(editing ? 'edit' : 'create', editing, name.value, settings);
     });
     request('list');
   }
@@ -2188,7 +2233,7 @@
 
     var main = el('div', 'pot-main');
     var side = el('div', 'pot-side');
-    [{ id: 'mods', name: 'Mods' }, { id: 'tweaks', name: 'Tweaks' }, { id: 'friends', name: 'Friends' }, { id: 'crisps', name: 'Crisps' }, { id: 'realms', name: 'Realms' }].forEach(function (entry) {
+    [{ id: 'mods', name: 'Mods' }, { id: 'tweaks', name: 'Tweaks' }, { id: 'friends', name: 'Friends' }, { id: 'realms', name: 'Realms' }, { id: 'crisps', name: 'Legacy Crisps' }].forEach(function (entry) {
       var tabEl = el('div', 'pot-tab', entry.name);
       tabEl.setAttribute('data-tab', entry.id);
       tabEl.addEventListener('click', function () {

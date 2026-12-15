@@ -100,3 +100,20 @@ Future per-Realm settings could include PvP, Keep Inventory, mob spawning/griefi
 fire spread, day/night and weather cycles, structures, Nether access, and the world
 border. Keep player cap, view distance and resource-heavy knobs operator-controlled
 until there's a load test at the Free limit. The pilot still has two player slots.
+
+### ForgeJS customization and legacy worlds
+
+The title screen's **Realms** button opens managed Realms. The **Legacy Crisps**
+tab still opens existing relay saves; there is no conversion or deletion.
+Apply migration 012 and deploy the updated image before using the new settings.
+No new environment variables or credentials are required for this upgrade.
+
+World creation supports seed, world type and structure generation. Use **Edit
+settings** on a stopped Realm to change its name, difficulty, default game mode,
+PvP, Nether access, and flight allowance. Flight allowance does not grant flight
+permissions. The Overworld game-rule toggles are Keep Inventory, mob griefing,
+mob spawning, fire tick, daylight cycle, weather cycle, natural regeneration,
+and death messages. Settings apply at the next Play; the game rules are sent by
+the controller's private Paper console. Existing worlds keep their creation
+settings. User command permissions, plugins, and the server-wide whitelist are
+not editable from ForgeJS.

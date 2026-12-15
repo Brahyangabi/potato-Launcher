@@ -573,8 +573,8 @@ async function checkRealmArchive() {
     check('Crisp pause menu blocks Stop Sharing but allows LAN setup without an active relay',
         JSON.stringify(native[4]) === '[0,0,1,1]', JSON.stringify(native[4]));
     const title = sb.__rig.crispsTitleSlot();
-    check('Crisps replaces Credits in place without changing Friends or other title actions',
-        JSON.stringify(title) === JSON.stringify(['Crisps', 252, 98, ['crisps', 'friends', 2]]), JSON.stringify(title));
+    check('Realms replaces Credits in place without changing Friends or other title actions',
+        JSON.stringify(title) === JSON.stringify(['Realms', 252, 98, ['realms', 'friends', 2]]), JSON.stringify(title));
     // A host-only Data.Player compound and separate per-player files.
     const { gzipSync, gunzipSync } = require('node:zlib');
     const level = gzipSync(Buffer.concat([Buffer.from([10, 0, 0, 10, 0, 4]), Buffer.from('Data'),

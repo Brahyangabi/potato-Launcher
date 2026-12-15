@@ -1,0 +1,60 @@
+begin;
+
+create or replace function public.launcher_render_realms(action text, target uuid default null, title text default null, options jsonb default null)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  me uuid := auth.uid(); slot public.render_realm_slot; selected public.render_realms;
+  flags constant text[] := array['structures','pvp','nether','flight','keepInventory','mobGriefing',
+    'doMobSpawning','doFireTick','doDaylightCycle','doWeatherCycle','naturalRegeneration','showDeathMessages'];
+begin
+  if me is null or not exists (select 1 from public.render_realm_operators where id = me) then
+    return jsonb_build_object('denied', true);
+  end if;
+  select * into slot from public.render_realm_slot where singleton = true for update;
+  if slot.worker is not null and slot.expires <= now() then
+    update public.render_realm_slot set realm = null, state = 'idle', worker = null, expires = null where singleton = true returning * into slot;
+  end if;
+  if action in ('create','edit') then
+    if title is null or length(btrim(title)) not between 1 and 40 or title ~ '[[:cntrl:]]'
+        or jsonb_typeof(options) is distinct from 'object'
+        or exists (select 1 from jsonb_each(options) as kv where kv.key = any(flags) and jsonb_typeof(kv.value) <> 'boolean')
+        or coalesce(options->>'seed', '') !~ '^[a-zA-Z0-9_ -]{0,64}$'
+        or coalesce(options->>'world', '') not in ('default','flat','large-biomes','amplified')
+        or coalesce(options->>'difficulty', '') not in ('peaceful','easy','normal','hard')
+        or coalesce(options->>'mode', '') not in ('survival','creative','adventure','spectator') then
+      raise exception 'Invalid Realm settings';
+    end if;
+    if action = 'create' then
+    if (select count(*) from public.render_realms where owner_id = me) >= 8 then
+      raise exception 'Realm limit reached';
+    end if;
+    insert into public.render_realms(owner_id,name,settings) values (me,btrim(title),options);
+    else
+      select * into selected from public.render_realms where id = target and owner_id = me;
+      if not found then return jsonb_build_object('denied',true); end if;
+      if slot.realm = target and slot.state not in ('idle','error') then return jsonb_build_object('busy',true); end if;
+      -- Never replace the creation settings on an existing Realm.
+      update public.render_realms set name = btrim(title), settings = selected.settings || (
+        select coalesce(jsonb_object_agg(kv.key,kv.value),'{}'::jsonb) from jsonb_each(options) as kv
+        where (kv.key = any(flags) and kv.key <> 'structures') or kv.key in ('difficulty','mode')
+      ) where id = target and owner_id = me;
+    end if;
+  elsif action in ('play','stop') then
+    select * into selected from public.render_realms where id = target and owner_id = me;
+    if not found then return jsonb_build_object('denied',true); end if;
+    if action = 'play' and slot.state in ('idle','error') then
+      update public.render_realm_slot set realm = target, state = 'queued' where singleton = true returning * into slot;
+    elsif action = 'stop' and slot.realm = target and slot.state in ('ready','save_failed') then
+      update public.render_realm_slot set state = 'saving' where singleton = true returning * into slot;
+    end if;
+  elsif action is distinct from 'list' then
+    raise exception 'Unknown action';
+  end if;
+  return jsonb_build_object('state',slot.state,'active',case when exists (
+    select 1 from public.render_realms where id = slot.realm and owner_id = me) then slot.realm end,
+    'realms',coalesce((select jsonb_agg(jsonb_build_object('id',id,'name',name,'saved',checkpoint is not null,'settings',settings) order by name,id)
+      from public.render_realms where owner_id = me),'[]'::jsonb));
+end;
+$$;
+
+commit;

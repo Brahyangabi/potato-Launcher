@@ -31,12 +31,13 @@ with tempfile.TemporaryDirectory() as directory:
     state, realm = 'idle', None
     checkpoints, storage, observed = {}, {}, []
     retries = 0
-    settings = dict(world='flat', seed='12', difficulty='normal', mode='creative')
+    settings = dict(world='flat', seed='12', difficulty='normal', mode='creative', keepInventory=True, pvp=False, mobGriefing='not-a-boolean')
 
     class Paper:
         def __init__(self, command, env, stdin):
             assert command == ['/opt/realms-start.sh', '-nojline']
             assert env['REALMS_SEED'] == '12' and 'REALMS_STORAGE_SERVICE_KEY' not in env
+            assert env['REALMS_PVP'] == 'false' and env['REALMS_NETHER'] == 'true'
             self.stdin = io.BytesIO()
             level = root / 'world/level.dat'
             player = root / 'world/playerdata/player.dat'
@@ -52,7 +53,8 @@ with tempfile.TemporaryDirectory() as directory:
             (logs / 'latest.log').write_text('Done (fixture)')
 
         def poll(self):
-            if self.stdin.getvalue() == b'stop\n':
+            if self.stdin.getvalue().endswith(b'stop\n'):
+                assert self.stdin.getvalue() == b'minecraft:gamerule keepInventory true\nstop\n'
                 (root / 'logs/latest.log').write_text('Done (fixture)\nSaving worlds')
                 return 0
             return None

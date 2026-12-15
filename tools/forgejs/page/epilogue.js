@@ -495,7 +495,7 @@
     for (var j = 0; buttons && j < screen.$buttonList.$size0; j++) {
       var button = buttons[j];
       if (button && button.$id1 === 4) button.$displayString = cstr('Friends', button.$displayString);
-      if (button && button.$id1 === 14) button.$displayString = cstr('Crisps', button.$displayString);
+      if (button && button.$id1 === 14) button.$displayString = cstr('Realms', button.$displayString);
     }
     if (screen.__potatoFriendsAction) return;
     var action = screen.$actionPerformed;
@@ -503,7 +503,7 @@
     screen.__potatoFriendsAction = true;
     screen.$actionPerformed = function (button) {
       if (button && (button.$id1 === 4 || button.$id1 === 14) && window.forgejsUI && window.forgejsUI.openOverlay) {
-        window.forgejsUI.openOverlay(button.$id1 === 14 ? 'crisps' : 'friends');
+        window.forgejsUI.openOverlay(button.$id1 === 14 ? 'realms' : 'friends');
         return;
       }
       return action.apply(this, arguments);
