@@ -673,6 +673,40 @@ const waitFor = async (predicate, ms) => {
     check('the shift key a tooltip gate asks for is answered by the client\'s input state',
         (shiftAnswer === 1 || shiftAnswer === true) && (otherAnswer === 0 || otherAnswer === false),
         JSON.stringify([shiftAnswer, otherAnswer]));
+    // Run the JAR's tooltip subscriber with a real client ItemFood/ItemStack.
+    // Replace the final GUI blit, not how the food values are computed.
+    const tooltipRects = [];
+    let foodTooltipError = null;
+    try {
+        const food = new (bridge.lookup('nmi_ItemFood'))();
+        food.$healAmount = 4; food.$saturationModifier = 0.3;
+        const stack = new (bridge.lookup('nmi_ItemStack'))();
+        stack.$item0 = food; stack.$stackSize = 1;
+        // The fixture does not run the item registry bootstrap that provides AIR.
+        seam.mount("net.minecraft.item.ItemStack", "func_190926_b", item => item.$stackSize === 0);
+        fakeMinecraft.$currentScreen = new (bridge.lookup('nmcg_GuiScreen'))();
+        fakeMinecraft.$currentScreen.$width7 = 854;
+        fakeMinecraft.$currentScreen.$height10 = 480;
+        fakeMinecraft.$displayWidth = 854;
+        fakeMinecraft.$displayHeight = 480;
+        fakeMinecraft.$gameSettings = { $guiScale: 1 };
+        fakeMinecraft.$fontRendererObj = new (bridge.lookup("nmcg_FontRenderer"))();
+        seam.mount("net.minecraft.client.gui.FontRenderer", "getStringWidth", () => 0);
+        seam.mount("net.minecraft.client.gui.FontRenderer", "drawStringWithShadow", () => 0);
+        seam.mount("net.minecraft.client.gui.Gui", "drawRect", () => {});
+        ["disableLighting", "enableLighting", "disableDepth", "enableDepth", "disableRescaleNormal",
+            "pushMatrix", "popMatrix", "scale"].forEach(name =>
+            seam.mount("net.minecraft.client.renderer.GlStateManager", name, () => {}));
+        seam.mount('net.minecraft.client.gui.GuiScreen', 'drawTexturedModalRect',
+            (receiver, x, y, u, v, w, h) => { tooltipRects.push([x, y, u, v, w, h]); });
+        liveRuntime.bus.post(liveRuntime.makeEvent('net.minecraftforge.client.event.RenderTooltipEvent$PostText',
+            { stack, x: 40, y: 40, width: 50, height: 8, font: null }));
+    } catch (error) {
+        foodTooltipError = String(error && error.message || error);
+        if (process.env.FJ_STACK) console.log(error.stack);
+    }
+    check('the real food tooltip subscriber reaches a GUI blit', !foodTooltipError && tooltipRects.length > 0,
+        JSON.stringify({ foodTooltipError, tooltipRects }));
     sb.__rig && typeof sb.__rig.setMinecraft === 'function' && sb.__rig.setMinecraft(null);
 
     if (failures.length) {
