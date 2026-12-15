@@ -59,6 +59,13 @@ if [[ ! $seed =~ ^[a-zA-Z0-9_\ -]{0,64}$ ]]; then
   echo 'Invalid REALMS_SEED (use up to 64 letters, digits, spaces, underscores, or hyphens)' >&2
   exit 1
 fi
+bool_setting() {
+  case $1 in true|false) printf '%s' "$1" ;; *) return 1 ;; esac
+}
+pvp=$(bool_setting "${REALMS_PVP:-true}")
+nether=$(bool_setting "${REALMS_NETHER:-true}")
+structures=$(bool_setting "${REALMS_STRUCTURES:-true}")
+flight=$(bool_setting "${REALMS_FLIGHT:-false}")
 cat > /data/server.properties <<EOF
 server-port=$SERVER_PORT
 server-ip=0.0.0.0
@@ -71,7 +78,10 @@ gamemode=$game_mode
 level-type=$world_type
 level-seed=$seed
 spawn-protection=0
-allow-flight=false
+allow-flight=$flight
+pvp=$pvp
+allow-nether=$nether
+generate-structures=$structures
 enable-command-block=false
 enable-query=false
 enable-rcon=false
@@ -79,7 +89,7 @@ motd=Potato Realms - disposable test
 EOF
 # CI uses a predictable spawn so the block checks don't depend on a random seed.
 if [[ ${PILOT_FLAT_WORLD:-} == TRUE ]]; then
-  printf 'level-type=FLAT\ngenerate-structures=false\n' >> /data/server.properties
+  sed -i 's/^level-type=.*/level-type=FLAT/; s/^generate-structures=.*/generate-structures=false/' /data/server.properties
 fi
 # A 512 MiB container needs headroom for Netty, class metadata, and the JVM.
 exec java -Xms96M -Xmx240M -XX:+UseSerialGC -XX:ActiveProcessorCount=1 \

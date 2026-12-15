@@ -15,7 +15,8 @@ async function test() {
         window.opener = { PotatoForgeFriends: { open: () => ({
             async realms(action, id, title, settings) {
                 calls.push({ action, id, title, settings });
-                if (action === 'create') realms.push({ id: 'a', name: title, saved: false });
+                if (action === 'create') realms.push({ id: 'a', name: title, saved: false, settings });
+                if (action === 'edit') realms[0] = { ...realms[0], name: title, settings };
                 if (action === 'play') { state = 'queued'; active = id; }
                 if (action === 'stop') state = 'saving';
                 return { realms, state, active };
@@ -34,7 +35,17 @@ async function test() {
         title.value = 'World A'; seed.value = '123';
         form.dispatchEvent(new window.Event('submit', { cancelable: true }));
         await tick();
-        assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).settings)), { seed: '123', world: 'default', difficulty: 'easy', mode: 'survival' });
+        assert.equal(calls.at(-1).settings.seed, '123');
+        assert.equal(calls.at(-1).settings.keepInventory, false);
+        button('Edit settings').click();
+        assert.equal(seed.disabled, true);
+        assert.equal(form.elements.structures.disabled, true);
+        form.elements.keepInventory.checked = true;
+        form.dispatchEvent(new window.Event('submit', { cancelable: true }));
+        await tick();
+        assert.equal(calls.at(-1).action, 'edit');
+        assert.equal(calls.at(-1).id, 'a');
+        assert.equal(calls.at(-1).settings.keepInventory, true);
         button('Play').click();
         await tick();
         assert.deepEqual(wakes, ['https://potato-launcher.onrender.com/realms-wake']);

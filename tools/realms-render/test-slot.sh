@@ -47,7 +47,7 @@ start() {
   phase="start $1"
   echo "$phase"
   docker run -d --name "$slot" --memory=512m --memory-swap=512m --cpus=1 \
-    -e EULA=TRUE -e WHITELIST=PilotOne,PilotTwo -e PILOT_FLAT_WORLD=TRUE \
+    -e EULA=TRUE -e WHITELIST=PilotOne,PilotTwo -e PILOT_FLAT_WORLD=TRUE -e REALMS_PVP=false \
     -v "$active:/data" --entrypoint bash "$image" \
     -c 'mkfifo /tmp/slot-console; exec 3<>/tmp/slot-console; exec /opt/realms-start.sh -nojline <&3' >/dev/null
   wait_for_log 'Done ('
@@ -88,6 +88,10 @@ checkpoint() {
 }
 
 start A
+phase='check Realm settings on Paper'
+grep -Fx 'pvp=false' "$active/server.properties"
+command_to_server 'minecraft:gamerule keepInventory true'
+wait_for_log 'Game rule keepInventory has been updated to true' 15
 phase='check diamond in A'
 position_a=$(spawn_position)
 command_to_server "setblock $position_a minecraft:diamond_block"

@@ -17,6 +17,20 @@ archives = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(archives)
 
 
+SERVER_FLAGS = {
+    'pvp': ('REALMS_PVP', True), 'nether': ('REALMS_NETHER', True),
+    'structures': ('REALMS_STRUCTURES', True), 'flight': ('REALMS_FLIGHT', False),
+}
+GAME_RULES = ('keepInventory', 'mobGriefing', 'doMobSpawning', 'doFireTick',
+              'doDaylightCycle', 'doWeatherCycle', 'naturalRegeneration', 'showDeathMessages')
+
+
+def rule_commands(settings):
+    # Only send explicitly saved settings, never raw console input.
+    return ''.join(f'minecraft:gamerule {rule} {json.dumps(settings[rule])}\n'
+                   for rule in GAME_RULES if type(settings.get(rule)) is bool).encode('ascii')
+
+
 class Wake(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200 if self.path == '/realms-wake' else 404)
@@ -106,6 +120,9 @@ def run(root=Path('/data')):
                     settings = task['settings']
                     env = {**os.environ, 'REALMS_SEED': settings.get('seed') or '', 'REALMS_WORLD_TYPE': settings['world'],
                            'REALMS_DIFFICULTY': settings['difficulty'], 'REALMS_GAME_MODE': settings['mode']}
+                    for flag, (key, default) in SERVER_FLAGS.items():
+                        value = settings.get(flag)
+                        env[key] = json.dumps(value if type(value) is bool else default)
                     process = subprocess.Popen(['/opt/realms-start.sh', '-nojline'], env=env, stdin=subprocess.PIPE)
                     started = time.monotonic()
                 except (OSError, ValueError, archives.tarfile.TarError):
@@ -117,6 +134,11 @@ def run(root=Path('/data')):
                     finish_process()
                     rpc('failed')
                 elif log.exists() and 'Done (' in log.read_text(errors='replace'):
+                    if not ready:
+                        commands = rule_commands(task['settings'])
+                        if commands:
+                            process.stdin.write(commands)
+                            process.stdin.flush()
                     rpc('ready')
                     ready = True
             elif state == 'ready' and (process is None or process.poll() is not None):
