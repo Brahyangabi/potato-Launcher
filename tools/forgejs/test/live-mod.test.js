@@ -170,6 +170,8 @@ const sb = globals({
 });
 sb.__forgejsConfig = {
     instance: '1.12.2-forgejs',
+    workerScripts: ['runtime', 'jarMeta', 'starter'],
+    jars: [{ name: 'AppleSkin-mc1.12-1.0.14.jar', url: 'http://localhost/AppleSkin-mc1.12-1.0.14.jar' }],
     jarUrl: 'http://localhost/AppleSkin-mc1.12-1.0.14.jar',
     srgUrl: 'http://localhost/tools/forgejs/data/mcp-1.12.2.json',
     modClass: 'squeek.appleskin.AppleSkin'
@@ -201,6 +203,14 @@ try {
     const rig = '\n;window.__rig = { setMinecraft: function (m) {'
         + ' nmc_Minecraft_theMinecraft = m; return true; },'
         + ' setKeyDown: function (fn) { nlei_PlatformInput_keyboardIsKeyDown = fn; return true; },'
+        + ' workerBlob: function (text, suffix) { return nlesi_ClientPlatformSingleplayer_loadIntegratedServerSourceInline$js_body$_5({ text: text }, suffix); },'
+        + ' handleWire: function (mc, wire) {'
+        + ' var data = new Int8Array(wire); var buf = inb_Unpooled_buffer0($rt_createByteArrayFromData(data), data.length);'
+        + ' buf.$writerIndex1 = data.length; var input = nmn_PacketBuffer__init_(buf);'
+        + ' jnc_CoderResult__clinit_(); jl_Integer__clinit_(); nmn_EnumConnectionState_$callClinit(); nmn_EnumPacketDirection_$callClinit();'
+        + ' var id = nmn_PacketBuffer_readVarIntFromBuffer(input);'
+        + ' var packet = nmn_EnumConnectionState_getPacket(nmn_EnumConnectionState_PLAY, nmn_EnumPacketDirection_CLIENTBOUND, id);'
+        + ' packet.$readPacketData(input); packet.$processPacket({ $gameController: mc }); },'
         + ' initTasks: function (mc) { mc.$scheduledTasks = ju_LinkedList__init_(); },'
         + ' drainTask: function (mc) { var next = ju_AbstractSequentialList_remove(mc.$scheduledTasks, 0);'
         + ' nmu_Util_runTask(next, nmc_Minecraft_LOGGER); },'
@@ -211,7 +221,11 @@ try {
         + ' packet.$channel1 = $rt_str(channel); packet.$data13 = nmn_PacketBuffer__init_(buf);'
         + ' nmnps_SPacketCustomPayload_processPacket(packet, { $gameController: mc });'
         + ' return nmn_PacketBuffer_readerIndex(packet.$data13); } };\n';
-    vm.runInContext(client.slice(0, at) + '\n' + epilogue + rig + '\n' + client.slice(at), sb, { timeout: 180000 });
+    const localGateRig = '\n;nlesi_ClientPlatformSingleplayer_startIntegratedServer = function (forced) {'
+        + ' window.__localStarted = forced; };\n';
+    const localStart = '\n;window.__rig.startLocal = function (done) {'
+        + ' $rt_startThread(function () { nlesi_ClientPlatformSingleplayer_startIntegratedServer(1); }, done); };\n';
+    vm.runInContext(client.slice(0, at) + localGateRig + epilogue + rig + localStart + client.slice(at), sb, { timeout: 180000 });
     vm.runInContext(jarMeta, sb, { timeout: 60000 });
     vm.runInContext(runtime, sb, { timeout: 60000 });
     vm.runInContext(starter, sb, { timeout: 60000 });
@@ -717,22 +731,40 @@ const waitFor = async (predicate, ms) => {
     }
     check('the real food tooltip subscriber reaches a GUI blit', !foodTooltipError && tooltipRects.length > 0,
         JSON.stringify({ foodTooltipError, tooltipRects }));
-    // The sender fixture supplies packet bytes, not a write to the client field.
-    // Let the real packet dispatch, registered JAR decoder/handler and native
-    // client task queue apply the value in exactly that order.
+    // Exercise the server JAR subscriber and encoder in an isolated runtime.
+    // The fixture boundary is the integrated server transport, not the codec.
     const initialExhaustion = fakeMinecraft.$player.$foodStats.$foodExhaustionLevel;
     const channel = liveRuntime.registry.getChannel('appleskin');
-    const bytes = new Uint8Array(6);
-    bytes[0] = 0xff; // consumed prefix must not be decoded as the discriminator
-    bytes[1] = 1;
     try {
-        const jar = sb.__forgejsJarModule;
-        const messageClass = 'squeek.appleskin.network.MessageExhaustionSync';
-        const outgoing = jar.instanceOf(messageClass);
-        jar.invokeJar(messageClass, '<init>', '(F)V', [2.75], outgoing);
-        const view = new DataView(bytes.buffer);
-        const output = { writeFloat(value) { view.setFloat32(2, value, false); return this; } };
-        jar.invokeJar(messageClass, 'toBytes', '(Lio/netty/buffer/ByteBuf;)V', [output], outgoing);
+        const { createRuntime } = sb.ForgeJS.require('tools/forgejs/forge/runtime.js');
+        const { JarModule } = sb.ForgeJS.require('tools/forgejs/jvm/bind.js');
+        const outgoing = [];
+        const server = createRuntime({ srg: sb.ForgeJS.require('tools/forgejs/symbols/srg.js').fromJson(JSON.parse(srgText)), side: 'SERVER',
+            sendToPlayer(channel, player, bytes) { outgoing.push({ channel, player, bytes }); } });
+        const jar = new JarModule({ files: R.files, runtime: server });
+        server.useJar(jar);
+        const Player = bridge.lookup('nmep_EntityPlayerMP');
+        const player = new Player();
+        const stats = new (bridge.lookup('nmu_FoodStats'))();
+        stats.$foodExhaustionLevel = 2.75;
+        stats.$foodSaturationLevel = 4;
+        server.useClassResolver(name => name === 'net.minecraft.entity.player.EntityPlayerMP' ? Player : null);
+        const owner = 'net.minecraft.entity.player.EntityPlayerMP';
+        server.client.mount(owner, 'func_110124_au', () => 'fixture-player');
+        server.client.mount(owner, 'func_71024_bL', () => stats);
+        server.client.mount('net.minecraft.entity.player.EntityPlayer', 'func_71024_bL', () => stats);
+        server.client.mount('net.minecraft.util.FoodStats', 'func_75115_e', food => food.$foodSaturationLevel);
+        jar.invokeJar('squeek.appleskin.network.SyncHandler', 'init', '()V', []);
+        const update = () => server.bus.post(server.makeEvent(
+            'net.minecraftforge.event.entity.living.LivingEvent$LivingUpdateEvent', { entity: player }));
+        update();
+        update();
+        const packet = outgoing.find(item => item.bytes[0] === 1);
+        check('the server JAR emits its own targeted packets only when stats change',
+            outgoing.length === 2 && packet && packet.player === player && packet.channel === 'appleskin');
+        const bytes = new Uint8Array(1 + packet.bytes.length);
+        bytes[0] = 0xff; // consumed prefix must not be decoded as the discriminator
+        bytes.set(packet.bytes, 1);
         sb.__rig.initTasks(fakeMinecraft);
         sb.__rig.deliverPayload(fakeMinecraft, 'unregistered', bytes);
         check('an unregistered custom payload is ignored', channel.received === 0);
@@ -744,11 +776,128 @@ const waitFor = async (predicate, ms) => {
         check('the JAR, not the transport, applies the server-supplied exhaustion',
             fakeMinecraft.$player.$foodStats.$foodExhaustionLevel === 2.75,
             JSON.stringify(fakeMinecraft.$player.$foodStats));
+        rects.length = 0;
+        liveRuntime.bus.post(liveRuntime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Pre', {
+            elementType: liveRuntime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'].FOOD,
+            partialTicks: 1, resolution: { getScaledWidth: () => 854, getScaledHeight: () => 480 }
+        }));
+        check('the HUD draws the exhaustion applied by the JAR client handler',
+            JSON.stringify(rects) === JSON.stringify([[463, 441, 26, 18, 55, 9]]), JSON.stringify(rects));
         sb.__rig.deliverPayload(fakeMinecraft, 'appleskin', bytes.subarray(0, 3));
         check('a truncated registered payload cannot enqueue an update', channel.received === 1
             && /truncated message/.test(R.customPayloadError));
     } catch (error) {
         check('the JAR payload fixture completes', false, String(error && error.stack || error));
+    }
+    try {
+        const wire = [];
+        const errors = [];
+        const listeners = new Map();
+        const worker = globals({ fetch: pageFetch, postMessage: msg => wire.push(msg),
+            console: { log: noop, error: (...args) => errors.push(args.join(' ')) },
+            addEventListener: (type, fn) => listeners.set(type, fn) });
+        delete worker.window;
+        delete worker.document;
+        vm.createContext(worker);
+        const assets = { runtime, jarMeta, starter };
+        worker.importScripts = (...names) => names.forEach(name => {
+            if (name === 'starter') {
+                const use = worker.forgejsClient.useSingleplayerRuntime;
+                worker.forgejsClient.useSingleplayerRuntime = value => { worker.server = value; use(value); };
+            }
+            vm.runInContext(assets[name], worker);
+        });
+        const workerRig = `
+            self._startGate = function (fn) { nlessit_WorkerMain_setOnMessage$js_body$_3(fn); };
+            self._update = function (exhaustion, done) {
+                jl_Integer__clinit_();
+                jl_Float__clinit_();
+                jl_Character__clinit_();
+                jnc_CoderResult__clinit_();
+                iudf_HashCommon__clinit_();
+                cgcc_ImmutableMap__clinit_();
+                ju_Collections__clinit_();
+                nless_EaglerIntegratedServerWorker_openChannels = ju_HashMap__init_();
+                nless_EaglerIntegratedServerWorker_$callClinit = function () {};
+                nlessi_ServerPlatformSingleplayer_$callClinit = function () {};
+                nmn_EnumConnectionState_$callClinit();
+                var player = new nmep_EntityPlayerMP();
+                player.$world0 = { $isRemote: 0 };
+                player.$entityUniqueID = nle_EaglercraftUUID__init_0(Long_ZERO, Long_ZERO);
+                player.$foodStats = new nmu_FoodStats();
+                player.$foodStats.$foodSaturationLevel = 5;
+                player.$capabilities = new nmep_PlayerCapabilities();
+                nmep_EntityPlayer_addExhaustion(player, exhaustion);
+                var net = new nlesss_IntegratedServerPlayerNetworkManager();
+                net.$playerChannel = $rt_str('fixture-local-channel');
+                net.$packetState = nmn_EnumConnectionState_PLAY;
+                ju_HashMap_put(nless_EaglerIntegratedServerWorker_openChannels, net.$playerChannel, net);
+                nlesss_IntegratedServerPlayerNetworkManager_temporaryBuffer = nmn_PacketBuffer__init_(inb_Unpooled_buffer(256));
+                player.$connection0 = new nmn_NetHandlerPlayServer();
+                player.$connection0.$netManager = net;
+                // Yield at the IPC boundary once, without replacing native packet framing.
+                var post = nlessi_ServerPlatformSingleplayer_sendPacketTeaVM$js_body$_7;
+                var yielded = false;
+                nlessi_ServerPlatformSingleplayer_sendPacketTeaVM$js_body$_7 = function (channel, bytes) {
+                    if ($rt_resuming()) $rt_nativeThread().status = 0;
+                    else if (!yielded) {
+                        yielded = true;
+                        $rt_suspend(function (resume) { setTimeout(resume, 0); });
+                        return;
+                    }
+                    post(channel, bytes);
+                };
+                $rt_startThread(function () { nme_EntityLivingBase_onUpdate(player); }, done);
+            };
+        `;
+        const source = client.slice(0, at) + '\n' + epilogue + workerRig + '\n' + client.slice(at);
+        const blob = sb.__rig.workerBlob(source, '\n');
+        vm.runInContext(await blob.text(), worker, { timeout: 60000 });
+        let readyAtStart = false;
+        worker._startGate(() => { readyAtStart = !!worker.server; });
+        listeners.get('message')({ data: { msg: 'native-start' } });
+        await worker.__forgejsServerReady;
+        await Promise.resolve();
+        check('the worker blob loads the JAR before native startup continues', readyAtStart && worker.__forgejsRun.ok,
+            JSON.stringify({ errors, log: worker.__forgejsRun && worker.__forgejsRun.log }));
+        const updateType = worker.server.eventType('net.minecraftforge.event.entity.living.LivingEvent$LivingUpdateEvent');
+        // Stop vanilla beyond the Forge seam: the fixture has no loaded world.
+        worker.server.bus.registerOne(updateType, {}, event => { worker.seenUpdate = (worker.seenUpdate || 0) + 1; event.setCanceled(true); }, { priority: worker.ForgeJS.require('tools/forgejs/eventbus.js').EventPriority.LOWEST });
+        const result = await Promise.race([new Promise(resolve => { worker._done = resolve; vm.runInContext("_update(1.5, _done)", worker, { timeout: 3000 }); }),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('server tick stalled')), 2000))]);
+        if (result && result.stack) throw result;
+        check('the native integrated connection resumes and frames both JAR messages once', worker.seenUpdate === 1 && wire.length === 2 &&
+            wire.every(packet => packet.ch === 'fixture-local-channel'), JSON.stringify({ wire: wire.map(packet => packet.ch), seen: worker.seenUpdate, result: String(result), unbound: worker.server.unbound(), failure: worker.server.bus.lastFailure }));
+        for (const frame of wire) sb.__rig.handleWire(fakeMinecraft, frame.dat);
+        for (const frame of wire) sb.__rig.drainTask(fakeMinecraft);
+        check('the worker JAR updates both stats over the native packet codec',
+            fakeMinecraft.$player.$foodStats.$foodExhaustionLevel === 1.5 &&
+            fakeMinecraft.$player.$foodStats.$foodSaturationLevel === 5,
+            JSON.stringify({ stats: fakeMinecraft.$player.$foodStats, failures: worker.server.bus.lastFailure, errors }));
+        rects.length = 0;
+        liveRuntime.bus.post(liveRuntime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Pre', {
+            elementType: liveRuntime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'].FOOD,
+            partialTicks: 1, resolution: { getScaledWidth: () => 854, getScaledHeight: () => 480 }
+        }));
+        check('the HUD displays exhaustion produced by the native server player',
+            JSON.stringify(rects) === JSON.stringify([[488, 441, 51, 18, 30, 9]]), JSON.stringify(rects));
+    } catch (error) {
+        check('the integrated worker fixture completes', false, String(error && error.stack || error));
+    }
+    try {
+        let localRuntime;
+        const install = bridge.useSingleplayerRuntime;
+        bridge.useSingleplayerRuntime = runtime => { localRuntime = runtime; install(runtime); };
+        const started = new Promise(resolve => sb.__rig.startLocal(resolve));
+        check('forced same-thread startup waits for server-side JAR initialization', !sb.__localStarted);
+        const result = await started;
+        if (result && result.stack) throw result;
+        check('same-thread startup keeps its server registry separate from the client',
+            sb.__localStarted === 1 && localRuntime && localRuntime.initEvent([]).getSide().isServer()
+            && localRuntime.registry !== liveRuntime.registry && sb.__forgejsRuntime === liveRuntime
+            && localRuntime.registry.getChannel('appleskin').discriminators.size === 2);
+    } catch (error) {
+        check('the same-thread startup fixture completes', false, String(error && error.stack || error));
     }
     sb.__rig && typeof sb.__rig.setMinecraft === 'function' && sb.__rig.setMinecraft(null);
 

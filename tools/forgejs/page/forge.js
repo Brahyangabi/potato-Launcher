@@ -15,7 +15,7 @@
  * is recorded in `window.__forgejsRun` and reported, and the game carries on — which
  * is also the only way to find out where the next wall is without a debugger.
  */
-(function () {
+(function forgePage(window, serverSide) {
   'use strict';
 
   var cfg = window.__forgejsConfig || {};
@@ -565,7 +565,7 @@
      * suspend, so that is what this answers — and it re-reads it, because the
      * instance does not exist until the game creates it. */
     var theMinecraft = clientInstance();
-    mount('net.minecraft.client.Minecraft', 'getMinecraft', function () {
+    if (!serverSide) mount('net.minecraft.client.Minecraft', 'getMinecraft', function () {
       return clientInstance() || theMinecraft || null;
     }, theMinecraft ? 'static instance' : 'not created yet');
 
@@ -583,6 +583,13 @@
             typeof bridge.scheduleRunnable === 'function') return bridge.scheduleRunnable;
         return resolve(owner, member, spelled, descriptor);
       });
+      /* TeaVM inlined the FoodStats saturation setter into the native health
+       * packet handler. Keep the original method callable by JAR bytecode. */
+      if (!resolve('net.minecraft.util.FoodStats', 'setFoodSaturationLevel', 'func_75119_b', '(F)V')) {
+        mount('net.minecraft.util.FoodStats', 'setFoodSaturationLevel', function (stats, value) {
+          stats.$foodSaturationLevel = value;
+        }, 'native FoodStats field');
+      }
       /* `getstatic` runs a class's `<clinit>` on the JVM, and this build keeps it as
        * `jsClass_$callClinit`: an enum constant or a registry static read before the
        * client touched the class would otherwise be `null` */
@@ -1069,6 +1076,18 @@
         });
       });
       run.fileOwners = owners;
+      if (serverSide) {
+        var bridge = window.forgejsClient;
+        var server = runtimeModule.createRuntime({ srg: srg, side: 'SERVER',
+          sendToPlayer: bridge.queuePlayerPayload });
+        var serverJar = new bindModule.JarModule({ files: files, runtime: server });
+        server.useJar(serverJar);
+        mountClient(server);
+        runPhases(server, serverJar, fileModule);
+        bridge.useSingleplayerRuntime(server);
+        return run;
+      }
+
       var perJar = maps.map(function (one) { return one.size; });
       note('unzip', files.size + ' entries' + (maps.length > 1 ? ' from ' + maps.length + ' jars (' + perJar.join('+') + ')' : ''));
       /* the jars this launch loaded, so a texture the client lacks can still be
@@ -2485,6 +2504,8 @@
     run.config = file.read().length + ' bytes of config';
     note('phases', 'done: ' + jar.calls.length + ' interpreted calls, '
       + run.unbound.length + ' unbound');
+
+    if (serverSide) { run.ok = true; return run; }
 
     /* from here on the loader rides the client's own HUD render; the probe stays
      * only to say what is missing while no frame has arrived yet */
@@ -4359,6 +4380,26 @@
     window.setTimeout(function () { whenClientReady(callback, left - 1); }, 250);
   }
 
+  if (serverSide) {
+    return window.__forgejsServerReady = start();
+  }
+
+  var localServer;
+  if (window.forgejsClient && window.forgejsClient.prepareSingleplayer) {
+    window.forgejsClient.prepareSingleplayer(function () {
+      if (!localServer) {
+        var scope = {
+          ForgeJS: window.ForgeJS, ForgeJarMeta: window.ForgeJarMeta,
+          __forgejsConfig: cfg, __forgejsMods: window.__forgejsMods,
+          __forgejsModClass: window.__forgejsModClass,
+          forgejsClient: window.forgejsClient, console: window.console
+        };
+        localServer = forgePage(scope, true);
+      }
+      return localServer;
+    });
+  }
+
   note('waiting');
   whenClientReady(function () {
     note('client', 'classes are up');
@@ -4366,4 +4407,4 @@
   });
 
   window.forgejsStart = start;
-})();
+})(typeof window === 'undefined' ? self : window, typeof window === 'undefined');

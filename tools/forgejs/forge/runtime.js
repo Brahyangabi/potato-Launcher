@@ -212,7 +212,7 @@ const EVENT_SPECS = {
     methods: { isCancelable() { return false; }, getPhase() { return this.phase || null; } }
   },
   'net.minecraftforge.event.entity.living.LivingEvent$LivingUpdateEvent': {
-    methods: { getEntityLiving() { return this.entity || null; }, getEntity() { return this.entity || null; } }
+    methods: { isCancelable() { return true; }, getEntityLiving() { return this.entity || null; }, getEntity() { return this.entity || null; } }
   },
   'net.minecraftforge.fml.common.gameevent.PlayerEvent$PlayerLoggedInEvent': {
     methods: { getPlayer() { return this.player || null; } }
@@ -329,7 +329,13 @@ function createRuntime(opts = {}) {
    * initialises a class once, and asking twice would re-run a static initialiser */
   const clientClassesInitialized = new Set();
   // One registry per launch, shared by all JARs in that runtime.
-  const registry = new NetworkRegistry();
+  const physicalSide = opts.side === 'SERVER' ? SIDE.SERVER : SIDE.CLIENT;
+  const registry = new NetworkRegistry(physicalSide === SIDE.SERVER && typeof opts.sendToPlayer === 'function'
+    ? (channel, player, message, writer) => {
+      if (!jarModule) throw new Error('network: no JAR for outgoing message');
+      jarModule.invokeJar(message.$jar, 'toBytes', '(Lio/netty/buffer/ByteBuf;)V', [writer], message);
+      opts.sendToPlayer(channel, player, writer.finish());
+    } : null);
   const messageHandlers = new WeakMap();
   const minecraft = () => invoke({ owner: 'net.minecraft.client.Minecraft', name: 'getMinecraft',
     desc: '()Lnet/minecraft/client/Minecraft;', kind: 'invokestatic', args: [] });
@@ -771,7 +777,7 @@ function createRuntime(opts = {}) {
     return {
       suggestedConfig: file,
       modMetadata: mod,
-      side: SIDE.CLIENT,
+      side: physicalSide,
       getSuggestedConfigurationFile() { return this.suggestedConfig; },
       getModMetadata() { return this.modMetadata; },
       getSide() { return this.side; },
@@ -824,7 +830,7 @@ function createRuntime(opts = {}) {
     return {
       modMetadata: mod,
       getModMetadata() { return this.modMetadata; },
-      getSide() { return SIDE.CLIENT; }
+      getSide() { return physicalSide; }
     };
   }
 
@@ -833,7 +839,7 @@ function createRuntime(opts = {}) {
     return {
       modMetadata: mod,
       getModMetadata() { return this.modMetadata; },
-      getSide() { return SIDE.CLIENT; }
+      getSide() { return physicalSide; }
     };
   }
 
@@ -1126,7 +1132,7 @@ function createRuntime(opts = {}) {
 
     if (owner === 'net.minecraftforge.fml.relauncher.FMLLaunchHandler'
       && (spec.name === 'side' || spec.name === 'getSide')) {
-      return SIDE.CLIENT;
+      return physicalSide;
     }
 
     if (owner === 'net.minecraftforge.fml.common.Loader') {
@@ -1369,8 +1375,8 @@ function createRuntime(opts = {}) {
   };
 
   const fmlStub = {
-    getSide: () => SIDE.CLIENT,
-    getEffectiveSide: () => SIDE.CLIENT,
+    getSide: () => physicalSide,
+    getEffectiveSide: () => physicalSide,
     getInstance: () => fmlStub
   };
 

@@ -292,7 +292,7 @@ Running it needed three things that are easy to miss and impossible to fake:
   sees `null` where the mod expects its own object. Classes initialise once,
   superclasses first, as the JVM does.
 * **Networking exists even offline.** `registerMessage` must succeed and be
-  recorded; `sendToServer` has nobody to send to in single-player, so sends are
+  recorded; the client-to-server Forge route is not implemented, so those sends are
   accepted and marked undelivered instead of pretending.
 * **The JDK is the mod's own language runtime** — `HashMap.put` answering the
   previous value, `List.add` answering a boolean, an iterator running out,
@@ -906,18 +906,23 @@ The exhaustion rendering fixture supplies a nonzero value deliberately. It does
 not prove the live client receives one. Vanilla `SPacketUpdateHealth` contains
 health, food level and saturation, not exhaustion, and the compiled player's
 `addExhaustion` only updates the authoritative (non-remote) world. The jar's
-server-side `SyncHandler` sends `MessageExhaustionSync` via Forge networking;
-ForgeJS now accepts the client's native custom-payload packet on a channel
-registered by a loaded JAR. The byte discriminator selects a client-side
-registration, the JAR's `fromBytes` decodes the payload with a bounded reader,
-and the JAR's `onMessage` receives the client-side `MessageContext`. The fixture
-encodes bytes with the JAR, passes them through the native packet hook without
-moving its read index, and drains the native scheduled-task queue before
-asserting the updated food stats. Unknown registrations and truncated data do
-not deliver an update.
+server-side `SyncHandler` sends `MessageExhaustionSync` via Forge networking.
+In singleplayer, the integrated worker loads the selected JARs and server-side
+ForgeJS runtime before continuing native startup. Forced same-thread mode also
+uses an isolated runtime, so server listeners and JAR statics do not overwrite
+the client ones. The compiled server posts `LivingUpdateEvent` at the head of
+the living update and `PlayerLoggedInEvent` after connection setup.
 
-This is a receive path, not Forge server support: sends are still undelivered,
-no Forge handshake is synthesized, and the integrated server worker does not
-yet load JARs or post their server-side living updates. The vanilla/Realms
-server does not send these messages. No exhaustion value is inferred from
-movement.
+`SimpleNetworkWrapper.sendTo` calls the registered JAR message's `toBytes`,
+prefixes the discriminator, and sends a native `SPacketCustomPayload` on the
+player's existing connection. The client uses the registered JAR's `fromBytes`
+and `onMessage`, including any task the handler schedules. Neither the server
+transport nor the HUD infers exhaustion from movement.
+
+The compiled-client test exercises worker bootstrap, native player exhaustion,
+JAR event handling, native packet framing across a TeaVM suspension, client
+packet decoding, and the HUD after the JAR's scheduled task. In a separate
+Chromium smoke test, moving and jumping in a real singleplayer world increased
+server exhaustion from zero and the client HUD grew an 11-pixel underlay.
+These hooks are not a full Forge server lifecycle or network stack: client-to-server messages, broadcasts, mod handshakes, and
+Realms servers are not added by this feature.
