@@ -60,7 +60,7 @@ there is no automatic cloud retention and project quota still applies.
 
 Managed mode replaces the manual ticket workflow for the existing Render service.
 Use a fresh ephemeral `/data`; back up any world you already care about before
-switching modes. This is a trusted whitelist pilot, not a public hosting service.
+switching modes. Keep Realm management restricted to trusted operators.
 
 1. Apply migrations 009 and 010, then allowlist the pilot operator by inserting
    their Supabase Auth user UUID into `public.render_realm_operators` in the SQL
@@ -85,6 +85,8 @@ Render spin-down. The pilot does not save when the last player disconnects; save
 explicitly before leaving. Do not use this with untrusted players: launcher
 permissions authorize slot operations, not individual Minecraft connections.
 Players on the active Realm’s whitelist can connect directly to that world.
+If the owner saves a blank list, anyone with the address can connect while the
+Realm is running.
 Crisps and its storage are not changed by managed mode.
 
 ### Settings the pilot exposes
@@ -119,12 +121,14 @@ and death messages. Settings apply at the next Play; the game rules are sent by
 the controller's private Paper console. Existing worlds keep their creation
 settings. User command permissions and plugins are not editable from ForgeJS.
 
-**Per-Realm whitelist:** Apply migration 014 and deploy the updated image. In
+**Per-Realm whitelist:** Apply migrations 014 and 015 and deploy the updated image. In
 **Realms → Edit settings**, enter exact Minecraft names separated by commas or
 new lines. A nonempty list replaces (does not extend) the fallback `WHITELIST`
-for that Realm; include yourself. Clear the list to go back to the fallback.
-Only the owner can edit it, and it applies on the next Play. The server stays
-private. This is not launcher-account verification or a per-player command role.
+for that Realm; include yourself. A blank list opens it to anyone with the
+server address, subject to the normal login plugin and player cap. Existing
+Realms that inherit the fallback keep it until you save an explicit list or
+save the field blank. Only the owner can edit access, and changes apply on
+the next Play. This is not launcher-account verification or a command role.
 
 **Delete Realm:** Apply migration 013, then use **Delete Realm** on a stopped
 Realm. Deletion removes it from ForgeJS and frees one of the owner’s Realm

@@ -44,13 +44,18 @@ command_to_server() {
 }
 
 start() {
+  local access=true names=PilotOne,PilotTwo
+  if [[ $1 == B ]]; then access=false; names=; fi
   phase="start $1"
   echo "$phase"
   docker run -d --name "$slot" --memory=512m --memory-swap=512m --cpus=1 \
-    -e EULA=TRUE -e WHITELIST=PilotOne,PilotTwo -e PILOT_FLAT_WORLD=TRUE -e REALMS_PVP=false \
+    -e EULA=TRUE -e "WHITELIST=$names" -e PILOT_FLAT_WORLD=TRUE -e REALMS_PVP=false \
+    -e REALMS_SLOT_MODE=managed -e "REALMS_WHITELIST_ENABLED=$access" \
     -v "$active:/data" --entrypoint bash "$image" \
     -c 'mkfifo /tmp/slot-console; exec 3<>/tmp/slot-console; exec /opt/realms-start.sh -nojline <&3' >/dev/null
   wait_for_log 'Done ('
+  grep -Fx "white-list=$access" "$active/server.properties"
+  if [[ $access == false ]]; then grep -Fx '[]' "$active/whitelist.json"; fi
 }
 
 spawn_position() {

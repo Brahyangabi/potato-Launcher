@@ -120,13 +120,16 @@ def run(root=Path('/data')):
                     settings = task['settings']
                     env = {**os.environ, 'REALMS_SEED': settings.get('seed') or '', 'REALMS_WORLD_TYPE': settings['world'],
                            'REALMS_DIFFICULTY': settings['difficulty'], 'REALMS_GAME_MODE': settings['mode']}
+                    env['REALMS_WHITELIST_ENABLED'] = 'true'
                     names = settings.get('whitelist')
                     if names is not None:
-                        if not isinstance(names, list) or not 1 <= len(names) <= 100 or any(
+                        if not isinstance(names, list) or len(names) > 100 or any(
                             not isinstance(name, str) or not re.fullmatch('[a-zA-Z0-9_]{1,16}', name) for name in names
                         ) or len({name.lower() for name in names}) != len(names):
                             raise ValueError('Invalid saved Realm whitelist')
                         env['WHITELIST'] = ','.join(names)
+                        if not names:
+                            env['REALMS_WHITELIST_ENABLED'] = 'false'
                     for flag, (key, default) in SERVER_FLAGS.items():
                         value = settings.get(flag)
                         env[key] = json.dumps(value if type(value) is bool else default)

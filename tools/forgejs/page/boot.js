@@ -2055,7 +2055,7 @@
     var whitelist = field('Minecraft whitelist (optional)', el('textarea'));
     whitelist.rows = 3; whitelist.maxLength = 1800; whitelist.spellcheck = false;
     whitelist.placeholder = 'PlayerOne, PlayerTwo';
-    form.appendChild(el('p', 'fj-v', 'Use exact Minecraft usernames, separated by commas or new lines. Leave blank to use the server’s existing whitelist. Include your own name so you can join.'));
+    form.appendChild(el('p', 'fj-v', 'Use exact Minecraft usernames, separated by commas or new lines. Leave blank to allow anyone with the server address to join. For a private Realm, include your own name.'));
     var flags = [
       ['structures', 'Generate structures', true], ['pvp', 'Player versus player', true],
       ['nether', 'Allow Nether access', true], ['flight', 'Allow client flight (does not grant flying)', false],
@@ -2120,6 +2120,9 @@
         var card = el('section', 'pot-crisp-card'); list.appendChild(card);
         card.appendChild(el('div', 'fj-n', realm.name));
         card.appendChild(el('div', 'fj-v', realm.saved ? 'Checkpoint saved' : 'No checkpoint yet'));
+        var names = realm.settings && realm.settings.whitelist;
+        card.appendChild(el('div', 'fj-v', !Array.isArray(names) ? 'Access: server whitelist (legacy)' :
+          names.length ? 'Access: Realm whitelist' : 'Access: anyone with the server address'));
         if (realm.id !== data.active || data.state === 'error') {
           button(card, 'Delete Realm', function () {
             if (busy || pendingJoin) return;
@@ -2195,7 +2198,7 @@
         status.textContent = message;
         return;
       }
-      settings.whitelist = names.length ? names : null;
+      settings.whitelist = names;
       flags.forEach(function (entry) { settings[entry[0]] = entry[3].checked; });
       request(editing ? 'edit' : 'create', editing, name.value, settings);
     });

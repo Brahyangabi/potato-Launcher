@@ -6,20 +6,34 @@ if [[ ${EULA:-} != TRUE ]]; then
   exit 1
 fi
 
-# These are exact Minecraft names, not launcher login identities.
-if [[ ! ${WHITELIST:-} =~ ^[A-Za-z0-9_]{1,16}(,[A-Za-z0-9_]{1,16})*$ ]]; then
-  echo 'Set WHITELIST to Minecraft usernames separated by commas (no spaces).' >&2
-  exit 1
-fi
-IFS=, read -r -a players <<< "$WHITELIST"
-declare -A seen_players=()
-for player in "${players[@]}"; do
-  if [[ ${seen_players[${player,,}]+set} ]]; then
-    echo 'Use distinct Minecraft usernames in WHITELIST.' >&2
-    exit 1
-  fi
-  seen_players[${player,,}]=1
-done
+# A managed Realm may explicitly open access; absent settings fail closed.
+whitelist_enabled=${REALMS_WHITELIST_ENABLED:-true}
+players=()
+case $whitelist_enabled in
+  true)
+    # These are exact Minecraft names, not launcher login identities.
+    if [[ ! ${WHITELIST:-} =~ ^[A-Za-z0-9_]{1,16}(,[A-Za-z0-9_]{1,16})*$ ]]; then
+      echo 'Set WHITELIST to Minecraft usernames separated by commas (no spaces).' >&2
+      exit 1
+    fi
+    IFS=, read -r -a players <<< "$WHITELIST"
+    declare -A seen_players=()
+    for player in "${players[@]}"; do
+      if [[ ${seen_players[${player,,}]+set} ]]; then
+        echo 'Use distinct Minecraft usernames in WHITELIST.' >&2
+        exit 1
+      fi
+      seen_players[${player,,}]=1
+    done
+    ;;
+  false)
+    if [[ ${REALMS_SLOT_MODE:-off} != managed ]]; then
+      echo 'Open access is available only in managed mode.' >&2
+      exit 1
+    fi
+    ;;
+  *) echo 'Invalid whitelist state.' >&2; exit 1 ;;
+esac
 max_players=${REALMS_MAX_PLAYERS:-20}
 if [[ ! $max_players =~ ^[1-9][0-9]{0,4}$ ]] || (( max_players > 65535 )); then
   echo 'Set REALMS_MAX_PLAYERS to a positive integer (default 20).' >&2
@@ -85,7 +99,7 @@ cat > /data/server.properties <<EOF
 server-port=$SERVER_PORT
 server-ip=0.0.0.0
 online-mode=false
-white-list=true
+white-list=$whitelist_enabled
 max-players=$max_players
 view-distance=3
 difficulty=$difficulty

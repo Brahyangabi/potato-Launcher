@@ -56,6 +56,12 @@ async function test() {
         assert.equal(calls.at(-1).id, 'a');
         assert.equal(calls.at(-1).settings.keepInventory, true);
         assert.deepEqual(Array.from(calls.at(-1).settings.whitelist), ['PilotOne', 'PilotTwo', 'PilotThree']);
+        button('Edit settings').click();
+        whitelist.value = '';
+        form.dispatchEvent(new window.Event('submit', { cancelable: true }));
+        await tick();
+        assert.deepEqual(Array.from(calls.at(-1).settings.whitelist), []);
+        assert.match(doc.querySelector('.pot-content').textContent, /Access: anyone with the server address/);
         button('Play').click();
         await tick();
         assert.deepEqual(wakes, ['https://potato-launcher.onrender.com/realms-wake']);
