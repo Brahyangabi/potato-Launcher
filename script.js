@@ -250,7 +250,10 @@ const GX_SERVERS = [
 ];
 
 function injectServersIntoHtml(html) {
+    const fullscreen = typeof installPotatoGameFullscreen === 'function'
+        ? `(${installPotatoGameFullscreen.toString()})(window);` : '';
     const injection = `<script>
+${fullscreen}
 (function(){
   var toAdd = ${JSON.stringify(GX_SERVERS)};
   function doInject() {
@@ -1323,7 +1326,9 @@ function createAbout(url) {
     const win = window.open();
     win.document.body.style.margin = '0';
     win.document.body.style.height = '100vh';
+    win.document.body.setAttribute('data-potato-game-stage', '');
     const iframe = win.document.createElement('iframe');
+    iframe.allowFullscreen = true;
     iframe.style.border = 'none';
     iframe.style.width = '100%';
     iframe.style.height = '100%';

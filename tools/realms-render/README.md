@@ -22,6 +22,14 @@ The image patches vanilla at build time: legacy Paperclip exceeded the runtime h
 
 ## Next pilot: private cloud checkpoints (opt-in)
 
+Cloud checkpoints also save the Realm's LoginSecurity SQLite database after a
+confirmed shutdown. Existing registrations then survive Save & Stop and the
+next wake; `/login` may still be required. Older checkpoints did not include
+registrations, so affected players may need to register once more and complete
+a successful checkpoint. The database contains password hashes: keep these
+archives private. This does not add persistence to standalone mode without
+cloud checkpoints.
+
 This is an **operator-run** A → B → A rehearsal, not the launcher’s slot allocator.
 The normal service is unchanged unless `REALMS_SLOT_MODE` is set. Use disposable
 worlds. Do not enable this on top of an existing world you want to keep: the pilot

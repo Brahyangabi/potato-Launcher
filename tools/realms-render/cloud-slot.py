@@ -8,6 +8,8 @@ import shutil
 from pathlib import Path
 import re
 import signal
+import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 import tarfile
@@ -21,6 +23,9 @@ MAX_ARCHIVE = 40 * 1024 * 1024
 MAX_EXPANDED = 400 * 1024 * 1024
 MAX_ENTRIES = 20000
 ID_FILE = 'realm-id'
+AUTH_DIR = Path('plugins/LoginSecurity')
+AUTH_DB = AUTH_DIR / 'LoginSecurity.db'
+AUTH_ENTRY = AUTH_DB.as_posix()
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -62,6 +67,52 @@ def upload(url, source):
                 raise ValueError('checkpoint upload rejected')
 
 
+def auth_path(root):
+    for relative in (Path('plugins'), AUTH_DIR, AUTH_DB):
+        if (root / relative).is_symlink():
+            raise ValueError('unexpected LoginSecurity symlink')
+    return root / AUTH_DB
+
+
+def has_slot_state(root):
+    auth_path(root)
+    return any((root / name).exists() or (root / name).is_symlink()
+               for name in (*WORLD_DIRS, AUTH_DIR))
+
+
+def clear_auth(root):
+    auth_path(root)
+    folder = root / AUTH_DIR
+    if folder.exists():
+        shutil.rmtree(folder)
+
+
+def add_auth_snapshot(root, archive, remaining):
+    database = auth_path(root)
+    if not database.exists():
+        return
+    if not database.is_file() or remaining < 0 or database.stat().st_size > remaining:
+        raise ValueError('invalid or oversized LoginSecurity database')
+    with tempfile.TemporaryDirectory(prefix='realm-auth-') as work:
+        snapshot = Path(work) / 'auth.db'
+        try:
+            with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as source:
+                page_size = source.execute('PRAGMA page_size').fetchone()[0]
+                page_count = source.execute('PRAGMA page_count').fetchone()[0]
+                if page_size * page_count > remaining:
+                    raise ValueError('LoginSecurity database exceeds checkpoint limit')
+                with closing(sqlite3.connect(snapshot)) as dest:
+                    source.backup(dest)
+        except sqlite3.Error as error:
+            raise ValueError('could not snapshot LoginSecurity database') from error
+        if snapshot.stat().st_size > remaining:
+            raise ValueError('LoginSecurity snapshot exceeds checkpoint limit')
+        entry = archive.gettarinfo(str(snapshot), arcname=AUTH_ENTRY)
+        entry.mode = 0o600
+        with snapshot.open('rb') as data:
+            archive.addfile(entry, data)
+
+
 def checkpoint(root, dest, realm):
     if not (root / 'world/level.dat').is_file():
         raise ValueError('Paper did not write level.dat')
@@ -85,6 +136,7 @@ def checkpoint(root, dest, realm):
                 if count > MAX_ENTRIES or total > MAX_EXPANDED:
                     raise ValueError('checkpoint exceeds pilot limits')
                 archive.add(path, arcname=path.relative_to(root).as_posix(), recursive=False)
+        add_auth_snapshot(root, archive, MAX_EXPANDED - total if count < MAX_ENTRIES else -1)
     if dest.stat().st_size > MAX_ARCHIVE:
         raise ValueError('compressed checkpoint exceeds pilot limit')
 
@@ -103,7 +155,7 @@ class BoundedTar:
 
 
 def restore(source, root, realm):
-    if any((root / world).exists() or (root / world).is_symlink() for world in WORLD_DIRS):
+    if has_slot_state(root):
         raise ValueError('refusing to replace a non-empty slot')
     with tempfile.TemporaryDirectory(dir=root, prefix='.restore-') as staging:
         stage = Path(staging)
@@ -121,6 +173,13 @@ def restore(source, root, realm):
                 if name == ID_FILE and member.isfile() and member.size <= 36:
                     valid_id = archive.extractfile(member).read() == realm.encode('ascii')
                     continue
+                if name == AUTH_ENTRY and member.isfile():
+                    dest = stage / AUTH_DB
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with dest.open('xb') as out:
+                        shutil.copyfileobj(archive.extractfile(member), out, length=65536)
+                    dest.chmod(0o600)
+                    continue
                 if bits[0] not in WORLD_DIRS or bits[-1] == 'session.lock':
                     raise ValueError('unexpected checkpoint path')
                 dest = stage.joinpath(*bits)
@@ -132,6 +191,10 @@ def restore(source, root, realm):
                         shutil.copyfileobj(archive.extractfile(member), out, length=65536)
         if not valid_id or not (stage / 'world/level.dat').is_file():
             raise ValueError('wrong realm or missing world metadata')
+        if (stage / AUTH_DB).is_file():
+            target = auth_path(root)
+            target.parent.mkdir(parents=True, exist_ok=False)
+            (stage / AUTH_DB).rename(target)
         for world in WORLD_DIRS:
             if (stage / world).exists():
                 (stage / world).rename(root / world)
@@ -156,7 +219,7 @@ def run():
         if urllib.parse.urlsplit(put).path == urllib.parse.urlsplit(get).path:
             raise ValueError('use a new object for the next checkpoint')
     root = Path('/data')
-    if any((root / world).exists() or (root / world).is_symlink() for world in WORLD_DIRS):
+    if has_slot_state(root):
         raise ValueError('cloud pilot requires a fresh data directory')
     with tempfile.TemporaryDirectory(prefix='realm-slot-') as work:
         save = Path(work) / 'checkpoint.tar.gz'
