@@ -70,6 +70,7 @@ def run(root=Path('/data')):
         return base + prefix + 'forgejs-render-realms/' + realm + '/' + generation + '.tar.gz'
 
     def clear():
+        archives.clear_auth(root)
         for name in archives.WORLD_DIRS:
             path = root / name
             if path.exists() or path.is_symlink():
@@ -85,7 +86,7 @@ def run(root=Path('/data')):
             process = None
 
     # Never discard pre-existing saves on a manual/development deployment.
-    if any((root / name).exists() or (root / name).is_symlink() for name in archives.WORLD_DIRS):
+    if archives.has_slot_state(root):
         raise ValueError('Managed mode needs a fresh /data directory')
     archive = root / '.managed-save.tar.gz'
     ready = stopped_cleanly = False

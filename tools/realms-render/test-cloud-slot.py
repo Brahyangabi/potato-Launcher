@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import importlib.util
 import io
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 import tarfile
 from tempfile import TemporaryDirectory
@@ -56,11 +58,39 @@ class CloudSlotTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 slot.restore(downloaded, fresh, 'world-a')
 
+    def test_login_security_survives_restore_without_leaking_to_next_slot(self):
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            active = root / 'active'
+            database = active / slot.AUTH_DB
+            database.parent.mkdir(parents=True)
+            (database.parent / 'database.yml').write_text('not checkpointed')
+            (active / 'world').mkdir()
+            (active / 'world/level.dat').touch()
+            archive = root / 'save.tar.gz'
+            with closing(sqlite3.connect(database)) as conn:
+                conn.execute('PRAGMA journal_mode=WAL')
+                conn.execute('CREATE TABLE accounts (name TEXT)')
+                conn.execute("INSERT INTO accounts VALUES ('FixturePlayer')")
+                conn.commit()
+                slot.checkpoint(active, archive, 'realm-a')
+            fresh = root / 'fresh'
+            fresh.mkdir()
+            slot.restore(archive, fresh, 'realm-a')
+            restored = fresh / slot.AUTH_DB
+            with closing(sqlite3.connect(restored)) as conn:
+                self.assertEqual(conn.execute('SELECT name FROM accounts').fetchone(), ('FixturePlayer',))
+            self.assertEqual(restored.stat().st_mode & 0o777, 0o600)
+            self.assertFalse((restored.parent / 'database.yml').exists())
+            slot.clear_auth(fresh)
+            self.assertFalse(restored.exists())
+            self.assertTrue((fresh / 'world/level.dat').exists())
+
     def test_rejects_traversal_and_symlinks(self):
         with TemporaryDirectory() as work:
             root = Path(work)
             archive = root / 'test.tar.gz'
-            for name, link in [('world/../escaped', False), ('world/link', True)]:
+            for name, link in [('world/../escaped', False), ('world/link', True), ('plugins/LoginSecurity/database.yml', False), (slot.AUTH_ENTRY, True)]:
                 with tarfile.open(archive, 'w:gz') as out:
                     entry = tarfile.TarInfo(name)
                     if link:
