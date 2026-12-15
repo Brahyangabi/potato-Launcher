@@ -554,7 +554,7 @@ async function forgeJsPageSource() {
      * stale bundle is obviously wrong; a stale *boot* is worse in a quieter way —
      * the panel keeps printing the old sentence for a bug that is already fixed,
      * which reads as "still broken". The page files move together. */
-    const v = '?v=167';
+    const v = '?v=170';
     const all = await Promise.all([
         get('tools/forgejs/page/epilogue.js' + v),
         get('tools/forgejs/page/boot.js' + v),
@@ -638,6 +638,7 @@ function injectForgeJsIntoHtml(html, versionId, page) {
     const jarUrl = carriedJars.length ? carriedJars[0].url : null;
     const config = '<script>window.__forgejsConfig = ' + asJson({
         instance: patch.instance, minecraft: patch.minecraft, patch: 'forgejs', assetBase: assetBase,
+        workerScripts: ['runtime.js', '../jar-meta.js', 'forge.js'].map(file => abs('tools/forgejs/page/' + file + '?v=170')),
         jarUrl: jarUrl, jars: carriedJars, srgUrl: abs('tools/forgejs/data/mcp-1.12.2.json'),
         modClass: (first && first.mainClass) || null,
         /* the line the title screen shows: what is running, and on how many mods */

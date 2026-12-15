@@ -23,6 +23,151 @@
 (function () {
   'use strict';
 
+  /* Both logical server modes execute these same TeaVM symbols. Keep the
+   * JAR runtime separate from the page, even in single-thread mode. */
+  function singleplayer(global, bridge, worker) {
+    var runtime = null;
+    var collecting = null;
+    var prepare = null;
+    var prepared = false;
+    bridge.useSingleplayerRuntime = function (value) { runtime = value; };
+    bridge.queuePlayerPayload = function (channel, player, bytes) {
+      if (!collecting) throw new Error('ForgeJS sendTo requires an active server event');
+      if (player && player.$connection0) collecting.push({ channel: channel, connection: player.$connection0, bytes: bytes });
+    };
+
+    /* Native packet methods may suspend. Resume the same operation on the
+     * same TeaVM thread before proceeding to the next packet or vanilla call. */
+    function eventHook(original, event, entityIndex, after) {
+      return function () {
+        var thread = $rt_nativeThread(), state = null, result, item;
+        if ($rt_resuming()) {
+          state = thread.pop();
+        } else if (runtime) {
+          var target = arguments[entityIndex];
+          if (target && target.$world0 && !target.$world0.$isRemote) {
+            state = { args: arguments, packets: [], index: 0, step: 0, stage: after ? 0 : 1 };
+          }
+        }
+        if (!state) {
+          result = original.apply(null, arguments);
+          if ($rt_suspending()) thread.push(null);
+          return result;
+        }
+        if (state.stage === 0) {
+          result = original.apply(null, state.args);
+          if ($rt_suspending()) { thread.push(state); return; }
+          state.stage = 1;
+        }
+        if (state.stage === 1) {
+          var entity = state.args[entityIndex];
+          if (runtime && entity && entity.$world0 && !entity.$world0.$isRemote) {
+            var previous = collecting;
+            collecting = state.packets;
+            try {
+              state.canceled = runtime.bus.postFromClient(runtime.makeEvent(event,
+                after ? { player: entity } : { entity: entity }));
+            } finally { collecting = previous; }
+          }
+          state.stage = 2;
+        }
+        if (state.stage === 2) {
+          while (state.index < state.packets.length) {
+            item = state.packets[state.index];
+            if (state.step === 0) {
+              var bytes = inb_Unpooled_buffer0($rt_createByteArrayFromData(new Int8Array(item.bytes)), item.bytes.length);
+              if ($rt_suspending()) { thread.push(state); return; }
+              bytes.$writerIndex1 = item.bytes.length;
+              item.packet = nmnps_SPacketCustomPayload__init_($rt_str(item.channel), nmn_PacketBuffer__init_(bytes));
+              state.step = 1;
+            }
+            nmn_NetHandlerPlayServer_sendPacket(item.connection, item.packet);
+            if ($rt_suspending()) { thread.push(state); return; }
+            state.index++;
+            state.step = 0;
+          }
+          state.stage = 3;
+        }
+        if (after || state.canceled) return;
+        result = original.apply(null, state.args);
+        if ($rt_suspending()) thread.push(state);
+        return result;
+      };
+    }
+
+    if (typeof nme_EntityLivingBase_onUpdate !== 'function' ||
+        typeof nmsm_ServerConfigurationManager_initializeConnectionToPlayer !== 'function') return;
+    nme_EntityLivingBase_onUpdate = eventHook(nme_EntityLivingBase_onUpdate,
+      'net.minecraftforge.event.entity.living.LivingEvent$LivingUpdateEvent', 0, false);
+    nmsm_ServerConfigurationManager_initializeConnectionToPlayer = eventHook(
+      nmsm_ServerConfigurationManager_initializeConnectionToPlayer,
+      'net.minecraftforge.fml.common.gameevent.PlayerEvent$PlayerLoggedInEvent', 2, true);
+
+    if (worker) {
+      var listen = nlessit_WorkerMain_setOnMessage$js_body$_3;
+      var starting = false;
+      nlessit_WorkerMain_setOnMessage$js_body$_3 = function (start) {
+        listen(function (message) {
+          if (starting) return;
+          starting = true;
+          if (!global.__forgejsServerReady) {
+            try { global.importScripts.apply(global, global.__forgejsConfig.workerScripts); }
+            catch (error) { global.console.error('[forgejs] integrated worker loading failed', error); }
+          }
+          Promise.resolve(global.__forgejsServerReady).catch(function (error) {
+            global.console.error('[forgejs] integrated worker loading failed', error);
+          }).then(function () { start(message); });
+        });
+      };
+      return;
+    }
+
+    bridge.prepareSingleplayer = function (load) { prepare = load; };
+    var start = nlesi_ClientPlatformSingleplayer_startIntegratedServer;
+    nlesi_ClientPlatformSingleplayer_startIntegratedServer = function (forced) {
+      var thread = $rt_nativeThread();
+      if ($rt_resuming()) {
+        var gate = thread.pop();
+        if (gate) { forced = gate.forced; thread.status = 0; }
+      } else if (thread && prepare && !prepared && (forced ||
+          (nleit_TeaVMClientConfigAdapter_instance && nleit_TeaVMClientConfigAdapter_instance.$singleThreadMode))) {
+        thread.suspend(function (resume) {
+          Promise.resolve().then(prepare).catch(function (error) {
+            console.error('[forgejs] singleplayer loading failed', error);
+          }).then(function () { prepared = true; resume(); });
+        });
+        thread.push({ forced: forced });
+        return;
+      }
+      var result = start(forced);
+      if ($rt_suspending()) thread.push(null);
+      return result;
+    };
+
+    var inline = nlesi_ClientPlatformSingleplayer_loadIntegratedServerSourceInline$js_body$_5;
+    nlesi_ClientPlatformSingleplayer_loadIntegratedServerSourceInline$js_body$_5 = function (script, suffix) {
+      var config = global.__forgejsConfig;
+      if (!config || !config.workerScripts || !config.jars || !config.jars.length || !script.text) return inline(script, suffix);
+      var settings = { __forgejsConfig: config, __forgejsMods: global.__forgejsMods,
+        __forgejsModClass: global.__forgejsModClass, __forgejsIntegratedWorker: true };
+      return new $rt_globals.Blob(['Object.assign(self,' + JSON.stringify(settings) + ');\n',
+        script.text, suffix], { type: 'text/javascript;charset=utf8' });
+    };
+  }
+
+  if (typeof window === 'undefined') {
+    if (typeof self !== 'undefined' && self.__forgejsIntegratedWorker) {
+      try {
+        var serverBridge = self.forgejsClient = {
+          lookup: function (name) { try { return eval(name); } catch (error) { return null; } },
+          deobf: function () { return nleit_TeaVMRuntimeDeobfuscator_getAllClasses(); }
+        };
+        singleplayer(self, serverBridge, true);
+      } catch (error) { self.console.error('[forgejs] integrated worker loading failed', error); }
+    }
+    return;
+  }
+
   /* ?forgejs=0 launches the client with none of this spliced code running.
    *
    * It exists for one question, the one a launch that stops on the splash screen
@@ -1027,6 +1172,7 @@
   } catch (e) { /* no canvas prototype here: nothing to adjust */ }
 
   var C = window.forgejsClient = window.forgejsClient || {};
+  if (typeof nlesi_ClientPlatformSingleplayer_startIntegratedServer === 'function') singleplayer(window, C, false);
 
   /* ---------- the bisect ----------
    *
@@ -1376,28 +1522,41 @@
     }
     var remember = C.wrap(renderName, function (original) {
       return function ($this, $stack, $x, $y) {
+        var thread = $rt_nativeThread();
+        var item = $rt_resuming() ? thread.pop() : $stack;
         var previous = tooltip.stack;
-        tooltip.stack = $stack || null;
-        try { return original($this, $stack, $x, $y); }
-        finally { tooltip.stack = previous; }
+        tooltip.stack = item || null;
+        try {
+          var result = original($this, $stack, $x, $y);
+          if ($rt_suspending()) thread.push(item);
+          return result;
+        } finally { tooltip.stack = previous; }
       };
     });
     if (remember !== 'wrapped') {
       tooltip.error = 'renderToolTip: ' + remember;
       return (tooltip.hooked = 'not hooked');
     }
+    /* Inventory calls the captured virtual entry; creative and recipe screens
+     * also call the base implementation directly. Route both through one hook. */
+    var hookedRender = C.lookup(renderName);
+    var virtual = C.wrapMethod('nmcg_GuiScreen', '$renderToolTip', function () {
+      return function (stack, x, y) { return hookedRender(this, stack, x, y); };
+    });
+    if (virtual !== 'wrapped') tooltip.error = 'virtual renderToolTip: ' + virtual;
     var verdict = C.wrap(drawnName, function (original) {
       return function ($this, $lines, $x, $y) {
+        var thread = $rt_nativeThread();
+        var args = $rt_resuming() ? thread.pop() : [$this, $lines, $x, $y];
         var out = original($this, $lines, $x, $y);
-        var busy = false;
-        try { busy = typeof $rt_suspending === 'function' && $rt_suspending(); } catch (e) { busy = true; }
-        if (busy || !tooltip.stack) return out;
+        if ($rt_suspending()) { thread.push(args); return out; }
+        if (!tooltip.stack) return out;
         try {
-          var box = tooltipBox($this, $lines, $x, $y);
+          var box = tooltipBox.apply(null, args);
           if (!box) return out;
           tooltip.drawn++;
           if (typeof window.forgejsRenderTooltip === 'function') {
-            window.forgejsRenderTooltip(tooltip.stack, $lines, box.x, box.y, box.width, box.height, box.font);
+            window.forgejsRenderTooltip(tooltip.stack, args[1], box.x, box.y, box.width, box.height, box.font);
             tooltip.posts++;
           }
         } catch (e) {

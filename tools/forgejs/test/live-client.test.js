@@ -348,7 +348,7 @@ const probe = `
   var lineA = $rt_str('First'), lineB = $rt_str('Second');
   ju_ArrayList_add(lines, lineA);
   ju_ArrayList_add(lines, lineB);
-  var tg = new nmcg_GuiMainMenu();
+  var tg = new nmcgi_GuiInventory();
   tg.$width7 = 100; tg.$height10 = 75;
   tg.$fontRendererObj0 = {};
   tg.$itemRender = { $zLevel0: 0 };
@@ -370,7 +370,7 @@ const probe = `
   nmcg_GuiScreen_drawHoveringText(tg, lines, 92, 68);
   R.postedWithNoStack = postings.length;
   draws.length = 0;
-  nmcg_GuiScreen_renderToolTip(tg, stack, 92, 68);
+  tg.$renderToolTip(stack, 92, 68);
   R.itemTooltip = postings;
   R.tooltipAfterItem = window.forgejsClient.tooltipState();
 

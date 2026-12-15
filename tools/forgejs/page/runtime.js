@@ -8415,8 +8415,8 @@
   /* ---------- tools/forgejs/forge/network.js ---------- */
   def("tools/forgejs/forge/network.js", {}, function (module, exports, require) {
   /* Forge 1.12.x SimpleIndexedCodec: a one-byte discriminator followed by
-   * the bytes the registered IMessage decodes. Inbound custom payloads are
-   * supported here; the send methods still only record undelivered messages. */
+   * the bytes the registered IMessage reads or writes. A server-side runtime can
+   * supply a targeted player transport; unsupported sends remain undelivered. */
 
   class PayloadByteBuf {
     constructor(bytes) {
@@ -8440,12 +8440,40 @@
     readDouble() { return this.read('getFloat64', 8); }
   }
 
+  class PayloadWriter {
+    constructor(id) {
+      this.bytes = new Uint8Array(32);
+      this.offset = 0;
+      this.writeByte(id);
+    }
+    write(method, size, value) {
+      const end = this.offset + size;
+      if (end > 1048576) throw new RangeError('network: message exceeds native custom payload limit');
+      if (end > this.bytes.length) {
+        const larger = new Uint8Array(Math.max(end, this.bytes.length * 2));
+        larger.set(this.bytes);
+        this.bytes = larger;
+      }
+      new DataView(this.bytes.buffer)[method](this.offset, value, false);
+      this.offset = end;
+      return this;
+    }
+    writeByte(value) { return this.write('setInt8', 1, value); }
+    writeBoolean(value) { return this.writeByte(value ? 1 : 0); }
+    writeShort(value) { return this.write('setInt16', 2, value); }
+    writeInt(value) { return this.write('setInt32', 4, value); }
+    writeFloat(value) { return this.write('setFloat32', 4, value); }
+    writeDouble(value) { return this.write('setFloat64', 8, value); }
+    finish() { return this.bytes.slice(0, this.offset); }
+  }
+
   class SimpleNetworkWrapper {
-    constructor(channelName) {
+    constructor(channelName, sendToPlayer) {
       this.channelName = String(channelName || '');
       this.discriminators = new Map();      /* discriminator -> { handler, message, side } */
       this.sent = [];                       /* accepted and dropped, for tests to see */
       this.received = 0;
+      this.sendToPlayer = sendToPlayer;
     }
 
     /** Forge signature: (Class handler, Class message, int discriminator, Side side) */
@@ -8468,13 +8496,22 @@
       return true;
     }
 
-    /* ---------- sends: accepted, recorded, and nobody is listening ---------- */
+    /* ---------- targeted delivery; unsupported routes are recorded ---------- */
     sendToServer(message) {
       this.sent.push({ to: 'server', message, delivered: false });
       return this;
     }
 
     sendTo(message, player) {
+      if (this.sendToPlayer) {
+        for (const [id, entry] of this.discriminators) {
+          if (!entry.side || !entry.side.isClient() || !entry.message || entry.message.$class !== message.$jar) continue;
+          const writer = new PayloadWriter(id);
+          this.sendToPlayer(this.channelName, player, message, writer);
+          return this;
+        }
+        throw new Error('network: no client discriminator for the outgoing message');
+      }
       this.sent.push({ to: player || 'player', message, delivered: false });
       return this;
     }
@@ -8502,13 +8539,14 @@
 
   /** `NetworkRegistry.INSTANCE` */
   class NetworkRegistry {
-    constructor() {
+    constructor(sendToPlayer) {
       this.channels = new Map();
+      this.sendToPlayer = sendToPlayer;
     }
 
     newSimpleChannel(name) {
       const key = String(name || '');
-      if (!this.channels.has(key)) this.channels.set(key, new SimpleNetworkWrapper(key));
+      if (!this.channels.has(key)) this.channels.set(key, new SimpleNetworkWrapper(key, this.sendToPlayer));
       return this.channels.get(key);
     }
 
@@ -9765,7 +9803,7 @@
       methods: { isCancelable() { return false; }, getPhase() { return this.phase || null; } }
     },
     'net.minecraftforge.event.entity.living.LivingEvent$LivingUpdateEvent': {
-      methods: { getEntityLiving() { return this.entity || null; }, getEntity() { return this.entity || null; } }
+      methods: { isCancelable() { return true; }, getEntityLiving() { return this.entity || null; }, getEntity() { return this.entity || null; } }
     },
     'net.minecraftforge.fml.common.gameevent.PlayerEvent$PlayerLoggedInEvent': {
       methods: { getPlayer() { return this.player || null; } }
@@ -9882,7 +9920,13 @@
      * initialises a class once, and asking twice would re-run a static initialiser */
     const clientClassesInitialized = new Set();
     // One registry per launch, shared by all JARs in that runtime.
-    const registry = new NetworkRegistry();
+    const physicalSide = opts.side === 'SERVER' ? SIDE.SERVER : SIDE.CLIENT;
+    const registry = new NetworkRegistry(physicalSide === SIDE.SERVER && typeof opts.sendToPlayer === 'function'
+      ? (channel, player, message, writer) => {
+        if (!jarModule) throw new Error('network: no JAR for outgoing message');
+        jarModule.invokeJar(message.$jar, 'toBytes', '(Lio/netty/buffer/ByteBuf;)V', [writer], message);
+        opts.sendToPlayer(channel, player, writer.finish());
+      } : null);
     const messageHandlers = new WeakMap();
     const minecraft = () => invoke({ owner: 'net.minecraft.client.Minecraft', name: 'getMinecraft',
       desc: '()Lnet/minecraft/client/Minecraft;', kind: 'invokestatic', args: [] });
@@ -10324,7 +10368,7 @@
       return {
         suggestedConfig: file,
         modMetadata: mod,
-        side: SIDE.CLIENT,
+        side: physicalSide,
         getSuggestedConfigurationFile() { return this.suggestedConfig; },
         getModMetadata() { return this.modMetadata; },
         getSide() { return this.side; },
@@ -10377,7 +10421,7 @@
       return {
         modMetadata: mod,
         getModMetadata() { return this.modMetadata; },
-        getSide() { return SIDE.CLIENT; }
+        getSide() { return physicalSide; }
       };
     }
 
@@ -10386,7 +10430,7 @@
       return {
         modMetadata: mod,
         getModMetadata() { return this.modMetadata; },
-        getSide() { return SIDE.CLIENT; }
+        getSide() { return physicalSide; }
       };
     }
 
@@ -10679,7 +10723,7 @@
 
       if (owner === 'net.minecraftforge.fml.relauncher.FMLLaunchHandler'
         && (spec.name === 'side' || spec.name === 'getSide')) {
-        return SIDE.CLIENT;
+        return physicalSide;
       }
 
       if (owner === 'net.minecraftforge.fml.common.Loader') {
@@ -10922,8 +10966,8 @@
     };
 
     const fmlStub = {
-      getSide: () => SIDE.CLIENT,
-      getEffectiveSide: () => SIDE.CLIENT,
+      getSide: () => physicalSide,
+      getEffectiveSide: () => physicalSide,
       getInstance: () => fmlStub
     };
 
