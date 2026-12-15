@@ -11,6 +11,8 @@ async function test() {
     try {
         const calls = [], joins = [], wakes = [];
         let state = 'idle', active = null, realms = [];
+        let confirmDelete = false;
+        window.confirm = () => confirmDelete;
         window.fetch = async (url) => { wakes.push(url); };
         window.opener = { PotatoForgeFriends: { open: () => ({
             async realms(action, id, title, settings) {
@@ -18,6 +20,7 @@ async function test() {
                 if (action === 'create') realms.push({ id: 'a', name: title, saved: false, settings });
                 if (action === 'edit') realms[0] = { ...realms[0], name: title, settings };
                 if (action === 'play') { state = 'queued'; active = id; }
+                if (action === 'delete') realms = realms.filter((realm) => realm.id !== id);
                 if (action === 'stop') state = 'saving';
                 return { realms, state, active };
             }
@@ -50,6 +53,7 @@ async function test() {
         await tick();
         assert.deepEqual(wakes, ['https://potato-launcher.onrender.com/realms-wake']);
         assert.equal(button('Join'), undefined);
+        assert.equal(button('Delete Realm'), undefined);
         state = 'ready';
         window.forgejsUI.openOverlay('realms'); await tick();
         button('Join').click(); await tick();
@@ -59,6 +63,15 @@ async function test() {
         button('Save & Stop').click(); await tick();
         assert.equal(calls.at(-1).action, 'stop');
         assert.match(doc.querySelector('.pot-content [role=status]').textContent, /Saving the world/);
+        state = 'idle'; active = null;
+        window.forgejsUI.openOverlay('realms'); await tick();
+        button('Delete Realm').click();
+        assert.equal(calls.at(-1).action, 'list');
+        confirmDelete = true;
+        button('Delete Realm').click(); await tick();
+        assert.equal(calls.at(-1).action, 'delete');
+        assert.equal(button('Delete Realm'), undefined);
+        assert.match(doc.querySelector('.pot-content [role=status]').textContent, /Realm deleted/);
     } finally { window.close(); }
 }
 

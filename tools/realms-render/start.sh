@@ -6,15 +6,23 @@ if [[ ${EULA:-} != TRUE ]]; then
   exit 1
 fi
 
-# Require two explicit pilot names. This is not account authentication.
-if [[ ! ${WHITELIST:-} =~ ^([A-Za-z0-9_]{1,16}),([A-Za-z0-9_]{1,16})$ ]]; then
-  echo 'Set WHITELIST to two Minecraft usernames separated by a comma (no spaces).' >&2
+# These are exact Minecraft names, not launcher login identities.
+if [[ ! ${WHITELIST:-} =~ ^[A-Za-z0-9_]{1,16}(,[A-Za-z0-9_]{1,16})*$ ]]; then
+  echo 'Set WHITELIST to Minecraft usernames separated by commas (no spaces).' >&2
   exit 1
 fi
-first=${BASH_REMATCH[1]}
-second=${BASH_REMATCH[2]}
-if [[ ${first,,} == "${second,,}" ]]; then
-  echo 'Use two distinct Minecraft usernames.' >&2
+IFS=, read -r -a players <<< "$WHITELIST"
+declare -A seen_players=()
+for player in "${players[@]}"; do
+  if [[ ${seen_players[${player,,}]+set} ]]; then
+    echo 'Use distinct Minecraft usernames in WHITELIST.' >&2
+    exit 1
+  fi
+  seen_players[${player,,}]=1
+done
+max_players=${REALMS_MAX_PLAYERS:-20}
+if [[ ! $max_players =~ ^[1-9][0-9]{0,4}$ ]] || (( max_players > 65535 )); then
+  echo 'Set REALMS_MAX_PLAYERS to a positive integer (default 20).' >&2
   exit 1
 fi
 
@@ -33,8 +41,15 @@ offline_uuid() {
     "${digest:13:3}" "$variant" "${digest:17:3}" "${digest:20:12}"
 }
 mkdir -p /data
-printf '[{"name":"%s","uuid":"%s"},{"name":"%s","uuid":"%s"}]\n' \
-  "$first" "$(offline_uuid "$first")" "$second" "$(offline_uuid "$second")" > /data/whitelist.json
+{
+  printf '['
+  separator=''
+  for player in "${players[@]}"; do
+    printf '%s{"name":"%s","uuid":"%s"}' "$separator" "$player" "$(offline_uuid "$player")"
+    separator=,
+  done
+  printf ']\n'
+} > /data/whitelist.json
 # No operators, RCON, query, or public player list management for this pilot.
 printf '[]\n' > /data/ops.json
 printf 'eula=true\n' > /data/eula.txt
@@ -71,7 +86,7 @@ server-port=$SERVER_PORT
 server-ip=0.0.0.0
 online-mode=false
 white-list=true
-max-players=2
+max-players=$max_players
 view-distance=3
 difficulty=$difficulty
 gamemode=$game_mode

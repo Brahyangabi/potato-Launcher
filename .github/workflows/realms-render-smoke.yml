@@ -24,7 +24,7 @@ jobs:
       - name: Boot with the Render Free memory limit and check the gateway
         run: |
           docker run -d --name realms --memory=512m --memory-swap=512m --cpus=0.1 \
-            -e EULA=TRUE -e WHITELIST=PilotOne,PilotTwo -e PILOT_FLAT_WORLD=TRUE -p 127.0.0.1:10000:10000 potato-realms-pilot
+            -e EULA=TRUE -e WHITELIST=PilotOne,PilotTwo,PilotThree -e PILOT_FLAT_WORLD=TRUE -p 127.0.0.1:10000:10000 potato-realms-pilot
           timeout 480 bash -c 'until docker logs realms 2>&1 | grep -q "Done ("; do
             test "$(docker inspect -f "{{.State.Running}}" realms)" = true || exit 1
             sleep 5
@@ -33,6 +33,8 @@ jobs:
           docker logs realms 2>&1 | grep -F 'Enabling LoginSecurity'
           docker exec realms grep -x 'white-list=true' /data/server.properties
           docker exec realms grep -F '"name":"PilotOne"' /data/whitelist.json
+          docker exec realms grep -F '"name":"PilotThree"' /data/whitelist.json
+          docker exec realms grep -x 'max-players=20' /data/server.properties
           node --input-type=module <<'JS'
           const ws = new WebSocket('ws://127.0.0.1:10000/');
           const timer = setTimeout(() => process.exit(1), 15000);
