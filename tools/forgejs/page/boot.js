@@ -2052,6 +2052,10 @@
     var world = select('World type', [['default', 'Default'], ['flat', 'Superflat'], ['large-biomes', 'Large Biomes'], ['amplified', 'Amplified']]);
     var difficulty = select('Difficulty', [['easy', 'Easy'], ['peaceful', 'Peaceful'], ['normal', 'Normal'], ['hard', 'Hard']]);
     var mode = select('Game mode', [['survival', 'Survival'], ['creative', 'Creative'], ['adventure', 'Adventure'], ['spectator', 'Spectator']]);
+    var whitelist = field('Minecraft whitelist (optional)', el('textarea'));
+    whitelist.rows = 3; whitelist.maxLength = 1800; whitelist.spellcheck = false;
+    whitelist.placeholder = 'PlayerOne, PlayerTwo';
+    form.appendChild(el('p', 'fj-v', 'Use exact Minecraft usernames, separated by commas or new lines. Leave blank to use the server’s existing whitelist. Include your own name so you can join.'));
     var flags = [
       ['structures', 'Generate structures', true], ['pvp', 'Player versus player', true],
       ['nether', 'Allow Nether access', true], ['flight', 'Allow client flight (does not grant flying)', false],
@@ -2082,6 +2086,7 @@
       world.value = settings.world || 'default';
       difficulty.value = settings.difficulty || 'easy';
       mode.value = settings.mode || 'survival';
+      whitelist.value = Array.isArray(settings.whitelist) ? settings.whitelist.join('\n') : '';
       seed.disabled = world.disabled = !!realm;
       flags.forEach(function (entry) {
         entry[3].checked = typeof settings[entry[0]] === 'boolean' ? settings[entry[0]] : entry[2];
@@ -2183,6 +2188,14 @@
     form.addEventListener('submit', function (event) {
       event.preventDefault();
       var settings = { seed: seed.value, world: world.value, difficulty: difficulty.value, mode: mode.value };
+      var names = whitelist.value.split(/[,\n]+/).map(function (name) { return name.trim(); }).filter(Boolean);
+      if (names.length > 100 || names.some(function (name) { return !/^[a-zA-Z0-9_]{1,16}$/.test(name); }) ||
+          new Set(names.map(function (name) { return name.toLowerCase(); })).size !== names.length) {
+        message = 'Whitelist must contain up to 100 distinct Minecraft usernames (1–16 letters, digits, or underscores).';
+        status.textContent = message;
+        return;
+      }
+      settings.whitelist = names.length ? names : null;
       flags.forEach(function (entry) { settings[entry[0]] = entry[3].checked; });
       request(editing ? 'edit' : 'create', editing, name.value, settings);
     });

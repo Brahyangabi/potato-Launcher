@@ -84,7 +84,7 @@ The last committed checkpoint is the recovery point after container loss or
 Render spin-down. The pilot does not save when the last player disconnects; save
 explicitly before leaving. Do not use this with untrusted players: launcher
 permissions authorize slot operations, not individual Minecraft connections.
-The trusted whitelisted players can connect directly to whichever world is running.
+Players on the active Realm’s whitelist can connect directly to that world.
 Crisps and its storage are not changed by managed mode.
 
 ### Settings the pilot exposes
@@ -100,8 +100,8 @@ Future per-Realm settings could include PvP, Keep Inventory, mob spawning/griefi
 fire spread, day/night and weather cycles, structures, Nether access, and the world
 border. Keep player cap, view distance and resource-heavy knobs operator-controlled
 until there's a load test at the Free limit. The default server cap is now 20;
-this is not a tested capacity. `REALMS_MAX_PLAYERS` can override it. To allow
-more players, add their exact Minecraft usernames to the existing `WHITELIST`.
+this is not a tested capacity. `REALMS_MAX_PLAYERS` can override it. Add players to each Realm in ForgeJS, or use the existing `WHITELIST` as a
+server-wide fallback.
 
 ### ForgeJS customization and legacy worlds
 
@@ -117,8 +117,14 @@ permissions. The Overworld game-rule toggles are Keep Inventory, mob griefing,
 mob spawning, fire tick, daylight cycle, weather cycle, natural regeneration,
 and death messages. Settings apply at the next Play; the game rules are sent by
 the controller's private Paper console. Existing worlds keep their creation
-settings. User command permissions, plugins, and the server-wide whitelist are
-not editable from ForgeJS.
+settings. User command permissions and plugins are not editable from ForgeJS.
+
+**Per-Realm whitelist:** Apply migration 014 and deploy the updated image. In
+**Realms → Edit settings**, enter exact Minecraft names separated by commas or
+new lines. A nonempty list replaces (does not extend) the fallback `WHITELIST`
+for that Realm; include yourself. Clear the list to go back to the fallback.
+Only the owner can edit it, and it applies on the next Play. The server stays
+private. This is not launcher-account verification or a per-player command role.
 
 **Delete Realm:** Apply migration 013, then use **Delete Realm** on a stopped
 Realm. Deletion removes it from ForgeJS and frees one of the owner’s Realm

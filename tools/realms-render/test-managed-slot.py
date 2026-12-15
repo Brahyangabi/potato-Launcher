@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory() as directory:
         def __init__(self, command, env, stdin):
             assert command == ['/opt/realms-start.sh', '-nojline']
             assert env['REALMS_SEED'] == '12' and 'REALMS_STORAGE_SERVICE_KEY' not in env
+            assert env['WHITELIST'] == ('PilotOne,PilotTwo,PilotThree' if realm == a else 'FallbackPlayer')
             assert env['REALMS_PVP'] == 'false' and env['REALMS_NETHER'] == 'true'
             self.stdin = io.BytesIO()
             level = root / 'world/level.dat'
@@ -82,7 +83,7 @@ with tempfile.TemporaryDirectory() as directory:
                 state = 'idle'
             elif event['event'] == 'save_failed':
                 retries += 1  # emulate pressing Retry Save & Stop
-            return io.BytesIO(json.dumps(dict(state=state, realm=realm, settings=settings,
+            return io.BytesIO(json.dumps(dict(state=state, realm=realm, settings={**settings, 'whitelist': ['PilotOne', 'PilotTwo', 'PilotThree'] if realm == a else None},
                                              checkpoint=checkpoints.get(realm))).encode())
         generation = re.search(r'/([a-f0-9-]+)\.tar\.gz$', url)[1]
         if request.get_method() == 'POST':
@@ -93,7 +94,7 @@ with tempfile.TemporaryDirectory() as directory:
         assert '/object/authenticated/' in url
         return io.BytesIO(storage[generation])
 
-    with patch.dict(managed.os.environ, {'REALMS_STORAGE_PROJECT': 'test', 'REALMS_STORAGE_SERVICE_KEY': 'fake-key'}), \
+    with patch.dict(managed.os.environ, {'REALMS_STORAGE_PROJECT': 'test', 'REALMS_STORAGE_SERVICE_KEY': 'fake-key', 'WHITELIST': 'FallbackPlayer'}), \
          patch.object(managed, 'HTTPServer', Idle), patch.object(managed.subprocess, 'Popen', Paper), \
          patch.object(managed.time, 'sleep'), patch.object(managed.archives.opener, 'open', side_effect=backend):
         try:
