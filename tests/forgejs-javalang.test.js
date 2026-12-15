@@ -182,6 +182,13 @@ check('anyMatch calls the predicate the jar wrote', matched === true, String(mat
   check('and a boxed boolean answers booleanValue',
     runtime.invoke({ kind: 'invokevirtual', owner: 'java.lang.Boolean', name: 'booleanValue',
       desc: '()Z', args: [], receiver: false }) === false);
+  const boxBoolean = (descriptor, value) => runtime.invoke({ kind: 'invokestatic',
+    owner: 'java.lang.Boolean', name: 'valueOf', desc: '(' + descriptor + ')Ljava/lang/Boolean;', args: [value] });
+  check('Boolean.valueOf(boolean) boxes the interpreter’s integer booleans',
+    boxBoolean('Z', 1) === true && boxBoolean('Z', 0) === false);
+  check('Boolean.valueOf(String) parses only case-insensitive true',
+    boxBoolean('Ljava/lang/String;', 'TRUE') === true && boxBoolean('Ljava/lang/String;', '1') === false
+    && boxBoolean('Ljava/lang/String;', ' true ') === false && boxBoolean('Ljava/lang/String;', null) === false);
   check('parseDouble reads the text a config file holds',
     runtime.invoke({ kind: 'invokestatic', owner: 'java.lang.Double', name: 'parseDouble',
       desc: '(Ljava/lang/String;)D', args: [' 0.4 '] }) === 0.4);

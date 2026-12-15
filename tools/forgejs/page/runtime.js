@@ -6976,8 +6976,11 @@
       toString: value => String(value)
     },
     'java.lang.Boolean': {
-      parseBoolean: text => String(text).trim().toLowerCase() === 'true',
-      valueOf: text => (typeof text === 'boolean' ? text : String(text).trim().toLowerCase() === 'true'),
+      parseBoolean: text => typeof text === 'string' && text.toLowerCase() === 'true',
+      // The interpreter stores primitive booleans as 0/1. The descriptor,
+      // not the JS value's type, distinguishes boxing from string parsing.
+      'valueOf(Z)Ljava/lang/Boolean;': value => !!value,
+      'valueOf(Ljava/lang/String;)Ljava/lang/Boolean;': text => typeof text === 'string' && text.toLowerCase() === 'true',
       toString: value => String(!!value),
       compare: (a, b) => (a === b ? 0 : (a ? 1 : -1))
     },
@@ -10728,9 +10731,11 @@
       }
 
       /* a static call on a JDK class: String.format, System.currentTimeMillis */
-      if (spec.kind === 'invokestatic' && own(JDK_COLLECTIONS.STATIC_METHODS, owner)
-          && own(JDK_COLLECTIONS.STATIC_METHODS[owner], spec.name)) {
-        return JDK_COLLECTIONS.STATIC_METHODS[owner][spec.name](...args);
+      if (spec.kind === 'invokestatic' && own(JDK_COLLECTIONS.STATIC_METHODS, owner)) {
+        const methods = JDK_COLLECTIONS.STATIC_METHODS[owner];
+        const signature = spec.name + (spec.desc || '');
+        if (own(methods, signature)) return methods[signature](...args);
+        if (own(methods, spec.name)) return methods[spec.name](...args);
       }
 
       /* `Enum.valueOf(SomeEnum.class, "NAME")` — every jar enum's generated

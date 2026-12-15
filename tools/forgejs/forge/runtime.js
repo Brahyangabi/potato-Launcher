@@ -1208,9 +1208,11 @@ function createRuntime(opts = {}) {
     }
 
     /* a static call on a JDK class: String.format, System.currentTimeMillis */
-    if (spec.kind === 'invokestatic' && own(JDK_COLLECTIONS.STATIC_METHODS, owner)
-        && own(JDK_COLLECTIONS.STATIC_METHODS[owner], spec.name)) {
-      return JDK_COLLECTIONS.STATIC_METHODS[owner][spec.name](...args);
+    if (spec.kind === 'invokestatic' && own(JDK_COLLECTIONS.STATIC_METHODS, owner)) {
+      const methods = JDK_COLLECTIONS.STATIC_METHODS[owner];
+      const signature = spec.name + (spec.desc || '');
+      if (own(methods, signature)) return methods[signature](...args);
+      if (own(methods, spec.name)) return methods[spec.name](...args);
     }
 
     /* `Enum.valueOf(SomeEnum.class, "NAME")` — every jar enum's generated

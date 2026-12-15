@@ -549,8 +549,11 @@ const STATIC_METHODS = {
     toString: value => String(value)
   },
   'java.lang.Boolean': {
-    parseBoolean: text => String(text).trim().toLowerCase() === 'true',
-    valueOf: text => (typeof text === 'boolean' ? text : String(text).trim().toLowerCase() === 'true'),
+    parseBoolean: text => typeof text === 'string' && text.toLowerCase() === 'true',
+    // The interpreter stores primitive booleans as 0/1. The descriptor,
+    // not the JS value's type, distinguishes boxing from string parsing.
+    'valueOf(Z)Ljava/lang/Boolean;': value => !!value,
+    'valueOf(Ljava/lang/String;)Ljava/lang/Boolean;': text => typeof text === 'string' && text.toLowerCase() === 'true',
     toString: value => String(!!value),
     compare: (a, b) => (a === b ? 0 : (a ? 1 : -1))
   },

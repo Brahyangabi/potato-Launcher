@@ -905,6 +905,45 @@ async function checkRealmArchive() {
         jarModule2.invokeJar('dev.tr7zw.skinlayers.mixin.PlayerRendererMixin', 'onCreate',
             '(Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V',
             [{ $class: 'org.spongepowered.asm.mixin.injection.callback.CallbackInfo' }], player);
+        // Exercise the JAR past construction using the actual compiled model.
+        // Supply uniform player flags and stub transforms that need an initialized GL context.
+        const bridge = sb.forgejsClient;
+        const rt = sb.__forgejsRuntime;
+        player.$mainModel = bridge.lookup('nmcm_ModelPlayer__init_0')(0, 0);
+        const partClass = 'dev.tr7zw.skinlayers.render.CustomizableModelPart';
+        const parts = Array.from({ length: 5 }, () => jarModule2.instanceOf(partClass));
+        const entity = new (bridge.lookup('nmce_AbstractClientPlayer'))();
+        entity.$isSneaking = () => 0; // Fixture player has no synced data manager yet.
+        let wearingChecks = 0;
+        const vanillaParts = new Set();
+        const originalCall = rt.client.call;
+        const transforms = new Set(['func_179094_E', 'func_179109_b', 'func_179139_a', 'func_179152_a', 'func_179121_F']);
+        rt.client.call = function (owner, member, ...rest) {
+            if (owner === 'net.minecraft.client.entity.AbstractClientPlayer' && member === 'func_175148_a') {
+                wearingChecks++;
+                return { called: true, value: true };
+            }
+            if (owner === 'net.minecraft.client.model.ModelRenderer' && member === 'func_78794_c') {
+                const [args, receiver] = rest;
+                if (receiver instanceof bridge.lookup('nmcm_ModelRenderer') && args[0] === 0.0625) vanillaParts.add(receiver);
+                return { called: true };
+            }
+            if (owner === 'net.minecraft.client.renderer.GlStateManager' && transforms.has(member)) return { called: true };
+            return originalCall.call(this, owner, member, ...rest);
+        };
+        try {
+            // These parts are intentionally invisible in this fixture: entering their
+            // render method is enough to prove all preceding vanilla/JVM gates ran.
+            const before = jarModule2.calls.length;
+            jarModule2.invokeJar(player.bodyLayer.$jar, 'renderLayers', '(Lnet/minecraft/client/entity/AbstractClientPlayer;[Ldev/tr7zw/skinlayers/render/CustomizableModelPart;F)V',
+                [entity, parts, 0.0625], player.bodyLayer);
+            const renders = jarModule2.calls.slice(before).filter(call => call === partClass + '.render(Z)V').length;
+            check('the JAR reaches all five body-part render methods with the real client model',
+                wearingChecks === 5 && vanillaParts.size === 5 && renders === 5,
+                wearingChecks + ' enabled parts, ' + vanillaParts.size + ' transforms, ' + renders + ' render calls');
+        } finally {
+            rt.client.call = originalCall;
+        }
         layerRun = {
             head: !!player.headLayer,
             body: !!player.bodyLayer,
