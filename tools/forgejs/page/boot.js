@@ -2117,7 +2117,7 @@
         if (!view.isConnected) return;
         if (data.active && data.state === 'queued') wake();
         if (action === 'create' && !data.failed && Array.isArray(data.realms)) form.reset();
-        if (data.failed && action !== 'list') { message = 'The request failed. Check your settings and try again.'; status.textContent = message; }
+        if (data.failed && action !== 'list') { var label = { create: 'Create Realm', play: 'Play', stop: 'Save & Stop' }[action]; message = label + ' failed' + (data.code ? ' (' + data.code + ')' : '') + '. Try again.'; status.textContent = message; }
         else show(data);
       } catch (e) { status.textContent = 'Could not reach Realms. Retrying…'; }
       finally {
