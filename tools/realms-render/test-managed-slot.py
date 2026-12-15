@@ -37,7 +37,8 @@ with tempfile.TemporaryDirectory() as directory:
         def __init__(self, command, env, stdin):
             assert command == ['/opt/realms-start.sh', '-nojline']
             assert env['REALMS_SEED'] == '12' and 'REALMS_STORAGE_SERVICE_KEY' not in env
-            assert env['WHITELIST'] == ('PilotOne,PilotTwo,PilotThree' if realm == a else 'FallbackPlayer')
+            assert env['WHITELIST'] == ('PilotOne,PilotTwo,PilotThree' if realm == a else '')
+            assert env['REALMS_WHITELIST_ENABLED'] == ('true' if realm == a else 'false')
             assert env['REALMS_PVP'] == 'false' and env['REALMS_NETHER'] == 'true'
             self.stdin = io.BytesIO()
             level = root / 'world/level.dat'
@@ -83,7 +84,7 @@ with tempfile.TemporaryDirectory() as directory:
                 state = 'idle'
             elif event['event'] == 'save_failed':
                 retries += 1  # emulate pressing Retry Save & Stop
-            return io.BytesIO(json.dumps(dict(state=state, realm=realm, settings={**settings, 'whitelist': ['PilotOne', 'PilotTwo', 'PilotThree'] if realm == a else None},
+            return io.BytesIO(json.dumps(dict(state=state, realm=realm, settings={**settings, 'whitelist': ['PilotOne', 'PilotTwo', 'PilotThree'] if realm == a else []},
                                              checkpoint=checkpoints.get(realm))).encode())
         generation = re.search(r'/([a-f0-9-]+)\.tar\.gz$', url)[1]
         if request.get_method() == 'POST':
