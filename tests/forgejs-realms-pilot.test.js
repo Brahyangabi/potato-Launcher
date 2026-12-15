@@ -44,11 +44,18 @@ async function test() {
         assert.equal(seed.disabled, true);
         assert.equal(form.elements.structures.disabled, true);
         form.elements.keepInventory.checked = true;
+        const whitelist = form.querySelector('textarea');
+        whitelist.value = 'PilotOne, pilotone';
+        form.dispatchEvent(new window.Event('submit', { cancelable: true }));
+        assert.match(doc.querySelector('.pot-content [role=status]').textContent, /distinct Minecraft usernames/);
+        assert.equal(calls.at(-1).action, 'create');
+        whitelist.value = 'PilotOne, PilotTwo\nPilotThree';
         form.dispatchEvent(new window.Event('submit', { cancelable: true }));
         await tick();
         assert.equal(calls.at(-1).action, 'edit');
         assert.equal(calls.at(-1).id, 'a');
         assert.equal(calls.at(-1).settings.keepInventory, true);
+        assert.deepEqual(Array.from(calls.at(-1).settings.whitelist), ['PilotOne', 'PilotTwo', 'PilotThree']);
         button('Play').click();
         await tick();
         assert.deepEqual(wakes, ['https://potato-launcher.onrender.com/realms-wake']);
