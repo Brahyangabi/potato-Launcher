@@ -6956,6 +6956,14 @@
       doubleToLongBits: value => Number(value)
     },
     'java.lang.Float': {
+      compare: (a, b) => {
+        const x = Math.fround(a), y = Math.fround(b);
+        if (Object.is(x, y)) return 0;
+        if (Number.isNaN(x)) return 1;
+        if (Number.isNaN(y)) return -1;
+        if (x === 0 && y === 0) return Object.is(x, -0) ? -1 : 1;
+        return x < y ? -1 : 1;
+      },
       parseFloat: text => Math.fround(Number(String(text).trim())),
       valueOf: text => Math.fround(Number(String(text).trim())),
       toString: value => String(Math.fround(Number(value))),

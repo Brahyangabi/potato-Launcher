@@ -339,33 +339,40 @@ const probe = `
   R.hookTooltip = window.forgejsClient.hookTooltip();
   R.hookTooltipAgain = window.forgejsClient.hookTooltip();
   R.tooltipState = window.forgejsClient.tooltipState();
-  /* the wrapped tooltip, called the way the client calls it: the box draws with a
-   * null font here (there is no FontRenderer in this harness), so the width comes
-   * back 0 and the point is that the *stack gate* holds — nothing is posted for a
-   * tooltip that has no ItemStack behind it. */
-  var hoverName = null;
-  for (var hn = -1; hn < 10; hn++) {
-    var cand = 'nmcg_GuiScreen_drawHoveringText' + (hn < 0 ? '' : String(hn));
-    var fn = window.forgejsClient.lookup(cand);
-    if (typeof fn === 'function' && fn.length - 1 === 4) { hoverName = cand; break; }
-  }
-  R.hoverName = hoverName;
-  R.postedBefore = window.forgejsClient.tooltipState().posts;
-  if (hoverName) {
-    var lines = new ju_ArrayList();
-    lines.$array1 = $rt_createArray(jl_Object, 0);
-    ju_ArrayList_add(lines, $rt_s(7210));
-    /* a screen instance, so the receiver is the client's own object */
-    var tg = new nmcg_GuiMainMenu();
-    tg.$width7 = 854; tg.$height10 = 480;
-    var postings = 0;
-    globalThis.forgejsRenderTooltip = function () { postings++; };
-    try {
-      window.forgejsClient.lookup(hoverName)(tg, lines, 10, 20, null);
-      R.hoverCall = 'ok';
-    } catch (e) { R.hoverCall = String(e && e.message || e); }
-    R.postedWithNoStack = postings;
-  }
+  /* Drive the real renderToolTip→drawHoveringText call chain. Replace only the
+   * tooltip text producer and canvas-dependent draws. The event must report
+   * the same coordinates the native font call received, including clamping. */
+  R.hoverName = 'nmcg_GuiScreen_drawHoveringText';
+  var lines = new ju_ArrayList();
+  lines.$array1 = $rt_createArray(jl_Object, 0);
+  var lineA = $rt_str('First'), lineB = $rt_str('Second');
+  ju_ArrayList_add(lines, lineA);
+  ju_ArrayList_add(lines, lineB);
+  var tg = new nmcg_GuiMainMenu();
+  tg.$width7 = 100; tg.$height10 = 75;
+  tg.$fontRendererObj0 = {};
+  tg.$itemRender = { $zLevel0: 0 };
+  var stack = new nmi_ItemStack();
+  var draws = [];
+  var postings = [];
+  nmcg_GuiScreen_func_191927_a = function () { return lines; };
+  nmcg_FontRenderer_getStringWidth = function (font, line) { return line === lineA ? 20 : 30; };
+  nmcg_FontRenderer_drawStringWithShadow = function (font, line, x, y) { draws.push([x, y]); };
+  nmcg_Gui_drawGradientRect = function () {};
+  nleo_GlStateManager_$callClinit = function () {};
+  nleo_GlStateManager_disableLighting = nleo_GlStateManager_enableLighting = function () {};
+  nleo_GlStateManager_disableDepth = nleo_GlStateManager_enableDepth = function () {};
+  nmcr_RenderHelper_disableStandardItemLighting = nmcr_RenderHelper_enableStandardItemLighting = function () {};
+  globalThis.forgejsRenderTooltip = function (item, text, x, y, width, height, font) {
+    postings.push({ item: item === stack, lines: text === lines, font: font === tg.$fontRendererObj0,
+      box: [x, y, width, height], draws: draws.slice() });
+  };
+  nmcg_GuiScreen_drawHoveringText(tg, lines, 92, 68);
+  R.postedWithNoStack = postings.length;
+  draws.length = 0;
+  nmcg_GuiScreen_renderToolTip(tg, stack, 92, 68);
+  R.itemTooltip = postings;
+  R.tooltipAfterItem = window.forgejsClient.tooltipState();
 
   globalThis.__R = R;
 } catch (e) { globalThis.__R = { err: e.message, stack: (e.stack || '').split(String.fromCharCode(10)).slice(0, 12) }; }
@@ -436,12 +443,15 @@ check('the tooltip seam is the client\'s own renderToolTip and drawHoveringText 
     JSON.stringify([R.tipFn, R.hoverFn, R.hookTooltip, R.hoverName]));
 check('hooking it twice does not wrap the wrapper', R.hookTooltipAgain === R.hookTooltip,
     JSON.stringify([R.hookTooltip, R.hookTooltipAgain]));
-/* the box needs a FontRenderer, and this harness has none: the client throws where
- * it always would (reading the font), which is the honest outcome here. What the
- * port must not do is post an event for a tooltip no ItemStack is behind. */
+/* Plain text tooltips do not correspond to an ItemStack. */
 check('a tooltip with no ItemStack behind it posts nothing',
     R.postedWithNoStack === 0 && R.tooltipState && R.tooltipState.posts === 0
     && !R.tooltipState.error, JSON.stringify([R.hoverCall, R.postedWithNoStack, R.tooltipState]));
+check('the item tooltip event reports the actual font and clamped text box after native drawing',
+    R.itemTooltip && R.itemTooltip.length === 1 && R.itemTooltip[0].item && R.itemTooltip[0].lines && R.itemTooltip[0].font
+    && JSON.stringify(R.itemTooltip[0].box) === JSON.stringify([46, 49, 30, 20])
+    && JSON.stringify(R.itemTooltip[0].draws) === JSON.stringify([[46, 49], [46, 61]])
+    && R.tooltipAfterItem.posts === 1, JSON.stringify(R.itemTooltip));
 check('the frame report records what a handler draws, in the client\'s terms',
     /wrapped/.test(String(R.drawTraceHook))
     && R.traced && R.traced.length === 1

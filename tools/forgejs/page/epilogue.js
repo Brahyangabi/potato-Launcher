@@ -1317,29 +1317,29 @@
     return { posts: tooltip.posts, drawn: tooltip.drawn, error: tooltip.error, hooked: tooltip.hooked, since: tooltip.since };
   };
 
-  /** the box Forge's event describes, from the client's own font metrics */
-  function tooltipBox(lines, font) {
-    var size = 0;
-    try { size = lines && lines.$size0 ? (lines.$size0 | 0) : 0; } catch (e) { size = 0; }
-    var height = size > 1 ? 8 + 2 + (size - 1) * 10 : 8;
+  /** Match this client's drawHoveringText box, not the cursor that requested it. */
+  function tooltipBox(screen, lines, mouseX, mouseY) {
+    var font = screen && screen.$fontRendererObj0;
+    var size = lines && typeof lines.$size === 'function' ? lines.$size() : 0;
+    if (!font || !size || typeof lines.$get2 !== 'function') return null;
     var width = 0;
-    var measure = font ? C.lookup('nmcg_FontRenderer_getStringWidth') : null;
-    if (size > 0 && typeof measure === 'function') {
-      var arr = lines && lines.$array1 && lines.$array1.data ? lines.$array1.data : null;
-      for (var i = 0; i < size && arr; i++) {
-        var w = measure(font, arr[i]);
-        if (w > width) width = w;
-      }
+    for (var i = 0; i < size; i++) {
+      var line = lines.$get2(i);
+      if ($rt_suspending()) return null;
+      width = Math.max(width, nmcg_FontRenderer_getStringWidth(font, line));
     }
-    return { width: width | 0, height: height | 0, lines: size };
+    var height = size > 1 ? 10 + (size - 1) * 10 : 8;
+    var x = (mouseX + 12) | 0, y = (mouseY - 12) | 0;
+    if (x + width > screen.$width7) x -= 28 + width;
+    if (y + height + 6 > screen.$height10) y = screen.$height10 - height - 6;
+    return { x: x, y: y, width: width, height: height, font: font };
   }
 
   C.hookTooltip = function () {
     if (tooltip.hooked) return tooltip.hooked;
     /* the stack arrives on renderToolTip; the box is drawn in drawHoveringText */
     var renderName = memberName('nmcg_GuiScreen', 'renderToolTip', 3);
-    var drawnName = memberName('nmcg_GuiScreen', 'drawHoveringText', 4)
-      || memberName('nmcg_GuiScreen', 'drawHoveringText');
+    var drawnName = memberName('nmcg_GuiScreen', 'drawHoveringText', 3);
     if (!renderName || !drawnName) {
       tooltip.error = 'this build has no GuiScreen.renderToolTip/drawHoveringText pair';
       return (tooltip.hooked = 'no tooltip functions');
@@ -1357,16 +1357,18 @@
       return (tooltip.hooked = 'not hooked');
     }
     var verdict = C.wrap(drawnName, function (original) {
-      return function ($this, $lines, $x, $y, $font) {
-        var out = original($this, $lines, $x, $y, $font);
+      return function ($this, $lines, $x, $y) {
+        var out = original($this, $lines, $x, $y);
         var busy = false;
         try { busy = typeof $rt_suspending === 'function' && $rt_suspending(); } catch (e) { busy = true; }
         if (busy || !tooltip.stack) return out;
         try {
-          var box = tooltipBox($lines, $font);
+          var box = tooltipBox($this, $lines, $x, $y);
+          if (!box) return out;
           tooltip.drawn++;
           if (typeof window.forgejsRenderTooltip === 'function') {
-            window.forgejsRenderTooltip(tooltip.stack, $lines, $x | 0, $y | 0, box.width, box.height, $font || null);
+            window.forgejsRenderTooltip(tooltip.stack, $lines, box.x, box.y, box.width, box.height, box.font);
+            tooltip.posts++;
           }
         } catch (e) {
           tooltip.error = 'tooltip: ' + (e && e.message ? e.message : String(e));

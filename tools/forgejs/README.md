@@ -889,3 +889,24 @@ packs, launcher settings, name matching, or mod-JAR fallback is used by these
 features. Unmounted or unsupported packs are not substituted. File reads wait
 until the client is up, and a new resource reload replaces the previous snapshot.
 CTM still writes to the live atlas without requesting an atlas rebuild.
+
+### Item tooltip geometry and authoritative exhaustion
+
+The compiled 1.12.2 `GuiScreen.drawHoveringText` takes the lines and cursor
+coordinates, then reads `GuiScreen.$fontRendererObj0` and offsets/clamps the text
+box. `RenderTooltipEvent.PostText` describes the drawn box (as in Forge 1.12.x's
+`GuiUtils`), not the cursor. The live-client fixture now compares the event
+against the native font calls near a screen edge. The live-mod fixture follows
+an item tooltip through the real jar to its food-icon blits, with canvas draws
+stubbed. `new ScaledResolution(Minecraft)` uses the existing client allocation
+and `ScaledResolution.update(Minecraft)`; `Float.compare` follows the client's
+NaN and signed-zero ordering.
+
+The exhaustion rendering fixture supplies a nonzero value deliberately. It does
+not prove the live client receives one. Vanilla `SPacketUpdateHealth` contains
+health, food level and saturation, not exhaustion, and the compiled player's
+`addExhaustion` only updates the authoritative (non-remote) world. The jar's
+server-side `SyncHandler` sends `MessageExhaustionSync` via Forge networking;
+ForgeJS's current `SimpleNetworkWrapper` records sends without delivering them.
+An authoritative integrated-server or compatible remote-server channel still
+needs implementation. No exhaustion value is inferred from movement.

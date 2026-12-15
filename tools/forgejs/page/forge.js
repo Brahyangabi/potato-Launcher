@@ -426,6 +426,18 @@
       }
       try {
         if (factory) return { ok: true, value: factory.apply(null, args || []) };
+        // This Eaglercraft build split the vanilla constructor into allocation
+        // and update(Minecraft), which its own renderer invokes on a reused object.
+        if (!body && owner === 'net.minecraft.client.gui.ScaledResolution' &&
+            desc === '(Lnet/minecraft/client/Minecraft;)V') {
+          var resolutionClass = bridge.lookup(js);
+          var updateResolution = bridge.lookup(js + '_update');
+          if (typeof resolutionClass === 'function' && typeof updateResolution === 'function') {
+            var resolution = new resolutionClass();
+            updateResolution(resolution, args[0]);
+            return { ok: true, value: resolution };
+          }
+        }
         if (!body) {
           return { ok: false, why: 'this build has no ' + owner + ' constructor of arity ' + wanted };
         }

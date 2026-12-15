@@ -189,6 +189,11 @@ check('anyMatch calls the predicate the jar wrote', matched === true, String(mat
   check('Boolean.valueOf(String) parses only case-insensitive true',
     boxBoolean('Ljava/lang/String;', 'TRUE') === true && boxBoolean('Ljava/lang/String;', '1') === false
     && boxBoolean('Ljava/lang/String;', ' true ') === false && boxBoolean('Ljava/lang/String;', null) === false);
+  const compareFloat = (x, y) => runtime.invoke({ kind: 'invokestatic', owner: 'java.lang.Float',
+    name: 'compare', desc: '(FF)I', args: [x, y] });
+  check('Float.compare orders NaN and signed zero as in the native client',
+    compareFloat(NaN, Infinity) === 1 && compareFloat(1, NaN) === -1 && compareFloat(NaN, NaN) === 0
+    && compareFloat(-0, 0) === -1 && compareFloat(0, -0) === 1 && compareFloat(0.3, Math.fround(0.3)) === 0);
   check('parseDouble reads the text a config file holds',
     runtime.invoke({ kind: 'invokestatic', owner: 'java.lang.Double', name: 'parseDouble',
       desc: '(Ljava/lang/String;)D', args: [' 0.4 '] }) === 0.4);
