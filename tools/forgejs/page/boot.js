@@ -2028,7 +2028,7 @@
   var managedRealmOrigin = 'https://potato-launcher.onrender.com';
   function renderRealmPilot(body) {
     body.appendChild(el('h2', 'fj-n', 'Realms'));
-    body.appendChild(el('p', 'fj-v', 'One shared server · two players. Use Save & Stop before switching worlds. Disconnecting alone does not save a checkpoint.'));
+    body.appendChild(el('p', 'fj-v', 'One shared server. Use Save & Stop before switching worlds. Disconnecting alone does not save a checkpoint.'));
     var view = el('div', 'pot-crisps'); body.appendChild(view);
     var status = el('p', 'fj-v', 'Loading Realms…'); status.setAttribute('role', 'status'); view.appendChild(status);
     var list = el('div', 'pot-crisps'); view.appendChild(list);
@@ -2115,6 +2115,14 @@
         var card = el('section', 'pot-crisp-card'); list.appendChild(card);
         card.appendChild(el('div', 'fj-n', realm.name));
         card.appendChild(el('div', 'fj-v', realm.saved ? 'Checkpoint saved' : 'No checkpoint yet'));
+        if (realm.id !== data.active || data.state === 'error') {
+          button(card, 'Delete Realm', function () {
+            if (busy || pendingJoin) return;
+            if (global.confirm('Delete “' + realm.name + '”? It will be removed from your list and can no longer be played. Backup data is retained privately.')) {
+              request('delete', realm.id);
+            }
+          });
+        }
         if (realm.settings && (realm.id !== data.active || data.state === 'error')) {
           button(card, 'Edit settings', function () { if (!busy) edit(realm); });
         }
@@ -2159,8 +2167,12 @@
           edit(null);
           if (action === 'edit') message = 'Settings saved. They apply on the next start.';
         }
-        if (data.busy) { status.textContent = 'Save & Stop this Realm before editing its settings.'; return; }
-        if (data.failed && action !== 'list') { var label = { create: 'Create Realm', edit: 'Save settings', play: 'Play', stop: 'Save & Stop' }[action]; message = label + ' failed' + (data.code ? ' (' + data.code + ')' : '') + '. Try again.'; status.textContent = message; }
+        if (action === 'delete' && Array.isArray(data.realms)) {
+          if (editing === target) edit(null);
+          message = 'Realm deleted.';
+        }
+        if (data.busy) { status.textContent = 'Save & Stop this Realm before ' + (action === 'delete' ? 'deleting it.' : 'editing its settings.'); return; }
+        if (data.failed && action !== 'list') { var label = { create: 'Create Realm', edit: 'Save settings', delete: 'Delete Realm', play: 'Play', stop: 'Save & Stop' }[action]; message = label + ' failed' + (data.code ? ' (' + data.code + ')' : '') + '. Try again.'; status.textContent = message; }
         else show(data);
       } catch (e) { status.textContent = 'Could not reach Realms. Retrying…'; }
       finally {

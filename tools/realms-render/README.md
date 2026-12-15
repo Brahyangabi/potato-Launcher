@@ -6,7 +6,7 @@ A disposable Paper 1.12.2 world with EaglerXServer on the same Java process. Thi
 
 1. Create a **Web Service**, connect this repository, and select the branch containing this folder. Choose **Docker** and **Free**. Do not add a paid instance, disk, or payment method for the pilot.
 2. Set **Root Directory** to `tools/realms-render`. Leave Dockerfile Path and Docker Build Context at their defaults (`./Dockerfile` and `.` relative to the root directory). Leave HTTP Health Check Path blank so Render uses its default TCP check. Render terminates TLS and supplies `PORT`.
-3. Add `EULA=TRUE` only after accepting the [Minecraft EULA](https://aka.ms/MinecraftEULA). Set `WHITELIST` to the two test Minecraft usernames, e.g. `PilotOne,PilotTwo` (use the exact capitalization of your in-game names, not launcher friend handles).
+3. Add `EULA=TRUE` only after accepting the [Minecraft EULA](https://aka.ms/MinecraftEULA). Set `WHITELIST` to a comma-separated list of trusted Minecraft usernames, e.g. `PilotOne,PilotTwo` (use the exact capitalization of your in-game names, not launcher friend handles).
 4. Deploy. Check the logs for Paper's `Done` message and that both EaglercraftXServer and LoginSecurity are enabled without errors. Add `wss://YOUR-SERVICE.onrender.com` in ForgeJS Multiplayer (no port). The first connection after sleep might time out while the game boots.
 5. Each tester should claim their own nickname first with `/register` using a **new, disposable** password; `/login` on subsequent connections if needed. Offline-mode name filtering cannot verify who owns a name, and the first visitor who knows a permitted name could claim it. Do not advertise the endpoint, add operator accounts, or use real account credentials. Delete the service after the test.
 
@@ -60,7 +60,7 @@ there is no automatic cloud retention and project quota still applies.
 
 Managed mode replaces the manual ticket workflow for the existing Render service.
 Use a fresh ephemeral `/data`; back up any world you already care about before
-switching modes. This is a trusted two-name pilot, not a public hosting service.
+switching modes. This is a trusted whitelist pilot, not a public hosting service.
 
 1. Apply migrations 009 and 010, then allowlist the pilot operator by inserting
    their Supabase Auth user UUID into `public.render_realm_operators` in the SQL
@@ -84,7 +84,7 @@ The last committed checkpoint is the recovery point after container loss or
 Render spin-down. The pilot does not save when the last player disconnects; save
 explicitly before leaving. Do not use this with untrusted players: launcher
 permissions authorize slot operations, not individual Minecraft connections.
-The two trusted pilot names can connect directly to whichever world is running.
+The trusted whitelisted players can connect directly to whichever world is running.
 Crisps and its storage are not changed by managed mode.
 
 ### Settings the pilot exposes
@@ -99,7 +99,9 @@ Crisps and its storage are not changed by managed mode.
 Future per-Realm settings could include PvP, Keep Inventory, mob spawning/griefing,
 fire spread, day/night and weather cycles, structures, Nether access, and the world
 border. Keep player cap, view distance and resource-heavy knobs operator-controlled
-until there's a load test at the Free limit. The pilot still has two player slots.
+until there's a load test at the Free limit. The default server cap is now 20;
+this is not a tested capacity. `REALMS_MAX_PLAYERS` can override it. To allow
+more players, add their exact Minecraft usernames to the existing `WHITELIST`.
 
 ### ForgeJS customization and legacy worlds
 
@@ -117,3 +119,8 @@ and death messages. Settings apply at the next Play; the game rules are sent by
 the controller's private Paper console. Existing worlds keep their creation
 settings. User command permissions, plugins, and the server-wide whitelist are
 not editable from ForgeJS.
+
+**Delete Realm:** Apply migration 013, then use **Delete Realm** on a stopped
+Realm. Deletion removes it from ForgeJS and frees one of the owner’s Realm
+slots. Its private checkpoint data is retained; deletion does not purge
+cloud storage. An active or queued Realm cannot be deleted.
