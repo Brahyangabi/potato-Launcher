@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Potato Media Companion",
+  "version": "0.1.0",
+  "description": "Show and control playback from a YouTube tab you connect.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "background": { "service_worker": "worker.js" },
+  "action": { "default_title": "Connect YouTube or open the media overlay" }
+}
