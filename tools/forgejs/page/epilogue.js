@@ -1287,6 +1287,36 @@
     });
   };
 
+  /* Read a copy of the native custom payload without changing its reader index. */
+  C.hookCustomPayload = function (accepts, receive, report) {
+    return C.wrap('nmcn_NetHandlerPlayClient_handleCustomPayload', function (original) {
+      return function (handler, packet) {
+        var out = original(handler, packet);
+        if ($rt_suspending() || !packet) return out;
+        try {
+          var channel = $rt_ustr(nmnps_SPacketCustomPayload_getChannelName(packet));
+          if (!channel || !accepts(channel)) return out;
+          var buf = nmnps_SPacketCustomPayload_getBufferData(packet);
+          if (!buf) return out;
+          var length = nmn_PacketBuffer_readableBytes(buf);
+          if (length < 1 || length > 1048576) return out;
+          var copy = $rt_createByteArray(length);
+          nmn_PacketBuffer_getBytes(buf, nmn_PacketBuffer_readerIndex(buf), copy);
+          if (!$rt_suspending()) receive(channel, new Uint8Array(copy.data), handler);
+        } catch (error) {
+          if (typeof report === 'function') report(error);
+        }
+        return out;
+      };
+    });
+  };
+
+  /* The bundled client's Runnable overload discards the future. Its Callable
+   * path returns it, as Minecraft's original API promises for either overload. */
+  C.scheduleRunnable = function (game, runnable) {
+    return nmc_Minecraft_addScheduledTaskFuture(game, nlef_Executors_callable(runnable));
+  };
+
   /* ---------- tooltips ----------
    * Forge fires RenderTooltipEvent.PostText from GuiScreen.drawHoveringText, at the
    * point where the client has drawn its own box and a mod may add to it. This

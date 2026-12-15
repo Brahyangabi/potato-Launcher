@@ -577,7 +577,12 @@
       /* kept where a report or a test can ask it the same questions the loader
        * asks: "where is this client method", and "does this class exist" */
       window.__forgejsLookup = resolve;
-      runtime.client.useStaticResolver(resolve);
+      runtime.client.useStaticResolver(function (owner, member, spelled, descriptor) {
+        if (owner === 'net.minecraft.client.Minecraft' && member === 'addScheduledTask' &&
+            descriptor === '(Ljava/lang/Runnable;)Lcom/google/common/util/concurrent/ListenableFuture;' &&
+            typeof bridge.scheduleRunnable === 'function') return bridge.scheduleRunnable;
+        return resolve(owner, member, spelled, descriptor);
+      });
       /* `getstatic` runs a class's `<clinit>` on the JVM, and this build keeps it as
        * `jsClass_$callClinit`: an enum constant or a registry static read before the
        * client touched the class would otherwise be `null` */
@@ -2533,6 +2538,16 @@
     installSkyHook();
     installCloudHook();
     installDrawCapture();
+    if (window.forgejsClient && typeof window.forgejsClient.hookCustomPayload === 'function') {
+      run.customPayloadHook = window.forgejsClient.hookCustomPayload(
+        function (channel) { return runtime.registry.hasChannel(channel); },
+        runtime.receiveClientPayload,
+        function (error) {
+          if (!run.customPayloadError) note('network', 'custom payload rejected: ' + String(error && error.message || error));
+          run.customPayloadError = String(error && error.message || error);
+        }
+      );
+    }
     installTooltipHook(runtime);
     installTitleLine(runtime);
     installTick(runtime);
