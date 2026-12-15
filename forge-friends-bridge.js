@@ -55,13 +55,15 @@
             return Object.freeze({
                 async realms(action, target, title, options) {
                     if (active !== account) return { guest: true };
-                    if (!['list', 'create', 'play', 'stop'].includes(action) || (target != null && !uuid(target))) return { failed: true };
+                    if (!['list', 'create', 'play', 'stop'].includes(action) || (target != null && !uuid(target))) return { failed: true, code: 'INVALID_REALM_REQUEST' };
                     const { data, error } = await active.client.rpc('launcher_render_realms', {
                         action, target: target || null, title: title || null, options: options || null
                     });
                     if (active !== account) return { guest: true };
                     if (error?.code === 'PGRST202') return { setup: true };
-                    return error ? { failed: true } : data;
+                    if (!error) return data;
+                    const code = typeof error.code === 'string' && /^[A-Z0-9]{5,10}$/.test(error.code) ? error.code : 'NETWORK';
+                    return { failed: true, code };
                 },
                 async read(heartbeat, endpoint, code) {
                     if (active !== account) return { guest: true };
