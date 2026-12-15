@@ -191,9 +191,6 @@ const LOG4J = {
 /* the JDK's collections, which are the mod's own language runtime */
 const { JavaMap, JavaList, JavaSet } = JDK_COLLECTIONS;
 
-/* the singleton a mod reaches for by name; Forge has exactly one registry */
-const registry = new NetworkRegistry();
-
 /* Forge's event classes, only as far as their methods: a mod calls these from
  * bytecode, so they have to exist for a handler to run at all. */
 const EVENT_SPECS = {
@@ -331,6 +328,15 @@ function createRuntime(opts = {}) {
   /* client classes whose `<clinit>` this port has already asked for: `getstatic`
    * initialises a class once, and asking twice would re-run a static initialiser */
   const clientClassesInitialized = new Set();
+  // One registry per launch, shared by all JARs in that runtime.
+  const registry = new NetworkRegistry();
+  const messageHandlers = new WeakMap();
+  const minecraft = () => invoke({ owner: 'net.minecraft.client.Minecraft', name: 'getMinecraft',
+    desc: '()Lnet/minecraft/client/Minecraft;', kind: 'invokestatic', args: [] });
+  const fmlClientHandler = { getClient: minecraft, getClientPlayerEntity: () => {
+    const game = minecraft();
+    return game ? client.field('net.minecraft.client.Minecraft', game, 'field_71439_g').value || null : null;
+  } };
   let jarModule = null;
   /* Gson is built on the jar reflection above, because what it serialises is a mod's
    * own class: `fromJson(reader, Config.class)` fills the fields the class file
@@ -1133,6 +1139,10 @@ function createRuntime(opts = {}) {
       return [SIDE.CLIENT, SIDE.SERVER];
     }
 
+    if (owner === 'net.minecraftforge.fml.client.FMLClientHandler' && spec.name === 'instance' && spec.kind === 'invokestatic') {
+      return fmlClientHandler;
+    }
+
     if (owner === 'net.minecraftforge.fml.common.FMLCommonHandler') {
       if (spec.name === 'instance') return fmlStub;
     }
@@ -1472,6 +1482,31 @@ function createRuntime(opts = {}) {
     gl: () => glc,
     ENUMS,
     client,
+    receiveClientPayload(channel, bytes, netHandler) {
+      const registered = registry.getChannel(channel);
+      if (!registered || !jarModule) return false;
+      return registered.receive(bytes, SIDE.CLIENT, (registration, buffer) => {
+        const create = type => {
+          const name = reflection.className(type);
+          if (!name || !jarModule.classes.has(name)) throw new Error('network: registered class not in the JAR');
+          const instance = jarModule.instanceOf(name);
+          jarModule.invokeJar(name, '<init>', '()V', [], instance);
+          return instance;
+        };
+        const message = create(registration.message);
+        jarModule.invokeJar(message.$jar, 'fromBytes', '(Lio/netty/buffer/ByteBuf;)V', [buffer], message);
+        let handler = messageHandlers.get(registration);
+        if (!handler) {
+          handler = create(registration.handler);
+          messageHandlers.set(registration, handler);
+        }
+        const context = { side: SIDE.CLIENT, netHandler, getClientHandler: () => netHandler };
+        const reply = jarModule.invokeJar(handler.$jar, 'onMessage',
+          '(Lnet/minecraftforge/fml/common/network/simpleimpl/IMessage;Lnet/minecraftforge/fml/common/network/simpleimpl/MessageContext;)Lnet/minecraftforge/fml/common/network/simpleimpl/IMessage;',
+          [message, context], handler);
+        if (reply != null) throw new Error('network: client replies are not supported');
+      });
+    },
     registry,
     eventType,
     makeEvent,

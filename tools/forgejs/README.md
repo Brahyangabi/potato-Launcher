@@ -907,6 +907,17 @@ not prove the live client receives one. Vanilla `SPacketUpdateHealth` contains
 health, food level and saturation, not exhaustion, and the compiled player's
 `addExhaustion` only updates the authoritative (non-remote) world. The jar's
 server-side `SyncHandler` sends `MessageExhaustionSync` via Forge networking;
-ForgeJS's current `SimpleNetworkWrapper` records sends without delivering them.
-An authoritative integrated-server or compatible remote-server channel still
-needs implementation. No exhaustion value is inferred from movement.
+ForgeJS now accepts the client's native custom-payload packet on a channel
+registered by a loaded JAR. The byte discriminator selects a client-side
+registration, the JAR's `fromBytes` decodes the payload with a bounded reader,
+and the JAR's `onMessage` receives the client-side `MessageContext`. The fixture
+encodes bytes with the JAR, passes them through the native packet hook without
+moving its read index, and drains the native scheduled-task queue before
+asserting the updated food stats. Unknown registrations and truncated data do
+not deliver an update.
+
+This is a receive path, not Forge server support: sends are still undelivered,
+no Forge handshake is synthesized, and the integrated server worker does not
+yet load JARs or post their server-side living updates. The vanilla/Realms
+server does not send these messages. No exhaustion value is inferred from
+movement.

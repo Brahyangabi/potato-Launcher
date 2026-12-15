@@ -200,7 +200,17 @@ try {
      * part of `Minecraft.<init>` and nothing else. */
     const rig = '\n;window.__rig = { setMinecraft: function (m) {'
         + ' nmc_Minecraft_theMinecraft = m; return true; },'
-        + ' setKeyDown: function (fn) { nlei_PlatformInput_keyboardIsKeyDown = fn; return true; } };\n';
+        + ' setKeyDown: function (fn) { nlei_PlatformInput_keyboardIsKeyDown = fn; return true; },'
+        + ' initTasks: function (mc) { mc.$scheduledTasks = ju_LinkedList__init_(); },'
+        + ' drainTask: function (mc) { var next = ju_AbstractSequentialList_remove(mc.$scheduledTasks, 0);'
+        + ' nmu_Util_runTask(next, nmc_Minecraft_LOGGER); },'
+        + ' deliverPayload: function (mc, channel, bytes) {'
+        + ' var buf = inb_Unpooled_buffer0($rt_createByteArrayFromData(new Int8Array(bytes)), bytes.length);'
+        + ' buf.$readerIndex1 = 1; buf.$writerIndex1 = bytes.length;'
+        + ' var packet = new nmnps_SPacketCustomPayload();'
+        + ' packet.$channel1 = $rt_str(channel); packet.$data13 = nmn_PacketBuffer__init_(buf);'
+        + ' nmnps_SPacketCustomPayload_processPacket(packet, { $gameController: mc });'
+        + ' return nmn_PacketBuffer_readerIndex(packet.$data13); } };\n';
     vm.runInContext(client.slice(0, at) + '\n' + epilogue + rig + '\n' + client.slice(at), sb, { timeout: 180000 });
     vm.runInContext(jarMeta, sb, { timeout: 60000 });
     vm.runInContext(runtime, sb, { timeout: 60000 });
@@ -707,6 +717,39 @@ const waitFor = async (predicate, ms) => {
     }
     check('the real food tooltip subscriber reaches a GUI blit', !foodTooltipError && tooltipRects.length > 0,
         JSON.stringify({ foodTooltipError, tooltipRects }));
+    // The sender fixture supplies packet bytes, not a write to the client field.
+    // Let the real packet dispatch, registered JAR decoder/handler and native
+    // client task queue apply the value in exactly that order.
+    const initialExhaustion = fakeMinecraft.$player.$foodStats.$foodExhaustionLevel;
+    const channel = liveRuntime.registry.getChannel('appleskin');
+    const bytes = new Uint8Array(6);
+    bytes[0] = 0xff; // consumed prefix must not be decoded as the discriminator
+    bytes[1] = 1;
+    try {
+        const jar = sb.__forgejsJarModule;
+        const messageClass = 'squeek.appleskin.network.MessageExhaustionSync';
+        const outgoing = jar.instanceOf(messageClass);
+        jar.invokeJar(messageClass, '<init>', '(F)V', [2.75], outgoing);
+        const view = new DataView(bytes.buffer);
+        const output = { writeFloat(value) { view.setFloat32(2, value, false); return this; } };
+        jar.invokeJar(messageClass, 'toBytes', '(Lio/netty/buffer/ByteBuf;)V', [output], outgoing);
+        sb.__rig.initTasks(fakeMinecraft);
+        sb.__rig.deliverPayload(fakeMinecraft, 'unregistered', bytes);
+        check('an unregistered custom payload is ignored', channel.received === 0);
+        const index = sb.__rig.deliverPayload(fakeMinecraft, 'appleskin', bytes);
+        check('the native payload remains unread and the JAR schedules its own task',
+            index === 1 && channel.received === 1 && fakeMinecraft.$player.$foodStats.$foodExhaustionLevel === initialExhaustion,
+            JSON.stringify({ index, received: channel.received, error: R.customPayloadError }));
+        sb.__rig.drainTask(fakeMinecraft);
+        check('the JAR, not the transport, applies the server-supplied exhaustion',
+            fakeMinecraft.$player.$foodStats.$foodExhaustionLevel === 2.75,
+            JSON.stringify(fakeMinecraft.$player.$foodStats));
+        sb.__rig.deliverPayload(fakeMinecraft, 'appleskin', bytes.subarray(0, 3));
+        check('a truncated registered payload cannot enqueue an update', channel.received === 1
+            && /truncated message/.test(R.customPayloadError));
+    } catch (error) {
+        check('the JAR payload fixture completes', false, String(error && error.stack || error));
+    }
     sb.__rig && typeof sb.__rig.setMinecraft === 'function' && sb.__rig.setMinecraft(null);
 
     if (failures.length) {

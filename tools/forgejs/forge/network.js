@@ -1,16 +1,28 @@
-/* Forge's simple network wrapper — offline, so the packets go nowhere, but the API
- * exists because a mod's `init` calls it before anything else can happen.
- *
- * This is the distinction that matters for a launcher: `registerMessage` must
- * succeed and must be recorded (a mod may ask later which discriminator belongs to
- * which handler), while `sendToServer` has nobody to send to in a single-player
- * game with no server. So the sends are accepted and dropped, and nothing pretends
- * a message was delivered.
- *
- * `NetworkRegistry.INSTANCE.newSimpleChannel(name)` is the only way in, which is
- * why the registry is a singleton here — a mod gets one channel per name, as in
- * Forge, and calling it twice returns the same channel.
- */
+/* Forge 1.12.x SimpleIndexedCodec: a one-byte discriminator followed by
+ * the bytes the registered IMessage decodes. Inbound custom payloads are
+ * supported here; the send methods still only record undelivered messages. */
+
+class PayloadByteBuf {
+  constructor(bytes) {
+    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    this.offset = 0;
+  }
+  readableBytes() { return this.view.byteLength - this.offset; }
+  readerIndex() { return this.offset; }
+  read(method, size) {
+    if (this.readableBytes() < size) throw new RangeError('network: truncated message');
+    const value = this.view[method](this.offset, false);
+    this.offset += size;
+    return value;
+  }
+  readByte() { return this.read('getInt8', 1); }
+  readUnsignedByte() { return this.read('getUint8', 1); }
+  readBoolean() { return this.readByte() !== 0; }
+  readShort() { return this.read('getInt16', 2); }
+  readInt() { return this.read('getInt32', 4); }
+  readFloat() { return this.read('getFloat32', 4); }
+  readDouble() { return this.read('getFloat64', 8); }
+}
 
 class SimpleNetworkWrapper {
   constructor(channelName) {
@@ -22,12 +34,22 @@ class SimpleNetworkWrapper {
 
   /** Forge signature: (Class handler, Class message, int discriminator, Side side) */
   registerMessage(handler, message, discriminator, side) {
-    const id = discriminator | 0;
+    const id = (discriminator << 24) >> 24; // Forge stores the discriminator as a signed byte.
     if (this.discriminators.has(id)) {
       throw new Error('network: channel ' + this.channelName + ' already has discriminator ' + id);
     }
     this.discriminators.set(id, { handler, message, side });
     return this;
+  }
+
+  receive(payload, side, dispatch) {
+    if (!(payload instanceof Uint8Array) || payload.length < 1 || payload.length > 1048576) return false;
+    const id = (payload[0] << 24) >> 24;
+    const registration = this.discriminators.get(id);
+    if (!registration || registration.side !== side) return false;
+    dispatch(registration, new PayloadByteBuf(payload.subarray(1)));
+    this.received++;
+    return true;
   }
 
   /* ---------- sends: accepted, recorded, and nobody is listening ---------- */
