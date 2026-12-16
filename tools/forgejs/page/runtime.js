@@ -10226,7 +10226,13 @@
     'org.lwjgl.opengl.GL': GL11
   };
 
+  const ITEM_FLUID_CAPABILITY = Object.freeze({ name: 'net.minecraftforge.fluids.capability.IFluidHandlerItem' });
+  const CAPABILITY_QUERY = '(Lnet/minecraftforge/common/capabilities/Capability;Lnet/minecraft/util/EnumFacing;)';
+
   const FORGE_STATICS = {
+    'net.minecraftforge.fluids.capability.CapabilityFluidHandler': {
+      FLUID_HANDLER_ITEM_CAPABILITY: ITEM_FLUID_CAPABILITY
+    },
     'net.minecraftforge.client.GuiIngameForge': {
       left_height: 39,
       right_height: 39,
@@ -11295,6 +11301,13 @@
         if (spec.name === 'fetchRuntimeMessages' && spec.desc === '(Ljava/lang/Object;)Lcom/google/common/collect/ImmutableList;') {
           return imc.fetch(args[0]);
         }
+      }
+
+      // The stock client has no Forge capability dispatcher on its ItemStacks.
+      // Answer absence only for this registered capability, not arbitrary Forge APIs.
+      if (owner === 'net.minecraft.item.ItemStack' && receiver != null && args[0] === ITEM_FLUID_CAPABILITY) {
+        if (spec.name === 'hasCapability' && spec.desc === CAPABILITY_QUERY + 'Z') return false;
+        if (spec.name === 'getCapability' && spec.desc === CAPABILITY_QUERY + 'Ljava/lang/Object;') return null;
       }
 
       if (owner === PROGRESS_OWNER && spec.kind === 'invokestatic') {
@@ -13521,18 +13534,18 @@
             else if (op === 0xbb) push(host.newObject(insn.className));
             else if (op === 0xbc) push(host.newArray(arrayKind(insn.atype), pop()));
             else if (op === 0xbd) push(host.newArray('ref', pop(), insn.className));
-            else if (op === 0xbe) push(pop().length);
+            else if (op === 0xbe) push(arrayStorage(pop()).length);
             else if (op === 0x2e || op === 0x30 || op === 0x31 || op === 0x32 || op === 0x33 || op === 0x34 || op === 0x35) {
-              const index = pop(); const array = pop();
+              const index = pop(); const array = arrayStorage(pop());
               let v = array[index];
               if (op === 0x31) v = (v << 24) >> 24;
               if (op === 0x34) v = (v << 24) >> 24;
               if (op === 0x35) v = (v << 16) >> 16;
               if (op === 0x2f) push2(v); else push(v);
             }
-            else if (op === 0x2f) { const index = pop(); const array = pop(); push2(array[index]); }
+            else if (op === 0x2f) { const index = pop(); const array = arrayStorage(pop()); push2(array[index]); }
             else if (op === 0x4f || op === 0x50 || op === 0x51 || op === 0x52 || op === 0x53 || op === 0x54 || op === 0x55 || op === 0x56) {
-              const value = pop(); const index = pop(); const array = pop();
+              const value = pop(); const index = pop(); const array = arrayStorage(pop());
               array[index] = op === 0x54 ? ((value << 24) >> 24) : (op === 0x55 ? (value & 0xffff) : (op === 0x56 ? ((value << 16) >> 16) : value));
             }
             else if (op === 0xc0) push(host.checkCast ? host.checkCast(pop(), insn.className) : stack.pop());
@@ -13585,6 +13598,12 @@
         if (pc === undefined) throw new Error('interpreter: exception handler at ' + handler.handlerPc + ' is not an instruction');
       }
     }
+  }
+
+  /* TeaVM wraps native arrays, but JVM operations must read and write the same
+   * backing storage rather than copying references out of the client. */
+  function arrayStorage(array) {
+    return array?.data ?? array;
   }
 
   /** Convert a JS value into the type a Java descriptor promises. */

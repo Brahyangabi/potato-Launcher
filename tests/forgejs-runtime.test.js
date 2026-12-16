@@ -702,6 +702,17 @@ check('and it is still a java exception, so a report can tell it apart',
     check('Forge progress tracks the message and removes completed bars', bar.getMessage() === 'Indexing' && !active().hasNext());
 }
 
+{
+    const cap = 'Lnet/minecraftforge/common/capabilities/Capability;';
+    const fluidItem = runtime.getStatic('net.minecraftforge.fluids.capability.CapabilityFluidHandler',
+        'FLUID_HANDLER_ITEM_CAPABILITY', cap);
+    const query = '(' + cap + 'Lnet/minecraft/util/EnumFacing;)';
+    const stack = {};
+    check('stock stacks report no Forge fluid item provider', fluidItem != null &&
+        call('net.minecraft.item.ItemStack', 'hasCapability', query + 'Z', [fluidItem, null], stack) === false &&
+        call('net.minecraft.item.ItemStack', 'getCapability', query + 'Ljava/lang/Object;', [fluidItem, null], stack) === null);
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

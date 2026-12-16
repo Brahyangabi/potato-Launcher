@@ -154,7 +154,13 @@ const LWJGL_STATICS = {
   'org.lwjgl.opengl.GL': GL11
 };
 
+const ITEM_FLUID_CAPABILITY = Object.freeze({ name: 'net.minecraftforge.fluids.capability.IFluidHandlerItem' });
+const CAPABILITY_QUERY = '(Lnet/minecraftforge/common/capabilities/Capability;Lnet/minecraft/util/EnumFacing;)';
+
 const FORGE_STATICS = {
+  'net.minecraftforge.fluids.capability.CapabilityFluidHandler': {
+    FLUID_HANDLER_ITEM_CAPABILITY: ITEM_FLUID_CAPABILITY
+  },
   'net.minecraftforge.client.GuiIngameForge': {
     left_height: 39,
     right_height: 39,
@@ -1223,6 +1229,13 @@ function createRuntime(opts = {}) {
       if (spec.name === 'fetchRuntimeMessages' && spec.desc === '(Ljava/lang/Object;)Lcom/google/common/collect/ImmutableList;') {
         return imc.fetch(args[0]);
       }
+    }
+
+    // The stock client has no Forge capability dispatcher on its ItemStacks.
+    // Answer absence only for this registered capability, not arbitrary Forge APIs.
+    if (owner === 'net.minecraft.item.ItemStack' && receiver != null && args[0] === ITEM_FLUID_CAPABILITY) {
+      if (spec.name === 'hasCapability' && spec.desc === CAPABILITY_QUERY + 'Z') return false;
+      if (spec.name === 'getCapability' && spec.desc === CAPABILITY_QUERY + 'Ljava/lang/Object;') return null;
     }
 
     if (owner === PROGRESS_OWNER && spec.kind === 'invokestatic') {

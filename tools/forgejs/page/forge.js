@@ -617,6 +617,65 @@
       /* kept where a report or a test can ask it the same questions the loader
        * asks: "where is this client method", and "does this class exist" */
       window.__forgejsLookup = resolve;
+      var nativeRegistryName = bridge.lookup('nmur_RegistryNamespaced_getNameForObject');
+      if (typeof nativeRegistryName === 'function') {
+        [['net.minecraft.item.Item', 'nmi_Item_REGISTRY'],
+          ['net.minecraft.block.Block', 'nmb_Block_REGISTRY']].forEach(function (entry) {
+          mount(entry[0], 'getRegistryName', function (value) {
+            var registry = bridge.lookup(entry[1]);
+            return registry == null ? null : nativeRegistryName(registry, value);
+          }, 'native registry reverse lookup');
+        });
+      }
+      var itemTab = bridge.lookup('nmi_Item_getCreativeTab');
+      if (typeof itemTab === 'function') {
+        mount('net.minecraft.item.Item', 'getCreativeTabs', function (item) {
+          var tab = typeof item.$getCreativeTab === 'function' ? item.$getCreativeTab() : itemTab(item);
+          return [tab];
+        }, 'native item creative tab');
+      }
+      var registryIterator = bridge.lookup('nmur_RegistryNamespaced_iterator');
+      if (typeof registryIterator === 'function') {
+        [['BLOCKS', 'nmb_Block_REGISTRY'], ['ITEMS', 'nmi_Item_REGISTRY']].forEach(function (entry) {
+          runtime.putStatic('net.minecraftforge.fml.common.registry.ForgeRegistries', entry[0],
+            'Lnet/minecraftforge/registries/IForgeRegistry;', {
+              iterator: function () {
+                var cursor = registryIterator(bridge.lookup(entry[1]));
+                return {
+                  hasNext: function () { return cursor.$hasNext(); },
+                  next: function () { return cursor.$next(); }
+                };
+              }
+            });
+        });
+      }
+      var tagCount = bridge.lookup('nmn_NBTTagList_tagCount');
+      var tagAt = bridge.lookup('nmn_NBTTagList_get');
+      if (typeof tagCount === 'function' && typeof tagAt === 'function') {
+        mount('net.minecraft.nbt.NBTTagList', 'iterator', function (list) {
+          var index = 0;
+          return {
+            hasNext: function () { return index < tagCount(list); },
+            next: function () {
+              if (index >= tagCount(list)) throw new Error('java.util.NoSuchElementException');
+              return tagAt(list, index++);
+            }
+          };
+        }, 'native NBT list traversal');
+      }
+      var compoundSize = bridge.lookup('nmn_NBTTagCompound_getSize');
+      if (typeof compoundSize === 'function') {
+        mount('net.minecraft.nbt.NBTTagCompound', 'isEmpty', function (tag) {
+          return compoundSize(tag) === 0;
+        }, 'native compound size');
+      }
+      var newCompound = bridge.lookup('nmn_NBTTagCompound__init_0');
+      var writeStack = bridge.lookup('nmi_ItemStack_writeToNBT');
+      if (typeof newCompound === 'function' && typeof writeStack === 'function') {
+        mount('net.minecraft.item.ItemStack', 'serializeNBT', function (stack) {
+          return writeStack(stack, newCompound());
+        }, 'native stack NBT serialization');
+      }
       runtime.client.useStaticResolver(function (owner, member, spelled, descriptor) {
         if (owner === 'net.minecraft.client.Minecraft' && member === 'addScheduledTask' &&
             descriptor === '(Ljava/lang/Runnable;)Lcom/google/common/util/concurrent/ListenableFuture;' &&

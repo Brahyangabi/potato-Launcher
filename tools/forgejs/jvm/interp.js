@@ -446,18 +446,18 @@ function run(spec) {
           else if (op === 0xbb) push(host.newObject(insn.className));
           else if (op === 0xbc) push(host.newArray(arrayKind(insn.atype), pop()));
           else if (op === 0xbd) push(host.newArray('ref', pop(), insn.className));
-          else if (op === 0xbe) push(pop().length);
+          else if (op === 0xbe) push(arrayStorage(pop()).length);
           else if (op === 0x2e || op === 0x30 || op === 0x31 || op === 0x32 || op === 0x33 || op === 0x34 || op === 0x35) {
-            const index = pop(); const array = pop();
+            const index = pop(); const array = arrayStorage(pop());
             let v = array[index];
             if (op === 0x31) v = (v << 24) >> 24;
             if (op === 0x34) v = (v << 24) >> 24;
             if (op === 0x35) v = (v << 16) >> 16;
             if (op === 0x2f) push2(v); else push(v);
           }
-          else if (op === 0x2f) { const index = pop(); const array = pop(); push2(array[index]); }
+          else if (op === 0x2f) { const index = pop(); const array = arrayStorage(pop()); push2(array[index]); }
           else if (op === 0x4f || op === 0x50 || op === 0x51 || op === 0x52 || op === 0x53 || op === 0x54 || op === 0x55 || op === 0x56) {
-            const value = pop(); const index = pop(); const array = pop();
+            const value = pop(); const index = pop(); const array = arrayStorage(pop());
             array[index] = op === 0x54 ? ((value << 24) >> 24) : (op === 0x55 ? (value & 0xffff) : (op === 0x56 ? ((value << 16) >> 16) : value));
           }
           else if (op === 0xc0) push(host.checkCast ? host.checkCast(pop(), insn.className) : stack.pop());
@@ -510,6 +510,12 @@ function run(spec) {
       if (pc === undefined) throw new Error('interpreter: exception handler at ' + handler.handlerPc + ' is not an instruction');
     }
   }
+}
+
+/* TeaVM wraps native arrays, but JVM operations must read and write the same
+ * backing storage rather than copying references out of the client. */
+function arrayStorage(array) {
+  return array?.data ?? array;
 }
 
 /** Convert a JS value into the type a Java descriptor promises. */

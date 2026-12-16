@@ -316,6 +316,17 @@ check('arraylength answers the length', (() => {
     }) === 4;
 })());
 
+check('native arrays support length, element reads and write-through', (() => {
+    const javaArray = { data: new Int32Array([3, 9]) };
+    return interp.run({
+        args: [javaArray], host: host(),
+        insns: program([
+            insn('aload_0'), insn('iconst_1'), insn('aload_0'), insn('arraylength'), insn('iastore'),
+            insn('aload_0'), insn('iconst_1'), insn('iaload'), insn('ireturn')
+        ])
+    }) === 2 && javaArray.data[1] === 2;
+})());
+
 /* ---------- failing loudly ---------- */
 check('an unimplemented opcode stops by name', (() => {
     /* `jsr`/`ret` are the subroutine pair no compiler has emitted since Java 6, and
