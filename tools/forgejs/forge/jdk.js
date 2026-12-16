@@ -253,7 +253,13 @@ class ImmutableMapBuilder {
       if (keys.some(existing => sameMapKey(key, existing))) throw new Error('java.lang.IllegalArgumentException: duplicate key');
       keys.push(key);
     }
-    return new ImmutableJavaMap(this.entries);
+    const entries = this.compareValues ? this.entries.slice().sort((a, b) => this.compareValues(a[1], b[1])) : this.entries;
+    return new ImmutableJavaMap(entries);
+  }
+  orderEntriesByValue(compare) {
+    if (this.compareValues) throw new Error('java.lang.IllegalStateException: value ordering already set');
+    this.compareValues = compare;
+    return this;
   }
 }
 

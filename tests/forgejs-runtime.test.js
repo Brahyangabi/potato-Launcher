@@ -888,6 +888,48 @@ check('and it is still a java exception, so a report can tell it apart',
     check('inherited clear removes all elements and isEmpty uses virtual size', invoke('isEmpty', '()Z'));
 }
 
+{
+    const assert = require('node:assert/strict');
+    const { JavaList, JavaMap } = require('../tools/forgejs/forge/jdk');
+    const source = new JavaList(['x', 'x']);
+    const construct = (owner, desc, args) => {
+        const holder = runtime.newObject(owner);
+        runtime.construct(holder, owner, desc, args);
+        return holder.$instance;
+    };
+    const copy = construct('java.util.ArrayList', '(Ljava/util/Collection;)V', [source]);
+    const set = construct('java.util.LinkedHashSet', '(Ljava/util/Collection;)V', [source]);
+    check('collection copy constructors consume Java iterators', copy.size() === 2 && set.size() === 1 &&
+        construct('java.util.ArrayList', '(I)V', [8]).isEmpty());
+    const sourceMap = new JavaMap([['second', 2], ['first', 1]]);
+    const owner = 'com.google.common.collect.ImmutableMap';
+    const mapDesc = 'Lcom/google/common/collect/ImmutableMap;';
+    const builderDesc = 'Lcom/google/common/collect/ImmutableMap$Builder;';
+    const snapshot = call(owner, 'copyOf', '(Ljava/util/Map;)' + mapDesc, [sourceMap]);
+    const builder = call(owner, 'builder', '()' + builderDesc);
+    call(owner + '$Builder', 'putAll', '(Ljava/lang/Iterable;)' + builderDesc, [sourceMap.entrySet()], builder);
+    call(owner + '$Builder', 'orderEntriesByValue', '(Ljava/util/Comparator;)' + builderDesc,
+        [{ compare: (a, b) => a - b }], builder);
+    sourceMap.put('third', 3);
+    check('immutable map copy and bulk builder snapshot independently and support value ordering',
+        snapshot.size() === 2 && builder.build().keySet().toArray().join(',') === 'first,second');
+    const view = call('java.util.Collections', 'unmodifiableList', '(Ljava/util/List;)Ljava/util/List;', [source]);
+    source.add('later');
+    const cursor = call('java.util.List', 'iterator', '()Ljava/util/Iterator;', [], view);
+    check('unmodifiable collections are live views and preserve their interface', runtime.isInstance(view, 'java.util.List') &&
+        call('java.util.List', 'get', '(I)Ljava/lang/Object;', [2], view) === 'later' && cursor.next() === 'x');
+    assert.throws(() => cursor.remove(), { $throwable: 'java.lang.UnsupportedOperationException' });
+    assert.throws(() => call('java.util.List', 'add', '(Ljava/lang/Object;)Z', ['blocked'], view),
+        { $throwable: 'java.lang.UnsupportedOperationException' });
+
+    const fieldClient = createClientBindings({ translate: name => name });
+    const enchant = {};
+    check('native enchantment and recipe data aliases resolve explicitly',
+        fieldClient.field('net.minecraft.enchantment.EnchantmentData', { $enchantmentobj: enchant }, 'enchantment').value === enchant &&
+        fieldClient.field('net.minecraft.item.crafting.ShapelessRecipes', { $recipeItems0: source }, 'recipeItems').value === source &&
+        fieldClient.field('net.minecraft.item.crafting.Ingredient', { $field_194140_c: [1] }, 'matchingStacksPacked').value[0] === 1);
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

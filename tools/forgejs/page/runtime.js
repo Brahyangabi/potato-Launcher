@@ -7202,7 +7202,13 @@
         if (keys.some(existing => sameMapKey(key, existing))) throw new Error('java.lang.IllegalArgumentException: duplicate key');
         keys.push(key);
       }
-      return new ImmutableJavaMap(this.entries);
+      const entries = this.compareValues ? this.entries.slice().sort((a, b) => this.compareValues(a[1], b[1])) : this.entries;
+      return new ImmutableJavaMap(entries);
+    }
+    orderEntriesByValue(compare) {
+      if (this.compareValues) throw new Error('java.lang.IllegalStateException: value ordering already set');
+      this.compareValues = compare;
+      return this;
     }
   }
 
@@ -10889,6 +10895,9 @@
       nbt: (receiver, name, desc, args = []) => invoke({ kind: 'invokevirtual',
         owner: 'net.minecraft.nbt.NBTTagCompound', receiver, name, desc, args })
     });
+    const readOnlyCollections = new WeakMap();
+    const collectionWrappers = { unmodifiableCollection: 'Collection', unmodifiableList: 'List', unmodifiableSet: 'Set' };
+    const collectionMutators = new Set(['add', 'addAll', 'remove', 'removeAll', 'removeIf', 'retainAll', 'clear', 'set', 'replaceAll', 'sort']);
     const abstractCollections = new WeakMap();
     const nativeRegistries = new Map();
     const loadedMods = new Set((opts.loadedMods || []).map(m => String(m).toLowerCase()));
@@ -11294,6 +11303,24 @@
       return args[0] == null ? config : config.load();
     }
 
+    function collectionCall(receiver, owner, name, desc, args = []) {
+      const spec = { kind: 'invokeinterface', receiver, owner, name, desc, args };
+      return jarModule ? jarModule.invokeFromHost(spec) : invoke(spec);
+    }
+
+    function* collectionItems(source) {
+      if (source == null) throw new JavaThrowable('java.lang.NullPointerException');
+      const iterator = collectionCall(source, 'java.lang.Iterable', 'iterator', '()Ljava/util/Iterator;');
+      while (collectionCall(iterator, 'java.util.Iterator', 'hasNext', '()Z')) {
+        yield collectionCall(iterator, 'java.util.Iterator', 'next', '()Ljava/lang/Object;');
+      }
+    }
+
+    function mapPair(entry) {
+      if (entry == null) throw new JavaThrowable('java.lang.NullPointerException');
+      return ['getKey', 'getValue'].map(name => collectionCall(entry, 'java.util.Map$Entry', name, '()Ljava/lang/Object;'));
+    }
+
     function construct(holder, owner, desc, args) {
       if (holder && holder.$client) {
         const made = client.construct(owner, desc, args);
@@ -11382,7 +11409,18 @@
           const model = jarModule && jarModule.classes.get(args[0].$class);
           if (!model || !(model.access & 0x4000)) throw new JavaThrowable('java.lang.ClassCastException', 'EnumMap key class is not a JAR enum');
         }
-        built = new JDK_COLLECTIONS.CLASSES[owner](...args);
+        const Ctor = JDK_COLLECTIONS.CLASSES[owner];
+        if ((Ctor === JDK_COLLECTIONS.JavaList || Ctor === JDK_COLLECTIONS.JavaSet) && desc === '(Ljava/util/Collection;)V') {
+          built = new Ctor([...collectionItems(args[0])]);
+        } else if (Ctor === JDK_COLLECTIONS.JavaMap && desc === '(Ljava/util/Map;)V') {
+          if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+          const entries = collectionCall(args[0], 'java.util.Map', 'entrySet', '()Ljava/util/Set;');
+          built = new Ctor([...collectionItems(entries)].map(mapPair));
+        } else if ([JDK_COLLECTIONS.JavaList, JDK_COLLECTIONS.JavaSet, JDK_COLLECTIONS.JavaMap].includes(Ctor) &&
+            ['(I)V', '(IF)V'].includes(desc)) {
+          if (args[0] < 0 || (desc === '(IF)V' && !(args[1] > 0))) throw new JavaThrowable('java.lang.IllegalArgumentException');
+          built = new Ctor(); // capacity is a storage hint, not initial elements
+        } else built = new Ctor(...args);
         /* the java class it was built as, so `getClass()` and a report can name it */
         if (!built.$javaClass) built.$javaClass = owner;
       }
@@ -11495,6 +11533,8 @@
       if (cls) return value instanceof cls;
       if (value === null || value === undefined) return false;
 
+      const view = readOnlyCollections.get(value);
+      if (view && ['java.lang.Object', 'java.lang.Iterable', 'java.util.Collection', view.type].includes(name)) return true;
       if (isAbstractCollectionType(abstractCollections.get(value), name)) return true;
       if (fluids.classes[name] && value instanceof fluids.classes[name]) return true;
 
@@ -11851,6 +11891,69 @@
             '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;'].includes(spec.desc)) {
         if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException', args.length > 1 ? String(args[1]) : undefined);
         return args[0];
+      }
+
+      if (owner === 'java.util.Collections' && spec.kind === 'invokestatic' && own(collectionWrappers, spec.name)) {
+        const type = 'java.util.' + collectionWrappers[spec.name];
+        const typeDesc = 'L' + type.replace(/\./g, '/') + ';';
+        if (spec.desc === '(' + typeDesc + ')' + typeDesc) {
+          if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+          const view = {};
+          readOnlyCollections.set(view, { source: args[0], type });
+          return view;
+        }
+      }
+      const readOnly = receiver && readOnlyCollections.get(receiver);
+      if (readOnly && spec.kind !== 'invokestatic') {
+        const reject = () => { throw new JavaThrowable('java.lang.UnsupportedOperationException'); };
+        if (collectionMutators.has(spec.name)) return reject();
+        if (spec.name === 'iterator' || spec.name === 'listIterator') {
+          const cursor = collectionCall(readOnly.source, owner, spec.name, spec.desc, args);
+          const type = spec.name === 'iterator' ? 'java.util.Iterator' : 'java.util.ListIterator';
+          const iterator = new JDK_COLLECTIONS.JavaIterator([]);
+          iterator.hasNext = () => collectionCall(cursor, type, 'hasNext', '()Z');
+          iterator.next = () => collectionCall(cursor, type, 'next', '()Ljava/lang/Object;');
+          iterator.remove = iterator.set = iterator.add = reject;
+          if (spec.name === 'listIterator') {
+            for (const [name, desc] of [['hasPrevious', '()Z'], ['previous', '()Ljava/lang/Object;'], ['nextIndex', '()I'], ['previousIndex', '()I']]) {
+              iterator[name] = () => collectionCall(cursor, type, name, desc);
+            }
+          }
+          return iterator;
+        }
+        if (spec.name === 'subList' && spec.desc === '(II)Ljava/util/List;') {
+          return invoke({ kind: 'invokestatic', owner: 'java.util.Collections', name: 'unmodifiableList',
+            desc: '(Ljava/util/List;)Ljava/util/List;', args: [collectionCall(readOnly.source, owner, spec.name, spec.desc, args)] });
+        }
+        if (!['stream', 'parallelStream', 'spliterator'].includes(spec.name)) {
+          return collectionCall(readOnly.source, owner, spec.name, spec.desc, args);
+        }
+      }
+
+      const immutableMap = 'com.google.common.collect.ImmutableMap';
+      const immutableMapDesc = 'Lcom/google/common/collect/ImmutableMap;';
+      const mapBuilderDesc = 'Lcom/google/common/collect/ImmutableMap$Builder;';
+      if (owner === immutableMap || owner === immutableMap + '$Builder') {
+        const addEntries = (builder, source, isMap) => {
+          if (source == null) throw new JavaThrowable('java.lang.NullPointerException');
+          if (isMap) source = collectionCall(source, 'java.util.Map', 'entrySet', '()Ljava/util/Set;');
+          for (const entry of collectionItems(source)) builder.put(...mapPair(entry));
+          return builder;
+        };
+        if (owner === immutableMap && spec.kind === 'invokestatic' && spec.name === 'copyOf' &&
+            ['(Ljava/util/Map;)', '(Ljava/lang/Iterable;)'].some(prefix => spec.desc === prefix + immutableMapDesc)) {
+          return addEntries(JDK_COLLECTIONS.GUAVA_STATIC_METHODS[owner].builder(), args[0], spec.desc.startsWith('(Ljava/util/Map;')).build();
+        }
+        if (owner.endsWith('$Builder') && receiver && spec.kind !== 'invokestatic') {
+          if (spec.name === 'putAll' && ['(Ljava/util/Map;)', '(Ljava/lang/Iterable;)'].some(prefix => spec.desc === prefix + mapBuilderDesc)) {
+            return addEntries(receiver, args[0], spec.desc.startsWith('(Ljava/util/Map;'));
+          }
+          if (spec.name === 'put' && spec.desc === '(Ljava/util/Map$Entry;)' + mapBuilderDesc) return receiver.put(...mapPair(args[0]));
+          if (spec.name === 'orderEntriesByValue' && spec.desc === '(Ljava/util/Comparator;)' + mapBuilderDesc) {
+            if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+            return receiver.orderEntriesByValue((a, b) => collectionCall(args[0], 'java.util.Comparator', 'compare', '(Ljava/lang/Object;Ljava/lang/Object;)I', [a, b]));
+          }
+        }
       }
 
       if (/^com\.google\.common\.collect\.(?:(?:ArrayList|Immutable(?:List|Set)?|List|Set)?Multimap)(?:\$Builder)?$/.test(owner)) {
@@ -14305,7 +14408,16 @@
    * field, which is worse than a named error.
    */
   module.exports = new Map([
-    ['net.minecraft.client.Minecraft#fontRenderer', 'fontRendererObj']
+    ['net.minecraft.client.Minecraft#fontRenderer', 'fontRendererObj'],
+    ['net.minecraft.enchantment.EnchantmentData#enchantment', 'enchantmentobj'],
+    ['net.minecraft.enchantment.Enchantment#type', 'type3'],
+    ['net.minecraft.enchantment.Enchantment#name', 'name15'],
+    ['net.minecraft.item.crafting.Ingredient#matchingStacks', 'field_193371_b'],
+    ['net.minecraft.item.crafting.Ingredient#matchingStacksPacked', 'field_194140_c'],
+    ['net.minecraft.item.crafting.ShapedRecipes#group', 'field_194137_e'],
+    ['net.minecraft.item.crafting.ShapelessRecipes#group', 'field_194138_c'],
+    ['net.minecraft.item.crafting.ShapelessRecipes#recipeItems', 'recipeItems0'],
+    ['net.minecraft.item.crafting.ShapelessRecipes#recipeOutput', 'recipeOutput0']
   ]);
 
   });
