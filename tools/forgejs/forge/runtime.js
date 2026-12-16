@@ -49,6 +49,7 @@ const { createClientBindings } = require('./client');
 const { EventBus, Event, EventPriority } = require('../eventbus');
 const { memoryFile } = require('./file');
 
+const TABLES = require('./immutable-table');
 const { HoverChecker } = require('./gui/hover-checker');
 const HOVER_CHECKER = 'net.minecraftforge.fml.client.config.HoverChecker';
 
@@ -1123,6 +1124,7 @@ function createRuntime(opts = {}) {
     if (cls) return value instanceof cls;
     if (value === null || value === undefined) return false;
 
+    if (value instanceof TABLES.ImmutableTable && ['com.google.common.collect.Table', TABLES.TABLE].includes(name)) return true;
     if (readOnlyMaps.has(value) && ['java.util.Map', 'java.lang.Object', 'java.io.Serializable'].includes(name)) return true;
     const view = readOnlyCollections.get(value);
     if (view && ['java.lang.Object', 'java.lang.Iterable', 'java.util.Collection', view.type].includes(name)) return true;
@@ -1754,6 +1756,41 @@ function createRuntime(opts = {}) {
     }
     const defaultCollectionMethod = collectionDefaults({ ...spec, owner, receiver, args });
     if (defaultCollectionMethod) return defaultCollectionMethod();
+
+    if (owner === TABLES.TABLE || owner === TABLES.BUILDER) {
+      const object = 'Ljava/lang/Object;';
+      const table = 'Lcom/google/common/collect/Table;';
+      const desc = 'Lcom/google/common/collect/ImmutableTable;';
+      const builder = 'Lcom/google/common/collect/ImmutableTable$Builder;';
+      const cell = 'Lcom/google/common/collect/Table$Cell;';
+      const putCell = (target, entry) => target.put(...['getRowKey', 'getColumnKey', 'getValue'].map(name =>
+        collectionCall(entry, TABLES.CELL, name, '()' + object)));
+      const putTable = (target, source) => {
+        if (source == null) throw new JavaThrowable('java.lang.NullPointerException');
+        for (const entry of collectionItems(collectionCall(source, 'com.google.common.collect.Table', 'cellSet', '()Ljava/util/Set;'))) putCell(target, entry);
+        return target;
+      };
+      if (spec.kind === 'invokestatic' && owner === TABLES.TABLE) {
+        if (spec.name === 'builder' && spec.desc === '()' + builder) return new TABLES.Builder();
+        if (spec.name === 'of' && ['()' + desc, '(' + object.repeat(3) + ')' + desc].includes(spec.desc)) {
+          const fresh = new TABLES.Builder();
+          return (args.length ? fresh.put(...args) : fresh).build();
+        }
+        if (spec.name === 'copyOf' && spec.desc === '(' + table + ')' + desc) {
+          return args[0] instanceof TABLES.ImmutableTable ? args[0] : putTable(new TABLES.Builder(), args[0]).build();
+        }
+      }
+      if (receiver instanceof TABLES.Builder) {
+        if (spec.name === 'put' && spec.desc === '(' + cell + ')' + builder) return putCell(receiver, args[0]);
+        if (spec.name === 'putAll' && spec.desc === '(' + table + ')' + builder) return putTable(receiver, args[0]);
+        if (['orderRowsBy', 'orderColumnsBy'].includes(spec.name) && spec.desc === '(Ljava/util/Comparator;)' + builder) {
+          if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+          receiver[spec.name === 'orderRowsBy' ? 'rowCompare' : 'columnCompare'] = (a, b) =>
+            collectionCall(args[0], 'java.util.Comparator', 'compare', '(' + object.repeat(2) + ')I', [a, b]);
+          return receiver;
+        }
+      }
+    }
 
     const immutableMap = 'com.google.common.collect.ImmutableMap';
     const immutableMapDesc = 'Lcom/google/common/collect/ImmutableMap;';

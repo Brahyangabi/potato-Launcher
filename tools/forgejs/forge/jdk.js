@@ -1050,6 +1050,6 @@ const GUAVA_STATIC_METHODS = {
 
 module.exports = {
   CLASSES, STATICS, STATIC_METHODS, GUAVA_STATIC_METHODS, STRING_METHODS, NUMBER_METHODS, BOOLEAN_METHODS, javaStringHash,
-  JavaMap, JavaList, JavaSet, JavaEnumSet, JavaIterator, ImmutableListView, ImmutableSetView, ImmutableJavaMap,
+  JavaMap, JavaList, JavaSet, JavaEnumSet, JavaIterator, ImmutableListView, ImmutableSetView, ImmutableJavaMap, sameMapKey,
   JavaDecimalFormat, JavaStringBuilder, JavaSemaphore, JavaAtomic, JavaLock
 };
