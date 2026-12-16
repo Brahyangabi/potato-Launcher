@@ -22,6 +22,9 @@ const { BASES: ABSTRACT_COLLECTIONS, abstractMethod, isAbstractCollectionType } 
 const { createRegistryView } = require('./registry-view');
 const { createCollectionDefaults } = require('./collection-defaults');
 const { createOreDictionary, OWNER: ORE_OWNER, WILDCARD: ORE_WILDCARD } = require('./ore-dictionary');
+const { createBrewing, REGISTRY: BREWING_REGISTRY, RECIPE: BREWING_RECIPE, STACK: BREWING_STACK } = require('./brewing');
+const { createComparators } = require('./comparators');
+const { createObjects } = require('./objects');
 const INT_MAPS = require('./int-maps');
 const { createFurnaceRecipes } = require('./furnace-recipes');
 const { createPairs } = require('./pairs');
@@ -393,6 +396,22 @@ function createRuntime(opts = {}) {
       getName: () => name, getOre: () => ore
     }))
   });
+  const brewing = createBrewing({ call: collectionCall, items: collectionItems, ores, access: {
+    empty: stack => stack == null || stackCall(stack, 'func_190926_b', '()Z'),
+    count: stack => stackCall(stack, 'func_190916_E', '()I'),
+    copy: stack => stackCall(stack, 'func_77946_l', '()' + BREWING_STACK),
+    emptyStack: () => getStatic(oreStackOwner, 'field_190927_a', BREWING_STACK),
+    vanillaInput: stack => {
+      const item = stackCall(stack, 'func_77973_b', '()Lnet/minecraft/item/Item;');
+      return ['POTIONITEM', 'SPLASH_POTION', 'LINGERING_POTION', 'GLASS_BOTTLE'].some(name =>
+        item === getStatic('net.minecraft.init.Items', name, 'Lnet/minecraft/item/Item;'));
+    },
+    reagent: stack => collectionCall(undefined, 'net.minecraft.potion.PotionHelper', 'func_185205_a', '(' + BREWING_STACK + ')Z', [stack]),
+    reaction: (ingredient, input) => collectionCall(undefined, 'net.minecraft.potion.PotionHelper', 'func_185212_d',
+      '(' + BREWING_STACK + BREWING_STACK + ')' + BREWING_STACK, [ingredient, input])
+  } });
+  const comparators = createComparators(collectionCall);
+  const objects = createObjects(collectionCall);
   const pairs = createPairs(collectionCall, value => !!value.$jar && classAssignable('java.util.Map$Entry', value.$jar));
   const fluids = createFluids({
     block: name => getStatic('net.minecraft.init.Blocks', name, 'Lnet/minecraft/block/Block;'),
@@ -525,7 +544,7 @@ function createRuntime(opts = {}) {
   const javaLang = createJavaLang({
     hasClass: name => {
       if (/^java\./.test(name)) return true;
-      if (CLASSES[name] || INT_MAPS.owns(name) || pairs.classes[name] || name === pairs.PREFIX + 'Pair' || fluids.classes[name] || fluids.fields[name] || ENUMS[name] || JDK_COLLECTIONS.CLASSES[name]
+      if (CLASSES[name] || brewing.classes[name] || name === BREWING_REGISTRY || name === BREWING_RECIPE || INT_MAPS.owns(name) || pairs.classes[name] || name === pairs.PREFIX + 'Pair' || fluids.classes[name] || fluids.fields[name] || ENUMS[name] || JDK_COLLECTIONS.CLASSES[name]
         || JDK_COLLECTIONS.STATICS[name] || MINECRAFT.CLASSES[name] || MINECRAFT.STATICS[name]) return true;
       /* Forge surface this port answers itself. `Class.forName("cpw.mods.fml.client
        * .registry.ClientRegistry")` and `ClassLoader.getResource` are how a mod asks
@@ -791,7 +810,7 @@ function createRuntime(opts = {}) {
   /* ---------- allocation ---------- */
 
   function newObject(owner) {
-    if (CLASSES[owner] || fluids.classes[owner] || pairs.classes[owner]) return { $new: owner };
+    if (CLASSES[owner] || fluids.classes[owner] || pairs.classes[owner] || brewing.classes[owner]) return { $new: owner };
     if (owner === FML_PRE_INIT || owner === FML_INIT || owner === FML_POST_INIT) return { $new: owner };
     if (owner === 'java.io.File' || files.IO[owner]) return { $new: owner };
     if (owner === 'java.lang.Thread') return { $new: owner };
@@ -900,6 +919,10 @@ function createRuntime(opts = {}) {
       attachSuperclass(holder, makeConfiguration(desc, args));
       return undefined;
     }
+    if (holder && holder.$jar && brewing.classes[owner]) {
+      attachSuperclass(holder, new brewing.classes[owner](...args));
+      return;
+    }
     if (holder && holder.$jar && fluids.classes[owner]) {
       attachSuperclass(holder, new fluids.classes[owner](...args));
       return undefined;
@@ -944,6 +967,7 @@ function createRuntime(opts = {}) {
       built = INT_MAPS.create(owner, desc, args, collectionItems, collectionCall);
       if (!built) throw miss(owner, '<init>', desc, 'constructor');
     }
+    else if (brewing.classes[owner]) built = new brewing.classes[owner](...args);
     else if (pairs.classes[owner]) built = pairs.make(owner, args);
     else if (CLASSES[owner] || fluids.classes[owner]) {
       const Ctor = CLASSES[owner] || fluids.classes[owner];
@@ -1086,6 +1110,8 @@ function createRuntime(opts = {}) {
     const view = readOnlyCollections.get(value);
     if (view && ['java.lang.Object', 'java.lang.Iterable', 'java.util.Collection', view.type].includes(name)) return true;
     if (isAbstractCollectionType(abstractCollections.get(value), name)) return true;
+    if (name === BREWING_RECIPE && brewing.isRecipe(value)) return true;
+    if (brewing.classes[name]) return value instanceof brewing.classes[name];
     if (value instanceof INT_MAPS.IntMap && [value.$javaClass,
       INT_MAPS.PREFIX + 'Int2' + value.valueKind + 'Map', INT_MAPS.PREFIX + 'Int2' + value.valueKind + 'Function'].includes(name)) return true;
     if (value instanceof pairs.Pair && [pairs.PREFIX + 'Pair', value.$javaClass, 'java.util.Map$Entry', 'java.lang.Comparable', 'java.io.Serializable'].includes(name)) return true;
@@ -1337,7 +1363,7 @@ function createRuntime(opts = {}) {
       if (spec.name === 'clone') return receiver.slice();
       if (spec.name === 'length' || spec.name === 'getLength') return receiver.length;
       if (spec.name === 'equals') return receiver === args[0];
-      if (spec.name === 'hashCode') return receiver.length;
+      if (spec.name === 'hashCode') return objects.identity(receiver);
       if (spec.name === 'toString') return '[' + owner + '@' + receiver.length;
       throw miss(owner, spec.name, spec.desc, 'array method');
     }
@@ -1375,6 +1401,23 @@ function createRuntime(opts = {}) {
         jarModule && receiver && receiver.$jar && typeof jarModule.findMethod === 'function') {
       const found = jarModule.findMethod(receiver.$jar, spec.name, spec.desc);
       if (found) return jarModule.invokeJar(receiver.$jar, spec.name, spec.desc, args, receiver);
+    }
+
+    if (spec.kind === 'invokestatic') {
+      const objectFunction = objects.resolve(owner, spec.name, spec.desc);
+      if (objectFunction) return objectFunction(...args);
+    }
+    if (owner === 'java.lang.Object' && receiver != null && (typeof receiver === 'object' || typeof receiver === 'function')) {
+      if (spec.name === 'equals' && spec.desc === '(Ljava/lang/Object;)Z') {
+        if (typeof receiver.equals === 'function') return receiver.equals(args[0]);
+        if (typeof receiver.$equals === 'function') return receiver.$equals(args[0]);
+        return receiver === args[0];
+      }
+      if (spec.name === 'hashCode' && spec.desc === '()I') {
+        if (typeof receiver.hashCode === 'function') return receiver.hashCode();
+        if (typeof receiver.$hashCode === 'function') return receiver.$hashCode();
+        return objects.identity(receiver);
+      }
     }
 
     if (owner === 'java.lang.Class' && receiver?.$class && spec.kind !== 'invokestatic') {
@@ -1442,6 +1485,10 @@ function createRuntime(opts = {}) {
         spec.name === 'findRegistry' && spec.desc === '(Ljava/lang/Class;)Lnet/minecraftforge/registries/IForgeRegistry;') {
       if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
       return nativeRegistries.get(reflection.className(args[0])) ?? null;
+    }
+
+    if (owner === BREWING_REGISTRY && spec.kind === 'invokestatic' && own(brewing.methods, spec.name)) {
+      return brewing.methods[spec.name](...args);
     }
 
     if (owner === ORE_OWNER && spec.kind === 'invokestatic' && own(ores, spec.name)) {
@@ -1523,6 +1570,10 @@ function createRuntime(opts = {}) {
     if (spec.kind !== 'invokestatic') {
       const primitiveMapMethod = INT_MAPS.invoke(receiver, spec.name, spec.desc, args);
       if (primitiveMapMethod) return primitiveMapMethod();
+    }
+    if (owner === 'java.util.Comparator') {
+      const comparatorFactory = comparators(spec.name, spec.desc, spec.kind === 'invokestatic');
+      if (comparatorFactory) return comparatorFactory(receiver, ...args);
     }
     const defaultCollectionMethod = collectionDefaults({ ...spec, owner, receiver, args });
     if (defaultCollectionMethod) return defaultCollectionMethod();

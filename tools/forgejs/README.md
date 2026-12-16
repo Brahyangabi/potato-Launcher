@@ -952,7 +952,7 @@ The native atlas Pre callback runs and JEI enters its starter in load-complete,
 where it gets through timing, mod aliases and progress tracking. It traverses
 the native creative tabs and vanilla item/block registries, builds firework
 variants, and registers item, fluid and enchantment ingredients. The next
-blocker is `BrewingRecipeRegistry.getRecipes()` after furnace and fuel recipe indexing. Mod resource
+blocker is a native array-shape error during shield-decoration recipe generation. Mod resource
 packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.
@@ -1031,3 +1031,16 @@ iterators, or all specialist collection views. The ore dictionary batch adds
 vanilla tags and per-runtime registration and lookup, including wildcard matching
 and live read-only ore lists. Forge's automatic recipe rewriting and custom ore
 ingredient factories are not implemented here.
+
+The brewing batch covers vanilla reactions, stack and ore recipes, registry
+queries and brewing selected slots. It does not route the native brewing stand
+through Forge's registry. Shared Objects and Comparator helpers cover hashing,
+null checks, comparison factories and chaining.
+
+The December 2026 footprint estimate is about **6.2%** (43 of 695 upstream
+Forge 1.12.x Java source files with a partial or complete runtime counterpart).
+This is a source-file footprint, not method coverage or mod compatibility.
+The inventory starts with 36 fully qualified top-level Forge names matched in
+runtime/bridge source, excludes the referenced-only `IFluidHandlerItem`, and
+adds `Fluid`, `FluidStack` and six brewing types whose names are assembled from
+prefixes. Minecraft patches and non-Forge library shims are not counted.

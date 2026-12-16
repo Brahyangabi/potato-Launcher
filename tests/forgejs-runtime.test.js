@@ -1144,6 +1144,44 @@ check('and it is still a java exception, so a report can tell it apart',
     assert.throws(() => ore.getOreIDs({ ...wood, empty: true }), { $throwable: 'java.lang.IllegalArgumentException' });
 }
 
+{
+    const assert = require('node:assert/strict');
+    const { JavaList } = require('../tools/forgejs/forge/jdk');
+    const { createBrewing } = require('../tools/forgejs/forge/brewing');
+    const EMPTY = { count: 0 }, water = { item: 'water', count: 1 }, wart = { item: 'wart', count: 1 };
+    const potion = { item: 'awkward', count: 1 }, special = { item: 'special', count: 1 };
+    const brew = createBrewing({ access: { empty: stack => !stack?.count, count: stack => stack.count, copy: stack => ({ ...stack }),
+        emptyStack: () => EMPTY, vanillaInput: stack => stack.item === 'water', reagent: stack => stack.item === 'wart',
+        reaction: (ingredient, input) => input.item === 'water' && ingredient.item === 'wart' ? potion : input },
+        call: (receiver, owner, name, desc, args = []) => receiver[name](...args), items: list => list.items,
+        ores: { itemMatches: (target, input) => target.item === input.item, getOres: () => new JavaList([special]) }
+    });
+    const api = brew.methods, recipes = api.getRecipes();
+    check('brewing dispatches native reactions and rejects stacked inputs', api.getOutput(water, wart) === potion &&
+        api.getOutput({ ...water, count: 2 }, wart) === EMPTY && api.getOutput(potion, wart) === EMPTY);
+    api.addRecipe(water, 'oreSpecial', special);
+    const custom = api.getOutput(water, special), slots = new JavaList([water, water]);
+    check('ore brewing presents a live registry and returns a copy of the custom output', recipes.size() === 2 &&
+        custom !== special && custom.item === special.item && api.canBrew(slots, special, [0]));
+    api.brewPotions(slots, special, { data: [1] });
+    check('brewing replaces only selected slots and validates ingredients and inputs', slots.get(0) === water &&
+        slots.get(1).item === special.item && api.isValidInput(water) && api.isValidIngredient(special));
+    assert.throws(() => recipes.clear(), /UnsupportedOperationException/);
+
+    const object = {};
+    const identity = () => call('java.lang.System', 'identityHashCode', '(Ljava/lang/Object;)I', [object]);
+    const hash = call('com.google.common.base.Objects', 'hashCode', '([Ljava/lang/Object;)I', [{ data: ['a', null, 4] }]);
+    check('Objects helpers hash varargs in order and preserve object identity', hash === ((31 + 97) * 31 * 31 + 4) &&
+        identity() === identity() && call('java.util.Objects', 'hashCode', '(Ljava/lang/Object;)I', [object]) === identity());
+    const comparator = call('java.util.Comparator', 'comparingInt', '(Ljava/util/function/ToIntFunction;)Ljava/util/Comparator;',
+        [{ applyAsInt: value => value.rank }]);
+    const chained = call('java.util.Comparator', 'thenComparing', '(Ljava/util/function/Function;)Ljava/util/Comparator;',
+        [{ apply: value => value.name }], comparator);
+    const reversed = call('java.util.Comparator', 'reversed', '()Ljava/util/Comparator;', [], chained);
+    check('primitive comparator factories compose, break ties and reverse order', chained.compare({ rank: 1, name: 'A' }, { rank: 2, name: 'Z' }) < 0 &&
+        reversed.compare({ rank: 1, name: 'A' }, { rank: 1, name: 'Z' }) > 0);
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));
