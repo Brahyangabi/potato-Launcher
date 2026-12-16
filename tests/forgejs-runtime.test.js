@@ -731,6 +731,26 @@ check('and it is still a java exception, so a report can tell it apart',
     check('ArrayListMultimap clear also clears outstanding views', view.isEmpty() && map.isEmpty());
 }
 
+{
+    const invokeArray = (name, desc, ...args) => call('java.util.Arrays', name, desc, args);
+    for (const kind of 'ZBCSIJFD') {
+        const one = kind === 'J' ? 1n : 1;
+        const zero = kind === 'J' ? 0n : 0;
+        const array = [one, zero];
+        const copied = invokeArray('copyOfRange', `([${kind}II)[${kind}`, array, 1, 4);
+        invokeArray('fill', `([${kind}II${kind})V`, copied, 1, 3, one);
+        check(`Arrays range copy, fill and equals support ${kind}[]`, array[1] === zero &&
+            invokeArray('equals', `([${kind}[${kind})Z`, copied, [zero, one, one]));
+    }
+    const obj = {};
+    const objects = invokeArray('copyOf', '([Ljava/lang/Object;I)[Ljava/lang/Object;', [obj], 2);
+    check('Object array copying preserves references and pads with null', objects[0] === obj && objects[1] === null);
+    check('Floating array equality distinguishes signed zero and recognizes NaN',
+        invokeArray('equals', '([D[D)Z', [NaN], [NaN]) && !invokeArray('equals', '([D[D)Z', [-0], [0]));
+    require('node:assert/strict').throws(() => invokeArray('fill', '([IIII)V', [0], 1, 2, 3),
+        { $throwable: 'java.lang.ArrayIndexOutOfBoundsException' });
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

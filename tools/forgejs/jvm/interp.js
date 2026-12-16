@@ -450,14 +450,14 @@ function run(spec) {
           else if (op === 0x2e || op === 0x30 || op === 0x31 || op === 0x32 || op === 0x33 || op === 0x34 || op === 0x35) {
             const index = pop(); const array = arrayStorage(pop());
             let v = array[index];
-            if (op === 0x31) v = (v << 24) >> 24;
             if (op === 0x34) v = (v << 24) >> 24;
             if (op === 0x35) v = (v << 16) >> 16;
-            if (op === 0x2f) push2(v); else push(v);
+            if (op === 0x31) push2(v); else push(v);
           }
           else if (op === 0x2f) { const index = pop(); const array = arrayStorage(pop()); push2(array[index]); }
           else if (op === 0x4f || op === 0x50 || op === 0x51 || op === 0x52 || op === 0x53 || op === 0x54 || op === 0x55 || op === 0x56) {
-            const value = pop(); const index = pop(); const array = arrayStorage(pop());
+            const value = pop();
+            const index = pop(); const array = arrayStorage(pop());
             array[index] = op === 0x54 ? ((value << 24) >> 24) : (op === 0x55 ? (value & 0xffff) : (op === 0x56 ? ((value << 16) >> 16) : value));
           }
           else if (op === 0xc0) push(host.checkCast ? host.checkCast(pop(), insn.className) : stack.pop());

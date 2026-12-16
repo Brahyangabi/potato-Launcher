@@ -18,6 +18,7 @@ const { OWNER: PROGRESS_OWNER, BAR: PROGRESS_BAR, createProgressManager } = requ
 const { Stopwatch, TIME_UNIT } = require('./stopwatch');
 const { createAsmDataTable } = require('./asm-data');
 const { TYPES: IMC_TYPES, createRuntimeMailbox } = require('./inter-mod-comms');
+const { arrayMethod } = require('./arrays');
 const JDK_COLLECTIONS = require('./jdk');
 const MINECRAFT = require('./minecraft');
 const { createReflection } = require('./reflect');
@@ -1324,14 +1325,9 @@ function createRuntime(opts = {}) {
       return new JDK_COLLECTIONS.JavaEnumSet(universe, spec.name === 'allOf' ? universe : []);
     }
 
-    if (owner === 'java.util.Arrays' && spec.kind === 'invokestatic' && spec.name === 'copyOf' && spec.desc === '([II)[I') {
-      if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
-      const length = args[1] | 0;
-      if (length < 0) throw new JavaThrowable('java.lang.NegativeArraySizeException');
-      const source = args[0].data ?? args[0];
-      const result = new Int32Array(length);
-      for (let i = 0; i < Math.min(length, source.length); i++) result[i] = source[i];
-      return result;
+    if (owner === 'java.util.Arrays' && spec.kind === 'invokestatic') {
+      const method = arrayMethod(spec.name, spec.desc);
+      if (method) return method(...args);
     }
 
     if (owner === 'java.util.Arrays' && spec.kind === 'invokestatic' && spec.name === 'stream' &&

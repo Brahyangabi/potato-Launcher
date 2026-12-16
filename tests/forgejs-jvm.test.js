@@ -327,6 +327,15 @@ check('native arrays support length, element reads and write-through', (() => {
     }) === 2 && javaArray.data[1] === 2;
 })());
 
+check('double array loads and stores preserve wide slots and fractions', (() => {
+    const array = { data: new Float64Array([1.75, 0]) };
+    const result = interp.run({ args: [array], host: host(), insns: program([
+        insn('aload_0'), insn('iconst_1'), insn('aload_0'), insn('iconst_0'),
+        insn('daload'), insn('dastore'), insn('aload_0'), insn('iconst_1'), insn('daload'), insn('dreturn')
+    ]) });
+    return result === 1.75 && array.data[1] === 1.75;
+})());
+
 /* ---------- failing loudly ---------- */
 check('an unimplemented opcode stops by name', (() => {
     /* `jsr`/`ret` are the subroutine pair no compiler has emitted since Java 6, and

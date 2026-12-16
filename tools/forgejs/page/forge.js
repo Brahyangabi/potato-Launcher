@@ -408,16 +408,18 @@
      *
      * Nothing is guessed: a class with no constructor of that arity is a named miss.
      */
+    var numericArrays = { '[Z': 'Boolean', '[B': 'Byte', '[C': 'Char', '[S': 'Short',
+      '[I': 'Int', '[F': 'Float', '[D': 'Double' };
     function toNativeArgument(type, value) {
       if (type === 'Ljava/lang/String;' && typeof value === 'string') {
         var box = bridge.lookup('$rt_str');
         if (typeof box === 'function') return box(value);
       }
-      if (type === '[I' && (Array.isArray(value) || value instanceof Int32Array)) {
-        var wrap = bridge.lookup('$rt_createIntArrayFromData');
+      if (numericArrays[type] && (Array.isArray(value) || ArrayBuffer.isView(value))) {
+        var wrap = bridge.lookup('$rt_create' + numericArrays[type] + 'ArrayFromData');
         if (typeof wrap === 'function') {
           var nativeArray = wrap(value);
-          if (value instanceof Int32Array) nativeArray.data = value;
+          if (value.constructor === nativeArray.data.constructor) nativeArray.data = value;
           return nativeArray;
         }
       }
@@ -710,7 +712,7 @@
         var native = resolve(owner, member, spelled, descriptor);
         var locationType = 'Lnet/minecraft/util/ResourceLocation;';
         if (typeof native !== 'function' || !descriptor ||
-            (!descriptor.includes('Ljava/lang/String;') && !descriptor.includes(locationType) && !descriptor.includes('[I'))) return native;
+            (!descriptor.includes('Ljava/lang/String;') && !descriptor.includes(locationType) && !/\[[ZBCSIFD]/.test(descriptor))) return native;
         var box = bridge.lookup('$rt_str'), unbox = bridge.lookup('$rt_ustr'), NativeString = bridge.lookup('jl_String');
         if (typeof box !== 'function' || typeof unbox !== 'function') return native;
         var types = descriptor.slice(1, descriptor.indexOf(')')).match(/\[*(?:L[^;]+;|[BCDFIJSZ])/g) || [];

@@ -956,3 +956,19 @@ registry during fluid ingredient collection. Mod resource
 packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.
+
+### Compatibility batches to revisit
+
+JEI is an integration check, not the definition of the API surface. The array
+batch now covers primitive `Arrays.copyOf`, `copyOfRange`, `fill` and `equals`,
+plus the erased object-array copy/fill overloads. The native bridge accepts
+non-long primitive arrays. This is not all of `Arrays`: typed object copies,
+object equality, long-array marshalling, sorting and search remain separate work.
+
+Earlier startup bridges are still partial. The item/block registry adapters
+provide enumeration and native reverse lookup, not the Forge registration,
+lookup and lifecycle contract. The fluid item capability query reports absence
+on stock stacks; it does not model providers or containers. The multimap port
+covers startup collection operations, not the full mutable/immutable view and
+bulk-operation contracts. Treat these as subsystem gaps even if a future JEI
+run no longer exercises the missing methods.
