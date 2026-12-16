@@ -49,6 +49,7 @@ const { createClientBindings } = require('./client');
 const { EventBus, Event, EventPriority } = require('../eventbus');
 const { memoryFile } = require('./file');
 
+const GAMEPLAY_EVENTS = require('./gameplay-events');
 const IMMUTABLE = require('./immutable-collections');
 const TABLES = require('./immutable-table');
 const { HoverChecker } = require('./gui/hover-checker');
@@ -237,6 +238,12 @@ const { JavaMap, JavaList, JavaSet } = JDK_COLLECTIONS;
 
 /* Forge's event classes, only as far as their methods: a mod calls these from
  * bytecode, so they have to exist for a handler to run at all. */
+const resultType = GAMEPLAY_EVENTS.ROOT + '$Result';
+const gameplayResults = Object.fromEntries(['DENY', 'DEFAULT', 'ALLOW'].map((name, ordinal) => [name, Object.freeze({
+  $javaClass: resultType, $enumName: name, $ordinal: ordinal, name: () => name, ordinal: () => ordinal, toString: () => name
+})]));
+GAMEPLAY_EVENTS.enums[resultType] = gameplayResults;
+
 const EVENT_SPECS = {
   'net.minecraftforge.fml.client.event.ConfigChangedEvent$OnConfigChangedEvent': {
     cancelable: true,
@@ -254,9 +261,6 @@ const EVENT_SPECS = {
   },
   'net.minecraftforge.fml.common.gameevent.TickEvent$RenderTickEvent': {
     methods: { isCancelable() { return false; }, getPhase() { return this.phase || null; } }
-  },
-  'net.minecraftforge.event.entity.living.LivingEvent$LivingUpdateEvent': {
-    methods: { isCancelable() { return true; }, getEntityLiving() { return this.entity || null; }, getEntity() { return this.entity || null; } }
   },
   'net.minecraftforge.fml.common.gameevent.PlayerEvent$PlayerLoggedInEvent': {
     methods: { getPlayer() { return this.player || null; } }
@@ -501,6 +505,7 @@ function createRuntime(opts = {}) {
     if (value.$class) return classToken('java.lang.Class');
     const native = value.constructor?.$meta;
     if (native?.name) return classToken(native.name);
+    if (value instanceof Event) return classToken(value.$type || GAMEPLAY_EVENTS.ROOT);
     if (value.$javaClass) return classToken(value.$javaClass);
     for (const [name, Ctor] of Object.entries(fluids.classes)) if (value instanceof Ctor) return classToken(name);
     if (Array.isArray(value)) return classToken('[Ljava.lang.Object;');
@@ -566,7 +571,7 @@ function createRuntime(opts = {}) {
        * builds a `Vector3f` is using its loader's library, so this host has it */
       if (VECMATH.CLASSES[name]) return true;
       if (name === 'net.minecraftforge.fml.common.eventhandler.EventBus') return true;
-      if (eventClasses.has(name)) return true;
+      if (eventClasses.has(name) || GAMEPLAY_EVENTS.specs[name] || GAMEPLAY_EVENTS.enums[name] || name === GAMEPLAY_EVENTS.ROOT) return true;
       if (jarModule && typeof jarModule.classes.has === 'function' && jarModule.classes.has(name)) return true;
       if (typeof opts.hasClass === 'function') {
         try { return !!opts.hasClass(name); } catch (e) { return false; }
@@ -603,14 +608,25 @@ function createRuntime(opts = {}) {
   function eventType(name) {
     const dottedName = String(name).replace(/\//g, '.');
     if (eventClasses.has(dottedName)) return eventClasses.get(dottedName);
-    const spec = EVENT_SPECS[dottedName] || {};
-    const made = class ForgeEvent extends Event {
+    if (dottedName === GAMEPLAY_EVENTS.ROOT) return Event;
+    const gameplay = GAMEPLAY_EVENTS.specs[dottedName];
+    const spec = gameplay || EVENT_SPECS[dottedName] || {};
+    const parent = gameplay ? eventType(gameplay.parent) : Event;
+    const made = class ForgeEvent extends parent {
       constructor(cancelable) {
-        super(cancelable === undefined ? spec.cancelable !== false : cancelable);
+        super(cancelable === undefined ? (gameplay ? !!spec.cancelable : spec.cancelable !== false) : cancelable);
         this.$type = dottedName;
       }
       getName() { return dottedName; }
     };
+    if (gameplay) {
+      made.prototype.isCancelable = function () { return !!spec.cancelable; };
+      made.prototype.hasResult = function () { return !!spec.hasResult; };
+      made.prototype.setCanceled = function (value) {
+        if (!this.isCancelable()) throw new JavaThrowable('java.lang.UnsupportedOperationException', 'Event is not cancelable');
+        this.$canceled = !!value;
+      };
+    }
     Object.keys(spec.methods || {}).forEach(method => {
       made.prototype[method] = spec.methods[method];
     });
@@ -819,6 +835,7 @@ function createRuntime(opts = {}) {
   /* ---------- allocation ---------- */
 
   function newObject(owner) {
+    if (GAMEPLAY_EVENTS.specs[owner] || owner === GAMEPLAY_EVENTS.ROOT) return { $new: owner };
     if (owner === HOVER_CHECKER || CLASSES[owner] || fluids.classes[owner] || pairs.classes[owner] || brewing.classes[owner]) return { $new: owner };
     if (owner === FML_PRE_INIT || owner === FML_INIT || owner === FML_POST_INIT) return { $new: owner };
     if (owner === 'java.io.File' || files.IO[owner]) return { $new: owner };
@@ -889,6 +906,15 @@ function createRuntime(opts = {}) {
   }
 
   function construct(holder, owner, desc, args) {
+    if (GAMEPLAY_EVENTS.specs[owner] || owner === GAMEPLAY_EVENTS.ROOT) {
+      const initializer = GAMEPLAY_EVENTS.specs[owner]?.constructors[desc];
+      if (!initializer && !(owner === GAMEPLAY_EVENTS.ROOT && desc === '()V')) throw miss(owner, '<init>', desc, 'event constructor');
+      const built = new (eventType(owner))();
+      initializer?.call(built, args, { call: collectionCall, items: collectionItems, isInstance: isInstanceOf });
+      if (holder?.$jar) attachSuperclass(holder, built);
+      else holder.$instance = built;
+      return;
+    }
     if (holder && holder.$client) {
       const made = client.construct(owner, desc, args);
       if (!made || !made.ok) throw miss(owner, '<init>', desc, 'client constructor');
@@ -997,7 +1023,7 @@ function createRuntime(opts = {}) {
         if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
         const type = args[0].$class;
         const model = jarModule && jarModule.classes.get(type);
-        const universe = ENUMS[type] ? Object.values(ENUMS[type]) : nativeEnumValues?.(type);
+        const universe = (GAMEPLAY_EVENTS.enums[type] || ENUMS[type]) ? Object.values(GAMEPLAY_EVENTS.enums[type] || ENUMS[type]) : nativeEnumValues?.(type);
         if (!(model && (model.access & 0x4000)) && !universe) {
           throw new JavaThrowable('java.lang.ClassCastException', 'EnumMap key class is not a supported enum');
         }
@@ -1121,7 +1147,7 @@ function createRuntime(opts = {}) {
    */
   function isInstanceOf(value, className) {
     const name = String(className).replace(/\//g, '.');
-    const cls = eventClasses.get(name);
+    const cls = eventClasses.get(name) || ((GAMEPLAY_EVENTS.specs[name] || name === GAMEPLAY_EVENTS.ROOT) && eventType(name));
     if (cls) return value instanceof cls;
     if (value === null || value === undefined) return false;
 
@@ -1251,6 +1277,8 @@ function createRuntime(opts = {}) {
       visited.add(name);
       const cls = jarModule && jarModule.classes.get(name);
       if (cls) return cls.interfaces.some(walk) || walk(cls.superName);
+      if (GAMEPLAY_EVENTS.specs[name]) return walk(GAMEPLAY_EVENTS.specs[name].parent);
+      if (GAMEPLAY_EVENTS.enums[name]) return walk('java.lang.Enum');
       const ctor = classResolver && classResolver(name);
       if (!ctor || !nativeTarget) return false;
       const seen = new Set();
@@ -1273,6 +1301,21 @@ function createRuntime(opts = {}) {
     const owner = String(spec.owner).replace(/\//g, '.');
     let receiver = spec.receiver;
     const args = spec.args || [];
+
+    const gameplayEnum = GAMEPLAY_EVENTS.enums[owner];
+    if (gameplayEnum && spec.kind === 'invokestatic') {
+      const descriptor = 'L' + owner.replace(/\./g, '/') + ';';
+      if (spec.name === 'values' && spec.desc === '()[' + descriptor) return Object.values(gameplayEnum);
+      if (spec.name === 'valueOf' && spec.desc === '(Ljava/lang/String;)' + descriptor) {
+        if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+        if (!own(gameplayEnum, args[0])) throw new JavaThrowable('java.lang.IllegalArgumentException', String(args[0]));
+        return gameplayEnum[args[0]];
+      }
+    }
+    if (owner === GAMEPLAY_EVENTS.ROOT && receiver instanceof Event) {
+      if (spec.name === 'getResult') return gameplayResults[receiver.getResult()];
+      if (spec.name === 'setResult') { receiver.setResult(args[0]?.$enumName ?? args[0]); return; }
+    }
 
     /* A mixin's handler runs with the *target object* as `this`, which is Mixin's
      * own semantics: its fields were merged into the target. Anything it does with
@@ -1936,7 +1979,7 @@ function createRuntime(opts = {}) {
         const host = jarModule.host();
         universe = model.fields.filter(field => (field.access & 0x4000) !== 0)
           .map(field => host.getStatic(type, field.name, field.desc));
-      } else if (ENUMS[type]) universe = Object.values(ENUMS[type]);
+      } else if (GAMEPLAY_EVENTS.enums[type] || ENUMS[type]) universe = Object.values(GAMEPLAY_EVENTS.enums[type] || ENUMS[type]);
       else if (nativeEnumValues) universe = nativeEnumValues(type);
       if (!universe) throw new JavaThrowable('java.lang.ClassCastException', 'EnumSet element class is not a supported enum');
       return new JDK_COLLECTIONS.JavaEnumSet(universe, spec.name === 'allOf' ? universe : []);
@@ -2293,6 +2336,7 @@ function createRuntime(opts = {}) {
       };
     }
     if (owner === 'net.minecraftforge.fml.common.network.NetworkRegistry' && name === 'INSTANCE') return registry;
+    if (GAMEPLAY_EVENTS.enums[owner] && own(GAMEPLAY_EVENTS.enums[owner], name)) return GAMEPLAY_EVENTS.enums[owner][name];
     if (ENUMS[owner] && ENUMS[owner][name]) return ENUMS[owner][name];
     /* Locale constants are only ever passed back into String.toLowerCase(locale) */
     if (owner === 'java.util.Locale') return LOCALES[name] || LOCALES.ROOT;

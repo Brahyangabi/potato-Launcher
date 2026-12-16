@@ -141,6 +141,84 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
         call('java.lang.Object', 'toString', '()Ljava/lang/String;', [], object) === 'fixture.Example@' + id.toString(16));
 }
 
+{
+    const assert = require('node:assert/strict');
+    const { EventBus, SubscribeEvent } = require('../tools/forgejs/eventbus');
+    const local = createRuntime();
+    const worldPrefix = 'net.minecraftforge.event.world.';
+    const livingPrefix = 'net.minecraftforge.event.entity.living.';
+    const base = 'net.minecraftforge.fml.common.eventhandler.Event';
+    const w = 'Lnet/minecraft/world/World;', posType = 'Lnet/minecraft/util/math/BlockPos;';
+    const stateType = 'Lnet/minecraft/block/state/IBlockState;', blockArgs = w + posType + stateType;
+    const c = 'Lnet/minecraft/world/chunk/Chunk;', list = 'Ljava/util/List;';
+    const make = (type, parameters, ...args) => {
+        const holder = local.newObject(type);
+        local.construct(holder, type, '(' + parameters + ')V', args);
+        return holder.$instance;
+    };
+    const pos = {}, state = {}, world = { func_180495_p: target => target === pos ? state : null };
+    const chunk = { func_177412_p: () => world, func_76632_l: () => pos }, data = {}, player = {};
+    const chunkEvent = make(worldPrefix + 'ChunkDataEvent$Load', c + 'Lnet/minecraft/nbt/NBTTagCompound;', chunk, data);
+    const fromPos = make(worldPrefix + 'ChunkWatchEvent$Watch', 'Lnet/minecraft/util/math/ChunkPos;Lnet/minecraft/entity/player/EntityPlayerMP;', pos, player);
+    const fromChunk = make(worldPrefix + 'ChunkWatchEvent$UnWatch', c + 'Lnet/minecraft/entity/player/EntityPlayerMP;', chunk, player);
+    check('chunk event inheritance and both watch overloads preserve the upstream payloads',
+        local.isInstance(chunkEvent, worldPrefix + 'WorldEvent') && chunkEvent.getWorld() === world && chunkEvent.getChunk() === chunk &&
+        chunkEvent.getData() === data && fromPos.getChunk() === pos && fromPos.getChunkInstance() === null &&
+        fromChunk.getChunk() === pos && fromChunk.getChunkInstance() === chunk);
+    const bus = new EventBus(), observed = [];
+    const listener = { world: event => observed.push(event.getWorld()), all: event => observed.push(event) };
+    SubscribeEvent(listener, 'world', local.eventType(worldPrefix + 'WorldEvent'));
+    SubscribeEvent(listener, 'all', local.eventType(base));
+    bus.register(listener);
+    check('posting a chunk event also invokes WorldEvent and root Event subscribers', !bus.post(chunkEvent) &&
+        observed[0] === world && observed[1] === chunkEvent);
+    bus.unregister(listener);
+    const listType = local.jdkClasses['java.util.ArrayList'];
+    const original = new listType([state]);
+    const spawns = make(worldPrefix + 'WorldEvent$PotentialSpawns', w + 'Lnet/minecraft/entity/EnumCreatureType;' + posType + list,
+        world, {}, pos, original);
+    spawns.getList().clear();
+    const explosion = { func_180343_e: () => original };
+    const detonate = make(worldPrefix + 'ExplosionEvent$Detonate', w + 'Lnet/minecraft/world/Explosion;' + list, world, explosion, original);
+    const start = make(worldPrefix + 'ExplosionEvent$Start', w + 'Lnet/minecraft/world/Explosion;', world, explosion);
+    const collision = make(worldPrefix + 'GetCollisionBoxesEvent', w + 'Lnet/minecraft/entity/Entity;Lnet/minecraft/util/math/AxisAlignedBB;' + list,
+        world, null, pos, original);
+    check('spawn list is copied while explosion and collision lists remain mutable references', original.size() === 1 &&
+        spawns.getList().isEmpty() && spawns.isCancelable() && start.isCancelable() && !detonate.isCancelable() &&
+        detonate.getAffectedBlocks() === original && detonate.getAffectedEntities() === original && collision.getCollisionBoxesList() === original);
+    assert.throws(() => detonate.setCanceled(true), { $throwable: 'java.lang.UnsupportedOperationException' });
+    const fluid = make(worldPrefix + 'BlockEvent$FluidPlaceBlockEvent', w + posType.repeat(2) + stateType, world, pos, pos, {});
+    fluid.setNewState(data);
+    const crop = make(worldPrefix + 'BlockEvent$CropGrowEvent$Pre', blockArgs, world, pos, state);
+    const allow = local.getStatic(base + '$Result', 'ALLOW', '');
+    local.invoke({ kind: 'invokevirtual', owner: base, name: 'setResult', desc: '(Lnet/minecraftforge/fml/common/eventhandler/Event$Result;)V',
+        receiver: crop, args: [allow] });
+    check('block event mutations retain original state and keep result separate from cancellation',
+        fluid.getOriginalState() === state && fluid.getNewState() === data && crop.hasResult() && !crop.isCancelable() && crop.getResult() === 'ALLOW');
+    const note = worldPrefix + 'NoteBlockEvent';
+    const played = make(note + '$Play', blockArgs + 'II', world, pos, state, 14, -1);
+    const high = local.getStatic(note + '$Octave', 'HIGH', '');
+    assert.throws(() => played.setNote(played.getNote(), high), { $throwable: 'java.lang.IllegalArgumentException' });
+    played.setNote(local.getStatic(note + '$Note', 'F_SHARP', ''), high);
+    const changed = make(note + '$Change', blockArgs + 'II', world, pos, state, 24, 1);
+    check('note events map pitch and octave, enforce high F-sharp and default bad instruments to piano',
+        played.getVanillaNoteId() === 24 && played.getInstrument().name() === 'PIANO' && changed.getOldOctave() === high && changed.getNote().name() === 'G');
+    const entity = {}, cause = {};
+    const living = 'Lnet/minecraft/entity/EntityLivingBase;', source = 'Lnet/minecraft/util/DamageSource;';
+    const damage = make(livingPrefix + 'LivingDamageEvent', living + source + 'F', entity, cause, 7);
+    const attack = make(livingPrefix + 'LivingAttackEvent', living + source + 'F', entity, cause, 7);
+    const death = make(livingPrefix + 'LivingDeathEvent', living + source, entity, cause);
+    const heal = make(livingPrefix + 'LivingHealEvent', living + 'F', entity, 4);
+    damage.setAmount(2); heal.setAmount(3); damage.setCanceled(true);
+    check('living event family preserves source, cancellation, and mutation only on adjustable amounts',
+        damage.getEntity() === entity && damage.getEntityLiving() === entity && damage.getAmount() === 2 && damage.isCanceled() &&
+        attack.getAmount() === 7 && attack.setAmount === undefined && death.getSource() === cause && heal.getAmount() === 3);
+    const canUpdate = make('net.minecraftforge.event.entity.EntityEvent$CanUpdate', 'Lnet/minecraft/entity/Entity;', entity);
+    check('entity updates can be allowed without an event-result contract', !canUpdate.getCanUpdate() && !canUpdate.hasResult());
+    canUpdate.setCanUpdate(true);
+    assert.equal(canUpdate.getCanUpdate(), true);
+}
+
 const decode = text => call('java.lang.Integer', 'decode', '(Ljava/lang/String;)Ljava/lang/Integer;', [text]);
 check('Integer.decode understands signed hexadecimal and octal', decode('-0x80000000') === -2147483648 && decode('+017') === 15);
 for (const bad of ['09', '0x80000000', '12\n']) {

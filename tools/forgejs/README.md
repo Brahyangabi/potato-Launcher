@@ -955,7 +955,9 @@ variants, and registers item, fluid and enchantment ingredients. The next
 Chromium probe now passes shield decoration, shulker-box recoloring, enchantment
 recipe generation, hover-checker construction, and the immutable-table builder.
 The current load-complete blocker is an unbound `java.util.List.iterator()` call
-after 731,518 interpreted calls. Mod resource
+after 731,518 interpreted calls. The failing receiver is a native Guava
+`ComparatorOrdering`, not a list; adding a fake iterator would hide the actual
+receiver mismatch. Mod resource
 packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.
@@ -1055,7 +1057,7 @@ The enchantment bridge snapshots runtime maps for the native enchantment writer
 and implements Forge’s default book and enchanting-table hooks. HoverChecker
 supports explicit bounds, moving buttons, timers and JAR subclasses.
 
-The December 2026 footprint estimate is about **6.8%** (47 of 695 upstream
+The December 2026 footprint estimate is about **8.6%** (60 of 695 upstream
 Forge 1.12.x Java source files with a partial or complete runtime counterpart).
 This is a source-file footprint, not method coverage or mod compatibility.
 The Guava immutable table, list, and set batches and JVM/client thread work do
@@ -1066,3 +1068,16 @@ The inventory starts with 40 fully qualified top-level Forge names matched in
 runtime/bridge source, excludes the referenced-only `IFluidHandlerItem`, and
 adds `Fluid`, `FluidStack` and six brewing types whose names are assembled from
 prefixes. Minecraft patches and non-Forge library shims are not counted.
+
+
+The gameplay-event batch adds thirteen top-level counterparts to that previous
+47-file inventory: `WorldEvent`, `ChunkEvent`, `ChunkDataEvent`,
+`ChunkWatchEvent`, `ExplosionEvent`, `GetCollisionBoxesEvent`, `BlockEvent`,
+`NoteBlockEvent`, `EntityEvent`, `LivingAttackEvent`, `LivingDamageEvent`,
+`LivingDeathEvent`, and `LivingHealEvent`. `LivingEvent` already had a partial
+counterpart (`LivingUpdateEvent`) and is not counted again. These definitions
+port construction, event inheritance and listener dispatch, payloads, and the
+applicable cancellation/result behavior. They do not install new engine firing
+points or provide integrated-server parity. Block placement payloads expect a
+compatible snapshot object; `BlockEvent.BreakEvent` harvest/XP integration and
+the `BlockSnapshot` implementation are not included.
