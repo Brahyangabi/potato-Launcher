@@ -18,6 +18,7 @@ const { OWNER: PROGRESS_OWNER, BAR: PROGRESS_BAR, createProgressManager } = requ
 const { Stopwatch, TIME_UNIT } = require('./stopwatch');
 const { createAsmDataTable } = require('./asm-data');
 const { TYPES: IMC_TYPES, createRuntimeMailbox } = require('./inter-mod-comms');
+const { BASES: ABSTRACT_COLLECTIONS, abstractMethod, isAbstractCollectionType } = require('./abstract-collections');
 const { createRegistryView } = require('./registry-view');
 const { createFluids } = require('./fluids');
 const { arrayMethod } = require('./arrays');
@@ -345,6 +346,7 @@ function createRuntime(opts = {}) {
     nbt: (receiver, name, desc, args = []) => invoke({ kind: 'invokevirtual',
       owner: 'net.minecraft.nbt.NBTTagCompound', receiver, name, desc, args })
   });
+  const abstractCollections = new WeakMap();
   const nativeRegistries = new Map();
   const loadedMods = new Set((opts.loadedMods || []).map(m => String(m).toLowerCase()));
   const modContainers = new Map();
@@ -774,6 +776,11 @@ function createRuntime(opts = {}) {
     /* every class's chain ends at one of these, and none of them stores anything */
     if (owner === 'java.lang.Object' || owner === 'java.lang.Record'
       || owner === 'java.lang.Number') return undefined;
+    if (holder && holder.$jar && ABSTRACT_COLLECTIONS.has(owner) && desc === '()V') {
+      abstractCollections.set(holder, owner);
+      if (owner === 'java.util.AbstractList' || owner === 'java.util.AbstractSequentialList') holder.modCount = 0;
+      return;
+    }
     if (holder && holder.$jar && /^net\.minecraft\./.test(owner)) {
       const made = client.construct(owner, desc, args);
       if (!made || !made.ok) throw miss(owner, '<init>', desc, 'client superclass constructor');
@@ -945,6 +952,7 @@ function createRuntime(opts = {}) {
     if (cls) return value instanceof cls;
     if (value === null || value === undefined) return false;
 
+    if (isAbstractCollectionType(abstractCollections.get(value), name)) return true;
     if (fluids.classes[name] && value instanceof fluids.classes[name]) return true;
 
     /* a mixin's `implements`: the target object is that interface, because the
@@ -1076,6 +1084,15 @@ function createRuntime(opts = {}) {
     if (owner.indexOf('org.spongepowered.asm.mixin.injection.callback.') === 0) {
       if (receiver && typeof receiver[spec.name] === 'function') return receiver[spec.name](...args);
       throw miss(owner, spec.name, spec.desc, 'mixin callback');
+    }
+
+    if (receiver && spec.kind !== 'invokestatic') {
+      const base = abstractCollections.get(receiver);
+      if (base && (owner === 'java.lang.Object' || owner.startsWith('java.util.'))) {
+        const method = abstractMethod(base, spec.name, spec.desc, receiver, args,
+          call => jarModule ? jarModule.invokeFromHost(call) : invoke(call), isInstanceOf);
+        if (method) return method();
+      }
     }
 
     /* `System.getProperty`, answered from the table above */

@@ -952,8 +952,8 @@ The native atlas Pre callback runs and JEI enters its starter in load-complete,
 where it gets through timing, mod aliases and progress tracking. It traverses
 the native creative tabs and vanilla item/block registries, builds firework
 variants, and registers item and fluid ingredients. The next blocker is
-a missing `java.util.AbstractSet` superclass constructor after vanilla enchantment
-enumeration begins. Mod resource
+the native `EnchantmentData.enchantment` field binding while JEI builds
+vanilla recipe data. Mod resource
 packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.
@@ -980,3 +980,9 @@ snapshots and inversion, plus mutable per-key lists and read-only live aggregate
 views. Full Guava support still needs writable aggregate views, `asMap` for
 mutable multimaps, key multisets, comparator ordering, and fail-fast iterators. Treat these as subsystem gaps even if a future JEI
 run no longer exercises the missing methods.
+
+The abstract collection batch supports JAR superclass construction and inherited
+collection traversal, bulk operations, array conversion and set equality/hash,
+with virtual dispatch back to the JAR. It also supplies basic indexed-list
+iteration and queue defaults. Full abstract map/list skeletons, fail-fast list
+iterators, and typed array allocation are still missing.

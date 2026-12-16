@@ -852,6 +852,42 @@ check('and it is still a java exception, so a report can tell it apart',
     assert.throws(() => entry.setValue({}), { $throwable: 'java.lang.UnsupportedOperationException' });
 }
 
+{
+    const { JavaList, JavaIterator, JavaSet } = require('../tools/forgejs/forge/jdk');
+    const local = createRuntime();
+    const store = ['alpha', 'beta'];
+    const target = { $jar: 'example.ModSet' };
+    local.construct(target, 'java.util.AbstractSet', '()V', []);
+    local.useJar({ classes: new Map(), invokeFromHost(spec) {
+        if (spec.receiver === target) {
+            if (spec.name === 'size') return store.length;
+            if (spec.name === 'iterator') return new JavaIterator(store);
+            if (spec.name === 'add') {
+                if (store.includes(spec.args[0])) return false;
+                store.push(spec.args[0]); return true;
+            }
+        }
+        if (typeof spec.receiver?.[spec.name] === 'function') return spec.receiver[spec.name](...spec.args);
+        return local.invoke(spec);
+    } });
+    const invoke = (name, desc, ...args) => local.invoke({ owner: 'java.util.Set', name, desc, receiver: target, args, kind: 'invokeinterface' });
+    check('a JAR AbstractSet is a Set, Collection and Iterable, but not a List',
+        local.isInstance(target, 'java.util.Set') && local.isInstance(target, 'java.util.Collection') &&
+        local.isInstance(target, 'java.lang.Iterable') && !local.isInstance(target, 'java.util.List'));
+    check('inherited collection operations dispatch to the JAR overrides', invoke('contains', '(Ljava/lang/Object;)Z', 'beta') &&
+        invoke('addAll', '(Ljava/util/Collection;)Z', new JavaList(['beta', 'gamma'])) && store.length === 3);
+    check('inherited set equality compares membership, not iteration order',
+        invoke('equals', '(Ljava/lang/Object;)Z', new JavaSet(['gamma', 'alpha', 'beta'])));
+    const array = { data: ['old', 'old', 'old', 'old', 'tail'] };
+    check('inherited toArray fills and returns the caller array',
+        invoke('toArray', '([Ljava/lang/Object;)[Ljava/lang/Object;', array) === array &&
+        array.data.join('|') === 'alpha|beta|gamma||tail');
+    check('inherited retainAll removes through the overriding iterator', invoke('retainAll', '(Ljava/util/Collection;)Z',
+        new JavaList(['beta'])) && store.join(',') === 'beta');
+    invoke('clear', '()V');
+    check('inherited clear removes all elements and isEmpty uses virtual size', invoke('isEmpty', '()Z'));
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));
