@@ -751,6 +751,32 @@ check('and it is still a java exception, so a report can tell it apart',
         { $throwable: 'java.lang.ArrayIndexOutOfBoundsException' });
 }
 
+{
+    const prefix = 'com.google.common.collect.';
+    const type = name => 'Lcom/google/common/collect/' + name + ';';
+    const map = call(prefix + 'ArrayListMultimap', 'create', '()' + type('ArrayListMultimap'));
+    const keys = map.keySet(), values = map.values(), entries = map.entries();
+    const list = map.get('a');
+    list.add('x');
+    call(prefix + 'ListMultimap', 'putAll', '(Ljava/lang/Object;Ljava/lang/Iterable;)Z', ['a', list], map);
+    check('mutable multimap bulk insertion handles its own per-key view', list.size() === 2 && keys.contains('a') &&
+        entries.size() === 2 && values.size() === 2);
+    const unique = call(prefix + 'ImmutableSetMultimap', 'copyOf', '(' + type('Multimap') + ')' + type('ImmutableSetMultimap'), [map]);
+    const ordered = call(prefix + 'ImmutableListMultimap', 'copyOf', '(' + type('Multimap') + ')' + type('ImmutableListMultimap'), [map]);
+    check('immutable multimap snapshots preserve list duplicates or deduplicate set values', ordered.size() === 2 &&
+        unique.size() === 1 && unique.containsEntry('a', 'x') && unique.containsValue('x'));
+    check('immutable multimap inverse swaps pairs and caches the reverse', ordered.inverse().get('x').size() === 2 &&
+        ordered.inverse().inverse() === ordered);
+    const old = call(prefix + 'ListMultimap', 'replaceValues', '(Ljava/lang/Object;Ljava/lang/Iterable;)Ljava/util/List;',
+        ['a', list], map);
+    check('replaceValues snapshots its input before clearing the existing key', old !== list && old.size() === 2 && list.size() === 2);
+    check('remove and removeAll update outstanding aggregate and per-key views', map.remove('a', 'x') &&
+        map.removeAll('a').size() === 1 && keys.isEmpty() && values.isEmpty() && entries.isEmpty() && list.isEmpty() && ordered.size() === 2);
+    const assert = require('node:assert/strict');
+    assert.throws(() => ordered.put('b', 'y'), /UnsupportedOperationException/);
+    assert.throws(() => unique.entries().iterator().remove(), /UnsupportedOperationException/);
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

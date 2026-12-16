@@ -6929,6 +6929,24 @@
     }
   }
 
+  const multimapEntry = (key, value) => ({ getKey: () => key, getValue: () => value, setValue: immutableMutation });
+
+  // Aggregate views re-read the backing map on each operation. Iterators take
+  // snapshots; the mutable per-key lists themselves remain write-through.
+  class MultimapListView extends ImmutableListView {
+    constructor(read) {
+      super([]);
+      Object.defineProperty(this, 'items', { get: read });
+    }
+  }
+  class MultimapKeyView extends ImmutableSetView {
+    constructor(read) {
+      super([]);
+      Object.defineProperty(this, 'set', { get: () => new Set(read()) });
+    }
+    contains(key) { return [...this.set].some(other => sameMapKey(key, other)); }
+  }
+
   class ArrayListMultimap {
     constructor() { this.groups = []; }
     get(key) {
@@ -6936,8 +6954,46 @@
       if (!group) { group = [key, new JavaList()]; this.groups.push(group); }
       return group[1];
     }
+    active() { return this.groups.filter(([, list]) => !list.isEmpty()); }
     put(key, value) { return this.get(key).add(value); }
-    containsKey(key) { return this.groups.some(([other, list]) => sameMapKey(key, other) && !list.isEmpty()); }
+    putValues(key, values) {
+      const items = [...values]; // supports putAll(key, map.get(key))
+      if (!items.length) return false;
+      this.get(key).addAll(items);
+      return true;
+    }
+    containsKey(key) { return this.active().some(([other]) => sameMapKey(key, other)); }
+    containsValue(value) { return this.active().some(([, list]) => list.items.some(other => sameMapKey(value, other))); }
+    containsEntry(key, value) {
+      const group = this.active().find(([other]) => sameMapKey(key, other));
+      return !!group && group[1].items.some(other => sameMapKey(value, other));
+    }
+    remove(key, value) {
+      const group = this.active().find(([other]) => sameMapKey(key, other));
+      if (!group) return false;
+      const at = group[1].items.findIndex(other => sameMapKey(value, other));
+      if (at < 0) return false;
+      group[1].removeAt(at);
+      return true;
+    }
+    removeAll(key) {
+      const group = this.active().find(([other]) => sameMapKey(key, other));
+      if (!group) return new JavaList();
+      const copy = new JavaList(group[1].items);
+      group[1].clear();
+      return copy;
+    }
+    replaceValues(key, values) {
+      const items = [...values];
+      const old = this.removeAll(key);
+      this.putValues(key, items);
+      return old;
+    }
+    keySet() { return new MultimapKeyView(() => this.active().map(([key]) => key)); }
+    values() { return new MultimapListView(() => this.active().flatMap(([, list]) => list.items)); }
+    entries() {
+      return new MultimapListView(() => this.active().flatMap(([key, list]) => list.items.map(value => multimapEntry(key, value))));
+    }
     size() { return this.groups.reduce((total, [, list]) => total + list.size(), 0); }
     isEmpty() { return this.size() === 0; }
     clear() { for (const [, list] of this.groups) list.clear(); }
@@ -6946,12 +7002,35 @@
   class ImmutableMultimap {
     constructor(groups, unique) {
       const View = unique ? ImmutableSetView : ImmutableListView;
+      this.unique = unique;
       this.empty = new View([]);
       this.groups = new ImmutableJavaMap(groups.map(([key, values]) => [key, new View(values)]));
       this.count = groups.reduce((total, [, values]) => total + values.length, 0);
     }
     get(key) { return this.groups.get(key) || this.empty; }
     containsKey(key) { return this.groups.containsKey(key); }
+    containsEntry(key, value) { return this.get(key).toArray().some(other => sameMapKey(value, other)); }
+    containsValue(value) { return this.values().items.some(other => sameMapKey(value, other)); }
+    values() { return new ImmutableListView([...this.groups.map.values()].flatMap(group => group.toArray())); }
+    entries() {
+      const View = this.unique ? ImmutableSetView : ImmutableListView;
+      return new View([...this.groups.map].flatMap(([key, group]) => group.toArray().map(value => multimapEntry(key, value))));
+    }
+    inverse() {
+      if (!this.inverted) {
+        const builder = new ImmutableMultimapBuilder(this.unique);
+        for (const [key, group] of this.groups.map) for (const value of group.toArray()) builder.put(value, key);
+        this.inverted = builder.build();
+        this.inverted.inverted = this;
+      }
+      return this.inverted;
+    }
+    put() { return immutableMutation(); }
+    putAll() { return immutableMutation(); }
+    remove() { return immutableMutation(); }
+    removeAll() { return immutableMutation(); }
+    replaceValues() { return immutableMutation(); }
+    clear() { return immutableMutation(); }
     asMap() { return this.groups; }
     keySet() { return this.groups.keySet(); }
     size() { return this.count; }
@@ -6965,6 +7044,11 @@
       let group = this.groups.find(([other]) => sameMapKey(key, other));
       if (!group) { group = [key, []]; this.groups.push(group); }
       if (!this.unique || !group[1].some(other => sameMapKey(value, other))) group[1].push(value);
+      return this;
+    }
+    putValues(key, values) {
+      if (key == null) throw new Error('java.lang.NullPointerException: ImmutableMultimap key');
+      for (const value of values) this.put(key, value);
       return this;
     }
     build() { return new ImmutableMultimap(this.groups, this.unique); }
@@ -11411,22 +11495,51 @@
         return args[0];
       }
 
-      if (receiver && spec.kind !== 'invokestatic' && spec.name === 'putAll' &&
-          /^com\.google\.common\.collect\.Immutable(?:Set|List)?Multimap\$Builder$/.test(owner) &&
-          spec.desc.endsWith(')L' + owner.replace(/\./g, '/') + ';')) {
-        const values = args[1];
-        if (spec.desc.startsWith('(Ljava/lang/Object;Ljava/lang/Iterable;)')) {
+      if (/^com\.google\.common\.collect\.(?:(?:ArrayList|Immutable(?:List|Set)?|List|Set)?Multimap)(?:\$Builder)?$/.test(owner)) {
+        const multimap = 'Lcom/google/common/collect/Multimap;';
+        const call = (target, type, name, desc, args = []) =>
+          invoke({ kind: 'invokeinterface', owner: type, name, desc, receiver: target, args });
+        const items = function* (values) {
           if (values == null) throw new JavaThrowable('java.lang.NullPointerException');
-          const iterator = invoke({ kind: 'invokeinterface', owner: 'java.lang.Iterable', name: 'iterator',
-            desc: '()Ljava/util/Iterator;', receiver: values });
-          const step = (name, desc) => invoke({ kind: 'invokeinterface', owner: 'java.util.Iterator', name, desc, receiver: iterator });
-          while (step('hasNext', '()Z')) receiver.put(args[0], step('next', '()Ljava/lang/Object;'));
-          return receiver;
+          const it = call(values, 'java.lang.Iterable', 'iterator', '()Ljava/util/Iterator;');
+          while (call(it, 'java.util.Iterator', 'hasNext', '()Z')) {
+            yield call(it, 'java.util.Iterator', 'next', '()Ljava/lang/Object;');
+          }
+        };
+        const entries = source => {
+          if (source == null) throw new JavaThrowable('java.lang.NullPointerException');
+          return [...items(call(source, 'com.google.common.collect.Multimap', 'entries', '()Ljava/util/Collection;'))].map(entry =>
+            ['getKey', 'getValue'].map(name => call(entry, 'java.util.Map$Entry', name, '()Ljava/lang/Object;')));
+        };
+        const factory = JDK_COLLECTIONS.GUAVA_STATIC_METHODS[owner];
+        const resultType = 'L' + owner.replace(/\./g, '/') + ';';
+        if (spec.kind === 'invokestatic' && factory?.builder && spec.name === 'copyOf' && spec.desc === '(' + multimap + ')' + resultType) {
+          const builder = factory.builder();
+          for (const [key, value] of entries(args[0])) builder.put(key, value);
+          return builder.build();
         }
-        if (spec.desc.startsWith('(Ljava/lang/Object;[Ljava/lang/Object;)')) {
-          if (values == null) throw new JavaThrowable('java.lang.NullPointerException');
-          for (const value of values.data || values) receiver.put(args[0], value);
-          return receiver;
+        if (spec.kind === 'invokestatic' && owner === 'com.google.common.collect.ArrayListMultimap' &&
+            spec.name === 'create' && spec.desc === '(' + multimap + ')' + resultType) {
+          const result = factory.create();
+          for (const [key, value] of entries(args[0])) result.put(key, value);
+          return result;
+        }
+        if (receiver?.putValues && spec.kind !== 'invokestatic') {
+          if (spec.name === 'putAll' && spec.desc.startsWith('(' + multimap + ')')) {
+            let changed = false;
+            for (const [key, value] of entries(args[0])) changed = !!receiver.put(key, value) || changed;
+            return owner.endsWith('$Builder') ? receiver : changed;
+          }
+          if (spec.name === 'putAll' && spec.desc.startsWith('(Ljava/lang/Object;Ljava/lang/Iterable;)')) {
+            return receiver.putValues(args[0], items(args[1]));
+          }
+          if (spec.name === 'putAll' && owner.endsWith('$Builder') && spec.desc.startsWith('(Ljava/lang/Object;[Ljava/lang/Object;)')) {
+            if (args[1] == null) throw new JavaThrowable('java.lang.NullPointerException');
+            return receiver.putValues(args[0], args[1].data ?? args[1]);
+          }
+          if (spec.name === 'replaceValues' && spec.desc.startsWith('(Ljava/lang/Object;Ljava/lang/Iterable;)') && receiver.replaceValues) {
+            return receiver.replaceValues(args[0], items(args[1]));
+          }
         }
       }
 

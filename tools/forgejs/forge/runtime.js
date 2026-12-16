@@ -1266,22 +1266,51 @@ function createRuntime(opts = {}) {
       return args[0];
     }
 
-    if (receiver && spec.kind !== 'invokestatic' && spec.name === 'putAll' &&
-        /^com\.google\.common\.collect\.Immutable(?:Set|List)?Multimap\$Builder$/.test(owner) &&
-        spec.desc.endsWith(')L' + owner.replace(/\./g, '/') + ';')) {
-      const values = args[1];
-      if (spec.desc.startsWith('(Ljava/lang/Object;Ljava/lang/Iterable;)')) {
+    if (/^com\.google\.common\.collect\.(?:(?:ArrayList|Immutable(?:List|Set)?|List|Set)?Multimap)(?:\$Builder)?$/.test(owner)) {
+      const multimap = 'Lcom/google/common/collect/Multimap;';
+      const call = (target, type, name, desc, args = []) =>
+        invoke({ kind: 'invokeinterface', owner: type, name, desc, receiver: target, args });
+      const items = function* (values) {
         if (values == null) throw new JavaThrowable('java.lang.NullPointerException');
-        const iterator = invoke({ kind: 'invokeinterface', owner: 'java.lang.Iterable', name: 'iterator',
-          desc: '()Ljava/util/Iterator;', receiver: values });
-        const step = (name, desc) => invoke({ kind: 'invokeinterface', owner: 'java.util.Iterator', name, desc, receiver: iterator });
-        while (step('hasNext', '()Z')) receiver.put(args[0], step('next', '()Ljava/lang/Object;'));
-        return receiver;
+        const it = call(values, 'java.lang.Iterable', 'iterator', '()Ljava/util/Iterator;');
+        while (call(it, 'java.util.Iterator', 'hasNext', '()Z')) {
+          yield call(it, 'java.util.Iterator', 'next', '()Ljava/lang/Object;');
+        }
+      };
+      const entries = source => {
+        if (source == null) throw new JavaThrowable('java.lang.NullPointerException');
+        return [...items(call(source, 'com.google.common.collect.Multimap', 'entries', '()Ljava/util/Collection;'))].map(entry =>
+          ['getKey', 'getValue'].map(name => call(entry, 'java.util.Map$Entry', name, '()Ljava/lang/Object;')));
+      };
+      const factory = JDK_COLLECTIONS.GUAVA_STATIC_METHODS[owner];
+      const resultType = 'L' + owner.replace(/\./g, '/') + ';';
+      if (spec.kind === 'invokestatic' && factory?.builder && spec.name === 'copyOf' && spec.desc === '(' + multimap + ')' + resultType) {
+        const builder = factory.builder();
+        for (const [key, value] of entries(args[0])) builder.put(key, value);
+        return builder.build();
       }
-      if (spec.desc.startsWith('(Ljava/lang/Object;[Ljava/lang/Object;)')) {
-        if (values == null) throw new JavaThrowable('java.lang.NullPointerException');
-        for (const value of values.data || values) receiver.put(args[0], value);
-        return receiver;
+      if (spec.kind === 'invokestatic' && owner === 'com.google.common.collect.ArrayListMultimap' &&
+          spec.name === 'create' && spec.desc === '(' + multimap + ')' + resultType) {
+        const result = factory.create();
+        for (const [key, value] of entries(args[0])) result.put(key, value);
+        return result;
+      }
+      if (receiver?.putValues && spec.kind !== 'invokestatic') {
+        if (spec.name === 'putAll' && spec.desc.startsWith('(' + multimap + ')')) {
+          let changed = false;
+          for (const [key, value] of entries(args[0])) changed = !!receiver.put(key, value) || changed;
+          return owner.endsWith('$Builder') ? receiver : changed;
+        }
+        if (spec.name === 'putAll' && spec.desc.startsWith('(Ljava/lang/Object;Ljava/lang/Iterable;)')) {
+          return receiver.putValues(args[0], items(args[1]));
+        }
+        if (spec.name === 'putAll' && owner.endsWith('$Builder') && spec.desc.startsWith('(Ljava/lang/Object;[Ljava/lang/Object;)')) {
+          if (args[1] == null) throw new JavaThrowable('java.lang.NullPointerException');
+          return receiver.putValues(args[0], args[1].data ?? args[1]);
+        }
+        if (spec.name === 'replaceValues' && spec.desc.startsWith('(Ljava/lang/Object;Ljava/lang/Iterable;)') && receiver.replaceValues) {
+          return receiver.replaceValues(args[0], items(args[1]));
+        }
       }
     }
 

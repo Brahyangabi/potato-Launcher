@@ -968,7 +968,8 @@ object equality, long-array marshalling, sorting and search remain separate work
 Earlier startup bridges are still partial. The item/block registry adapters
 provide enumeration and native reverse lookup, not the Forge registration,
 lookup and lifecycle contract. The fluid item capability query reports absence
-on stock stacks; it does not model providers or containers. The multimap port
-covers startup collection operations, not the full mutable/immutable view and
-bulk-operation contracts. Treat these as subsystem gaps even if a future JEI
+on stock stacks; it does not model providers or containers. The multimap batch covers bulk insertion, replacement/removal, immutable
+snapshots and inversion, plus mutable per-key lists and read-only live aggregate
+views. Full Guava support still needs writable aggregate views, `asMap` for
+mutable multimaps, key multisets, comparator ordering, and fail-fast iterators. Treat these as subsystem gaps even if a future JEI
 run no longer exercises the missing methods.
