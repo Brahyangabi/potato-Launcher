@@ -952,7 +952,7 @@ The native atlas Pre callback runs and JEI enters its starter in load-complete,
 where it gets through timing, mod aliases and progress tracking. It traverses
 the native creative tabs and vanilla item/block registries, builds firework
 variants, and registers item, fluid and enchantment ingredients. The next
-blocker is `List.removeIf(Predicate)` during vanilla recipe processing. Mod resource
+blocker is a JAR-defined list calling the concrete `ArrayList` superclass constructor during recipe indexing. Mod resource
 packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.
@@ -1013,3 +1013,7 @@ stacks for display and packed recipe lookup. It also covers simplicity checks,
 merge and invalidation for native vanilla ingredients. Forge custom ingredient
 factories and ore dictionary integration remain separate. The Commons Lang pair
 batch covers mutable and immutable pairs and their Map.Entry methods.
+
+The Java 8 collection defaults batch adds filtering, traversal, replacement and
+comparator sorting, plus Map compute, merge, conditional updates and traversal.
+Concurrent map atomicity and iterator fail-fast behavior are not modeled.

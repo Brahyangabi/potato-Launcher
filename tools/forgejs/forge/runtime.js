@@ -20,6 +20,7 @@ const { createAsmDataTable } = require('./asm-data');
 const { TYPES: IMC_TYPES, createRuntimeMailbox } = require('./inter-mod-comms');
 const { BASES: ABSTRACT_COLLECTIONS, abstractMethod, isAbstractCollectionType } = require('./abstract-collections');
 const { createRegistryView } = require('./registry-view');
+const { createCollectionDefaults } = require('./collection-defaults');
 const { createPairs } = require('./pairs');
 const { createIngredients } = require('./ingredients');
 const { precondition } = require('./preconditions');
@@ -355,6 +356,7 @@ function createRuntime(opts = {}) {
   const bus = opts.bus || new EventBus();
   const progress = createProgressManager(() => typeof performance === 'object' ? performance.now() : Date.now(),
     message => { if (typeof log.debug === 'function') log.debug(message); });
+  const collectionDefaults = createCollectionDefaults(collectionCall, collectionItems, value => readOnlyCollections.has(value));
   const pairs = createPairs(collectionCall, value => !!value.$jar && classAssignable('java.util.Map$Entry', value.$jar));
   const fluids = createFluids({
     block: name => getStatic('net.minecraft.init.Blocks', name, 'Lnet/minecraft/block/Block;'),
@@ -1447,10 +1449,13 @@ function createRuntime(opts = {}) {
         return invoke({ kind: 'invokestatic', owner: 'java.util.Collections', name: 'unmodifiableList',
           desc: '(Ljava/util/List;)Ljava/util/List;', args: [collectionCall(readOnly.source, owner, spec.name, spec.desc, args)] });
       }
-      if (!['stream', 'parallelStream', 'spliterator'].includes(spec.name)) {
+      if (!['stream', 'parallelStream', 'spliterator', 'forEach'].includes(spec.name)) {
         return collectionCall(readOnly.source, owner, spec.name, spec.desc, args);
       }
     }
+
+    const defaultCollectionMethod = collectionDefaults({ ...spec, owner, receiver, args });
+    if (defaultCollectionMethod) return defaultCollectionMethod();
 
     const immutableMap = 'com.google.common.collect.ImmutableMap';
     const immutableMapDesc = 'Lcom/google/common/collect/ImmutableMap;';

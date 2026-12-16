@@ -25,7 +25,8 @@ class JavaIterator {
   }
   remove() {
     if (this.index === 0 || this.removed) throw new Error('java.lang.IllegalStateException');
-    this.items.splice(--this.index, 1);
+    const [value] = this.items.splice(--this.index, 1);
+    if (this.sink) this.sink(value);
     this.removed = true;
   }
 }
@@ -62,10 +63,10 @@ class JavaMap {
   keySet() { return new JavaSet([...this.map.keys()]); }
   values() { return new JavaList([...this.map.values()]); }
   entrySet() {
-    return new JavaList([...this.map.entries()].map(([k, v]) => ({
+    return new JavaList([...this.map.keys()].map(k => ({
       getKey: () => k,
-      getValue: () => v,
-      setValue: next => { this.map.set(k, next); return v; }
+      getValue: () => this.map.get(k),
+      setValue: next => this.put(k, next)
     })));
   }
   forEach(fn) { this.map.forEach((v, k) => fn(k, v)); }
@@ -147,7 +148,7 @@ class JavaSet {
   size() { return this.set.size; }
   isEmpty() { return this.set.size === 0; }
   clear() { this.set.clear(); }
-  iterator() { return new JavaIterator([...this.set]); }
+  iterator() { return new JavaIterator([...this.set], value => this.set.delete(value)); }
   addAll(other) {
     (other ? [...(other.set || other)] : []).forEach(v => this.set.add(v));
     return true;

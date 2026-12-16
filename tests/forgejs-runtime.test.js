@@ -1030,6 +1030,40 @@ check('and it is still a java exception, so a report can tell it apart',
     require('node:assert/strict').throws(() => immutable.setValue(4), { $throwable: 'java.lang.UnsupportedOperationException' });
 }
 
+{
+    const assert = require('node:assert/strict');
+    const { JavaList, JavaSet, JavaMap, ImmutableListView } = require('../tools/forgejs/forge/jdk');
+    const list = new JavaList([3, 2, 11, 4]);
+    const even = { test: value => value % 2 === 0 };
+    const removeIf = (owner, collection, predicate) => call(owner, 'removeIf', '(Ljava/util/function/Predicate;)Z', [predicate], collection);
+    const set = new JavaSet([1, 2, 3]);
+    check('removeIf mutates through list and set iterators and reports changes',
+        removeIf('java.util.List', list, even) && list.items.join(',') === '3,11' &&
+        removeIf('java.util.Set', set, even) && !set.contains(2) && !removeIf('java.util.Set', set, even));
+    assert.throws(() => removeIf('java.util.List', new ImmutableListView([]), even), { $throwable: 'java.lang.UnsupportedOperationException' });
+    call('java.util.List', 'replaceAll', '(Ljava/util/function/UnaryOperator;)V', [{ apply: n => n + 1 }], list);
+    call('java.util.Collections', 'sort', '(Ljava/util/List;Ljava/util/Comparator;)V', [list, { compare: (a, b) => b - a }]);
+    const observed = [];
+    const iterator = list.iterator();
+    observed.push(iterator.next());
+    call('java.util.Iterator', 'forEachRemaining', '(Ljava/util/function/Consumer;)V', [{ accept: n => observed.push(n) }], iterator);
+    check('replaceAll, comparator sort and iterator forEachRemaining dispatch callbacks', observed.join(',') === '12,4');
+    const map = new JavaMap([['null', null], ['present', 3]]);
+    const m = (name, desc, ...args) => call('java.util.Map', name, desc, args, map);
+    const O = 'Ljava/lang/Object;', F = 'Ljava/util/function/Function;', BF = 'Ljava/util/function/BiFunction;';
+    const events = [];
+    check('map getOrDefault distinguishes null values from absent keys', m('getOrDefault', '(' + O + O + ')' + O, 'null', 9) === null &&
+        m('getOrDefault', '(' + O + O + ')' + O, 'absent', 9) === 9);
+    check('map computeIfAbsent and merge handle null insertion and computed deletion',
+        m('computeIfAbsent', '(' + O + F + ')' + O, 'null', { apply: () => 2 }) === 2 &&
+        m('merge', '(' + O + O + BF + ')' + O, 'present', 4, { apply: (a, b) => a + b }) === 7 &&
+        m('computeIfPresent', '(' + O + BF + ')' + O, 'present', { apply: () => null }) === null && !map.containsKey('present'));
+    m('replaceAll', '(' + BF + ')V', { apply: (key, value) => value * 2 });
+    m('forEach', '(Ljava/util/function/BiConsumer;)V', { accept: (key, value) => events.push([key, value]) });
+    check('map replaceAll writes through entries and forEach visits updated values', events[0][0] === 'null' && events[0][1] === 4 &&
+        m('remove', '(' + O + O + ')Z', 'null', 4) && map.isEmpty());
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));
