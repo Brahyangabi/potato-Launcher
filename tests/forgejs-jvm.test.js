@@ -316,58 +316,6 @@ check('arraylength answers the length', (() => {
     }) === 4;
 })());
 
-check('native arrays support length, element reads and write-through', (() => {
-    const javaArray = { data: new Int32Array([3, 9]) };
-    return interp.run({
-        args: [javaArray], host: host(),
-        insns: program([
-            insn('aload_0'), insn('iconst_1'), insn('aload_0'), insn('arraylength'), insn('iastore'),
-            insn('aload_0'), insn('iconst_1'), insn('iaload'), insn('ireturn')
-        ])
-    }) === 2 && javaArray.data[1] === 2;
-})());
-
-check('double array loads and stores preserve wide slots and fractions', (() => {
-    const array = { data: new Float64Array([1.75, 0]) };
-    const result = interp.run({ args: [array], host: host(), insns: program([
-        insn('aload_0'), insn('iconst_1'), insn('aload_0'), insn('iconst_0'),
-        insn('daload'), insn('dastore'), insn('aload_0'), insn('iconst_1'), insn('daload'), insn('dreturn')
-    ]) });
-    return result === 1.75 && array.data[1] === 1.75;
-})());
-
-{
-    const execute = (code, h = host()) => interp.run({ insns: program(code), host: h });
-    const literal = value => insn('ldc2_w', { longValue: String(value) });
-    for (const [op, a, b, expected] of [
-        ['ladd', 9223372036854775807n, 1n, -9223372036854775808n],
-        ['lsub', 9007199254740993n, 1n, 9007199254740992n],
-        ['lmul', 3n, -5n, -15n], ['ldiv', -7n, 3n, -2n], ['lrem', -7n, 3n, -1n],
-        ['land', 7n, 10n, 2n], ['lor', 5n, 2n, 7n], ['lxor', 5n, 6n, 3n]
-    ]) check(op + ' has signed 64-bit semantics', execute([literal(a), literal(b), insn(op), insn('lreturn')]) === expected);
-    check('unsigned long shifts mask their distance', execute([
-        literal(-1n), insn('bipush', { value: 65 }), insn('lushr'), insn('lreturn')
-    ]) === 9223372036854775807n);
-    check('long locals retain precision through wide indexes and category-two stack operations', execute([
-        literal(9007199254740993n), insn('wide', { next: 0x37, index: 260 }),
-        insn('wide', { next: 0x16, index: 260 }), insn('dup2'), insn('pop2'), insn('lreturn')
-    ]) === 9007199254740993n);
-    check('floating-point conversion to long saturates instead of wrapping', execute([
-        insn('ldc2_w', { value: Infinity }), insn('d2l'), insn('lreturn')
-    ]) === 9223372036854775807n);
-    check('long field reads and arrays preserve wide slots and precision', (() => {
-        const h = host(); h.statics.set('Fields.seed', 9007199254740993n);
-        return execute([
-            insn('iconst_1'), insn('newarray', { atype: 11 }), insn('dup'), insn('iconst_0'),
-            insn('getstatic', { ref: { owner: 'Fields', name: 'seed', desc: 'J' } }), insn('lastore'),
-            insn('iconst_0'), insn('laload'), insn('lreturn')
-        ], h) === 9007199254740993n;
-    })());
-    require('node:assert/strict').throws(() => execute([
-        insn('lconst_1'), insn('lconst_0'), insn('ldiv'), insn('lreturn')
-    ]), error => error.value?.$throwable === 'java.lang.ArithmeticException');
-}
-
 /* ---------- failing loudly ---------- */
 check('an unimplemented opcode stops by name', (() => {
     /* `jsr`/`ret` are the subroutine pair no compiler has emitted since Java 6, and

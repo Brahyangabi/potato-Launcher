@@ -141,10 +141,7 @@ function decode(buf, start, len, pool, bootstraps) {
       insn.value = buf.readInt8(at + 2);
     }
     else if (op === 0x12) insn.value = constant(buf[at + 1]);
-    else if (op === 0x13 || op === 0x14) {
-      insn.value = constant(insn.index);
-      if (pool[insn.index]?.tag === 5) insn.longValue = pool[insn.index].exact;
-    }
+    else if (op === 0x13 || op === 0x14) insn.value = constant(insn.index);
     else if ((op >= 0xb2 && op <= 0xb5) || (op >= 0xb6 && op <= 0xb9)) {
       /* the ref is what the translator wants, but keep the raw index and tag:
          if the entry is not a field/method reference the method's code was
@@ -237,11 +234,7 @@ function parse(buf, opts) {
       case 4: pool[i] = { tag, value: buf.readFloatBE(at) }; skip(4); break;
       /* long and double take two pool slots, and their value is worth keeping:
          ldc2_w is how mods push clock times and large literals */
-      case 5: {
-        const exact = buf.readBigInt64BE(at);
-        pool[i] = { tag, value: Number(exact), exact: exact.toString() };
-        skip(8); i++; break;
-      }
+      case 5: pool[i] = { tag, value: Number(buf.readBigInt64BE(at)) }; skip(8); i++; break;
       case 6: pool[i] = { tag, value: buf.readDoubleBE(at) }; skip(8); i++; break;
       case 7: pool[i] = { tag, classIndex: u2() }; break;
       case 8: pool[i] = { tag, stringIndex: u2() }; break;

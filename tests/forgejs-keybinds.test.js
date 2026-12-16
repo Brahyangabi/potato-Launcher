@@ -44,24 +44,6 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
 
 /* ---------- the class ---------- */
 
-let guiOpen = false;
-const held = new Set([30]);
-const contextual = createRuntime({ keyDown: key => held.has(key), guiOpen: () => guiOpen });
-const context = contextual.keybinds.contexts.GUI;
-const control = contextual.keybinds.modifiers.CONTROL;
-const combo = new contextual.keybinds.KeyBinding('ctrl-a', 30, 'fixture', context, control);
-contextual.keybinds.register(combo);
-held.add(29);
-contextual.keybinds.tick();
-check('GUI combo cannot fire outside a screen', !combo.isPressed());
-guiOpen = true;
-held.delete(29);
-contextual.keybinds.tick();
-check('GUI combo needs its modifier', !combo.isPressed());
-held.add(29);
-contextual.keybinds.tick();
-check('GUI combo fires once with matching context and modifier', combo.isPressed() && !combo.isPressed());
-
 const holder = runtime.newObject(KEY_BINDING);
 runtime.construct(holder, KEY_BINDING, CTOR, ['key.zoom', 44, 'key.categories.misc']);
 const zoom = holder.$instance;
