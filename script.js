@@ -586,7 +586,8 @@ function injectForgeJsIntoHtml(html, versionId, page) {
     /* 1. the epilogue has to be in the document before the classes are decoded */
     if (sources.epilogue && CLIENT_CALL.test(out) && out.indexOf('id="forgejs-epilogue"') < 0) {
         out = out.replace(CLIENT_CALL, function (call) {
-            return '<script type="text/plain" id="forgejs-epilogue">'
+            return (sources.startupGate ? '<script>window.__forgejsNativeStartupGate=true;</script>' : '')
+                + '<script type="text/plain" id="forgejs-epilogue">'
                 + sources.epilogue + '</script>' + call;
         });
         notes.push('epilogue element');

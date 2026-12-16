@@ -936,3 +936,13 @@ lazy map/filter/sort, short-circuit matching, `findFirst`, and the `toList`
 collector. Callbacks dispatch through the same JVM interface path as other
 mod calls. This is not the full Java streams API (for example, primitive
 streams and arbitrary collectors are not covered).
+
+### Original-JAR startup preview
+
+Run `node tools/forgejs/tools/build-jar-preview.js` and serve
+`out/forgejs-jar-preview` over HTTP. This standalone preview enables the opt-in
+native startup gate for the original JEI JAR. The gate pauses the first native
+resource refresh for pre-init and resumes the TeaVM continuation before init.
+Chromium confirmed the gate and native startup completion; on this checkpoint
+JEI still stops in pre-init at the missing `EnumMap` constructor. The regular
+launcher configuration does not enable the gate yet.

@@ -1316,6 +1316,59 @@
     return 'wrapped';
   };
 
+  // Opt-in while validating the native startup continuation with original JARs.
+  if (window.__forgejsNativeStartupGate === true &&
+      typeof C.lookup('nmc_Minecraft_startGame') === 'function' &&
+      typeof C.lookup('nmc_Minecraft_refreshResources') === 'function') {
+    var startup = C.startup = { entered: false, released: false, resume: null };
+    startup.beforeResources = new Promise(function (resolve) { startup.resourcesReady = resolve; });
+    startup.finished = new Promise(function (resolve) { startup.finish = resolve; });
+    startup.release = function () {
+      if (startup.released) return;
+      startup.released = true;
+      if (startup.resume) { var resume = startup.resume; startup.resume = null; resume(); }
+    };
+    C.wrap('nmc_Minecraft_startGame', function (original) {
+      return function (game) {
+        if (!startup.entered) {
+          startup.entered = true;
+          var current = C.lookup('jl_Thread_currentThread');
+          if (typeof current === 'function') startup.clientThread = current();
+          setTimeout(startup.release, 30000);
+        }
+        try {
+          var result = original(game);
+          if (!$rt_suspending()) { startup.resourcesReady(false); startup.finish(true); }
+          return result;
+        } catch (error) {
+          startup.error = error;
+          startup.resourcesReady(false);
+          startup.finish(false);
+          throw error;
+        }
+      };
+    });
+    C.wrap('nmc_Minecraft_refreshResources', function (original) {
+      return function (game) {
+        var entering = !$rt_resuming();
+        if (!entering) {
+          var thread = $rt_nativeThread();
+          entering = thread.pop() === 1;
+          // At this checkpoint no native callee has started yet.
+          if (entering) thread.status = 0;
+        }
+        if (entering && startup.entered && !startup.released && game && game.$mcResourceManager && game.$defaultResourcePacks) {
+          $rt_suspend(function (resume) { startup.resume = resume; startup.resourcesReady(true); });
+          $rt_nativeThread().push(1);
+          return;
+        }
+        var result = original(game);
+        if ($rt_suspending()) $rt_nativeThread().push(0);
+        return result;
+      };
+    });
+  }
+
   /**
    * Wrap a *virtual* method, the way the client actually dispatches one.
    *

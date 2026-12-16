@@ -1759,13 +1759,23 @@
       watchOverlayNumbers(jar, run);
       watchLayerRenders(jar, run);
 
-      mountClient(runtime);
-      runPhases(runtime, jar, fileModule);
-      applyMixins(runtime, jar, srg);
-      /* a binding is registered during preInit/init, before any frame exists */
-      tickKeybinds(runtime);
-      return run;
+      var startup = window.forgejsClient && window.forgejsClient.startup;
+      function launch(beforeResources) {
+        if (startup) run.preInitBeforeInitialAtlas = beforeResources;
+        mountClient(runtime);
+        var phases;
+        try { phases = runPhases(runtime, jar, fileModule, startup); }
+        finally { if (startup) startup.release(); }
+        return Promise.resolve(phases).then(function () {
+          applyMixins(runtime, jar, srg);
+          tickKeybinds(runtime);
+          return run;
+        });
+      }
+      return startup ? startup.beforeResources.then(launch) : launch(false);
     }).catch(function (error) {
+      var startup = window.forgejsClient && window.forgejsClient.startup;
+      if (startup) startup.release();
       fail('runtime', error);
       return run;
     });
@@ -2405,7 +2415,7 @@
     return run.mixins;
   }
 
-  function runPhases(runtime, jar, fileModule) {
+  function runPhases(runtime, jar, fileModule, startup) {
     /* Every mod the launch handed over, in the order the list has them — that is
      * what FML.loadMods does, and one mod's failure does not unload the rest. */
     var mods = (window.__forgejsMods || []).filter(function (m) { return !!m; });
@@ -2418,6 +2428,7 @@
       return run;
     }
     run.mods = [];
+    var jobs = [];
 
     for (var m = 0; m < mods.length; m++) {
       var mod = mods[m];
@@ -2462,379 +2473,382 @@
       }
 
       var file = storedFile(fileModule, mod.id || mod.name || 'mod');
-      var phases = [
-        ['preInit', '(Lnet/minecraftforge/fml/common/event/FMLPreInitializationEvent;)V',
-          runtime.preInitEvent([file, { modId: cfg.instance }])],
-        ['init', '(Lnet/minecraftforge/fml/common/event/FMLInitializationEvent;)V',
-          runtime.initEvent([{ modId: cfg.instance }])]
-      ];
+      jobs.push({ instance: instance, report: report, file: file, metadata: { modId: mod.id || cfg.instance } });
+    }
 
-      var stopped = null;
-      var before = jar.calls.length;
-      for (var i = 0; i < phases.length; i++) {
-        /* Forge calls the phase methods the class has and nothing else: a mod with
-         * no preInit is a mod with nothing to do there, not a loader miss. */
-        if (typeof jar.declaresMethod === 'function'
-          && !jar.declaresMethod(modClass, phases[i][0], phases[i][1])) {
-          report.missing = (report.missing || []).concat(phases[i][0]);
-          note('phases', modClass + ' has no ' + phases[i][0] + ' method');
-          continue;
+    function runPhase(name, eventName, event) {
+      jobs.forEach(function (job) {
+        var report = job.report;
+        var desc = '(Lnet/minecraftforge/fml/common/event/' + eventName + ';)V';
+        if (report.error) return;
+        if (!jar.declaresMethod(report.mainClass, name, desc)) {
+          report.missing = (report.missing || []).concat(name);
+          return;
         }
+        var before = jar.calls.length;
         try {
-          jar.invokeJar(modClass, phases[i][0], phases[i][1], [phases[i][2]], instance);
-          note(phases[i][0], modClass + ': ' + jar.calls.length + ' calls so far');
+          jar.invokeJar(report.mainClass, name, desc, [event(job)], job.instance);
+          note(name, report.mainClass + ': ' + jar.calls.length + ' calls so far');
         } catch (error) {
-          stopped = error;
-          report.error = phases[i][0] + ': ' + String(error && error.message || error);
-          note('phases', modClass + ' stopped in ' + phases[i][0]);
-          break;
-        }
-      }
-      report.calls = jar.calls.length - before;
-      if (stopped && mods.length === 1) {
-        fail('phase', stopped);
-        run.unbound = runtime.unbound();
-        return run;
-      }
-      if (stopped) note('phases', modClass + ' did not finish');
-    }
-
-    run.calls = jar.calls.length;
-    run.unbound = runtime.unbound();
-    run.config = file.read().length + ' bytes of config';
-    note('phases', 'done: ' + jar.calls.length + ' interpreted calls, '
-      + run.unbound.length + ' unbound');
-
-    if (serverSide) { run.ok = true; return run; }
-
-    /* from here on the loader rides the client's own HUD render; the probe stays
-     * only to say what is missing while no frame has arrived yet */
-    installFrameHook(runtime);
-    installPresentClock();
-    /* the client may not have a present path yet: ask again, quietly, until it does */
-    if (!run.presentClock) {
-      var presentTries = 0;
-      var presentTimer = setInterval(function () {
-        if (installPresentClock() || ++presentTries > 30) clearInterval(presentTimer);
-      }, 1000);
-      if (presentTimer && presentTimer.unref) presentTimer.unref();
-    }
-    watchBusy();
-    readGpu();
-    /* the context may not exist yet, and the renderer cannot change under it, so ask a
-     * few times and then stop */
-    var gpuTries = 0;
-    var gpuTimer = setInterval(function () {
-      if ((run.gpu && !run.gpu.error) || ++gpuTries > 20) clearInterval(gpuTimer);
-      else readGpu();
-    }, 1000);
-    if (gpuTimer && gpuTimer.unref) gpuTimer.unref();
-    var pageGroup = pageGroupName();
-    var pageOn = pageGroup === 'all' || pageGroup === 'page';
-    if (pageOn) {
-    watchLongFrames();
-    installPresentPath();
-    installAlwaysRendering();
-    installAdaptiveScale();
-    installAdaptiveScale();
-    /* one line, once, twelve seconds in: the frame as the client and the page see it.
-     * Nothing has to be opened for it, and it is the same line the panel shows. */
-    try {
-      var announce = setTimeout(function () {
-        try {
-          var stats = run.frameStats ? run.frameStats() : null;
-          if (!stats || !stats.samples || !window.console || typeof console.log !== 'function') return;
-          console.log('[forgejs] frame: ' + Math.round(stats.fps) + ' fps, '
-            + stats.ms.toFixed(1) + ' ms (worst ' + Math.round(stats.worst) + ' ms)'
-            + (typeof stats.busyMs === 'number' ? ', JS ' + stats.busyMs.toFixed(1) + ' ms' : '')
-            + (typeof stats.presentMs === 'number' ? ', present ' + stats.presentMs.toFixed(1) + ' ms' : '')
-            + (stats.gpu && stats.gpu.renderer ? ', ' + stats.gpu.renderer : '')
-            + (stats.presentPath ? ', ' + stats.presentPath : '')
-            + (stats.renderScale ? ', scale ' + stats.renderScale : ''));
-        } catch (e) { /* the announcement is not worth a crash */ }
-      }, 12000);
-      if (announce && announce.unref) announce.unref();
-    } catch (e) { /* no timers, no announcement */ }
-    installSleepClock();
-    installSkyHook();
-    installCloudHook();
-    installDrawCapture();
-    if (window.forgejsClient && typeof window.forgejsClient.hookCustomPayload === 'function') {
-      run.customPayloadHook = window.forgejsClient.hookCustomPayload(
-        function (channel) { return runtime.registry.hasChannel(channel); },
-        runtime.receiveClientPayload,
-        function (error) {
-          if (!run.customPayloadError) note('network', 'custom payload rejected: ' + String(error && error.message || error));
-          run.customPayloadError = String(error && error.message || error);
-        }
-      );
-    }
-    installTooltipHook(runtime);
-    installTitleLine(runtime);
-    installTick(runtime);
-    probeHud(runtime, 0);
-    }
-    return run;
-  }
-
-  /**
-   * One overlay event, once there is a game to draw on.
-   *
-   * Forge fires this from `GuiIngameForge` every frame, with the frame's own
-   * `ScaledResolution` and a player holding a hunger bar. At launch the client
-   * has neither — the title screen has no world and no resolution — so posting it
-   * here and now would hand the mod a null and get a null-pointer exception out
-   * of the mod's own bytecode, which says nothing about the port.
-   *
-   * So the probe waits for a game (the shape Forge's event has: a resolution and a
-   * player), and says it is waiting. That is a different state from "stopped at a
-   * missing symbol", and the report distinguishes them.
-   */
-  /**
-   * The HUD render hook: Forge's own place for this event.
-   *
-   * A probe from a timer can only ever ask "is there a game yet". This runs where
-   * the client draws its overlay, so the resolution and the player exist by
-   * construction, once per frame, exactly as GuiIngameForge does it. Everything is
-   * guarded and it gives up after three failures rather than costing a frame
-   * forever.
-   */
-  /**
-   * Forge's two overlay events for the food row.
-   *
-   * `Pre(FOOD)` is fired before the client draws the hunger bar and `Post(FOOD)`
-   * after it, which is why a mod's handlers are split across both: one draws
-   * exhaustion behind the bar, the other saturation and food values over it.
-   * Firing only one of them is half the mod, and looks like "nothing happened".
-   */
-  function postOverlay(runtime, resolution, partialTicks) {
-    var elementType = runtime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'];
-    var init = { elementType: elementType.FOOD, partialTicks: partialTicks || 0, resolution: resolution };
-    /* `postFromClient`, not `post`: a handler that throws must not unwind into the
-     * client's overlay frame — that is a freeze, not a logged error. A mod's icons
-     * are uploaded by the browser, so the first frames of a world bind a texture
-     * that is not in the client yet; Forge would have the game carry on regardless,
-     * and so does this. */
-    var pre = runtime.bus.postFromClient(runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Pre', init));
-    var post = runtime.bus.postFromClient(runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Post', init));
-    if (!pre || !post) {
-      /* absorbed, but not hidden: the console has the stack, the panel has the count */
-      run.busFailures = runtime.bus.failures;
-      run.busLastFailure = runtime.bus.lastFailure;
-    }
-  }
-
-  /* ============================================================
-   * CUSTOM SKY
-   * ============================================================
-   *
-   * The sky is drawn where the client draws its own: inside
-   * `RenderGlobal.renderSky(float, int)`, after the vanilla sky it already drew,
-   * with the camera transform already on the stack. Six quads of a box around the
-   * camera, textured from the layer's 3x2 face atlas, blended the way the layer's
-   * `skyN.properties` asks.
-   *
-   * Three rules hold this together, and each of them is the difference between a
-   * sky and a broken frame:
-   *
-   *   1. The hook runs *instead of* the client's own method whenever a layer drew:
-   *      a `replace` layer cannot be under the client's dome, and a dome drawn after
-   *      a picture paints the picture out. When no layer draws, the client's method
-   *      runs untouched, so a pack with nothing to say for this hour still gets a
-   *      normal sky.
-   *   2. Every client call is followed by the same suspension check. If one of
-   *      them suspends anyway, the pass stops where it is, is counted, and after
-   *      three failures the sky turns itself off rather than cost frames for a
-   *      feature that is not working.
-   *   3. The GL state it touches is put back: matrix pushed and popped, blend and
-   *      depth and cull restored, colour reset. A sky that leaves blending on
-   *      changes how the world is drawn, which looks like a client bug.
-   *
-   * What it does not do is stated in the report rather than approximated: the sun
-   * and moon are not replaced yet, and a layer whose blend mode needs fragment
-   * maths (subtract, dodge, burn, overlay) is not drawn at all. `screen` is drawn —
-   * it is a blendFunc pair, not fragment maths.
-   */
-
-  function suspended() {
-    var b = window.forgejsClient;
-    try {
-      var fn = b && b.lookup ? b.lookup('$rt_suspending') : null;
-      return typeof fn === 'function' ? !!fn() : false;
-    } catch (e) {
-      return true;                        /* unknown is not a licence to draw */
-    }
-  }
-
-  /** the client functions the sky pass needs, looked up once, or null */
-  function skyGl() {
-    if (run.skyGl !== undefined) return run.skyGl;
-    var b = window.forgejsClient;
-    var one = function (name) {
-      var fn = b && b.lookup ? b.lookup('nleo_GlStateManager_' + name) : null;
-      return typeof fn === 'function' ? fn : null;
-    };
-    var get = function (name) {
-      var value = b && b.lookup ? b.lookup(name) : null;
-      return value === null ? null : value;
-    };
-    /* `DefaultVertexFormats` fills its own statics in a `<clinit>`; without it the
-     * format is null and `begin` would be handed nothing */
-    var clinit = get('nmcrv_DefaultVertexFormats__clinit_');
-    if (typeof clinit === 'function') {
-      try { clinit(); } catch (e) { /* reported by the missing format below */ }
-    }
-    var gl = {
-      push: one('pushMatrix'), pop: one('popMatrix'), rotate: one('rotate'),
-      bind: one('bindTexture'), color: one('color'),
-      /* `resetColor` is a convenience, not a requirement: `restoreSkyState` falls
-       * back to `color(1,1,1,1)` when it is missing, and a build that pruned it must
-       * not lose the whole sky over it */
-      resetColor: one('resetColor'),
-      enableTexture: one('enableTexture2D'),
-      /* the sky is not fogged: vanilla's own sky turns fog off, and the layers draw
-       * where that would have happened. Fog on here would wash the whole sky to the
-       * fog colour, which is a flat pale sheet — the exact symptom this is for */
-      disableFog: one('disableFog'),
-      /* put back: vanilla's sky turns fog off part way through, and the world drawn
-       * after it expects the fog its own `setupFog` asked for. A sky that leaves fog
-       * off makes the horizon sharp and the far plane visible */
-      enableFog: one('enableFog'),
-      enableBlend: one('enableBlend'), disableBlend: one('disableBlend'),
-      blendFunc: one('blendFunc'),
-      enableDepth: one('enableDepth'), disableDepth: one('disableDepth'),
-      enableCull: one('enableCull'), disableCull: one('disableCull'),
-      /* the instance is a static the client fills in on its first `getInstance()`;
-       * on the very first frame the sky can draw *before* the client gets there, so
-       * it is asked for rather than assumed */
-      tessellator: null,
-      getTessellator: get('nmcr_Tessellator_getInstance'),
-      draw: get('nmcr_Tessellator_draw'),
-      buffer: get('nmcr_Tessellator_getBuffer'),
-      begin: get('nleo_WorldRenderer_begin'),
-      pos: get('nleo_WorldRenderer_pos'),
-      tex: get('nleo_WorldRenderer_tex'),
-      endVertex: get('nleo_WorldRenderer_endVertex'),
-      format: get('nmcrv_DefaultVertexFormats_POSITION_TEX')
-    };
-    var optional = { resetColor: true, disableFog: true, enableFog: true,
-      getTessellator: true, tessellator: true };
-    var missing = Object.keys(gl).filter(function (key) {
-      return !gl[key] && !optional[key];
-    });
-    if (missing.length) {
-      run.skyGlWhy = 'this build has no ' + missing.join(', ') + ', so nothing can be drawn';
-      note('sky', run.skyGlWhy);
-      gl = null;
-    }
-    run.skyGl = gl;
-    return gl;
-  }
-
-  /**
-   * The client's tessellator, asked for the way the client asks for it.
-   *
-   * `Tessellator.instance` is a static that stays null until the first call to
-   * `getInstance()`, and the sky can draw before that has happened. Asking for it
-   * each time costs one function call and removes a whole class of "the sky needs a
-   * buffer that is not there yet".
-   */
-  function skyTessellator() {
-    var gl = run.skyGl;
-    if (gl && gl.tessellator) return gl.tessellator;
-    var getInstance = (gl && gl.getTessellator) || null;
-    var instance = null;
-    if (typeof getInstance === 'function') {
-      try { instance = getInstance(); } catch (e) { instance = null; }
-    }
-    if (!instance && window.forgejsClient && window.forgejsClient.lookup) {
-      instance = window.forgejsClient.lookup('nmcr_Tessellator_instance');
-    }
-    if (instance && gl) gl.tessellator = instance;
-    return instance || null;
-  }
-
-  /** the page's own handle on the GL context the client draws with */
-  function skyRawGl() {
-    if (run.skyRawGl !== undefined) return run.skyRawGl;
-    var gl = null;
-    try { gl = window.forgejsClient.lookup('nlei_PlatformRuntime_webgl'); } catch (e) { gl = null; }
-    run.skyRawGl = (gl && typeof gl.readPixels === 'function') ? gl : null;
-    return run.skyRawGl;
-  }
-
-  /**
-   * One pixel near the top of the frame, as `#rrggbbaa`.
-   *
-   * The question this answers is the one no counter can: did the layer's draw
-   * change the picture? Everything above could be perfect — the pack read, the
-   * layer planned, the texture bound, the quads submitted — and the sky still be
-   * white, either because the draw does not land (state, or geometry somewhere else)
-   * or because something paints over it afterwards. Reading the same pixel before
-   * and after the draw tells those two apart in one line.
-   */
-  function skyPixel(gl) {
-    try {
-      var w = gl.drawingBufferWidth || 0;
-      var h = gl.drawingBufferHeight || 0;
-      if (!w || !h) return null;
-      var hex = function (n) { var t = n.toString(16); return t.length < 2 ? '0' + t : t; };
-      var px = new Uint8Array(4);
-      var out = [];
-      /* three points down the middle of the frame, above the horizon — a player
-       * looking at the ground would make one point say nothing changed even though
-       * the sky did */
-      [0.95, 0.85, 0.75].forEach(function (where) {
-        gl.readPixels(Math.floor(w / 2), Math.floor(h * where), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-        out.push('#' + hex(px[0]) + hex(px[1]) + hex(px[2]) + hex(px[3]));
+          report.error = name + ': ' + String(error && error.message || error);
+          if (mods.length === 1) fail('phase', error);
+          else note('phases', report.mainClass + ' stopped in ' + name);
+        } finally { report.calls += jar.calls.length - before; }
       });
-      return out.join(' ');
-    } catch (e) {
-      return null;
     }
-  }
-
-  /** the dimension the player is standing in, read as fields, never as calls */
-  function skyDimension() {
-    try {
-      var mc = window.forgejsClient.lookup('nmc_Minecraft_theMinecraft');
-      var world = mc && mc.$world;
-      var provider = world && world.$provider;
-      /* the build's own name for `getDimensionId()`'s field; `$dimension` is what
-       * the first guess was, and it is on no world provider — which made every
-       * dimension look like the overworld */
-      var id = provider && (provider.$dimensionId !== undefined ? provider.$dimensionId : provider.$dimension);
-      return typeof id === 'number' ? id : 0;
-    } catch (e) {
-      return 0;
+    runPhase('preInit', 'FMLPreInitializationEvent', function (job) { return runtime.preInitEvent([job.file, job.metadata]); });
+    if (startup) {
+      startup.release();
+      return startup.finished.then(function (ready) {
+        if (!ready) { fail('client startup', startup.error || 'native client startup failed'); return run; }
+        run.initAfterClientStartup = true;
+        return finishPhases();
+      });
     }
-  }
+    return finishPhases();
 
-  /**
-   * The client's own day clock, as the angle the sky turns by.
-   *
-   * Vanilla's `getCelestialAngle` is `(time % 24000) / 24000 - 0.25`, wrapped into
-   * `[-0.25, 0.75)`; it is a *method*, and a method here is a resumable call this
-   * page must not make. The clock under it is a field (`WorldInfo.$worldTime0`,
-   * behind a `DerivedWorldInfo`), so the same number is computed from that — through
-   * `customsky.js`'s `worldClock`, because a `long` in this build is a BigInt or a
-   * `{lo, hi}` pair and a plain `typeof` check reads it as absent. A world with no
-   * clock answers null and the layer is drawn unrotated rather than not drawn at all.
-   */
-  /**
-   * What the world is doing, as fields: the clock, the day and the weather.
-   *
-   * `WorldInfo` keeps all three (`$worldTime0`, `$raining`, `$thundering`), and
-   * reading them is a property read — the methods over them (`isRaining`,
-   * `getWorldTime`) are resumable calls this page must not make from a frame.
-   */
-  /** the world the client is in, or null — the sky only exists once there is one */
-  function skyWorldObject() {
-    try {
-      var mc = window.forgejsClient.lookup('nmc_Minecraft_theMinecraft');
-      return (mc && mc.$world) || null;
-    } catch (e) {
-      return null;
+    function finishPhases() {
+      runPhase('init', 'FMLInitializationEvent', function (job) { return runtime.initEvent([job.metadata]); });
+      runPhase('postInit', 'FMLPostInitializationEvent', function (job) { return runtime.postInitEvent([job.metadata]); });
+      runPhase('loadComplete', 'FMLLoadCompleteEvent', function (job) { return runtime.postInitEvent([job.metadata]); });
+      if (run.error) { run.unbound = runtime.unbound(); return run; }
+      run.calls = jar.calls.length;
+      run.unbound = runtime.unbound();
+      run.config = file.read().length + ' bytes of config';
+      note('phases', 'done: ' + jar.calls.length + ' interpreted calls, '
+        + run.unbound.length + ' unbound');
+
+      if (serverSide) { run.ok = true; return run; }
+
+      /* from here on the loader rides the client's own HUD render; the probe stays
+       * only to say what is missing while no frame has arrived yet */
+      installFrameHook(runtime);
+      installPresentClock();
+      /* the client may not have a present path yet: ask again, quietly, until it does */
+      if (!run.presentClock) {
+        var presentTries = 0;
+        var presentTimer = setInterval(function () {
+          if (installPresentClock() || ++presentTries > 30) clearInterval(presentTimer);
+        }, 1000);
+        if (presentTimer && presentTimer.unref) presentTimer.unref();
+      }
+      watchBusy();
+      readGpu();
+      /* the context may not exist yet, and the renderer cannot change under it, so ask a
+       * few times and then stop */
+      var gpuTries = 0;
+      var gpuTimer = setInterval(function () {
+        if ((run.gpu && !run.gpu.error) || ++gpuTries > 20) clearInterval(gpuTimer);
+        else readGpu();
+      }, 1000);
+      if (gpuTimer && gpuTimer.unref) gpuTimer.unref();
+      var pageGroup = pageGroupName();
+      var pageOn = pageGroup === 'all' || pageGroup === 'page';
+      if (pageOn) {
+      watchLongFrames();
+      installPresentPath();
+      installAlwaysRendering();
+      installAdaptiveScale();
+      installAdaptiveScale();
+      /* one line, once, twelve seconds in: the frame as the client and the page see it.
+       * Nothing has to be opened for it, and it is the same line the panel shows. */
+      try {
+        var announce = setTimeout(function () {
+          try {
+            var stats = run.frameStats ? run.frameStats() : null;
+            if (!stats || !stats.samples || !window.console || typeof console.log !== 'function') return;
+            console.log('[forgejs] frame: ' + Math.round(stats.fps) + ' fps, '
+              + stats.ms.toFixed(1) + ' ms (worst ' + Math.round(stats.worst) + ' ms)'
+              + (typeof stats.busyMs === 'number' ? ', JS ' + stats.busyMs.toFixed(1) + ' ms' : '')
+              + (typeof stats.presentMs === 'number' ? ', present ' + stats.presentMs.toFixed(1) + ' ms' : '')
+              + (stats.gpu && stats.gpu.renderer ? ', ' + stats.gpu.renderer : '')
+              + (stats.presentPath ? ', ' + stats.presentPath : '')
+              + (stats.renderScale ? ', scale ' + stats.renderScale : ''));
+          } catch (e) { /* the announcement is not worth a crash */ }
+        }, 12000);
+        if (announce && announce.unref) announce.unref();
+      } catch (e) { /* no timers, no announcement */ }
+      installSleepClock();
+      installSkyHook();
+      installCloudHook();
+      installDrawCapture();
+      if (window.forgejsClient && typeof window.forgejsClient.hookCustomPayload === 'function') {
+        run.customPayloadHook = window.forgejsClient.hookCustomPayload(
+          function (channel) { return runtime.registry.hasChannel(channel); },
+          runtime.receiveClientPayload,
+          function (error) {
+            if (!run.customPayloadError) note('network', 'custom payload rejected: ' + String(error && error.message || error));
+            run.customPayloadError = String(error && error.message || error);
+          }
+        );
+      }
+      installTooltipHook(runtime);
+      installTitleLine(runtime);
+      installTick(runtime);
+      probeHud(runtime, 0);
+      }
+      return run;
+      }
+    }
+
+    /**
+     * One overlay event, once there is a game to draw on.
+     *
+     * Forge fires this from `GuiIngameForge` every frame, with the frame's own
+     * `ScaledResolution` and a player holding a hunger bar. At launch the client
+     * has neither — the title screen has no world and no resolution — so posting it
+     * here and now would hand the mod a null and get a null-pointer exception out
+     * of the mod's own bytecode, which says nothing about the port.
+     *
+     * So the probe waits for a game (the shape Forge's event has: a resolution and a
+     * player), and says it is waiting. That is a different state from "stopped at a
+     * missing symbol", and the report distinguishes them.
+     */
+    /**
+     * The HUD render hook: Forge's own place for this event.
+     *
+     * A probe from a timer can only ever ask "is there a game yet". This runs where
+     * the client draws its overlay, so the resolution and the player exist by
+     * construction, once per frame, exactly as GuiIngameForge does it. Everything is
+     * guarded and it gives up after three failures rather than costing a frame
+     * forever.
+     */
+    /**
+     * Forge's two overlay events for the food row.
+     *
+     * `Pre(FOOD)` is fired before the client draws the hunger bar and `Post(FOOD)`
+     * after it, which is why a mod's handlers are split across both: one draws
+     * exhaustion behind the bar, the other saturation and food values over it.
+     * Firing only one of them is half the mod, and looks like "nothing happened".
+     */
+    function postOverlay(runtime, resolution, partialTicks) {
+      var elementType = runtime.ENUMS['net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType'];
+      var init = { elementType: elementType.FOOD, partialTicks: partialTicks || 0, resolution: resolution };
+      /* `postFromClient`, not `post`: a handler that throws must not unwind into the
+       * client's overlay frame — that is a freeze, not a logged error. A mod's icons
+       * are uploaded by the browser, so the first frames of a world bind a texture
+       * that is not in the client yet; Forge would have the game carry on regardless,
+       * and so does this. */
+      var pre = runtime.bus.postFromClient(runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Pre', init));
+      var post = runtime.bus.postFromClient(runtime.makeEvent('net.minecraftforge.client.event.RenderGameOverlayEvent$Post', init));
+      if (!pre || !post) {
+        /* absorbed, but not hidden: the console has the stack, the panel has the count */
+        run.busFailures = runtime.bus.failures;
+        run.busLastFailure = runtime.bus.lastFailure;
+      }
+    }
+
+    /* ============================================================
+     * CUSTOM SKY
+     * ============================================================
+     *
+     * The sky is drawn where the client draws its own: inside
+     * `RenderGlobal.renderSky(float, int)`, after the vanilla sky it already drew,
+     * with the camera transform already on the stack. Six quads of a box around the
+     * camera, textured from the layer's 3x2 face atlas, blended the way the layer's
+     * `skyN.properties` asks.
+     *
+     * Three rules hold this together, and each of them is the difference between a
+     * sky and a broken frame:
+     *
+     *   1. The hook runs *instead of* the client's own method whenever a layer drew:
+     *      a `replace` layer cannot be under the client's dome, and a dome drawn after
+     *      a picture paints the picture out. When no layer draws, the client's method
+     *      runs untouched, so a pack with nothing to say for this hour still gets a
+     *      normal sky.
+     *   2. Every client call is followed by the same suspension check. If one of
+     *      them suspends anyway, the pass stops where it is, is counted, and after
+     *      three failures the sky turns itself off rather than cost frames for a
+     *      feature that is not working.
+     *   3. The GL state it touches is put back: matrix pushed and popped, blend and
+     *      depth and cull restored, colour reset. A sky that leaves blending on
+     *      changes how the world is drawn, which looks like a client bug.
+     *
+     * What it does not do is stated in the report rather than approximated: the sun
+     * and moon are not replaced yet, and a layer whose blend mode needs fragment
+     * maths (subtract, dodge, burn, overlay) is not drawn at all. `screen` is drawn —
+     * it is a blendFunc pair, not fragment maths.
+     */
+
+    function suspended() {
+      var b = window.forgejsClient;
+      try {
+        var fn = b && b.lookup ? b.lookup('$rt_suspending') : null;
+        return typeof fn === 'function' ? !!fn() : false;
+      } catch (e) {
+        return true;                        /* unknown is not a licence to draw */
+      }
+    }
+
+    /** the client functions the sky pass needs, looked up once, or null */
+    function skyGl() {
+      if (run.skyGl !== undefined) return run.skyGl;
+      var b = window.forgejsClient;
+      var one = function (name) {
+        var fn = b && b.lookup ? b.lookup('nleo_GlStateManager_' + name) : null;
+        return typeof fn === 'function' ? fn : null;
+      };
+      var get = function (name) {
+        var value = b && b.lookup ? b.lookup(name) : null;
+        return value === null ? null : value;
+      };
+      /* `DefaultVertexFormats` fills its own statics in a `<clinit>`; without it the
+       * format is null and `begin` would be handed nothing */
+      var clinit = get('nmcrv_DefaultVertexFormats__clinit_');
+      if (typeof clinit === 'function') {
+        try { clinit(); } catch (e) { /* reported by the missing format below */ }
+      }
+      var gl = {
+        push: one('pushMatrix'), pop: one('popMatrix'), rotate: one('rotate'),
+        bind: one('bindTexture'), color: one('color'),
+        /* `resetColor` is a convenience, not a requirement: `restoreSkyState` falls
+         * back to `color(1,1,1,1)` when it is missing, and a build that pruned it must
+         * not lose the whole sky over it */
+        resetColor: one('resetColor'),
+        enableTexture: one('enableTexture2D'),
+        /* the sky is not fogged: vanilla's own sky turns fog off, and the layers draw
+         * where that would have happened. Fog on here would wash the whole sky to the
+         * fog colour, which is a flat pale sheet — the exact symptom this is for */
+        disableFog: one('disableFog'),
+        /* put back: vanilla's sky turns fog off part way through, and the world drawn
+         * after it expects the fog its own `setupFog` asked for. A sky that leaves fog
+         * off makes the horizon sharp and the far plane visible */
+        enableFog: one('enableFog'),
+        enableBlend: one('enableBlend'), disableBlend: one('disableBlend'),
+        blendFunc: one('blendFunc'),
+        enableDepth: one('enableDepth'), disableDepth: one('disableDepth'),
+        enableCull: one('enableCull'), disableCull: one('disableCull'),
+        /* the instance is a static the client fills in on its first `getInstance()`;
+         * on the very first frame the sky can draw *before* the client gets there, so
+         * it is asked for rather than assumed */
+        tessellator: null,
+        getTessellator: get('nmcr_Tessellator_getInstance'),
+        draw: get('nmcr_Tessellator_draw'),
+        buffer: get('nmcr_Tessellator_getBuffer'),
+        begin: get('nleo_WorldRenderer_begin'),
+        pos: get('nleo_WorldRenderer_pos'),
+        tex: get('nleo_WorldRenderer_tex'),
+        endVertex: get('nleo_WorldRenderer_endVertex'),
+        format: get('nmcrv_DefaultVertexFormats_POSITION_TEX')
+      };
+      var optional = { resetColor: true, disableFog: true, enableFog: true,
+        getTessellator: true, tessellator: true };
+      var missing = Object.keys(gl).filter(function (key) {
+        return !gl[key] && !optional[key];
+      });
+      if (missing.length) {
+        run.skyGlWhy = 'this build has no ' + missing.join(', ') + ', so nothing can be drawn';
+        note('sky', run.skyGlWhy);
+        gl = null;
+      }
+      run.skyGl = gl;
+      return gl;
+    }
+
+    /**
+     * The client's tessellator, asked for the way the client asks for it.
+     *
+     * `Tessellator.instance` is a static that stays null until the first call to
+     * `getInstance()`, and the sky can draw before that has happened. Asking for it
+     * each time costs one function call and removes a whole class of "the sky needs a
+     * buffer that is not there yet".
+     */
+    function skyTessellator() {
+      var gl = run.skyGl;
+      if (gl && gl.tessellator) return gl.tessellator;
+      var getInstance = (gl && gl.getTessellator) || null;
+      var instance = null;
+      if (typeof getInstance === 'function') {
+        try { instance = getInstance(); } catch (e) { instance = null; }
+      }
+      if (!instance && window.forgejsClient && window.forgejsClient.lookup) {
+        instance = window.forgejsClient.lookup('nmcr_Tessellator_instance');
+      }
+      if (instance && gl) gl.tessellator = instance;
+      return instance || null;
+    }
+
+    /** the page's own handle on the GL context the client draws with */
+    function skyRawGl() {
+      if (run.skyRawGl !== undefined) return run.skyRawGl;
+      var gl = null;
+      try { gl = window.forgejsClient.lookup('nlei_PlatformRuntime_webgl'); } catch (e) { gl = null; }
+      run.skyRawGl = (gl && typeof gl.readPixels === 'function') ? gl : null;
+      return run.skyRawGl;
+    }
+
+    /**
+     * One pixel near the top of the frame, as `#rrggbbaa`.
+     *
+     * The question this answers is the one no counter can: did the layer's draw
+     * change the picture? Everything above could be perfect — the pack read, the
+     * layer planned, the texture bound, the quads submitted — and the sky still be
+     * white, either because the draw does not land (state, or geometry somewhere else)
+     * or because something paints over it afterwards. Reading the same pixel before
+     * and after the draw tells those two apart in one line.
+     */
+    function skyPixel(gl) {
+      try {
+        var w = gl.drawingBufferWidth || 0;
+        var h = gl.drawingBufferHeight || 0;
+        if (!w || !h) return null;
+        var hex = function (n) { var t = n.toString(16); return t.length < 2 ? '0' + t : t; };
+        var px = new Uint8Array(4);
+        var out = [];
+        /* three points down the middle of the frame, above the horizon — a player
+         * looking at the ground would make one point say nothing changed even though
+         * the sky did */
+        [0.95, 0.85, 0.75].forEach(function (where) {
+          gl.readPixels(Math.floor(w / 2), Math.floor(h * where), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          out.push('#' + hex(px[0]) + hex(px[1]) + hex(px[2]) + hex(px[3]));
+        });
+        return out.join(' ');
+      } catch (e) {
+        return null;
+      }
+    }
+
+    /** the dimension the player is standing in, read as fields, never as calls */
+    function skyDimension() {
+      try {
+        var mc = window.forgejsClient.lookup('nmc_Minecraft_theMinecraft');
+        var world = mc && mc.$world;
+        var provider = world && world.$provider;
+        /* the build's own name for `getDimensionId()`'s field; `$dimension` is what
+         * the first guess was, and it is on no world provider — which made every
+         * dimension look like the overworld */
+        var id = provider && (provider.$dimensionId !== undefined ? provider.$dimensionId : provider.$dimension);
+        return typeof id === 'number' ? id : 0;
+      } catch (e) {
+        return 0;
+      }
+    }
+
+    /**
+     * The client's own day clock, as the angle the sky turns by.
+     *
+     * Vanilla's `getCelestialAngle` is `(time % 24000) / 24000 - 0.25`, wrapped into
+     * `[-0.25, 0.75)`; it is a *method*, and a method here is a resumable call this
+     * page must not make. The clock under it is a field (`WorldInfo.$worldTime0`,
+     * behind a `DerivedWorldInfo`), so the same number is computed from that — through
+     * `customsky.js`'s `worldClock`, because a `long` in this build is a BigInt or a
+     * `{lo, hi}` pair and a plain `typeof` check reads it as absent. A world with no
+     * clock answers null and the layer is drawn unrotated rather than not drawn at all.
+     */
+    /**
+     * What the world is doing, as fields: the clock, the day and the weather.
+     *
+     * `WorldInfo` keeps all three (`$worldTime0`, `$raining`, `$thundering`), and
+     * reading them is a property read — the methods over them (`isRaining`,
+     * `getWorldTime`) are resumable calls this page must not make from a frame.
+     */
+    /** the world the client is in, or null — the sky only exists once there is one */
+    function skyWorldObject() {
+      try {
+        var mc = window.forgejsClient.lookup('nmc_Minecraft_theMinecraft');
+        return (mc && mc.$world) || null;
+      } catch (e) {
+        return null;
     }
   }
 
