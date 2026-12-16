@@ -25,7 +25,8 @@ class JavaIterator {
   }
   remove() {
     if (this.index === 0 || this.removed) throw new Error('java.lang.IllegalStateException');
-    this.items.splice(--this.index, 1);
+    const [value] = this.items.splice(--this.index, 1);
+    if (this.sink) this.sink(value);
     this.removed = true;
   }
 }
@@ -33,8 +34,8 @@ class JavaIterator {
 class JavaMap {
   constructor(entries) {
     this.map = new Map();
-    if (entries && entries.map) entries.map.forEach((v, k) => this.map.set(k, v));
-    else if (Array.isArray(entries)) entries.forEach(pair => this.map.set(pair[0], pair[1]));
+    if (Array.isArray(entries)) entries.forEach(pair => this.map.set(pair[0], pair[1]));
+    else if (entries?.map instanceof Map) entries.map.forEach((v, k) => this.map.set(k, v));
   }
   put(key, value) {
     const had = this.map.has(key);
@@ -62,14 +63,27 @@ class JavaMap {
   keySet() { return new JavaSet([...this.map.keys()]); }
   values() { return new JavaList([...this.map.values()]); }
   entrySet() {
-    return new JavaList([...this.map.entries()].map(([k, v]) => ({
+    return new JavaList([...this.map.keys()].map(k => ({
       getKey: () => k,
-      getValue: () => v,
-      setValue: next => { this.map.set(k, next); return v; }
+      getValue: () => this.map.get(k),
+      setValue: next => this.put(k, next)
     })));
   }
   forEach(fn) { this.map.forEach((v, k) => fn(k, v)); }
   iterator() { return this.entrySet().iterator(); }
+}
+
+class JavaEnumMap extends JavaMap {
+  constructor(type, universe = null) { super(); this.enumType = type.$class; this.universe = universe; }
+  valid(key) { return this.universe ? this.universe.includes(key) : key != null && String(key.$jar).replace(/\//g, '.') === this.enumType; }
+  put(key, value) {
+    if (key == null) throw new Error('java.lang.NullPointerException');
+    if (!this.valid(key)) throw new Error('java.lang.ClassCastException');
+    const existed = this.map.has(key);
+    const previous = super.put(key, value);
+    if (!existed) this.map = new Map([...this.map].sort(([a], [b]) => this.universe ? this.universe.indexOf(a) - this.universe.indexOf(b) : a.$ordinal - b.$ordinal));
+    return previous;
+  }
 }
 
 class JavaList {
@@ -77,7 +91,10 @@ class JavaList {
     this.items = Array.isArray(items) ? items.slice() : (items ? [...items] : []);
   }
   add(value) { this.items.push(value); return true; }
-  addAt(index, value) { this.items.splice(index, 0, value); }
+  addAt(index, value) {
+    if (index < 0 || index > this.items.length) throw new Error('java.lang.IndexOutOfBoundsException');
+    this.items.splice(index, 0, value);
+  }
   get(index) { return index >= 0 && index < this.items.length ? this.items[index] : null; }
   set(index, value) {
     if (index < 0 || index >= this.items.length) throw new Error('java.lang.IndexOutOfBoundsException');
@@ -85,7 +102,10 @@ class JavaList {
     this.items[index] = value;
     return previous;
   }
-  removeAt(index) { return this.items.splice(index, 1)[0]; }
+  removeAt(index) {
+    if (index < 0 || index >= this.items.length) throw new Error('java.lang.IndexOutOfBoundsException');
+    return this.items.splice(index, 1)[0];
+  }
   remove(value) {
     const at = this.items.indexOf(value);
     if (at < 0) return false;
@@ -128,7 +148,7 @@ class JavaSet {
   size() { return this.set.size; }
   isEmpty() { return this.set.size === 0; }
   clear() { this.set.clear(); }
-  iterator() { return new JavaIterator([...this.set]); }
+  iterator() { return new JavaIterator([...this.set], value => this.set.delete(value)); }
   addAll(other) {
     (other ? [...(other.set || other)] : []).forEach(v => this.set.add(v));
     return true;
@@ -144,33 +164,328 @@ class JavaSet {
   }
 }
 
-/* `new DecimalFormat("#.##")` is how mods pretty-print numbers; `StringBuilder`
- * is how they build strings. Both are plain JS underneath. */
+class JavaEnumSet extends JavaSet {
+  constructor(universe, items) {
+    super();
+    this.ordinals = new Map(universe.map((value, ordinal) => [value, ordinal]));
+    this.$javaClass = 'java.util.EnumSet';
+    this.addAll(items);
+  }
+  add(value) {
+    if (value == null) throw new Error('java.lang.NullPointerException');
+    if (!this.ordinals.has(value)) throw new Error('java.lang.ClassCastException');
+    const changed = super.add(value);
+    if (changed) this.set = new Set([...this.set].sort((a, b) => this.ordinals.get(a) - this.ordinals.get(b)));
+    return changed;
+  }
+  addAll(values) {
+    let changed = false;
+    for (const value of values?.set || values || []) changed = this.add(value) || changed;
+    return changed;
+  }
+}
+
+function immutableMutation() { throw new Error('java.lang.UnsupportedOperationException'); }
+
+class ImmutableSetView extends JavaSet {
+  add() { return immutableMutation(); }
+  addAll() { return immutableMutation(); }
+  remove() { return immutableMutation(); }
+  clear() { return immutableMutation(); }
+  iterator() {
+    const it = super.iterator();
+    it.remove = immutableMutation;
+    return it;
+  }
+}
+
+class ImmutableListView extends JavaList {
+  add() { return immutableMutation(); }
+  addAt() { return immutableMutation(); }
+  addAll() { return immutableMutation(); }
+  set() { return immutableMutation(); }
+  remove() { return immutableMutation(); }
+  removeAt() { return immutableMutation(); }
+  clear() { return immutableMutation(); }
+  sort() { return immutableMutation(); }
+  iterator() {
+    const it = super.iterator();
+    it.remove = immutableMutation;
+    return it;
+  }
+}
+
+function sameMapKey(a, b) {
+  return Object.is(a, b) || (a != null && typeof a.equals === 'function' && !!a.equals(b)) ||
+    (a != null && typeof a.$equals === 'function' && !!a.$equals(b));
+}
+
+class ImmutableJavaMap extends JavaMap {
+  findKey(key) {
+    for (const candidate of this.map.keys()) if (sameMapKey(key, candidate)) return candidate;
+    return undefined;
+  }
+  get(key) { return super.get(this.findKey(key)); }
+  containsKey(key) { return super.containsKey(this.findKey(key)); }
+  getOrDefault(key, fallback) { return this.containsKey(key) ? this.get(key) : fallback; }
+  put() { return immutableMutation(); }
+  putAll() { return immutableMutation(); }
+  remove() { return immutableMutation(); }
+  clear() { return immutableMutation(); }
+  keySet() { return new ImmutableSetView([...this.map.keys()]); }
+  values() { return new ImmutableListView([...this.map.values()]); }
+  entrySet() {
+    return new ImmutableSetView([...this.map].map(([key, value]) => ({
+      getKey: () => key, getValue: () => value, setValue: immutableMutation
+    })));
+  }
+}
+
+class ImmutableMapBuilder {
+  constructor() { this.entries = []; }
+  put(key, value) {
+    if (key == null || value == null) throw new Error('java.lang.NullPointerException: ImmutableMap entry');
+    this.entries.push([key, value]);
+    return this;
+  }
+  build() {
+    const keys = [];
+    for (const [key] of this.entries) {
+      if (keys.some(existing => sameMapKey(key, existing))) throw new Error('java.lang.IllegalArgumentException: duplicate key');
+      keys.push(key);
+    }
+    const entries = this.compareValues ? this.entries.slice().sort((a, b) => this.compareValues(a[1], b[1])) : this.entries;
+    return new ImmutableJavaMap(entries);
+  }
+  orderEntriesByValue(compare) {
+    if (this.compareValues) throw new Error('java.lang.IllegalStateException: value ordering already set');
+    this.compareValues = compare;
+    return this;
+  }
+}
+
+const multimapEntry = (key, value) => ({ getKey: () => key, getValue: () => value, setValue: immutableMutation });
+
+// Aggregate views re-read the backing map on each operation. Iterators take
+// snapshots; the mutable per-key lists themselves remain write-through.
+class MultimapListView extends ImmutableListView {
+  constructor(read) {
+    super([]);
+    Object.defineProperty(this, 'items', { get: read });
+  }
+}
+class MultimapKeyView extends ImmutableSetView {
+  constructor(read) {
+    super([]);
+    Object.defineProperty(this, 'set', { get: () => new Set(read()) });
+  }
+  contains(key) { return [...this.set].some(other => sameMapKey(key, other)); }
+}
+
+class ArrayListMultimap {
+  constructor() { this.groups = []; }
+  get(key) {
+    let group = this.groups.find(([other]) => sameMapKey(key, other));
+    if (!group) { group = [key, new JavaList()]; this.groups.push(group); }
+    return group[1];
+  }
+  active() { return this.groups.filter(([, list]) => !list.isEmpty()); }
+  put(key, value) { return this.get(key).add(value); }
+  putValues(key, values) {
+    const items = [...values]; // supports putAll(key, map.get(key))
+    if (!items.length) return false;
+    this.get(key).addAll(items);
+    return true;
+  }
+  containsKey(key) { return this.active().some(([other]) => sameMapKey(key, other)); }
+  containsValue(value) { return this.active().some(([, list]) => list.items.some(other => sameMapKey(value, other))); }
+  containsEntry(key, value) {
+    const group = this.active().find(([other]) => sameMapKey(key, other));
+    return !!group && group[1].items.some(other => sameMapKey(value, other));
+  }
+  remove(key, value) {
+    const group = this.active().find(([other]) => sameMapKey(key, other));
+    if (!group) return false;
+    const at = group[1].items.findIndex(other => sameMapKey(value, other));
+    if (at < 0) return false;
+    group[1].removeAt(at);
+    return true;
+  }
+  removeAll(key) {
+    const group = this.active().find(([other]) => sameMapKey(key, other));
+    if (!group) return new JavaList();
+    const copy = new JavaList(group[1].items);
+    group[1].clear();
+    return copy;
+  }
+  replaceValues(key, values) {
+    const items = [...values];
+    const old = this.removeAll(key);
+    this.putValues(key, items);
+    return old;
+  }
+  keySet() { return new MultimapKeyView(() => this.active().map(([key]) => key)); }
+  values() { return new MultimapListView(() => this.active().flatMap(([, list]) => list.items)); }
+  entries() {
+    return new MultimapListView(() => this.active().flatMap(([key, list]) => list.items.map(value => multimapEntry(key, value))));
+  }
+  size() { return this.groups.reduce((total, [, list]) => total + list.size(), 0); }
+  isEmpty() { return this.size() === 0; }
+  clear() { for (const [, list] of this.groups) list.clear(); }
+}
+
+class ImmutableMultimap {
+  constructor(groups, unique) {
+    const View = unique ? ImmutableSetView : ImmutableListView;
+    this.unique = unique;
+    this.empty = new View([]);
+    this.groups = new ImmutableJavaMap(groups.map(([key, values]) => [key, new View(values)]));
+    this.count = groups.reduce((total, [, values]) => total + values.length, 0);
+  }
+  get(key) { return this.groups.get(key) || this.empty; }
+  containsKey(key) { return this.groups.containsKey(key); }
+  containsEntry(key, value) { return this.get(key).toArray().some(other => sameMapKey(value, other)); }
+  containsValue(value) { return this.values().items.some(other => sameMapKey(value, other)); }
+  values() { return new ImmutableListView([...this.groups.map.values()].flatMap(group => group.toArray())); }
+  entries() {
+    const View = this.unique ? ImmutableSetView : ImmutableListView;
+    return new View([...this.groups.map].flatMap(([key, group]) => group.toArray().map(value => multimapEntry(key, value))));
+  }
+  inverse() {
+    if (!this.inverted) {
+      const builder = new ImmutableMultimapBuilder(this.unique);
+      for (const [key, group] of this.groups.map) for (const value of group.toArray()) builder.put(value, key);
+      this.inverted = builder.build();
+      this.inverted.inverted = this;
+    }
+    return this.inverted;
+  }
+  put() { return immutableMutation(); }
+  putAll() { return immutableMutation(); }
+  remove() { return immutableMutation(); }
+  removeAll() { return immutableMutation(); }
+  replaceValues() { return immutableMutation(); }
+  clear() { return immutableMutation(); }
+  asMap() { return this.groups; }
+  keySet() { return this.groups.keySet(); }
+  size() { return this.count; }
+  isEmpty() { return this.count === 0; }
+}
+
+class ImmutableMultimapBuilder {
+  constructor(unique) { this.unique = unique; this.groups = []; }
+  put(key, value) {
+    if (key == null || value == null) throw new Error('java.lang.NullPointerException: ImmutableMultimap entry');
+    let group = this.groups.find(([other]) => sameMapKey(key, other));
+    if (!group) { group = [key, []]; this.groups.push(group); }
+    if (!this.unique || !group[1].some(other => sameMapKey(value, other))) group[1].push(value);
+    return this;
+  }
+  putValues(key, values) {
+    if (key == null) throw new Error('java.lang.NullPointerException: ImmutableMultimap key');
+    for (const value of values) this.put(key, value);
+    return this;
+  }
+  build() { return new ImmutableMultimap(this.groups, this.unique); }
+}
+
+function immutableMultimapFactories(unique) {
+  return {
+    builder: () => new ImmutableMultimapBuilder(unique),
+    of: (...pairs) => {
+      const builder = new ImmutableMultimapBuilder(unique);
+      for (let i = 0; i < pairs.length; i += 2) builder.put(pairs[i], pairs[i + 1]);
+      return builder.build();
+    }
+  };
+}
+
+/* Localized decimal, integer and percent formatting. Keep Java's digit
+ * settings on the instance; use Intl only for locale symbols and rendering. */
 class JavaDecimalFormat {
-  constructor(pattern) {
-    this.pattern = String(pattern === undefined ? '#,##0.###' : pattern);
+  constructor(pattern = '#,##0.###', locale) {
+    this.locale = locale?.tag || 'en-US';
+    this.parseIntegerOnly = false;
+    this.maxInteger = 309;
+    this.applyPattern(pattern);
+  }
+  applyPattern(pattern) {
+    this.pattern = String(pattern);
+    const positive = this.pattern.split(';')[0];
+    const [whole, fraction = ''] = positive.split('.');
+    this.style = positive.includes('%') ? 'percent' : 'decimal';
+    this.grouping = whole.includes(',');
+    this.minInteger = (whole.match(/0/g) || []).length;
+    this.minFraction = (fraction.match(/0/g) || []).length;
+    this.maxFraction = (fraction.match(/[0#]/g) || []).length;
+    this.formatter = null;
+  }
+  toPattern() { return this.pattern; }
+  isGroupingUsed() { return this.grouping; }
+  setGroupingUsed(value) { this.grouping = !!value; this.formatter = null; }
+  isParseIntegerOnly() { return this.parseIntegerOnly; }
+  setParseIntegerOnly(value) { this.parseIntegerOnly = !!value; }
+  getMinimumIntegerDigits() { return this.minInteger; }
+  getMaximumIntegerDigits() { return this.maxInteger; }
+  getMinimumFractionDigits() { return this.minFraction; }
+  getMaximumFractionDigits() { return this.maxFraction; }
+  setMinimumIntegerDigits(value) { this.minInteger = Math.max(0, value); this.maxInteger = Math.max(this.maxInteger, this.minInteger); this.formatter = null; }
+  setMaximumIntegerDigits(value) { this.maxInteger = Math.max(0, value); this.minInteger = Math.min(this.minInteger, this.maxInteger); this.formatter = null; }
+  setMinimumFractionDigits(value) { this.minFraction = Math.max(0, value); this.maxFraction = Math.max(this.maxFraction, this.minFraction); this.formatter = null; }
+  setMaximumFractionDigits(value) { this.maxFraction = Math.max(0, value); this.minFraction = Math.min(this.minFraction, this.maxFraction); this.formatter = null; }
+  getFormatter() {
+    return this.formatter ||= new Intl.NumberFormat(this.locale, {
+      style: this.style, useGrouping: this.grouping,
+      minimumIntegerDigits: Math.min(21, Math.max(1, this.minInteger)),
+      minimumFractionDigits: Math.min(20, this.minFraction), maximumFractionDigits: Math.min(20, this.maxFraction),
+      roundingMode: 'halfEven'
+    });
   }
   format(value) {
-    const n = Number(value);
-    if (!isFinite(n)) return String(value);
-    const pattern = this.pattern;
-    const percent = pattern.indexOf('%') >= 0;
-    const scaled = percent ? n * 100 : n;
-    const dot = pattern.indexOf('.');
-    const decimals = dot < 0 ? 0 : pattern.slice(dot + 1).replace(/[^0#]/g, '').length;
-    const grouping = pattern.indexOf(',') >= 0;
-    let text = scaled.toFixed(decimals);
-    if (decimals > 0 && pattern.indexOf('0', dot + 1) < 0) {
-      text = text.replace(/\.?0+$/, '');
+    const formatter = this.getFormatter();
+    let rendered = formatter.format(typeof value === 'bigint' ? value : Number(value));
+    if (this.maxInteger < 309 || this.minInteger === 0) {
+      const parts = formatter.formatToParts(value);
+      const digits = parts.filter(part => part.type === 'integer').map(part => part.value).join('');
+      let discard = Math.max(0, digits.length - this.maxInteger);
+      if (this.minInteger === 0 && parts.some(part => part.type === 'fraction') && /^0+$/.test(digits)) discard = digits.length;
+      if (discard) {
+        let emitted = false;
+        rendered = parts.map(part => {
+          if (part.type === 'group') return emitted ? part.value : '';
+          if (part.type !== 'integer') return part.value;
+          const text = part.value.slice(discard);
+          discard = Math.max(0, discard - part.value.length);
+          emitted ||= text.length > 0;
+          return text;
+        }).join('');
+      }
     }
-    if (grouping) {
-      const parts = text.split('.');
-      parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-      text = parts.join('.');
-    }
-    return text + (percent ? '%' : '');
+    return rendered;
   }
-  parse(text) { return parseFloat(String(text).replace(/[^0-9.\-]/g, '')); }
+  parse(text) {
+    const parts = new Intl.NumberFormat(this.locale, { style: this.style }).formatToParts(-12345.67);
+    const symbol = type => parts.find(part => part.type === type)?.value;
+    let input = String(text).trim();
+    for (const [type, replacement] of [['group', ''], ['decimal', '.'], ['minusSign', '-']]) {
+      const token = symbol(type);
+      if (token) input = input.split(token).join(replacement);
+    }
+    const digits = new Intl.NumberFormat(this.locale, { useGrouping: false });
+    for (let i = 0; i <= 9; i++) input = input.split(digits.format(i)).join(String(i));
+    const match = input.match(this.parseIntegerOnly ? /^-?\d+/ : /^-?(?:\d+(?:\.\d*)?|\.\d+)/);
+    if (!match || (this.style === 'percent' && !input.slice(match[0].length).trimStart().startsWith(symbol('percentSign')))) {
+      throw new Error('java.text.ParseException: Unparseable number');
+    }
+    return Number(match[0]) / (this.style === 'percent' ? 100 : 1);
+  }
+}
+
+function numberFormat(kind, locale) {
+  const format = new JavaDecimalFormat(kind === 'integer' ? '#,##0' : kind === 'percent' ? '#,##0%' : '#,##0.###', locale);
+  if (kind === 'integer') format.setParseIntegerOnly(true);
+  format.$javaClass = 'java.text.DecimalFormat';
+  return format;
 }
 
 const isChar = value => !!value && value.$char === true;
@@ -187,6 +502,27 @@ const clientText = (value, offset, length) => {
   }
   return String(value);
 };
+
+class JavaColor {
+  constructor(...args) {
+    if (args.length <= 2) {
+      this.rgba = args[1] ? args[0] | 0 : (0xff000000 | args[0]);
+    } else {
+      const [red, green, blue, alpha = 255] = args;
+      if (![red, green, blue, alpha].every(value => Number.isInteger(value) && value >= 0 && value <= 255)) {
+        throw new Error('java.lang.IllegalArgumentException: color component out of range');
+      }
+      this.rgba = alpha << 24 | red << 16 | green << 8 | blue;
+    }
+  }
+  getRGB() { return this.rgba; }
+  getRed() { return (this.rgba >>> 16) & 255; }
+  getGreen() { return (this.rgba >>> 8) & 255; }
+  getBlue() { return this.rgba & 255; }
+  getAlpha() { return this.rgba >>> 24; }
+  hashCode() { return this.rgba; }
+  equals(other) { return other instanceof JavaColor && this.rgba === other.rgba; }
+}
 
 class JavaStringBuilder {
   constructor(initial) {
@@ -271,13 +607,19 @@ const STATICS = {
     toString: value => String(value)
   },
   'java.util.Collections': {
-    emptyList: () => new JavaList([]),
-    emptyMap: () => new JavaMap(),
-    emptySet: () => new JavaSet([]),
-    singletonList: value => new JavaList([value]),
-    unmodifiableList: list => list,
-    unmodifiableMap: map => map,
+    emptyList: () => new ImmutableListView([]),
+    emptyMap: () => new ImmutableJavaMap(),
+    emptySet: () => new ImmutableSetView([]),
+    singletonList: value => new ImmutableListView([value]),
+    singleton: value => new ImmutableSetView([value]),
+    singletonMap: (key, value) => new ImmutableJavaMap([[key, value]]),
     sort: list => { list.sort(); return undefined; }
+  },
+  'java.text.NumberFormat': {
+    getInstance: locale => numberFormat('number', locale),
+    getNumberInstance: locale => numberFormat('number', locale),
+    getIntegerInstance: locale => numberFormat('integer', locale),
+    getPercentInstance: locale => numberFormat('percent', locale)
   },
   'java.util.Arrays': {
     asList: values => new JavaList(Array.isArray(values) ? values : [values]),
@@ -458,6 +800,7 @@ const STRING_METHODS = {
 };
 
 const CLASSES = {
+  'java.awt.Color': JavaColor,
   'java.util.concurrent.Semaphore': JavaSemaphore,
   'java.util.concurrent.locks.ReentrantLock': JavaLock,
   'java.util.concurrent.locks.ReentrantReadWriteLock': JavaLock,
@@ -467,6 +810,8 @@ const CLASSES = {
   'java.util.concurrent.atomic.AtomicBoolean': JavaAtomic,
   'java.util.concurrent.atomic.AtomicReference': JavaAtomic,
   'java.util.HashMap': JavaMap,
+  'java.util.IdentityHashMap': JavaMap, // JS Map compares object keys by identity.
+  'java.util.EnumMap': JavaEnumMap,
   'java.util.Map': JavaMap,
   'java.util.LinkedHashMap': JavaMap,
   'java.util.TreeMap': JavaMap,
@@ -501,6 +846,17 @@ const STATIC_METHODS = {
     join: (separator, values) => (values ? [...(values.items || values)].join(String(separator)) : '')
   },
   'java.lang.Integer': {
+    decode: text => {
+      if (text == null) throw new Error('java.lang.NullPointerException');
+      const match = /^([+-]?)(?:(?:0[xX]|#)([0-9a-fA-F]+)|0([0-7]+)|([0-9]+))$/.exec(String(text));
+      if (!match || match[0].length !== String(text).length || (match[4] && match[4].length > 1 && match[4][0] === '0')) {
+        throw new Error('java.lang.NumberFormatException');
+      }
+      const value = (match[1] === '-' ? -1 : 1) * parseInt(match[2] || match[3] || match[4], match[2] ? 16 : match[3] ? 8 : 10);
+      if (value < -2147483648 || value > 2147483647) throw new Error('java.lang.NumberFormatException');
+      return value === 0 ? 0 : value;
+    },
+    signum: value => value < 0 ? -1 : value > 0 ? 1 : 0,
     toString: value => String(value | 0),
     toHexString: value => (value >>> 0).toString(16),
     valueOf: value => value | 0,
@@ -667,6 +1023,18 @@ const guavaItems = args => {
 };
 
 const GUAVA_STATIC_METHODS = {
+  'com.google.common.collect.ArrayListMultimap': { create: () => new ArrayListMultimap() },
+  'com.google.common.collect.ImmutableMultimap': immutableMultimapFactories(false),
+  'com.google.common.collect.ImmutableListMultimap': immutableMultimapFactories(false),
+  'com.google.common.collect.ImmutableSetMultimap': immutableMultimapFactories(true),
+  'com.google.common.collect.ImmutableMap': {
+    builder: () => new ImmutableMapBuilder(),
+    of: (...entries) => {
+      const builder = new ImmutableMapBuilder();
+      for (let index = 0; index < entries.length; index += 2) builder.put(entries[index], entries[index + 1]);
+      return builder.build();
+    }
+  },
   'com.google.common.collect.Sets': {
     newHashSet: (...args) => new JavaSet(guavaItems(args)),
     newHashSetWithExpectedSize: () => new JavaSet(),
@@ -682,6 +1050,6 @@ const GUAVA_STATIC_METHODS = {
 
 module.exports = {
   CLASSES, STATICS, STATIC_METHODS, GUAVA_STATIC_METHODS, STRING_METHODS, NUMBER_METHODS, BOOLEAN_METHODS, javaStringHash,
-  JavaMap, JavaList, JavaSet, JavaIterator,
+  JavaMap, JavaList, JavaSet, JavaEnumSet, JavaIterator, ImmutableListView, ImmutableSetView, ImmutableJavaMap, sameMapKey,
   JavaDecimalFormat, JavaStringBuilder, JavaSemaphore, JavaAtomic, JavaLock
 };

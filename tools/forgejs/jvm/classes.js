@@ -37,7 +37,7 @@ function firstParam(desc) {
 function defaultOf(desc) {
   const t = String(desc || '');
   if (t === 'I' || t === 'S' || t === 'B' || t === 'C' || t === 'Z') return 0;
-  if (t === 'J') return 0;
+  if (t === 'J') return 0n;
   if (t === 'F') return 0;
   if (t === 'D') return 0;
   return null;

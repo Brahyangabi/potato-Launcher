@@ -22,6 +22,7 @@
  */
 
 const interp = require('./interp');
+const { JavaThrowable } = require('../forge/java-lang');
 const { JarClasses, defaultOf, dotted } = require('./classes');
 
 const coerce = interp.coerce;
@@ -227,6 +228,30 @@ class JarModule {
     return null;
   }
 
+  injectSidedProxies(modClass, side) {
+    const model = this.classes.get(dotted(modClass));
+    if (!model) return;
+    for (const field of model.fields) {
+      const annotation = field.annotations.find(entry => entry.type === 'net.minecraftforge.fml.common.SidedProxy');
+      if (!annotation) continue;
+      if (!(field.access & 0x0008) || !/^L[^;]+;$/.test(field.desc)) {
+        throw new Error('bind: @SidedProxy requires a static reference field: ' + model.name + '.' + field.name);
+      }
+      const target = dotted(annotation.values[side === 'SERVER' ? 'serverSide' : 'clientSide']);
+      const fieldType = dotted(field.desc.slice(1, -1));
+      if (!this.classes.has(target) || (fieldType !== 'java.lang.Object' &&
+          ![...this.classes.chain(target)].some(cls => cls.name === fieldType || cls.interfaces.includes(fieldType)))) {
+        throw new Error('bind: incompatible @SidedProxy ' + target + ' for ' + model.name + '.' + field.name);
+      }
+      const ctor = this.classes.get(target).methods.get('<init>()V');
+      if (!ctor) throw new Error('bind: @SidedProxy requires a no-argument constructor: ' + target);
+      this.ensureInitialized(model.name);
+      const proxy = this.instanceOf(target);
+      this.invokeJar(target, '<init>', '()V', [], proxy);
+      this.staticsOf(model.name).set(field.name + field.desc, proxy);
+    }
+  }
+
   staticsOf(className) {
     const name = String(className);
     if (!this.statics.has(name)) this.statics.set(name, new Map());
@@ -272,7 +297,11 @@ class JarModule {
        * that receiver instead of the value the method was written for. */
       const isStatic = (found.method.access & 0x0008) !== 0
         || receiver === undefined || receiver === null;
-      const methodArgs = isStatic ? args.slice() : [receiver].concat(args);
+      const methodArgs = isStatic ? [] : [receiver];
+      interp.descriptorArgs(desc).forEach((type, index) => {
+        methodArgs.push(coerce(args[index], type));
+        if (type === 'J' || type === 'D') methodArgs.push(interp.HOLE);
+      });
       return unwrap(interp.run({
         insns: found.method.insns,
         /* a jar's own `try { ... } catch (...)`: the ranges and handlers that say
@@ -334,6 +363,12 @@ class JarModule {
     };
     target[String(indy.name)] = (...passed) => {
       const list = closed.concat(passed);
+      if (impl.kind === 8) { // REF_newInvokeSpecial: a constructor reference allocates first
+        const instance = this.host().newObject(impl.owner);
+        this.invokeFromHost({ owner: impl.owner, name: '<init>', desc: impl.desc, args: list,
+          receiver: instance, kind: 'invokespecial' });
+        return unwrap(instance);
+      }
       if (kind === 'invokestatic') {
         return unwrap(this.invokeFromHost({ owner: impl.owner, name: impl.name, desc: impl.desc, args: list, kind }));
       }
@@ -377,7 +412,7 @@ class JarModule {
       },
       getField(receiver, name, desc, owner) {
         const obj = unwrap(receiver);
-        if (obj && obj.$fields) return coerce(unwrap(obj.$fields.get(name)), desc);
+        if (obj && obj.$fields && obj.$fields.has(name)) return coerce(unwrap(obj.$fields.get(name)), desc);
         if (self.runtime && self.runtime.getField) return coerce(unwrap(self.runtime.getField(obj, name, desc, owner)), desc);
         return coerce(obj ? obj[name] : undefined, desc);
       },
@@ -396,6 +431,7 @@ class JarModule {
         if (self.runtime && self.runtime.newObject) return self.runtime.newObject(owner);
         throw new Error('bind: cannot allocate ' + owner + ' — the jar does not ship it and the runtime does not know it');
       },
+      classToken(name) { return self.runtime?.classToken?.(name) ?? { $class: name }; },
       newArray(kind, length, component) {
         if (self.runtime && self.runtime.newArray) return self.runtime.newArray(kind, length, component);
         return new Array(length).fill(kind === 'ref' ? null : 0);
@@ -425,6 +461,13 @@ class JarModule {
       }
     }
 
+    if (spec.kind === 'invokevirtual' || spec.kind === 'invokeinterface') {
+      if (receiver == null && this.classes.has(owner)) throw new JavaThrowable('java.lang.NullPointerException');
+      if (receiver && receiver.$jar && this.findMethod(receiver.$jar, spec.name, spec.desc)) {
+        return this.invokeJar(receiver.$jar, spec.name, spec.desc, args, receiver);
+      }
+    }
+
     if (this.classes.has(owner)) {
       /* an instance of a runtime class can still be asked to run jar code? no:
        * dispatch on the jar class, with the receiver as `this` */
@@ -432,8 +475,10 @@ class JarModule {
       if (found) {
         return this.invokeJar(owner, spec.name, spec.desc, args, spec.kind === 'invokestatic' ? undefined : receiver);
       }
-      /* the jar does not declare it: inherited from a class outside the jar */
-      return this.invokeRuntime(Object.assign({}, spec, { args, receiver }));
+      /* Resolve inherited calls against the first parent outside the JAR. */
+      const chain = this.classes.chain(owner);
+      const parent = chain[chain.length - 1]?.superName;
+      return this.invokeRuntime(Object.assign({}, spec, { owner: parent || owner, args, receiver }));
     }
 
     return this.invokeRuntime(Object.assign({}, spec, { args, receiver }));

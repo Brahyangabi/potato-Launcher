@@ -150,5 +150,19 @@ check('storeFile forwards writes to the persistence adapter', () => {
   assert.ok(/B:on=true/.test(flushed[0]));
 });
 
+check('version markers round trip and deleted properties mark the file dirty', () => {
+  const file = memoryFile('versioned.cfg', '~CONFIG_VERSION: old\nsettings {\n    S:mode=a\n}\n');
+  const config = new Configuration(file, { version: 'new' }).load();
+  assert.equal(config.getLoadedConfigVersion(), 'old');
+  assert.equal(config.getDefinedConfigVersion(), 'new');
+  assert.equal(config.hasChanged(), false);
+  assert.equal(config.getCategory('settings').remove('mode').getString(), 'a');
+  assert.equal(config.hasChanged(), true);
+  config.save();
+  assert.equal(config.hasChanged(), false);
+  assert.equal(new Configuration(file).load().getLoadedConfigVersion(), 'new');
+  assert.equal(new Configuration(file).load().getCategory('settings').get('mode'), null);
+});
+
 console.log('\nconfig: ' + pass + ' passed, ' + fail + ' failed');
 if (fail) process.exit(1);

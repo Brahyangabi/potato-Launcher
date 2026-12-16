@@ -926,3 +926,143 @@ Chromium smoke test, moving and jumping in a real singleplayer world increased
 server exhaustion from zero and the client HUD grew an 11-pixel underlay.
 These hooks are not a full Forge server lifecycle or network stack: client-to-server messages, broadcasts, mod handshakes, and
 Realms servers are not added by this feature.
+
+### Shared Java collection compatibility
+
+Indexed `List.add` and `List.remove` dispatch by JVM descriptor rather than
+falling through to the element overload. Object arrays (including TeaVM
+backing arrays) and collections support sequential, single-use streams with
+lazy map/filter/sort, short-circuit matching, `findFirst`, and the `toList`
+collector. Callbacks dispatch through the same JVM interface path as other
+mod calls. This is not the full Java streams API (for example, primitive
+streams and arbitrary collectors are not covered).
+
+### Original-JAR startup preview
+
+Run `node tools/forgejs/tools/build-jar-preview.js` and serve
+`out/forgejs-jar-preview` over HTTP. This standalone preview enables the opt-in
+native startup gate for the original JEI JAR. The gate pauses the first native
+resource refresh for pre-init and resumes the TeaVM continuation before init.
+Chromium confirmed the gate and native startup completion; on this checkpoint
+The original JEI JAR now reaches the selected client proxy, registers its
+event channel, and gets through config synchronization, including version
+markers, color rules, and native enum values. Runtime IMC and ASM annotation
+discovery let it finish pre-init, and contextual keybinds let it finish init.
+The native atlas Pre callback runs and JEI enters its starter in load-complete,
+where it gets through timing, mod aliases and progress tracking. It traverses
+the native creative tabs and vanilla item/block registries, builds firework
+variants, and registers item, fluid and enchantment ingredients. The next
+Chromium probe now passes shield decoration, shulker-box recoloring, enchantment
+recipe generation, hover-checker construction, and the immutable-table builder.
+The current load-complete blocker is an unbound `java.util.List.iterator()` call
+after 731,518 interpreted calls. Mod resource
+packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
+registration and inbound client events, not outbound Forge packet delivery. The regular
+launcher configuration does not enable the gate yet.
+
+### Compatibility batches to revisit
+
+JEI is an integration check, not the definition of the API surface. The array
+batch now covers primitive `Arrays.copyOf`, `copyOfRange`, `fill` and `equals`,
+plus the erased object-array copy/fill overloads. The native bridge accepts
+non-long primitive arrays. This is not all of `Arrays`: typed object copies,
+object equality, long-array marshalling, sorting and search remain separate work.
+
+The fluid data batch covers isolated registry defaults and lookups, vanilla
+water/lava properties, custom fluid registration, and FluidStack copy, comparison
+and NBT persistence. Registration events, Forge world remapping, Forge universal
+buckets, vanilla bucket adapters and capability providers are not implemented.
+
+Earlier startup bridges are still partial. Eight vanilla-backed Forge registry facades provide lookup, reverse lookup,
+iteration, snapshot collections and `GameRegistry.findRegistry`. Registry
+mutation, callbacks, synchronization, and Forge-only entity, profession and
+data serializer entries are not implemented. The fluid item capability query reports absence
+on stock stacks; it does not model providers or containers. The multimap batch covers bulk insertion, replacement/removal, immutable
+snapshots and inversion, plus mutable per-key lists and read-only live aggregate
+views. Full Guava support still needs writable aggregate views, `asMap` for
+mutable multimaps, key multisets, comparator ordering, and fail-fast iterators. Treat these as subsystem gaps even if a future JEI
+run no longer exercises the missing methods.
+
+The abstract collection batch supports JAR superclass construction and inherited
+collection traversal, bulk operations, array conversion and set equality/hash,
+with virtual dispatch back to the JAR. It also supplies basic indexed-list
+iteration and queue defaults. Full abstract map/list skeletons, fail-fast list
+iterators, and typed array allocation are still missing.
+
+The collection copy/view batch adds Java iterator-based copy constructors,
+Guava ImmutableMap copy and bulk builder operations, and read-only live
+collection/list/set wrappers. Unmodifiable maps and full list-iterator and
+spliterator support are still outside this batch.
+
+The JVM long batch preserves exact classfile literals, signed 64-bit arithmetic,
+wide locals, long field and array operations, and two-slot method arguments.
+Native long-array marshalling and the legacy bytecode translator's long support
+remain separate from the interpreted JAR path.
+
+The class identity batch gives interpreted literals, `getClass()`, and class
+lookups canonical tokens within a runtime. Native instance metadata supplies
+class names and hierarchy; interpreted arrays expose component classes. Native
+member reflection and full JDK type metadata are not provided by this batch.
+
+The number-format batch covers localized decimal, integer and percentage
+factories, grouping and digit settings, and parsing of common numeric forms.
+Currency formatting, custom decimal affixes, and the full DecimalFormat
+pattern and ParsePosition APIs are not covered. The Guava precondition batch
+covers argument/state/null guards, formatted messages, and element and position
+bounds checks.
+
+The ingredient batch preserves raw wildcard matching and expands concrete
+stacks for display and packed recipe lookup. It also covers simplicity checks,
+merge and invalidation for native vanilla ingredients. Forge custom ingredient
+factories and ore dictionary integration remain separate. The Commons Lang pair
+batch covers mutable and immutable pairs and their Map.Entry methods.
+
+The Java 8 collection defaults batch adds filtering, traversal, replacement and
+comparator sorting, plus Map compute, merge, conditional updates and traversal.
+Concurrent map atomicity and iterator fail-fast behavior are not modeled.
+
+Constructor method references now allocate through the interpreter, and JAR
+subclasses of the supported concrete collections retain Java state and their
+virtual method shims. The furnace batch exposes the native smelting map, follows
+Forge's conflicting input rule, and resolves experience through item overrides
+and native recipe data.
+
+The fastutil batch covers common int-key array and open-hash map operations
+for boolean, int, long and object values, including primitive defaults distinct
+from boxed Map lookups. It does not model fastutil storage/performance, fast
+iterators, or all specialist collection views. The ore dictionary batch adds
+vanilla tags and per-runtime registration and lookup, including wildcard matching
+and live read-only ore lists. Forge's automatic recipe rewriting and custom ore
+ingredient factories are not implemented here.
+
+The brewing batch covers vanilla reactions, stack and ore recipes, registry
+queries and brewing selected slots. It does not route the native brewing stand
+through Forge's registry. Shared Objects and Comparator helpers cover hashing,
+null checks, comparison factories and chaining.
+
+The native bridge also marshals reference arrays and restores the pruned
+shapeless recipe constructor. Mounted native registry entries expose their names
+and registry types, with one-time naming for unregistered entries; this does
+not enable registry writes. Native enum constants work as EnumMap keys.
+DyeUtils provides ore-based color, metadata, and dye-damage lookups; its
+Optional values support basic reads and consumer callbacks, not the full JDK API.
+Shulker box color helpers use the native block mappings; the item rarity bridge
+exposes vanilla rarity through Forge’s `IRarity`. Guava map factories reuse
+the existing Java map shims rather than adding full Guava or concurrent semantics.
+JDK empty and singleton collections protect their contents, and the read-only
+map adapter reads through to the backing map; traversal snapshots its views.
+The enchantment bridge snapshots runtime maps for the native enchantment writer
+and implements Forge’s default book and enchanting-table hooks. HoverChecker
+supports explicit bounds, moving buttons, timers and JAR subclasses.
+
+The December 2026 footprint estimate is about **6.8%** (47 of 695 upstream
+Forge 1.12.x Java source files with a partial or complete runtime counterpart).
+This is a source-file footprint, not method coverage or mod compatibility.
+The Guava immutable table, list, and set batches and JVM/client thread work do
+not change the Forge source-file count. These ports cover builders and snapshots,
+ordered table queries, list traversal, and set deduplication; they are not full
+Guava implementations.
+The inventory starts with 40 fully qualified top-level Forge names matched in
+runtime/bridge source, excludes the referenced-only `IFluidHandlerItem`, and
+adds `Fluid`, `FluidStack` and six brewing types whose names are assembled from
+prefixes. Minecraft patches and non-Forge library shims are not counted.
