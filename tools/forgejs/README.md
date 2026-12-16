@@ -952,7 +952,7 @@ The native atlas Pre callback runs and JEI enters its starter in load-complete,
 where it gets through timing, mod aliases and progress tracking. It traverses
 the native creative tabs and vanilla item/block registries, builds firework
 variants, and registers item, fluid and enchantment ingredients. The next
-blocker is the Forge `Ingredient.isSimple()` extension during recipe processing. Mod resource
+blocker is `List.removeIf(Predicate)` during vanilla recipe processing. Mod resource
 packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.
@@ -1007,3 +1007,9 @@ Currency formatting, custom decimal affixes, and the full DecimalFormat
 pattern and ParsePosition APIs are not covered. The Guava precondition batch
 covers argument/state/null guards, formatted messages, and element and position
 bounds checks.
+
+The ingredient batch preserves raw wildcard matching and expands concrete
+stacks for display and packed recipe lookup. It also covers simplicity checks,
+merge and invalidation for native vanilla ingredients. Forge custom ingredient
+factories and ore dictionary integration remain separate. The Commons Lang pair
+batch covers mutable and immutable pairs and their Map.Entry methods.

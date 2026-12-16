@@ -996,6 +996,40 @@ check('and it is still a java exception, so a report can tell it apart',
         { $throwable: 'java.lang.IllegalStateException', message: 'A:2' });
 }
 
+{
+    const { createIngredients } = require('../tools/forgejs/forge/ingredients');
+    const normal = { item: 'stone', damage: 1 }, wild = { item: 'wood', damage: 32767 };
+    const variant = { item: 'wood', damage: 2 }, tool = { item: 'tool', damage: 4 };
+    const empty = { stacks: [] }, combined = { stacks: [normal, wild] };
+    let expansions = 0, packs = 0;
+    const batch = createIngredients({ raw: ingredient => ingredient.stacks, empty: stack => !!stack.empty,
+        itemOf: stack => stack.item, damage: stack => stack.damage, damageable: item => item === 'tool',
+        variants: () => { expansions++; return [variant]; }, create: stacks => ({ stacks }),
+        pack: ingredient => { packs++; return ingredient.stacks.map(stack => stack.damage); }, resetNative: () => {} });
+    check('ingredient expansion retains raw wildcard matching and applies Forge simplicity rules',
+        batch.matching(combined)[1] === variant && combined.stacks[1] === wild && batch.isSimple(combined, empty) &&
+        batch.isSimple(empty, empty) && !batch.isSimple({ stacks: [tool] }, empty));
+    check('ingredient packing caches expanded stacks and merge keeps raw alternatives', batch.packed(combined).join(',') === '1,2' &&
+        batch.packed(combined).join(',') === '1,2' && expansions === 1 && packs === 1 &&
+        batch.merge([combined, { stacks: [tool] }]).stacks[1] === wild);
+    batch.invalidate(combined);
+    batch.packed(combined);
+    batch.invalidateAll();
+    batch.packed(combined);
+    check('ingredient caches can be invalidated individually and together', expansions === 3 && packs === 3);
+
+    const base = 'org.apache.commons.lang3.tuple.';
+    const make = (name, ...args) => call(base + name, 'of',
+        '(Ljava/lang/Object;Ljava/lang/Object;)Lorg/apache/commons/lang3/tuple/' + name + ';', args);
+    const immutable = make('Pair', 'left', 2);
+    const mutable = make('MutablePair', 'left', 1);
+    check('pair factory, null-first ordering and Map.Entry mutability agree with the tuple contracts',
+        runtime.isInstance(immutable, 'java.util.Map$Entry') && immutable.getLeft() === 'left' &&
+        mutable.compareTo(immutable) < 0 && make('ImmutablePair', null, 2).compareTo(immutable) < 0 &&
+        mutable.setValue(2) === 1 && mutable.equals(immutable) && mutable.hashCode() === immutable.hashCode());
+    require('node:assert/strict').throws(() => immutable.setValue(4), { $throwable: 'java.lang.UnsupportedOperationException' });
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

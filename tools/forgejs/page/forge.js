@@ -693,6 +693,44 @@
           return [tab];
         }, 'native item creative tab');
       }
+      var ingredientOwner = 'net.minecraft.item.crafting.Ingredient';
+      var ingredientRaw = bridge.lookup('nmic_Ingredient_func_193365_a');
+      var ingredientCreate = bridge.lookup('nmic_Ingredient__init_0');
+      var ingredientPack = bridge.lookup('nmic_Ingredient_func_194139_b');
+      var nativeItemStack = bridge.lookup('nmi_ItemStack');
+      var wrapArray = bridge.lookup('$rt_createArrayFromData');
+      if ([ingredientRaw, ingredientCreate, ingredientPack, nativeItemStack, wrapArray].every(function (fn) { return typeof fn === 'function'; })) {
+        var stackOwner = 'net.minecraft.item.ItemStack';
+        var itemOwner = 'net.minecraft.item.Item';
+        function invokeIngredient(owner, name, desc, receiver, args) {
+          return runtime.invoke({ kind: receiver === undefined ? 'invokestatic' : 'invokevirtual', owner: owner,
+            name: name, desc: desc, receiver: receiver, args: args || [] });
+        }
+        var ingredients = runtime.createIngredients({
+          raw: function (part) { return ingredientRaw(part).data; },
+          empty: function (stack) { return invokeIngredient(stackOwner, 'func_190926_b', '()Z', stack); },
+          itemOf: function (stack) { return invokeIngredient(stackOwner, 'func_77973_b', '()Lnet/minecraft/item/Item;', stack); },
+          damage: function (stack) { return invokeIngredient(stackOwner, 'func_77960_j', '()I', stack); },
+          damageable: function (item) { return invokeIngredient(itemOwner, 'func_77645_m', '()Z', item); },
+          variants: function (item) {
+            var list = invokeIngredient('net.minecraft.util.NonNullList', 'func_191196_a', '()Lnet/minecraft/util/NonNullList;');
+            var search = runtime.getStatic('net.minecraft.creativetab.CreativeTabs', 'field_78027_g', 'Lnet/minecraft/creativetab/CreativeTabs;');
+            invokeIngredient(itemOwner, 'func_150895_a', '(Lnet/minecraft/creativetab/CreativeTabs;Lnet/minecraft/util/NonNullList;)V', item, [search, list]);
+            return runtime.collectionItems(list);
+          },
+          create: function (stacks) { return ingredientCreate(wrapArray(nativeItemStack, stacks)); },
+          pack: ingredientPack,
+          resetNative: function (ingredient) { ingredient.$field_194140_c = null; }
+        });
+        mount(ingredientOwner, 'isSimple', function (ingredient) {
+          return ingredients.isSimple(ingredient, bridge.lookup('nmic_Ingredient_field_193370_a'));
+        }, 'Forge ingredient simplicity');
+        mount(ingredientOwner, 'getMatchingStacks', ingredients.matching, 'Forge wildcard expansion');
+        mount(ingredientOwner, 'getValidItemStacksPacked', ingredients.packed, 'Forge expanded ingredient packing');
+        mount(ingredientOwner, 'merge', function (_, parts) { return ingredients.merge(runtime.collectionItems(parts)); }, 'Forge ingredient merge');
+        mount(ingredientOwner, 'invalidate', ingredients.invalidate, 'Forge ingredient cache reset');
+        mount(ingredientOwner, 'invalidateAll', ingredients.invalidateAll, 'Forge ingredient cache reset');
+      }
       var tagCount = bridge.lookup('nmn_NBTTagList_tagCount');
       var tagAt = bridge.lookup('nmn_NBTTagList_get');
       if (typeof tagCount === 'function' && typeof tagAt === 'function') {

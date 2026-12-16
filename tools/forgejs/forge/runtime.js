@@ -20,6 +20,8 @@ const { createAsmDataTable } = require('./asm-data');
 const { TYPES: IMC_TYPES, createRuntimeMailbox } = require('./inter-mod-comms');
 const { BASES: ABSTRACT_COLLECTIONS, abstractMethod, isAbstractCollectionType } = require('./abstract-collections');
 const { createRegistryView } = require('./registry-view');
+const { createPairs } = require('./pairs');
+const { createIngredients } = require('./ingredients');
 const { precondition } = require('./preconditions');
 const { createFluids } = require('./fluids');
 const { arrayMethod } = require('./arrays');
@@ -353,6 +355,7 @@ function createRuntime(opts = {}) {
   const bus = opts.bus || new EventBus();
   const progress = createProgressManager(() => typeof performance === 'object' ? performance.now() : Date.now(),
     message => { if (typeof log.debug === 'function') log.debug(message); });
+  const pairs = createPairs(collectionCall, value => !!value.$jar && classAssignable('java.util.Map$Entry', value.$jar));
   const fluids = createFluids({
     block: name => getStatic('net.minecraft.init.Blocks', name, 'Lnet/minecraft/block/Block;'),
     rarity: () => getStatic('net.minecraft.item.EnumRarity', 'COMMON', 'Lnet/minecraft/item/EnumRarity;'),
@@ -484,7 +487,7 @@ function createRuntime(opts = {}) {
   const javaLang = createJavaLang({
     hasClass: name => {
       if (/^java\./.test(name)) return true;
-      if (CLASSES[name] || fluids.classes[name] || fluids.fields[name] || ENUMS[name] || JDK_COLLECTIONS.CLASSES[name]
+      if (CLASSES[name] || pairs.classes[name] || name === pairs.PREFIX + 'Pair' || fluids.classes[name] || fluids.fields[name] || ENUMS[name] || JDK_COLLECTIONS.CLASSES[name]
         || JDK_COLLECTIONS.STATICS[name] || MINECRAFT.CLASSES[name] || MINECRAFT.STATICS[name]) return true;
       /* Forge surface this port answers itself. `Class.forName("cpw.mods.fml.client
        * .registry.ClientRegistry")` and `ClassLoader.getResource` are how a mod asks
@@ -750,7 +753,7 @@ function createRuntime(opts = {}) {
   /* ---------- allocation ---------- */
 
   function newObject(owner) {
-    if (CLASSES[owner] || fluids.classes[owner]) return { $new: owner };
+    if (CLASSES[owner] || fluids.classes[owner] || pairs.classes[owner]) return { $new: owner };
     if (owner === FML_PRE_INIT || owner === FML_INIT || owner === FML_POST_INIT) return { $new: owner };
     if (owner === 'java.io.File' || files.IO[owner]) return { $new: owner };
     if (owner === 'java.lang.Thread') return { $new: owner };
@@ -885,6 +888,7 @@ function createRuntime(opts = {}) {
     }
     else if (VECMATH.CLASSES[owner]) built = new VECMATH.CLASSES[owner](...args);
     else if (owner === 'net.minecraftforge.common.config.Configuration') built = makeConfiguration(desc, args);
+    else if (pairs.classes[owner]) built = pairs.make(owner, args);
     else if (CLASSES[owner] || fluids.classes[owner]) {
       const Ctor = CLASSES[owner] || fluids.classes[owner];
       built = new Ctor(...args);
@@ -1026,6 +1030,7 @@ function createRuntime(opts = {}) {
     const view = readOnlyCollections.get(value);
     if (view && ['java.lang.Object', 'java.lang.Iterable', 'java.util.Collection', view.type].includes(name)) return true;
     if (isAbstractCollectionType(abstractCollections.get(value), name)) return true;
+    if (value instanceof pairs.Pair && [pairs.PREFIX + 'Pair', value.$javaClass, 'java.util.Map$Entry', 'java.lang.Comparable', 'java.io.Serializable'].includes(name)) return true;
     if (fluids.classes[name] && value instanceof fluids.classes[name]) return true;
 
     /* a mixin's `implements`: the target object is that interface, because the
@@ -1373,6 +1378,12 @@ function createRuntime(opts = {}) {
         spec.name === 'findRegistry' && spec.desc === '(Ljava/lang/Class;)Lnet/minecraftforge/registries/IForgeRegistry;') {
       if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
       return nativeRegistries.get(reflection.className(args[0])) ?? null;
+    }
+
+    if (spec.kind === 'invokestatic' && spec.name === 'of' &&
+        (pairs.classes[owner] || owner === pairs.PREFIX + 'Pair') &&
+        spec.desc === '(Ljava/lang/Object;Ljava/lang/Object;)L' + owner.replace(/\./g, '/') + ';') {
+      return pairs.make(owner, args);
     }
 
     if (spec.kind === 'invokestatic' && own(fluids.methods[owner], spec.name)) {
@@ -1960,6 +1971,8 @@ function createRuntime(opts = {}) {
         'Lnet/minecraftforge/registries/IForgeRegistry;', view);
       return view;
     },
+    createIngredients: access => createIngredients(access),
+    collectionItems,
     classToken,
     loadedMods,
     SIDE,

@@ -27,6 +27,8 @@ const ENTRIES = [
   'tools/forgejs/jvm/bind.js',
   'tools/forgejs/forge/runtime.js',
   'tools/forgejs/forge/arrays.js',
+  'tools/forgejs/forge/ingredients.js',
+  'tools/forgejs/forge/pairs.js',
   'tools/forgejs/forge/preconditions.js',
   'tools/forgejs/forge/abstract-collections.js',
   'tools/forgejs/forge/fluids.js',
