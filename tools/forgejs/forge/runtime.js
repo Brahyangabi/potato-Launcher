@@ -20,6 +20,7 @@ const { createAsmDataTable } = require('./asm-data');
 const { TYPES: IMC_TYPES, createRuntimeMailbox } = require('./inter-mod-comms');
 const { BASES: ABSTRACT_COLLECTIONS, abstractMethod, isAbstractCollectionType } = require('./abstract-collections');
 const { createRegistryView } = require('./registry-view');
+const { precondition } = require('./preconditions');
 const { createFluids } = require('./fluids');
 const { arrayMethod } = require('./arrays');
 const JDK_COLLECTIONS = require('./jdk');
@@ -183,7 +184,21 @@ const FORGE_STATICS = {
 const LOCALES = {
   ROOT: { name: 'ROOT', tag: '' },
   ENGLISH: { name: 'ENGLISH', tag: 'en' },
-  US: { name: 'US', tag: 'en-US' }
+  US: { name: 'US', tag: 'en-US' },
+  UK: { name: 'UK', tag: 'en-GB' },
+  FRENCH: { name: 'FRENCH', tag: 'fr' },
+  FRANCE: { name: 'FRANCE', tag: 'fr-FR' },
+  GERMAN: { name: 'GERMAN', tag: 'de' },
+  GERMANY: { name: 'GERMANY', tag: 'de-DE' },
+  ITALIAN: { name: 'ITALIAN', tag: 'it' },
+  ITALY: { name: 'ITALY', tag: 'it-IT' },
+  JAPANESE: { name: 'JAPANESE', tag: 'ja' },
+  JAPAN: { name: 'JAPAN', tag: 'ja-JP' },
+  KOREAN: { name: 'KOREAN', tag: 'ko' },
+  KOREA: { name: 'KOREA', tag: 'ko-KR' },
+  CHINESE: { name: 'CHINESE', tag: 'zh' },
+  SIMPLIFIED_CHINESE: { name: 'SIMPLIFIED_CHINESE', tag: 'zh-CN' },
+  TRADITIONAL_CHINESE: { name: 'TRADITIONAL_CHINESE', tag: 'zh-TW' }
 };
 
 const loggers = new Map();
@@ -1384,18 +1399,9 @@ function createRuntime(opts = {}) {
       return spec.name === 'createStarted' ? watch.start() : watch;
     }
 
-    if (owner === 'com.google.common.base.Preconditions' && spec.kind === 'invokestatic' &&
-        ['checkState', 'checkArgument'].includes(spec.name) && ['(Z)V', '(ZLjava/lang/Object;)V'].includes(spec.desc)) {
-      if (!args[0]) throw new JavaThrowable(spec.name === 'checkState' ? 'java.lang.IllegalStateException' :
-        'java.lang.IllegalArgumentException', args.length > 1 ? String(args[1]) : undefined);
-      return;
-    }
-
-    if (owner === 'com.google.common.base.Preconditions' && spec.kind === 'invokestatic' &&
-        spec.name === 'checkNotNull' && ['(Ljava/lang/Object;)Ljava/lang/Object;',
-          '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;'].includes(spec.desc)) {
-      if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException', args.length > 1 ? String(args[1]) : undefined);
-      return args[0];
+    if (owner === 'com.google.common.base.Preconditions' && spec.kind === 'invokestatic') {
+      const method = precondition(spec.name, spec.desc);
+      if (method) return method(...args);
     }
 
     if (owner === 'java.util.Collections' && spec.kind === 'invokestatic' && own(collectionWrappers, spec.name)) {

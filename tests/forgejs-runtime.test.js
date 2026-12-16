@@ -965,6 +965,37 @@ check('and it is still a java exception, so a report can tell it apart',
         kind: 'invokestatic', desc: '(Ljava/lang/String;)Ljava/lang/Class;', args: ['java.lang.String'] }) === classOf('text'));
 }
 
+{
+    const assert = require('node:assert/strict');
+    const owner = 'java.text.NumberFormat';
+    const type = 'Ljava/text/NumberFormat;';
+    const decimal = call(owner, 'getNumberInstance', '()' + type);
+    decimal.setMaximumFractionDigits(2);
+    decimal.setMinimumFractionDigits(1);
+    check('decimal formatting respects grouping, fraction bounds and 64-bit inputs',
+        decimal.format(1234.5) === '1,234.5' && decimal.format(9007199254740993n) === '9,007,199,254,740,993.0');
+    decimal.setGroupingUsed(false);
+    decimal.setMaximumFractionDigits(0);
+    check('digit bounds stay consistent when reducing the maximum', decimal.getMinimumFractionDigits() === 0 && decimal.format(1234) === '1234');
+    const german = runtime.getStatic('java.util.Locale', 'GERMANY', 'Ljava/util/Locale;');
+    const localized = call(owner, 'getInstance', '(Ljava/util/Locale;)' + type, [german]);
+    check('locale overload formats and parses localized separators', localized.format(1234.5) === '1.234,5' && localized.parse('1.234,5') === 1234.5);
+    const integer = call(owner, 'getIntegerInstance', '()' + type);
+    const percent = call(owner, 'getPercentInstance', '()' + type);
+    check('integer and percent factory modes apply their own rounding and parsing', integer.parse('12.75') === 12 &&
+        integer.format(2.5) === '2' && percent.format(0.25) === '25%' && percent.parse('25%') === 0.25);
+    const pre = 'com.google.common.base.Preconditions';
+    check('Guava checks return values and distinguish element and position bounds',
+        call(pre, 'checkNotNull', '(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;', ['kept', '%s', 'ignored']) === 'kept' &&
+        call(pre, 'checkPositionIndex', '(II)I', [3, 3]) === 3);
+    assert.throws(() => call(pre, 'checkElementIndex', '(II)I', [3, 3]), { $throwable: 'java.lang.IndexOutOfBoundsException' });
+    assert.throws(() => call(pre, 'checkPositionIndexes', '(III)V', [2, 1, 3]), { $throwable: 'java.lang.IndexOutOfBoundsException' });
+    assert.throws(() => call(pre, 'checkArgument', '(ZLjava/lang/String;[Ljava/lang/Object;)V',
+        [false, 'Invalid %s', { data: ['entry', 7] }]), { $throwable: 'java.lang.IllegalArgumentException', message: 'Invalid entry [7]' });
+    assert.throws(() => call(pre, 'checkState', '(ZLjava/lang/String;CI)V', [false, '%s:%s', 65, 2]),
+        { $throwable: 'java.lang.IllegalStateException', message: 'A:2' });
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

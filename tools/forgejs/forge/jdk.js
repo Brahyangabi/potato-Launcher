@@ -399,33 +399,92 @@ function immutableMultimapFactories(unique) {
   };
 }
 
-/* `new DecimalFormat("#.##")` is how mods pretty-print numbers; `StringBuilder`
- * is how they build strings. Both are plain JS underneath. */
+/* Localized decimal, integer and percent formatting. Keep Java's digit
+ * settings on the instance; use Intl only for locale symbols and rendering. */
 class JavaDecimalFormat {
-  constructor(pattern) {
-    this.pattern = String(pattern === undefined ? '#,##0.###' : pattern);
+  constructor(pattern = '#,##0.###', locale) {
+    this.locale = locale?.tag || 'en-US';
+    this.parseIntegerOnly = false;
+    this.maxInteger = 309;
+    this.applyPattern(pattern);
+  }
+  applyPattern(pattern) {
+    this.pattern = String(pattern);
+    const positive = this.pattern.split(';')[0];
+    const [whole, fraction = ''] = positive.split('.');
+    this.style = positive.includes('%') ? 'percent' : 'decimal';
+    this.grouping = whole.includes(',');
+    this.minInteger = (whole.match(/0/g) || []).length;
+    this.minFraction = (fraction.match(/0/g) || []).length;
+    this.maxFraction = (fraction.match(/[0#]/g) || []).length;
+    this.formatter = null;
+  }
+  toPattern() { return this.pattern; }
+  isGroupingUsed() { return this.grouping; }
+  setGroupingUsed(value) { this.grouping = !!value; this.formatter = null; }
+  isParseIntegerOnly() { return this.parseIntegerOnly; }
+  setParseIntegerOnly(value) { this.parseIntegerOnly = !!value; }
+  getMinimumIntegerDigits() { return this.minInteger; }
+  getMaximumIntegerDigits() { return this.maxInteger; }
+  getMinimumFractionDigits() { return this.minFraction; }
+  getMaximumFractionDigits() { return this.maxFraction; }
+  setMinimumIntegerDigits(value) { this.minInteger = Math.max(0, value); this.maxInteger = Math.max(this.maxInteger, this.minInteger); this.formatter = null; }
+  setMaximumIntegerDigits(value) { this.maxInteger = Math.max(0, value); this.minInteger = Math.min(this.minInteger, this.maxInteger); this.formatter = null; }
+  setMinimumFractionDigits(value) { this.minFraction = Math.max(0, value); this.maxFraction = Math.max(this.maxFraction, this.minFraction); this.formatter = null; }
+  setMaximumFractionDigits(value) { this.maxFraction = Math.max(0, value); this.minFraction = Math.min(this.minFraction, this.maxFraction); this.formatter = null; }
+  getFormatter() {
+    return this.formatter ||= new Intl.NumberFormat(this.locale, {
+      style: this.style, useGrouping: this.grouping,
+      minimumIntegerDigits: Math.min(21, Math.max(1, this.minInteger)),
+      minimumFractionDigits: Math.min(20, this.minFraction), maximumFractionDigits: Math.min(20, this.maxFraction),
+      roundingMode: 'halfEven'
+    });
   }
   format(value) {
-    const n = Number(value);
-    if (!isFinite(n)) return String(value);
-    const pattern = this.pattern;
-    const percent = pattern.indexOf('%') >= 0;
-    const scaled = percent ? n * 100 : n;
-    const dot = pattern.indexOf('.');
-    const decimals = dot < 0 ? 0 : pattern.slice(dot + 1).replace(/[^0#]/g, '').length;
-    const grouping = pattern.indexOf(',') >= 0;
-    let text = scaled.toFixed(decimals);
-    if (decimals > 0 && pattern.indexOf('0', dot + 1) < 0) {
-      text = text.replace(/\.?0+$/, '');
+    const formatter = this.getFormatter();
+    let rendered = formatter.format(typeof value === 'bigint' ? value : Number(value));
+    if (this.maxInteger < 309 || this.minInteger === 0) {
+      const parts = formatter.formatToParts(value);
+      const digits = parts.filter(part => part.type === 'integer').map(part => part.value).join('');
+      let discard = Math.max(0, digits.length - this.maxInteger);
+      if (this.minInteger === 0 && parts.some(part => part.type === 'fraction') && /^0+$/.test(digits)) discard = digits.length;
+      if (discard) {
+        let emitted = false;
+        rendered = parts.map(part => {
+          if (part.type === 'group') return emitted ? part.value : '';
+          if (part.type !== 'integer') return part.value;
+          const text = part.value.slice(discard);
+          discard = Math.max(0, discard - part.value.length);
+          emitted ||= text.length > 0;
+          return text;
+        }).join('');
+      }
     }
-    if (grouping) {
-      const parts = text.split('.');
-      parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-      text = parts.join('.');
-    }
-    return text + (percent ? '%' : '');
+    return rendered;
   }
-  parse(text) { return parseFloat(String(text).replace(/[^0-9.\-]/g, '')); }
+  parse(text) {
+    const parts = new Intl.NumberFormat(this.locale, { style: this.style }).formatToParts(-12345.67);
+    const symbol = type => parts.find(part => part.type === type)?.value;
+    let input = String(text).trim();
+    for (const [type, replacement] of [['group', ''], ['decimal', '.'], ['minusSign', '-']]) {
+      const token = symbol(type);
+      if (token) input = input.split(token).join(replacement);
+    }
+    const digits = new Intl.NumberFormat(this.locale, { useGrouping: false });
+    for (let i = 0; i <= 9; i++) input = input.split(digits.format(i)).join(String(i));
+    const match = input.match(this.parseIntegerOnly ? /^-?\d+/ : /^-?(?:\d+(?:\.\d*)?|\.\d+)/);
+    if (!match || (this.style === 'percent' && !input.slice(match[0].length).trimStart().startsWith(symbol('percentSign')))) {
+      throw new Error('java.text.ParseException: Unparseable number');
+    }
+    return Number(match[0]) / (this.style === 'percent' ? 100 : 1);
+  }
+}
+
+function numberFormat(kind, locale) {
+  const format = new JavaDecimalFormat(kind === 'integer' ? '#,##0' : kind === 'percent' ? '#,##0%' : '#,##0.###', locale);
+  if (kind === 'integer') format.setParseIntegerOnly(true);
+  format.$javaClass = 'java.text.DecimalFormat';
+  return format;
 }
 
 const isChar = value => !!value && value.$char === true;
@@ -554,6 +613,12 @@ const STATICS = {
     unmodifiableList: list => list,
     unmodifiableMap: map => map,
     sort: list => { list.sort(); return undefined; }
+  },
+  'java.text.NumberFormat': {
+    getInstance: locale => numberFormat('number', locale),
+    getNumberInstance: locale => numberFormat('number', locale),
+    getIntegerInstance: locale => numberFormat('integer', locale),
+    getPercentInstance: locale => numberFormat('percent', locale)
   },
   'java.util.Arrays': {
     asList: values => new JavaList(Array.isArray(values) ? values : [values]),
