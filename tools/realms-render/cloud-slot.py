@@ -111,9 +111,26 @@ def add_auth_snapshot(root, archive, remaining):
         entry.mode = 0o600
         with snapshot.open('rb') as data:
             archive.addfile(entry, data)
+        return True
+
+
+class AuthSnapshotError(ValueError):
+    pass
 
 
 def checkpoint(root, dest, realm):
+    """Commit a complete local archive; optional auth must never veto terrain."""
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix='.checkpoint-') as work:
+        staged = Path(work) / 'world.tar.gz'
+        try:
+            _checkpoint(root, staged, realm, include_auth=True)
+        except AuthSnapshotError:
+            _checkpoint(root, staged, realm, include_auth=False)
+            print('Realm checkpoint: LoginSecurity backup omitted; world and player data retained.', flush=True)
+        staged.replace(dest)
+
+
+def _checkpoint(root, dest, realm, include_auth):
     if not (root / 'world/level.dat').is_file():
         raise ValueError('Paper did not write level.dat')
     with tarfile.open(dest, 'w:gz', compresslevel=1) as archive:
@@ -136,8 +153,14 @@ def checkpoint(root, dest, realm):
                 if count > MAX_ENTRIES or total > MAX_EXPANDED:
                     raise ValueError('checkpoint exceeds pilot limits')
                 archive.add(path, arcname=path.relative_to(root).as_posix(), recursive=False)
-        add_auth_snapshot(root, archive, MAX_EXPANDED - total if count < MAX_ENTRIES else -1)
+        if include_auth:
+            try:
+                auth_included = add_auth_snapshot(root, archive, MAX_EXPANDED - total if count < MAX_ENTRIES else -1)
+            except (OSError, ValueError) as error:
+                raise AuthSnapshotError('LoginSecurity backup unavailable') from error
     if dest.stat().st_size > MAX_ARCHIVE:
+        if include_auth and auth_included:
+            raise AuthSnapshotError('LoginSecurity backup may exceed compressed checkpoint limit')
         raise ValueError('compressed checkpoint exceeds pilot limit')
 
 

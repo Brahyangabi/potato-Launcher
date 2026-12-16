@@ -156,6 +156,7 @@ def run(root=Path('/data')):
                 finish_process()
                 rpc('failed')
             elif state == 'saving':
+                stage = 'Paper shutdown'
                 try:
                     if process is not None:
                         if not ready or process.poll() is not None:
@@ -176,21 +177,25 @@ def run(root=Path('/data')):
                         finish_process()
                     if not stopped_cleanly:
                         raise ValueError('No clean save to upload')
+                    stage = 'archive creation'
                     if generation is None:
                         archives.checkpoint(root, archive, realm)
                         generation = str(uuid.uuid4())
                     if rpc("heartbeat")["state"] != "saving":
                         raise ValueError("Lost slot before upload")
+                    stage = 'storage upload'
                     with archive.open('rb') as data:
                         request = urllib.request.Request(storage(realm, generation), data=data, method='POST', headers={
                             **headers, 'Content-Type': 'application/gzip', 'Content-Length': str(archive.stat().st_size), 'x-upsert': 'true'})
                         with archives.opener.open(request, timeout=15):
                             pass
+                    stage = 'checkpoint commit'
                     if rpc('saved', generation)['state'] != 'idle':
                         raise ValueError('Checkpoint was not committed')
+                    print(f'Realm checkpoint committed: {generation}', flush=True)
                 except (OSError, ValueError, archives.tarfile.TarError):
                     finish_process()
-                    print('Realm save failed; prior checkpoint retained', flush=True)
+                    print(f'Realm save not confirmed at {stage}; retry before restarting the worker.', flush=True)
                     rpc('save_failed' if stopped_cleanly else 'failed')
         except (OSError, ValueError, KeyError):
             print('Realm controller could not complete a backend request', flush=True)

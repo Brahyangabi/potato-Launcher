@@ -86,6 +86,36 @@ class CloudSlotTest(unittest.TestCase):
             self.assertFalse(restored.exists())
             self.assertTrue((fresh / 'world/level.dat').exists())
 
+    def test_bad_auth_does_not_roll_back_world_and_player_data(self):
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            active = root / 'active'
+            world = active / 'world'
+            (world / 'region').mkdir(parents=True)
+            (world / 'playerdata').mkdir()
+            (world / 'level.dat').write_bytes(b'metadata')
+            archive = root / 'save.tar.gz'
+            slot.checkpoint(active, archive, 'realm-a')
+            house = world / 'region/r.0.0.mca'
+            house.write_bytes(b'new house')
+            (world / 'playerdata/player.dat').write_bytes(b'new inventory')
+            database = active / slot.AUTH_DB
+            database.parent.mkdir(parents=True)
+            database.write_bytes(b'not sqlite')
+            with patch('builtins.print') as warning:
+                slot.checkpoint(active, archive, 'realm-a')
+            self.assertIn('backup omitted', warning.call_args.args[0])
+            restored = root / 'restored'
+            restored.mkdir()
+            slot.restore(archive, restored, 'realm-a')
+            self.assertEqual((restored / house.relative_to(active)).read_bytes(), b'new house')
+            self.assertEqual((restored / 'world/playerdata/player.dat').read_bytes(), b'new inventory')
+            self.assertFalse((restored / slot.AUTH_DB).exists())
+            previous = archive.read_bytes()
+            with patch.object(slot, 'MAX_ARCHIVE', 1), self.assertRaises(ValueError):
+                slot.checkpoint(active, archive, 'realm-a')
+            self.assertEqual(archive.read_bytes(), previous)
+
     def test_rejects_traversal_and_symlinks(self):
         with TemporaryDirectory() as work:
             root = Path(work)
