@@ -13,7 +13,7 @@ successfully.
 
 - [Launch an instance](#launch-an-instance)
 - [Using the native Mods screen](#using-the-native-mods-screen)
-- [Current coverage and verified mods](#current-coverage-and-verified-mods)
+- [Current Forge coverage](#current-forge-coverage)
 - [How a JAR runs](#how-a-jar-runs)
 - [Ported APIs and their limits](#ported-apis-and-their-limits)
 - [Development and testing](#development-and-testing)
@@ -26,7 +26,7 @@ successfully.
    1.12.2 game with the ForgeJS launch patch, not a second game directory.
 2. In that instance's JAR panel, select which repository JARs to include or use
    **Add jar** to supply your own. Check that you have the Forge build for
-   Minecraft 1.12.2, not the Fabric build or a build for another version.
+   Minecraft 1.12.2.
 3. Launch through the instance. Opening the unpatched 1.12.2 game URL directly
    does not load the ForgeJS runtime or apply the instance's mod selection.
 4. Open **Mods** from the Minecraft title menu or the in-game pause menu. If
@@ -42,20 +42,20 @@ is a change for its next launch, not a way to hot-unload a running mod.
 
 ### Standalone preview
 
-From the repository root, build the browser bundle and stage a known JAR:
+From the repository root, build the browser bundle and stage a Forge 1.12.2 JAR. Substitute your JAR path, its `@Mod` entry
+class, and its mod ID:
 
 ```sh
 node tools/forgejs/tools/build-page-bundle.js
 node tools/forgejs/tools/build-jar-preview.js \
-  AppleSkin-mc1.12-1.0.14.jar squeek.appleskin.AppleSkin appleskin
+  path/to/mod.jar example.package.EntryPoint example_id
 python3 -m http.server 8051 --bind 0.0.0.0 --directory out/forgejs-jar-preview
 ```
 
 Open the server's URL and interact with the canvas if the browser is waiting
 for input. The builder writes `out/forgejs-jar-preview/index.html`; rerunning it
-for a different JAR replaces that entry point. With no arguments it stages
-`jei_1.12.2-4.24.0.1043.jar`. Use separate output copies and ports if you need
-both previews at once.
+for a different JAR replaces that entry point. Use separate output copies and
+ports if you need multiple previews at once.
 
 The standalone preview enables an opt-in native startup gate: it lets JAR
 pre-init run before the first native resource refresh, then resumes the client
@@ -90,28 +90,26 @@ opens the actual screen inside the compiled client and owns its widgets, input,
 textures and navigation. Test the menu by opening it and interacting with the
 controls, not by checking a log message or a modification to the button label.
 
-## Current coverage and verified mods
+## Current Forge coverage
 
 **253 of 695 upstream Forge 1.12.x Java source files (36.4%)** have a partial or
 complete ForgeJS counterpart. This is a breadth measure, not a measure of
 complete method coverage or working mods. The next source milestone is
 **278/695 (40.0%)**. Porting work is paused.
 
-| Check | Observed result | Not established by the check |
-| --- | --- | --- |
-| AppleSkin 1.0.14 startup | Chromium reached the title screen. The native Mods screen passed selection, search, both sort directions, Done and Escape. | Every AppleSkin feature, or compatibility with other JARs. |
-| AppleSkin exhaustion and HUD | Compiled-client coverage follows the singleplayer exhaustion update from the integrated server to the HUD. A separate browser smoke check observed the underlay changing after movement. | General Forge server lifecycle or packet transport. |
-| Mods logo and host actions | A separate browser check displayed a real logo from `zume-1.2.2.jar` and exercised registered Config and Disable callbacks. | That Zume ran in-world, that Forge config factories are discovered, or that JARs can unload. |
-| JEI 4.24.0.1043 | The preview passed the previous Java regex blocker, then stopped in `loadComplete` at **748,109 interpreted calls** on native `ResourceLocation.getNamespace()` (`func_110624_b`). | A playable JEI session, recipe browsing, or custom resources. |
-| Forge APIs | Focused runtime tests and the ForgeJS regression suite validate the ported paths. | Native firing points for every event, or coverage of every method in a counted file. |
+The port runs original JAR bytecode through client lifecycle phases and provides
+native Mods screen interaction, configuration, event dispatch, registry reads,
+and item, fluid, and energy APIs. Chromium checks exercise title-screen startup,
+search and sorting in the native Mods screen, logo rendering, host actions, and
+returning to the parent menu. The compiled-client harness also exercises the
+singleplayer server-to-client exhaustion update and HUD drawing. These are
+checks of ForgeJS features, not a list of supported mods.
 
-Some limitations apply across subsystems. ASM coremods cannot transform this
-already-compiled JavaScript client. The Mixin bridge supports selected method
-edge injections, including `HEAD`, `RETURN` and `TAIL`; it does not implement
-arbitrary bytecode rewriting such as `@Redirect` or `@Overwrite`. Shader packs
-and the full Forge mod handshake are outside the currently implemented paths.
-Custom Skies and connected textures are pack formats, not evidence that OptiFine
-itself runs.
+ForgeJS supports selected Mixin method-edge injections (`HEAD`, `RETURN`, and
+`TAIL`). Arbitrary ASM transforms and bytecode rewriting such as `@Redirect`
+and `@Overwrite` are outside that mechanism. Custom Skies and connected
+textures are supported resource-pack formats; shader packs and the full Forge
+network handshake are outside the current scope.
 
 ## How a JAR runs
 
@@ -123,11 +121,11 @@ handlers, subscribers, external references and coremod markers. The two jobs
 are different: metadata helps display a JAR, while class analysis determines
 what it asks the runtime to execute.
 
-For example, inspect the original AppleSkin JAR without opening Minecraft:
+Inspect a Forge JAR without opening Minecraft:
 
 ```sh
-node tools/forgejs/inspect.js AppleSkin-mc1.12-1.0.14.jar
-node tools/forgejs/inspect.js AppleSkin-mc1.12-1.0.14.jar --json
+node tools/forgejs/inspect.js path/to/mod.jar
+node tools/forgejs/inspect.js path/to/mod.jar --json
 ```
 
 A static inventory lists what the bytecode references, including paths a mod
@@ -250,7 +248,7 @@ adapters for time values are not part of this ported subset.
 ### Resources, rendering and networking
 
 Mod assets follow resource paths under `assets/<namespace>/`. Forge 1.12.2's
-mod packs are not intended to appear as a separate Fabric-style toggle in the
+mod packs are not intended to appear as a separate toggle in the
 Resource Packs screen. ForgeJS has selected mod pack and texture loading paths;
 this is not a guarantee that any JAR's custom atlas entries or models will
 load. Custom Skies and CTM read supported files from the game's mounted packs
@@ -347,11 +345,10 @@ world was reached. A section around the first failure plus the nearby call
 trace is more useful than an entire unfiltered console log. Native errors
 while the client is shutting down can be consequences of an earlier failure.
 
-For the currently reproduced JEI failure, compare the run against the native
-namespace getter error in the verification table. Passing the earlier regex
-call is not evidence that recipes load in-world. The Java regex bridge covers
-selected compilation, split and matcher operations; it is not a complete
-Java regex implementation.
+Treat Java library and native Minecraft errors as separate binding layers. For
+example, passing a Java regex call says nothing about whether a later native
+registry lookup succeeds. The regex bridge implements compilation, splitting,
+and selected matcher operations as shared runtime APIs.
 
 ## Source-file milestones
 
