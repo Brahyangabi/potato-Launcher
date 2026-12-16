@@ -2028,7 +2028,7 @@
   var managedRealmOrigin = 'https://potato-launcher.onrender.com';
   function renderRealmPilot(body) {
     body.appendChild(el('h2', 'fj-n', 'Realms'));
-    body.appendChild(el('p', 'fj-v', 'One shared server. Use Save & Stop before switching worlds. Disconnecting alone does not save a checkpoint.'));
+    body.appendChild(el('p', 'fj-v', 'One shared server. When the last player leaves, the Realm saves and stops after 45 seconds. Use Save & Stop to switch worlds immediately.'));
     var view = el('div', 'pot-crisps'); body.appendChild(view);
     var status = el('p', 'fj-v', 'Loading Realms…'); status.setAttribute('role', 'status'); view.appendChild(status);
     var list = el('div', 'pot-crisps'); view.appendChild(list);

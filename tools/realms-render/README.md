@@ -88,6 +88,14 @@ switching modes. Keep Realm management restricted to trusted operators.
    There are no Render visits or signed tickets during normal use.
 
 Verify A → B → A on the hosted service with a block and inventory marker in A.
+After the last player disconnects, the managed worker waits 45 seconds, then
+uses the same save-and-stop path as the manual button. Reconnecting within the
+grace period cancels that automatic stop. A Realm nobody has joined is not
+stopped by this rule. Apply `202612090016_render_realms_save_when_empty.sql`
+before deploying the updated worker; on older schemas the automatic transition
+is not enabled. This requires the worker to stay alive long enough to finish the
+checkpoint and cannot protect against an abrupt infrastructure shutdown.
+
 Managed workers log `Realm checkpoint committed: <generation>` only after storage
 and the checkpoint pointer are confirmed. Paper's `Saving worlds` log alone
 is not a cloud-save confirmation. A failed LoginSecurity snapshot no longer
