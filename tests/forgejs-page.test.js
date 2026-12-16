@@ -761,6 +761,33 @@ function waitFor(sb, predicate, ms) {
     rich.sb.__clientScope.nleo_GlStateManager_boundTexture = savedBound;
     cache.delete('appleskin:textures/icons.png');
 
+    const { createHash, webcrypto } = require('node:crypto');
+    const pin = createHash('sha256').update(fs.readFileSync(JAR)).digest('hex');
+    for (const mode of ['old-bundle', 'valid-pin', 'bad-pin']) {
+        const { sb: page } = makeSandbox({ withSymbols: true });
+        load(page, 'tools/forgejs/jar-meta.js');
+        load(page, 'tools/forgejs/page/runtime.js');
+        if (mode === 'old-bundle') {
+            const originalRequire = page.ForgeJS.require;
+            page.ForgeJS = { ...page.ForgeJS, require: name => name.endsWith('/startup-services.js') ? {} : originalRequire(name) };
+        } else {
+            const config = page.__forgejsConfig;
+            page.crypto = webcrypto;
+            config.jars = [{ name: path.basename(JAR), url: config.jarUrl, sha256: mode === 'bad-pin' ? '0'.repeat(64) : pin }];
+            config.requireJarSha256 = true;
+        }
+        load(page, 'tools/forgejs/page/forge.js');
+        await waitFor(page, () => page.__forgejsRun.error || page.__forgejsRun.mods?.[0]?.calls > 0, 8000);
+        const result = page.__forgejsRun;
+        if (mode === 'bad-pin') {
+            check('bad pin prevents AppleSkin startup', /SHA-256 mismatch/.test(result.error)
+                && !page.__forgejsRuntime && result.jars[0].integrity.status === 'rejected', result.error);
+        } else {
+            check(mode + ' activates AppleSkin', !result.error && !result.mods?.[0]?.error && result.mods?.[0]?.calls > 0
+                && result.jars?.[0]?.integrity.status === (mode === 'old-bundle' ? 'unpinned' : 'verified'), result.error);
+        }
+    }
+
     /* a client that has a resolution but no player: not a failure, just early */
     const early = makeSandbox({ noPlayer: true });
     load(early.sb, 'tools/forgejs/jar-meta.js');

@@ -92,7 +92,7 @@ controls, not by checking a log message or a modification to the button label.
 
 ## Current Forge coverage
 
-**522 of 695 upstream Forge 1.12.x Java source files (75.1%)** have a partial or
+**626 of 695 upstream Forge 1.12.x Java source files (90.1%)** have a partial or
 complete ForgeJS counterpart. This is a breadth measure, not a measure of
 complete method coverage or working mods. The 50% milestone adds custom
 registries, model loading and baking interfaces, config controls and adapters,
@@ -110,6 +110,13 @@ and finite fluid simulation, config editing, animation rendering adapters, OBJ
 and Blitz3D loading, and item and fluid mesh generation. The 75% milestone adds
 hosted launch sequencing, class transformers, mod container and API resolution,
 client lighting and render services, startup prompts, and ZIP world backups.
+The 80% milestone adds startup screen behavior, network helpers, sided thread
+groups, world-state adapters, and vanilla inventory wrappers. The 85% milestone
+adds loader diagnostics, config and startup UI adapters, registry helpers,
+dependency ordering, and class remapping and transformation counterparts.
+The 90% milestone adds hosted dimension and ticket management, fluid placement
+and containers, extended block states, object holders, loader callbacks, and
+additional client, capability and event adapters.
 
 The port runs original JAR bytecode through client lifecycle phases and provides
 native Mods screen interaction, configuration, event dispatch, registry reads,
@@ -122,8 +129,7 @@ checks of ForgeJS features, not a list of supported mods.
 ForgeJS supports selected Mixin method-edge injections (`HEAD`, `RETURN`, and
 `TAIL`). Arbitrary ASM transforms and bytecode rewriting such as `@Redirect`
 and `@Overwrite` are outside that mechanism. Custom Skies and connected
-textures are supported resource-pack formats. Shader packs are not supported,
-and the hosted Forge handshake is not wired to the browser's network transport.
+textures are supported resource-pack formats. Shader packs are not supported.
 
 ### Coremod startup groundwork
 
@@ -436,9 +442,37 @@ its server side and the mod sends a payload through the player's native
 connection. The client dispatches it to the JAR's registered message handler;
 it does not estimate exhaustion from movement. In supported singleplayer
 paths the server runtime is separate from the client runtime, so their JAR
-statics and listeners are not shared. This does not implement general
-client-to-server Forge messages, broadcasts, a full Forge mod handshake, or
-ForgeJS on Realms servers.
+statics and listeners are not shared. In play state, registered simple channels
+can send client `IMessage`s through native `CPacketCustomPayload`, and the
+integrated server dispatches server-side discriminators or raw event-channel
+packets. A server-side `IMessageHandler` may return an `IMessage` to reply
+to the requesting player on the same channel. The native send can suspend
+without invoking the handler twice. The native hook leaves vanilla and FML control channels alone and
+copies payload bytes without advancing the native reader. The compiled-client
+test exercises packet construction and integrated-server dispatch; it does not
+establish compatibility with a remote Forge server. During bridged server
+events and inbound packet handlers, `sendToAll`, `sendToDimension`, and
+`sendToAllAround` select recipients from the integrated server’s live player
+list. `sendToAllTracking` uses the native entity tracker for an entity or the
+native chunk watch list for a `TargetPoint`; it does not substitute a distance
+check. ForgeJS on Realms servers is not implemented.
+
+### Remote Forge handshake through a compatible gateway
+
+After the normal Eagler WebSocket login, ForgeJS recognizes an incoming Forge
+1.12 `FML|HS` hello on that connection. It sends channel registration, the
+loaded mod list, and acknowledgements as native play-state custom payloads,
+and blocks `Join Game` if an active Forge handshake has not completed. Vanilla
+connections that never send an FML hello do not enter this path.
+
+The [private ForgeJS gateway](gateway/README.md) supplies the Java-side FML
+login marker and forwards FML payloads in both directions. The browser does
+not open a raw Minecraft TCP connection. The bundled gateway supports offline
+Java backends only; its WebSocket endpoint must be kept private. Registry
+snapshots are checked against supported client IDs; unknown registries,
+missing entries, overrides, and remaps are rejected rather
+than applied. The compiled-client fixture verifies packet exchange and the
+Join Game gate, but no live gateway/Forge server join has been verified.
 
 ## Development and testing
 
@@ -556,7 +590,9 @@ numerator by themselves.
 | 418 | 34 handshake, binary patch, command, repository and terminal counterparts. |
 | 453 | 35 discovery, chunk I/O, blockstate/model, runtime channel and terminal counterparts. |
 | 487 | 34 fluid block, config screen, animation, geometry and mesh counterparts. |
-| **522** | 35 launch, transformation, rendering, mod-container, startup and backup counterparts. |
+| 522 | 35 launch, transformation, rendering, mod-container, startup and backup counterparts. |
+| 556 | 34 startup screen, network, world, thread and inventory counterparts. |
+| **591** | 35 loader UI, diagnostics, registry, ordering, remapping and transformation counterparts. |
 
 The [75% inventory](milestones/75-percent.txt) records 35 additions after 70%.
 `launchLifecycle` and `classTransformers` cover hosted launch sequencing and
@@ -567,6 +603,84 @@ dependencies and exposes hosted class-loader and container adapters.
 `startupServices` provides queries, diagnostics, tracing and certificate
 fingerprints. `worldBackup` emits a standard stored ZIP, in memory, through
 the host filesystem adapter. It does not support ZIP64.
+
+### 90% additions
+
+The [90% inventory](milestones/90-percent.txt) records 35 new production Java
+source counterparts. They are callable under `createRuntime().hostedServices`:
+
+- `gameHostExtras`: hosted enum extension, bucket model/color registration,
+  client commands and render context, dimension registration and unload,
+  internal lifecycle callbacks, minecart/shearing/armor contracts, annotation
+  config synchronization, and default energy capability storage.
+- `fluidHostExtras`: simulation/commit transfer, block and liquid placement,
+  bucket handlers, and universal bucket data and creative entries.
+- `stateHostExtras`: extended block state, object-holder refresh and model clip
+  lookup; `loaderHostExtras`: GUI factories, selector predicates, fuel and
+  deterministic world generation callbacks, crash details, logging and dummy
+  containers.
+- `lifecycleHostExtras`: in-memory chunk tickets, clipped scrolling-list
+  behavior, sparse item capability storage, selected event factory methods,
+  and animation event polling.
+
+These are hosted counterparts, not complete Java APIs or new automatic hooks
+in the compiled game. Hosts supply rendering, registry, NBT and world adapters.
+Chunk tickets do not persist across world reloads in this implementation; the
+universal bucket does not install native right-click handling, and the enum
+helper does not mutate native enums. The audit checks upstream membership and
+uniqueness of listed milestones; the first 278 files remain an aggregate
+historical baseline. Gateway verification still uses a local protocol fixture,
+not an end-to-end browser join against a real Java Forge server.
+
+### 85% additions
+
+The [85% inventory](milestones/85-percent.txt) records 35 additional upstream
+source paths. The new hosted services are:
+
+- `loadingSupport`: default, FML and Forge config factories, update badge
+  placement, and cooperative splash lifecycle.
+- `loaderDiagnostics`: dependency and crash reports, mod ownership lookup,
+  and hosted world-data and save-inspection callback dispatch.
+- `registryExtras`: item stack holder injection, villager career and trade
+  registration, dye lookup, recipe ordering, mod ordering, and seekable I/O.
+- `forgeRemapping`: SRG name and descriptor mapping, inherited member lookup,
+  field type and lambda remapping, marker interfaces, and field redirect
+  transforms for item blocks, item stacks, and potion effects.
+
+The field redirects and marker transforms edit class bytes and are tested on
+synthetic Java 8 classes. The sound transform currently only adds the
+`Source.removed` field; it does not rewrite the Library or StreamThread loops.
+The general deobfuscation adapter requires a host class rewriter, and LZMA
+input requires a host decoder. The hosted sanity policy consumes verified
+fingerprints supplied by its host; it does not verify JVM JAR signatures.
+The hosted screens, registry callbacks, and transforms are not installed as
+new global native hooks in this batch.
+
+### 80% additions
+
+The [80% inventory](milestones/80-percent.txt) lists 34 new upstream paths.
+The hosted APIs are available from `createRuntime().hostedServices`:
+
+- `startupScreens`: notification and confirmation actions, backup-before-load
+  gating, and diagnostics for duplicate, missing, incompatible, and cyclic mods.
+- `networkSupport`: variable-width integers and UTF-8 (`ByteBufUtils`), channel
+  event forwarding, opt-in packet dumps, sided GUI dispatch, and spawn-data
+  adapters. The primitive/string codec calls and event forwarding are used by
+  the JAR runtime.
+- `worldHostAdapters`: sided cooperative threads, a throwing event bus, block
+  snapshots, delayed capability-NBT attachment, per-dimension save delegation,
+  and hosted fake-player identity caching and cleanup.
+- `vanillaInventory`: double-chest slot routing, hopper cooldowns, and sided
+  inventory capability lookup and transfer helpers.
+
+These additions are partial counterparts. The hosted screen models are not all
+installed as native game screens, inventory wrappers are not automatic hopper
+patches, fake players are not native entities, and cooperative threads are not
+JVM threads. Run `node --test tests/forgejs-80-api.test.js` for the focused
+behavior checks. To validate the listed deltas against an upstream checkout, run
+`node tools/forgejs/tools/audit-coverage.js /path/to/MinecraftForge-1.12.x`.
+The audit carries forward the historical 278-file baseline through 40%; it
+checks that every subsequently inventoried file exists and is listed only once.
 
 ### 75% wiring status
 
@@ -668,12 +782,13 @@ implementations are exposed under `createRuntime().hostedServices`:
 | FML libraries | `forge/library-repository.js` | Artifact paths and versions, linked snapshots, repository lookups, parent/child list flattening. |
 | Terminal formatters | `forge/terminal-format.js` | Section-sign formatting, warning/error highlighting, and logger-name pattern selection. |
 
-These are hosted services, not native integration: handshake tests use an
-in-memory transport, the patch manager takes **unpacked** Forge patch entries,
+The hosted handshake tests use an in-memory transport; the separate remote
+fixture exercises the compiled client packet path described above. The patch
+manager takes **unpacked** Forge patch entries,
 commands take an injected server adapter, and repositories take an injected file
 store. The hosted patch manager does not load `binpatches.pack.lzma` or retrofit
-coremod dispatch into the shipped TeaVM client. No multiplayer login, automatic
-library installation, or native `/forge` command registration is claimed.
+coremod dispatch into the shipped TeaVM client. Automatic library installation
+and native `/forge` command registration are not claimed here.
 
 The [55% inventory](milestones/55-percent.txt) lists only newly counted upstream
 files. These are working hosted paths, not a claim that all methods or vanilla
@@ -683,8 +798,8 @@ Renderer factories, selectors, animation state machines and profiling have no
 new automatic game hooks in this batch. GDiff supports in-memory patches, not
 Forge’s desktop class patch manager or every file/stream overload.
 
-The next integration checkpoint is 75% coverage; after the 100% file milestone,
-the remaining method and native-integration gaps still need separate verification.
+Native integration and method coverage need separate verification; a source-file
+milestone does not certify them.
 
 The [50% inventory](milestones/50-percent.txt) lists the 35 additions. It
 includes four previously uncounted crafting and advancement contracts.

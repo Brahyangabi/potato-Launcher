@@ -1,6 +1,5 @@
 'use strict';
 // Forge 1.12 wire messages and a transport-independent login conversation.
-const encodeText = new TextEncoder(), decodeText = new TextDecoder();
 const kinds = new Map([[0,'serverHello'],[1,'clientHello'],[2,'modList'],[3,'registry'],[255,'ack'],[254,'reset']]);
 const ids = new Map([...kinds].map(([id,kind]) => [kind,id]));
 function encode(message) {
@@ -13,7 +12,7 @@ function encode(message) {
     while (v > 127) { byte(v | 128); v >>>= 7; }
     byte(v);
   };
-  const text = v => { const bytes = encodeText.encode(String(v)); varint(bytes.length,2); for (const b of bytes) byte(b); };
+  const text = v => { const bytes = new TextEncoder().encode(String(v)); varint(bytes.length,2); for (const b of bytes) byte(b); };
   const list = (items,n,write) => { const entries = Array.from(items); varint(entries.length,n); entries.forEach(write); };
   switch(message.kind) {
     case 'serverHello': byte(2); for (let shift=24;shift>=0;shift-=8) byte(message.dimension >> shift); break;
@@ -37,7 +36,7 @@ function decode(input) {
     for (let i=0;i<n;i++) { const b=byte(); value|=(b&127)<<(i*7); if(!(b&128)) return value; }
     throw new RangeError('FML VarInt exceeds field width');
   };
-  const text = () => { const len=varint(2); if(len>bytes.length-pos) throw new RangeError('Truncated FML UTF-8 string'); const value=decodeText.decode(bytes.subarray(pos,pos+len));pos+=len;return value; };
+  const text = () => { const len=varint(2); if(len>bytes.length-pos) throw new RangeError('Truncated FML UTF-8 string'); const value=new TextDecoder().decode(bytes.subarray(pos,pos+len));pos+=len;return value; };
   const list = (n,read) => { const count=varint(n); if(count>bytes.length-pos) throw new RangeError('Truncated FML list'); return Array.from({length:count},read); };
   const kind=kinds.get(byte()); if(!kind) throw new Error('Unknown FML handshake discriminator');
   const msg={kind};
@@ -53,11 +52,11 @@ function decode(input) {
   return msg;
 }
 function registration(channels) {
-  return { channel:'REGISTER', bytes:encodeText.encode(['FML|HS','FML','FML|MP',...channels].join('\0')) };
+  return { channel:'REGISTER', bytes:new TextEncoder().encode(['FML|HS','FML','FML|MP',...channels].join('\0')) };
 }
 function readRegistration(packet, fire) {
   if (packet.channel !== 'REGISTER' && packet.channel !== 'UNREGISTER') return false;
-  const text=decodeText.decode(packet.bytes);
+  const text=new TextDecoder().decode(packet.bytes);
   const names=text.split('\0'); while(names.length>1 && names.at(-1)==='')names.pop();
   fire(packet.channel,new Set(names));return true;
 }
@@ -116,8 +115,8 @@ class HandshakeDispatcher {
         { const snap=this.snapshot;this.snapshot=new Map();const missing=h.injectSnapshot(snap);
           if(missing?.size || missing?.length) return this.reject('Fatally missing registry entries'); }
         advance('PENDINGCOMPLETE');this.ack(3);return;
-      case 'PENDINGCOMPLETE': advance('COMPLETE');this.ack(4);return;
-      case 'COMPLETE': advance('DONE');this.finish();this.ack(5);return;
+      case 'PENDINGCOMPLETE': expect(m,'ack');advance('COMPLETE');this.ack(4);return;
+      case 'COMPLETE': expect(m,'ack');advance('DONE');this.ack(5);this.finish();return;
       case 'DONE': if(m?.kind==='reset'){advance('HELLO');h.revert?.();}return;
     }
   }
@@ -154,4 +153,77 @@ function completeHandshake(message, transport, next) {
   if (!(message instanceof CompleteHandshake)) return next(message);
   return transport.complete(message.getSide());
 }
-module.exports={encode,decode,registration,readRegistration,HandshakeDispatcher,HandshakeState,injectHandshakePacket,installHandshake,CompleteHandshake,completeHandshake};
+// A relay has already performed the Eagler WebSocket login. The Forge
+// conversation itself runs over play-state payloads before Join Game.
+function createRemoteClient(hooks) {
+  let dispatcher, failed = false, registryPackets = 0, registryBytes = 0;
+  const registryNames = new Set();
+  let multipart;
+  const partSize = 0x100000 - 0x50;
+  function reject(reason) {
+    failed = true; multipart = null;
+    if (dispatcher) { dispatcher.state = 'ERROR'; dispatcher.snapshot.clear(); }
+    hooks.reject(String(reason));
+  }
+  return {
+    receive(packet) {
+      if (!['REGISTER', 'UNREGISTER', 'FML|HS', 'FML|MP'].includes(packet.channel)) return false;
+      if (!dispatcher && packet.channel !== 'FML|HS') return false;
+      if (failed) return true;
+      try {
+        if (!dispatcher) {
+          dispatcher = new HandshakeDispatcher('CLIENT', { ...hooks, local: false, reject });
+          dispatcher.accept(null);
+        }
+        if (packet.channel === 'FML|MP') {
+          const part = packet.bytes;
+          if (!multipart) {
+            if (dispatcher.state === 'DONE') return false;
+            // Multipart preamble: PacketBuffer string, unsigned part count, int length.
+            if (part.length !== 12 || part[0] !== 6 || new TextDecoder().decode(part.subarray(1, 7)) !== 'FML|HS') {
+              throw new Error('Invalid multipart FML handshake preamble');
+            }
+            const total = new DataView(part.buffer, part.byteOffset + 8, 4).getInt32(0);
+            if (total < partSize || total > 8 * 1024 * 1024 || part[7] !== Math.ceil(total / (partSize - 1))) {
+              throw new Error('Invalid multipart FML handshake size');
+            }
+            multipart = { bytes: new Uint8Array(total), offset: 0, index: 0 };
+            return true;
+          }
+          const size = Math.min(partSize - 1, multipart.bytes.length - multipart.offset);
+          if (part.length !== size + 1 || part[0] !== multipart.index++) throw new Error('Invalid multipart FML handshake part');
+          multipart.bytes.set(part.subarray(1), multipart.offset);
+          multipart.offset += size;
+          if (multipart.offset < multipart.bytes.length) return true;
+          packet = { channel: 'FML|HS', bytes: multipart.bytes };
+          multipart = null;
+        } else if (multipart) throw new Error('Incomplete multipart FML handshake');
+        if (packet.channel !== 'FML|HS') return dispatcher.receive(packet);
+        const message = decode(packet.bytes);
+        if (dispatcher.state === 'HELLO' && (message.kind !== 'serverHello' || message.protocol !== 2)) {
+          throw new Error('Expected Forge 1.12 FML protocol 2 ServerHello');
+        }
+        if (message.kind === 'registry') {
+          if (++registryPackets > 256 || (registryBytes += packet.bytes.length) > 8 * 1024 * 1024) {
+            throw new Error('FML registry snapshot exceeds limits');
+          }
+          if (registryNames.has(message.name)) throw new Error('Duplicate FML registry ' + message.name);
+          registryNames.add(message.name);
+        }
+        const phase = { PENDINGCOMPLETE: 2, COMPLETE: 3 }[dispatcher.state];
+        if (phase !== undefined && (message.kind !== 'ack' || message.phase !== phase)) {
+          throw new Error('Unexpected FML acknowledgement; expected phase ' + phase);
+        }
+        if (dispatcher.state === 'DONE' && message.kind === 'reset') {
+          registryNames.clear(); registryBytes = registryPackets = 0;
+        }
+        dispatcher.accept(message);
+        return true;
+      } catch (error) { reject(error.message); return true; }
+    },
+    canJoin: () => !failed && (!dispatcher || dispatcher.state === 'DONE'),
+    state: () => dispatcher?.state ?? 'VANILLA',
+    reject
+  };
+}
+module.exports={createRemoteClient,encode,decode,registration,readRegistration,HandshakeDispatcher,HandshakeState,injectHandshakePacket,installHandshake,CompleteHandshake,completeHandshake};

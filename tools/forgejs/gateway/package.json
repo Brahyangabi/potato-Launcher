@@ -1,0 +1,15 @@
+{
+  "name": "forgejs-gateway",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "start": "node gateway.js",
+    "test": "node --test gateway.test.js"
+  },
+  "dependencies": {
+    "ws": "8.23.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

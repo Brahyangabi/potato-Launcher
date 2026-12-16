@@ -1024,16 +1024,20 @@
     }
 
     var jarBytesList = null;
-    var verifyJar = window.ForgeJS.require('tools/forgejs/forge/startup-services.js').verifyJarSha256;
     run.jars = jarNames.map(function (name) { return { name: name }; });
     return Promise.all(jarUrls.map(async function (url, i) {
       note('fetch', url);
       var bytes = await fetchBytes(url), report = run.jars[i];
       report.bytes = bytes.length;
       try {
-        report.integrity = await verifyJar(bytes, cfg.jars?.[i]?.sha256, {
-          required: cfg.requireJarSha256 === true, name: report.name
-        });
+        var pin = cfg.jars?.[i]?.sha256;
+        if (pin == null && cfg.requireJarSha256 !== true) {
+          report.integrity = { status: 'unpinned' };
+        } else {
+          var verifyJar = window.ForgeJS.require('tools/forgejs/forge/startup-services.js').verifyJarSha256;
+          if (typeof verifyJar !== 'function') throw new Error('JAR verifier unavailable; reload the launcher');
+          report.integrity = await verifyJar(bytes, pin, { required: cfg.requireJarSha256 === true, name: report.name });
+        }
       } catch (error) {
         report.integrity = { status: 'rejected', error: error.message };
         throw error;
@@ -1472,7 +1476,7 @@
         var server = runtimeModule.createRuntime({ srg: srg, side: 'SERVER',
           forgeLightPipelineEnabled: cfg.forgeLightPipelineEnabled !== false,
           systemProperties: startupProperties(),
-          sendToPlayer: bridge.queuePlayerPayload });
+          sendToPlayer: bridge.queuePlayerPayload, broadcastPayload: bridge.queueBroadcastPayload });
         var serverJar = new bindModule.JarModule({ files: files, runtime: server });
         server.useJar(serverJar, { deferDiscovery: true });
         mountClient(server);
@@ -2098,6 +2102,7 @@
       run.gl = glSeam;
       var runtime = runtimeModule.createRuntime({
         srg: srg, loadedMods: [], textures: textures, gl: glSeam,
+        sendToServer: window.forgejsClient?.sendForgePayloadToServer,
         systemProperties: startupProperties(),
         selectiveResourceReloadEnabled: cfg.selectiveResourceReloadEnabled === true,
         forgeLightPipelineEnabled: cfg.forgeLightPipelineEnabled !== false,
@@ -2864,10 +2869,10 @@
       var mod = mods[m];
       var modClass = mod.mainClass;
       if (!modClass) {
-        run.mods.push({ name: mod.name || mod.jar, error: 'no @Mod class found in this jar' });
+        run.mods.push({ id: mod.id || mod.modid, name: mod.name || mod.jar, error: 'no @Mod class found in this jar' });
         continue;
       }
-      var report = { name: mod.name || mod.jar, mainClass: modClass, calls: 0, error: null };
+      var report = { id: mod.id || mod.modid, name: mod.name || mod.jar, mainClass: modClass, calls: 0, error: null };
       run.mods.push(report);
 
       var instance;
@@ -3044,6 +3049,16 @@
             run.customPayloadError = String(error && error.message || error);
           }
         );
+      }
+      if (typeof window.forgejsClient?.hookRemoteForge === 'function') {
+        run.remoteForgeHook = window.forgejsClient.hookRemoteForge(function (send, reject, validateRegistry) {
+          return runtime.hostedServices.handshake.createRemoteClient({
+            mods: new Map([['minecraft', '1.12.2'], ['mcp', '9.42'], ...runtime.remoteModList()]),
+            channels: [...runtime.registry.channels.keys()], send, reject,
+            injectSnapshot: validateRegistry,
+            complete: function () { note('network', 'remote FML handshake complete'); }
+          });
+        });
       }
       installTooltipHook(runtime);
       installTitleLine(runtime);

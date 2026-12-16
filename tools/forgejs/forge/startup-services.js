@@ -175,7 +175,7 @@ class WrongMinecraftVersionException extends Error {
     for (const line of ['Wrong Minecraft Versions!', `Mod: ${mod.getModId()}`, `Location: ${mod.getSource()}`,
       `Expected: ${mod.acceptableMinecraftVersionRange()}`, `Current: ${this.current}`, '']) stream.println(line);
   }
-  createGui(host) { return host.createWrongMinecraftScreen(this); }
+  createGui(host) { return host?.createWrongMinecraftScreen?.(this) ?? new (require('./gui/startup-screens').GuiWrongMinecraft)(this, host); }
 }
 class DuplicateModsFoundException extends Error {
   constructor(dupes) { super('Duplicate Mods'); this.name = 'DuplicateModsFoundException'; this.dupes = dupes; }
@@ -184,6 +184,6 @@ class DuplicateModsFoundException extends Error {
     for (const [mod, files] of this.dupes) for (const file of files) stream.println(`\t${mod.getModId()} : ${absolutePath(file)}`);
     stream.println('');
   }
-  createGui(host) { return host.createDuplicateModsScreen(this); }
+  createGui(host) { return host?.createDuplicateModsScreen?.(this) ?? new (require('./gui/startup-screens').GuiDupesFound)(this, host); }
 }
 module.exports = { verifyJarSha256, StartupQuery, AbortedException, FMLRelaunchLog, TracingPrintStream, CertificateHelper, DuplicateModsFoundException, WrongMinecraftVersionException };

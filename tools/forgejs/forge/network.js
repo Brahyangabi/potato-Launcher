@@ -3,15 +3,25 @@
  * supply a targeted player transport; unsupported sends remain undelivered. */
 
 const { EventBus } = require('../eventbus');
-const CLIENT_PACKET_EVENT = 'net.minecraftforge.fml.common.network.FMLNetworkEvent$ClientCustomPacketEvent';
+const { NetworkEventFiringHandler } = require('./network-support');
+const PACKET_EVENT = 'net.minecraftforge.fml.common.network.FMLNetworkEvent$';
 
 class FMLEventChannel extends EventBus {
-  constructor(name) { super(); this.channelName = name; this.received = 0; }
+  constructor(name) { super(); this.channelName = name; this.received = 0; this.eventHandler = new NetworkEventFiringHandler(this); }
+  fireRead(packet, { handler, makeEvent, side }) {
+    return this.post(makeEvent(PACKET_EVENT + (side === 'SERVER' ? 'Server' : 'Client') + 'CustomPacketEvent', {
+      getPacket: () => packet, getHandler: () => handler
+    }));
+  }
+  fireUserEvent(event) { return this.post(event); }
   receiveClient(payload, handler, makeEvent) {
+    return this.receivePacket(payload, handler, makeEvent, 'CLIENT');
+  }
+  receivePacket(payload, handler, makeEvent, side) {
     if (!(payload instanceof Uint8Array) || payload.length > 1048576) return false;
     const buffer = new PayloadByteBuf(payload);
     const packet = { channel: () => this.channelName, payload: () => buffer };
-    this.post(makeEvent(CLIENT_PACKET_EVENT, { getPacket: () => packet, getHandler: () => handler }));
+    this.eventHandler.channelRead0({ handler, makeEvent, side }, packet);
     this.received++;
     return true;
   }
@@ -66,13 +76,21 @@ class PayloadWriter {
   finish() { return this.bytes.slice(0, this.offset); }
 }
 
+class TargetPoint {
+  constructor(dimension, x, y, z, range) {
+    Object.assign(this, { dimension, x, y, z, range });
+  }
+}
+
 class SimpleNetworkWrapper {
-  constructor(channelName, sendToPlayer) {
+  constructor(channelName, sendToPlayer, sendToServer, broadcast) {
     this.channelName = String(channelName || '');
     this.discriminators = new Map();      /* discriminator -> { handler, message, side } */
     this.sent = [];                       /* accepted and dropped, for tests to see */
     this.received = 0;
     this.sendToPlayer = sendToPlayer;
+    this.serverTransport = sendToServer;
+    this.broadcast = broadcast;
   }
 
   /** Forge signature: (Class handler, Class message, int discriminator, Side side) */
@@ -97,55 +115,71 @@ class SimpleNetworkWrapper {
 
   /* ---------- targeted delivery; unsupported routes are recorded ---------- */
   sendToServer(message) {
+    if (this.serverTransport) {
+      for (const [id, entry] of this.discriminators) {
+        if (!entry.side?.isServer() || !entry.message || entry.message.$class !== message?.$jar) continue;
+        this.serverTransport(this.channelName, message, new PayloadWriter(id));
+        return this;
+      }
+      throw new Error('network: no server discriminator for the outgoing message');
+    }
     this.sent.push({ to: 'server', message, delivered: false });
     return this;
   }
 
   sendTo(message, player) {
     if (this.sendToPlayer) {
-      for (const [id, entry] of this.discriminators) {
-        if (!entry.side || !entry.side.isClient() || !entry.message || entry.message.$class !== message.$jar) continue;
-        const writer = new PayloadWriter(id);
-        this.sendToPlayer(this.channelName, player, message, writer);
-        return this;
-      }
-      throw new Error('network: no client discriminator for the outgoing message');
+      this.sendToPlayer(this.channelName, player, message, this.clientWriter(message));
+      return this;
     }
     this.sent.push({ to: player || 'player', message, delivered: false });
     return this;
   }
 
+  clientWriter(message) {
+    for (const [id, entry] of this.discriminators) {
+      if (entry.side?.isClient() && entry.message?.$class === message?.$jar && message?.$jar) return new PayloadWriter(id);
+    }
+    throw new Error('network: no client discriminator for the outgoing message');
+  }
+
   sendToAll(message) {
-    this.sent.push({ to: 'all', message, delivered: false });
+    if (this.broadcast) this.broadcast(this.channelName, 'all', null, message, this.clientWriter(message));
+    else this.sent.push({ to: 'all', message, delivered: false });
     return this;
   }
 
   sendToAllAround(message, point) {
-    this.sent.push({ to: 'around', message, point, delivered: false });
+    if (this.broadcast) this.broadcast(this.channelName, 'around', point, message, this.clientWriter(message));
+    else this.sent.push({ to: 'around', message, point, delivered: false });
     return this;
   }
 
   sendToDimension(message, dimension) {
-    this.sent.push({ to: 'dimension' + dimension, message, delivered: false });
+    if (this.broadcast) this.broadcast(this.channelName, 'dimension', dimension, message, this.clientWriter(message));
+    else this.sent.push({ to: 'dimension' + dimension, message, delivered: false });
     return this;
   }
 
   sendToAllTracking(message, point) {
-    this.sent.push({ to: 'tracking', message, point, delivered: false });
+    if (this.broadcast) this.broadcast(this.channelName, 'tracking', point, message, this.clientWriter(message));
+    else this.sent.push({ to: 'tracking', message, point, delivered: false });
     return this;
   }
 }
 
 /** `NetworkRegistry.INSTANCE` */
 class NetworkRegistry {
-  constructor(sendToPlayer) {
+  constructor(sendToPlayer, sendToServer, broadcast) {
     this.channels = new Map();
     this.sendToPlayer = sendToPlayer;
+    this.sendToServer = sendToServer;
+    this.broadcast = broadcast;
   }
 
   newSimpleChannel(name) {
     const key = String(name || '');
-    if (!this.channels.has(key)) this.channels.set(key, new SimpleNetworkWrapper(key, this.sendToPlayer));
+    if (!this.channels.has(key)) this.channels.set(key, new SimpleNetworkWrapper(key, this.sendToPlayer, this.sendToServer, this.broadcast));
     const channel = this.channels.get(key);
     if (!(channel instanceof SimpleNetworkWrapper)) throw new Error('network: incompatible channel already registered');
     return channel;
@@ -164,4 +198,4 @@ class NetworkRegistry {
   getChannel(name) { return this.channels.get(String(name || '')) || null; }
 }
 
-module.exports = { SimpleNetworkWrapper, NetworkRegistry, FMLEventChannel };
+module.exports = { SimpleNetworkWrapper, NetworkRegistry, FMLEventChannel, TargetPoint };

@@ -13,7 +13,7 @@
  */
 
 const { Configuration, ConfigCategory, Property } = require('./config');
-const { NetworkRegistry, SimpleNetworkWrapper, FMLEventChannel } = require('./network');
+const { NetworkRegistry, SimpleNetworkWrapper, FMLEventChannel, TargetPoint } = require('./network');
 const { OWNER: PROGRESS_OWNER, BAR: PROGRESS_BAR, createProgressManager } = require('./progress');
 const { Stopwatch, TIME_UNIT } = require('./stopwatch');
 const { BUS: FML_GUAVA_BUS, connectLifecycleContainer } = require('./fml-lifecycle-bus');
@@ -64,7 +64,20 @@ const hostedServices = Object.freeze({
   classPatches: require('./class-patches'),
   serverCommands: require('./server-commands'),
   libraryRepository: require('./library-repository'),
-  terminalFormat: require('./terminal-format')
+  terminalFormat: require('./terminal-format'),
+  startupScreens: require('./gui/startup-screens'),
+  networkSupport: require('./network-support'),
+  worldHostAdapters: require('./world-host-adapters'),
+  vanillaInventory: require('./vanilla-inventory'),
+  loadingSupport: require('./gui/loading-support'),
+  loaderDiagnostics: require('./loader-diagnostics'),
+  gameHostExtras: require('./game-host-extras'),
+  fluidHostExtras: require('./fluid-host-extras'),
+  stateHostExtras: require('./state-host-extras'),
+  loaderHostExtras: require('./loader-host-extras'),
+  lifecycleHostExtras: require('./lifecycle-host-extras'),
+  registryExtras: require('./registry-extras'),
+  forgeRemapping: require('../jvm/forge-remapping')
 });
 const { createExtensionApi } = require('./extension-api');
 const { createForgeHelpers } = require('./forge-helpers');
@@ -133,6 +146,7 @@ const CLASSES = {
   'net.minecraftforge.common.config.ConfigCategory': ConfigCategory,
   'net.minecraftforge.common.config.Property': Property,
   'net.minecraftforge.fml.common.eventhandler.EventBus': EventBus,
+  'net.minecraftforge.fml.common.network.NetworkRegistry$TargetPoint': TargetPoint,
   'net.minecraftforge.fml.common.network.simpleimpl.SimpleNetworkWrapper': SimpleNetworkWrapper,
   'net.minecraft.util.ResourceLocation': MINECRAFT.ResourceLocation
 };
@@ -543,12 +557,51 @@ function createRuntime(opts = {}) {
   const clientClassesInitialized = new Set();
   // One registry per launch, shared by all JARs in that runtime.
   const physicalSide = opts.side === 'SERVER' ? SIDE.SERVER : SIDE.CLIENT;
-  const registry = new NetworkRegistry(physicalSide === SIDE.SERVER && typeof opts.sendToPlayer === 'function'
-    ? (channel, player, message, writer) => {
-      if (!jarModule) throw new Error('network: no JAR for outgoing message');
-      jarModule.invokeJar(message.$jar, 'toBytes', '(Lio/netty/buffer/ByteBuf;)V', [writer], message);
-      opts.sendToPlayer(channel, player, writer.finish());
-    } : null);
+  function encodeMessage(message, writer) {
+    if (!jarModule) throw new Error('network: no JAR for outgoing message');
+    jarModule.invokeJar(message.$jar, 'toBytes', '(Lio/netty/buffer/ByteBuf;)V', [writer], message);
+    return writer.finish();
+  }
+  const registry = new NetworkRegistry(
+    physicalSide === SIDE.SERVER && typeof opts.sendToPlayer === 'function'
+      ? (channel, player, message, writer) => opts.sendToPlayer(channel, player, encodeMessage(message, writer)) : null,
+    physicalSide === SIDE.CLIENT && typeof opts.sendToServer === 'function'
+      ? (channel, message, writer) => opts.sendToServer(channel, encodeMessage(message, writer)) : null,
+    physicalSide === SIDE.SERVER && typeof opts.broadcastPayload === 'function'
+      ? (channel, route, target, message, writer) => opts.broadcastPayload(channel, route, target, encodeMessage(message, writer)) : null);
+  function receivePayload(channel, bytes, netHandler) {
+    const registered = registry.getChannel(channel);
+    if (!registered) return false;
+    if (registered instanceof FMLEventChannel) return registered.receivePacket(bytes, netHandler, makeEvent, physicalSide.name);
+    if (!jarModule) return false;
+    return registered.receive(bytes, physicalSide, (registration, buffer) => {
+      const create = type => {
+        const name = reflection.className(type);
+        if (!name || !jarModule.classes.has(name)) throw new Error('network: registered class not in the JAR');
+        const instance = jarModule.instanceOf(name);
+        jarModule.invokeJar(name, '<init>', '()V', [], instance);
+        return instance;
+      };
+      const message = create(registration.message);
+      jarModule.invokeJar(message.$jar, 'fromBytes', '(Lio/netty/buffer/ByteBuf;)V', [buffer], message);
+      let handler = messageHandlers.get(registration);
+      if (!handler) {
+        handler = create(registration.handler);
+        messageHandlers.set(registration, handler);
+      }
+      const context = { side: physicalSide, netHandler,
+        getClientHandler: () => physicalSide === SIDE.CLIENT ? netHandler : null,
+        getServerHandler: () => physicalSide === SIDE.SERVER ? netHandler : null };
+      const reply = jarModule.invokeJar(handler.$jar, 'onMessage',
+        '(Lnet/minecraftforge/fml/common/network/simpleimpl/IMessage;Lnet/minecraftforge/fml/common/network/simpleimpl/MessageContext;)Lnet/minecraftforge/fml/common/network/simpleimpl/IMessage;',
+        [message, context], handler);
+      if (reply != null) {
+        if (physicalSide === SIDE.CLIENT) registered.sendToServer(reply);
+        else if (netHandler?.$playerEntity) registered.sendTo(reply, netHandler.$playerEntity);
+        else throw new Error('network: no player for server reply');
+      }
+    });
+  }
   const messageHandlers = new WeakMap();
   const minecraft = () => invoke({ owner: 'net.minecraft.client.Minecraft', name: 'getMinecraft',
     desc: '()Lnet/minecraft/client/Minecraft;', kind: 'invokestatic', args: [] });
@@ -924,6 +977,11 @@ function createRuntime(opts = {}) {
    */
   let threadCount = 0;
   const threads = [];
+  const sidedThreadGroups = hostedServices.worldHostAdapters.createSidedThreadGroups(SIDE, (group, runnable) => {
+    const thread = makeThread(runnable);
+    thread.getThreadGroup = () => group;
+    return thread;
+  });
   function makeThread(runnable, name) {
     const thread = {
       $javaClass: 'java.lang.Thread',
@@ -1661,6 +1719,10 @@ function createRuntime(opts = {}) {
     let receiver = spec.receiver;
     const args = spec.args || [];
 
+    if (spec.kind === 'invokestatic' && owner === 'net.minecraftforge.fml.common.network.ByteBufUtils' &&
+      ['varIntByteCount', 'readVarInt', 'writeVarInt', 'readVarShort', 'writeVarShort', 'readUTF8String', 'writeUTF8String'].includes(spec.name)) {
+      return hostedServices.networkSupport.ByteBufUtils[spec.name](...args);
+    }
     if (owner === 'net.minecraftforge.fml.common.StartupQuery' && spec.kind === 'invokestatic') {
       try {
         if (spec.name === 'confirm') return startupQuery.executeSync(String(args[0]), true);
@@ -2897,6 +2959,7 @@ function createRuntime(opts = {}) {
   }
   const systemStreams = { out: consoleStream('log'), err: consoleStream('error') };
   function getStatic(owner, name, desc) {
+    if (owner === 'net.minecraftforge.fml.common.thread.SidedThreadGroups' && Object.hasOwn(sidedThreadGroups, name)) return sidedThreadGroups[name];
     if (owner === 'net.minecraftforge.client.ClientCommandHandler' && name === 'instance' && physicalSide === SIDE.CLIENT) return commandSingleton;
     if (owner === 'java.lang.System' && desc === 'Ljava/io/PrintStream;' && Object.hasOwn(systemStreams, name)) return systemStreams[name];
     if (owner === 'com.google.common.base.Charsets' && desc === 'Ljava/nio/charset/Charset;') owner = 'java.nio.charset.StandardCharsets';
@@ -3158,33 +3221,8 @@ function createRuntime(opts = {}) {
     gl: () => glc,
     ENUMS,
     client,
-    receiveClientPayload(channel, bytes, netHandler) {
-      const registered = registry.getChannel(channel);
-      if (!registered) return false;
-      if (registered instanceof FMLEventChannel) return registered.receiveClient(bytes, netHandler, makeEvent);
-      if (!jarModule) return false;
-      return registered.receive(bytes, SIDE.CLIENT, (registration, buffer) => {
-        const create = type => {
-          const name = reflection.className(type);
-          if (!name || !jarModule.classes.has(name)) throw new Error('network: registered class not in the JAR');
-          const instance = jarModule.instanceOf(name);
-          jarModule.invokeJar(name, '<init>', '()V', [], instance);
-          return instance;
-        };
-        const message = create(registration.message);
-        jarModule.invokeJar(message.$jar, 'fromBytes', '(Lio/netty/buffer/ByteBuf;)V', [buffer], message);
-        let handler = messageHandlers.get(registration);
-        if (!handler) {
-          handler = create(registration.handler);
-          messageHandlers.set(registration, handler);
-        }
-        const context = { side: SIDE.CLIENT, netHandler, getClientHandler: () => netHandler };
-        const reply = jarModule.invokeJar(handler.$jar, 'onMessage',
-          '(Lnet/minecraftforge/fml/common/network/simpleimpl/IMessage;Lnet/minecraftforge/fml/common/network/simpleimpl/MessageContext;)Lnet/minecraftforge/fml/common/network/simpleimpl/IMessage;',
-          [message, context], handler);
-        if (reply != null) throw new Error('network: client replies are not supported');
-      });
-    },
+    receiveClientPayload: (channel, bytes, handler) => physicalSide === SIDE.CLIENT && receivePayload(channel, bytes, handler),
+    receiveServerPayload: (channel, bytes, handler) => physicalSide === SIDE.SERVER && receivePayload(channel, bytes, handler),
     clientCommands,
     forgeClient,
     clientHooks,
@@ -3250,6 +3288,7 @@ function createRuntime(opts = {}) {
       loadedMods.add(id.toLowerCase());
     },
     registry,
+    remoteModList: () => new Map([...modContainers].map(([id, container]) => [id, container.getVersion() || ''])),
     eventType,
     makeEvent,
     eventTypes: eventClasses,

@@ -1,14 +1,13 @@
 'use strict';
 const {CompleteHandshake}=require('./handshake');
 const {VersionRange,DefaultArtifactVersion}=require('./versioning');
-const utf8=new TextEncoder(), decodeText=new TextDecoder();
 class Writer {
   constructor(){this.out=[];}
   byte(n){this.out.push(n&255);}
   short(n){this.byte(n>>8);this.byte(n);}
   int(n){this.short(n>>16);this.short(n);}
   bytes(bytes){for(const byte of bytes)this.byte(byte);}
-  text(s,short=false){const b=utf8.encode(s);if(b.length>(short?32767:16383))throw new RangeError('Forge string length');
+  text(s,short=false){const b=new TextEncoder().encode(s);if(b.length>(short?32767:16383))throw new RangeError('Forge string length');
     if(short)this.short(b.length);else if(b.length>127){this.byte(b.length|128);this.byte(b.length>>7);}else this.byte(b.length);
     this.bytes(b);}
   result(){return Uint8Array.from(this.out);}
@@ -20,7 +19,7 @@ class Reader {
   short(){return this.byte()<<8|this.byte();}
   int(){return this.short()<<16|this.short();}
   text(short=false){let n=short?this.short():this.byte();if(!short&&(n&128)){n=(n&127)|(this.byte()<<7);if(n>16383)throw new RangeError('Invalid Forge UTF length');}
-    if((short&&n>32767)||n>this.remaining())throw new RangeError('Truncated Forge UTF');const b=this.input.slice(this.at,this.at+n);this.at+=n;return decodeText.decode(Uint8Array.from(b));}
+    if((short&&n>32767)||n>this.remaining())throw new RangeError('Truncated Forge UTF');const b=this.input.slice(this.at,this.at+n);this.at+=n;return new TextDecoder().decode(Uint8Array.from(b));}
   rest(){return Uint8Array.from(this.input.slice(this.at));}
 }
 function encodeForge(message){

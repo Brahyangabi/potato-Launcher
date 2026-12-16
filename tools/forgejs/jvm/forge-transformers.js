@@ -1,7 +1,6 @@
 'use strict';
 const { parse }=require('../../mod2efi/lib/classfile');
 const { compat }=require('../bytes');
-const enc=new TextEncoder(),dec=new TextDecoder();
 const dotted=name=>String(name).replace(/\//g,'.');
 const u2=n=>[n>>>8&255,n&255];
 function concat(parts){const out=new Uint8Array(parts.reduce((n,b)=>n+b.length,0));let index=0;for(const part of parts){out.set(part,index);index+=part.length;}return out;}
@@ -85,9 +84,9 @@ class ModAccessTransformer extends AccessTransformer {
   constructor(){super();this.inputs=new Set();}
   addJar(name,files){
     const mf=files.get('META-INF/MANIFEST.MF');if(!mf)return;
-    const section=dec.decode(mf).replace(/\r\n?/g,'\n').replace(/\n /g,'').split('\n\n')[0];
+    const section=new TextDecoder().decode(mf).replace(/\r\n?/g,'\n').replace(/\n /g,'').split('\n\n')[0];
     const names=/^FMLAT:\s*(.+)$/im.exec(section)?.[1]?.trim().split(/\s+/)??[];
-    for(const value of names){const path='META-INF/'+value,key=name+'!'+path;if(!this.inputs.has(key)&&files.has(path)){this.addRules(dec.decode(files.get(path)));this.inputs.add(key);}}
+    for(const value of names){const path='META-INF/'+value,key=name+'!'+path;if(!this.inputs.has(key)&&files.has(path)){this.addRules(new TextDecoder().decode(files.get(path)));this.inputs.add(key);}}
   }
 }
 class SideTransformer {
@@ -121,7 +120,7 @@ class TerminalTransformer {
     if(bytes==null)return bytes;
     const out=Uint8Array.from(bytes),meta=layout(out),additions=[],refs=new Map();let count=meta.count;
     function add(...data){if(count>=65535)throw new Error('Class constant pool exhausted');additions.push(data);return count++;}
-    const utf=s=>{const b=enc.encode(s);return add(1,...u2(b.length),...b);};
+    const utf=s=>{const b=new TextEncoder().encode(s);return add(1,...u2(b.length),...b);};
     function ref(name,desc){
       if(refs.has(name))return refs.get(name);
       const c=add(7,...u2(utf(EXIT_OWNER.replace(/\./g,'/')))),nt=add(12,...u2(utf(name)),...u2(utf(desc))),id=add(10,...u2(c),...u2(nt));refs.set(name,id);return id;
@@ -195,4 +194,4 @@ class ModAPITransformer {
       bytes.subarray(meta.fields.start,meta.methods.start),u2(members.length),...members.map(m=>bytes.subarray(m.flagAt,m.end)),tail]);
   }
 }
-module.exports={AccessTransformer,ModAccessTransformer,SideTransformer,PatchingTransformer,ASMTransformerWrapper,TerminalTransformer,ModAPITransformer,EXIT_OWNER};
+module.exports={layout,concat,u2,encodeClassUtf8,AccessTransformer,ModAccessTransformer,SideTransformer,PatchingTransformer,ASMTransformerWrapper,TerminalTransformer,ModAPITransformer,EXIT_OWNER};

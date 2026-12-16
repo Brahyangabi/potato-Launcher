@@ -52,24 +52,133 @@
     };
   }
 
+  function modPayloadChannel(channel) {
+    return !!channel && channel.length <= 20 && !channel.startsWith('MC|') &&
+      !['REGISTER', 'UNREGISTER', 'FML', 'FML|HS', 'FML|MP'].includes(channel);
+  }
+
+  // Read a mod packet without advancing the vanilla reader index. The buffer
+  // copy itself is a resumable native call, so preserve its arguments on yield.
+  function customPayloadHook(original, getName, getBuffer, accepts, receive, report, limit, flush, channelFilter) {
+    var marker = {};
+    return function (handler, packet) {
+      var state, thread = $rt_nativeThread();
+      if ($rt_resuming()) {
+        var top = thread.stack[thread.stack.length - 1];
+        if (!top || top.marker !== marker) return original.apply(this, arguments);
+        state = thread.pop();
+      } else {
+        var channel = packet && $rt_ustr(getName(packet));
+        if (!(channelFilter || modPayloadChannel)(channel) || !accepts(channel, handler)) return original.apply(this, arguments);
+        var buf = getBuffer(packet), length = buf ? nmn_PacketBuffer_readableBytes(buf) : -1;
+        if (length < 0 || length > limit) return original.apply(this, arguments);
+        state = { marker: marker, handler: handler, packet: packet, channel: channel, buf: buf,
+          index: nmn_PacketBuffer_readerIndex(buf), copy: $rt_createByteArray(length) };
+      }
+      if (!state.dispatched) {
+        try {
+          nmn_PacketBuffer_getBytes(state.buf, state.index, state.copy);
+          if ($rt_suspending()) { thread.push(state); return; }
+          state.handled = receive(state.channel, new Uint8Array(state.copy.data), state.handler, state);
+        } catch (error) { if (report) report(error); return; }
+        state.dispatched = true;
+      }
+      if (flush) {
+        flush(state);
+        if ($rt_suspending()) { thread.push(state); return; }
+      }
+      if (!state.handled) return original.call(this, state.handler, state.packet);
+    };
+  }
+
   /* Both logical server modes execute these same TeaVM symbols. Keep the
    * JAR runtime separate from the page, even in single-thread mode. */
   function singleplayer(global, bridge, worker) {
     var runtime = null;
-    var collecting = null;
+    var collecting = null, activeServer = null;
     var prepare = null;
     var prepared = false;
+    function flushPlayerPayloads(state) {
+      var item;
+      while (state.index < state.packets.length) {
+        item = state.packets[state.index];
+        if (state.step === 0) {
+          var bytes = inb_Unpooled_buffer0($rt_createByteArrayFromData(new Int8Array(item.bytes)), item.bytes.length);
+          if ($rt_suspending()) return;
+          bytes.$writerIndex1 = item.bytes.length;
+          item.packet = nmnps_SPacketCustomPayload__init_($rt_str(item.channel), nmn_PacketBuffer__init_(bytes));
+          state.step = 1;
+        }
+        nmn_NetHandlerPlayServer_sendPacket(item.connection, item.packet);
+        if ($rt_suspending()) return;
+        state.index++;
+        state.step = 0;
+      }
+    }
     bridge.useSingleplayerRuntime = function (value) { runtime = value; };
+    if (typeof nmn_NetHandlerPlayServer_processCustomPayload === 'function') {
+      nmn_NetHandlerPlayServer_processCustomPayload = customPayloadHook(nmn_NetHandlerPlayServer_processCustomPayload,
+        nmnpc_CPacketCustomPayload_getChannelName, nmnpc_CPacketCustomPayload_getBufferData,
+        function (channel) { return runtime?.registry.hasChannel(channel); },
+        function (channel, bytes, handler, state) {
+          state.packets = []; state.index = 0; state.step = 0;
+          var previous = collecting, previousServer = activeServer;
+          collecting = state.packets;
+          activeServer = handler.$serverController;
+          try { return runtime?.receiveServerPayload(channel, bytes, handler); }
+          finally { collecting = previous; activeServer = previousServer; }
+        },
+        function (error) { global.console.warn('[forgejs] server custom payload rejected', error); }, 32767, flushPlayerPayloads);
+    }
+
     bridge.queuePlayerPayload = function (channel, player, bytes) {
       if (!collecting) throw new Error('ForgeJS sendTo requires an active server event');
       if (player && player.$connection0) collecting.push({ channel: channel, connection: player.$connection0, bytes: bytes });
+    };
+
+    bridge.queueBroadcastPayload = function (channel, route, target, bytes) {
+      if (!collecting) throw new Error('ForgeJS broadcast requires an active server event');
+      if (route === 'tracking') {
+        // Forge's Entity overload uses the entity tracker; TargetPoint uses
+        // the chunk watch list, ignoring Y and radius.
+        if (Number.isInteger(target?.$entityId)) {
+          var tracker = target.$world0?.$theEntityTracker?.$trackedEntityHashTable;
+          var entry = tracker && nmu_IntHashMap_lookup(tracker, target.$entityId);
+          var buckets = entry?.$trackedEntity === target && entry.$trackingPlayers?.$backingMap?.$elementData?.data;
+          if (buckets) for (var bucket of buckets) {
+            for (var node = bucket; node; node = node.$next5) bridge.queuePlayerPayload(channel, node.$key, bytes);
+          }
+        } else {
+          var dimension = target?.dimension;
+          var index = dimension === 0 ? 0 : dimension === -1 ? 1 : dimension === 1 ? 2 : -1;
+          var chunks = activeServer?.$worldServers?.data[index]?.$playerChunkMap;
+          if (chunks && Number.isFinite(target.x) && Number.isFinite(target.z)) {
+            var watched = nmsm_PlayerChunkMap_getEntry(chunks, Math.floor(target.x) >> 4, Math.floor(target.z) >> 4)?.$players4;
+            for (var w = 0; watched && w < watched.$size4; w++) bridge.queuePlayerPayload(channel, watched.$a0.data[w], bytes);
+          }
+        }
+        return;
+      }
+      var list = activeServer?.$playerList?.$playerEntityList, entries = list?.$a0?.data;
+      if (!entries) return;
+      for (var i = 0; i < list.$size4; i++) {
+        var player = entries[i];
+        if (!player?.$connection0) continue;
+        if (route === 'dimension' && player.$dimension !== target) continue;
+        if (route === 'around') {
+          if (player.$dimension !== target.dimension) continue;
+          var dx = player.$posX - target.x, dy = player.$posY - target.y, dz = player.$posZ - target.z;
+          if (!(dx * dx + dy * dy + dz * dz < target.range * target.range)) continue;
+        }
+        bridge.queuePlayerPayload(channel, player, bytes);
+      }
     };
 
     /* Native packet methods may suspend. Resume the same operation on the
      * same TeaVM thread before proceeding to the next packet or vanilla call. */
     function eventHook(original, event, entityIndex, after) {
       return function () {
-        var thread = $rt_nativeThread(), state = null, result, item;
+        var thread = $rt_nativeThread(), state = null, result;
         if ($rt_resuming()) {
           state = thread.pop();
         } else if (runtime) {
@@ -91,31 +200,20 @@
         if (state.stage === 1) {
           var entity = state.args[entityIndex];
           if (runtime && entity && entity.$world0 && !entity.$world0.$isRemote) {
-            var previous = collecting;
+            var previous = collecting, previousServer = activeServer;
             collecting = state.packets;
+            activeServer = entity.$mcServer1 || entity.$connection0?.$serverController;
             try {
               runtime.nativeAttachEntity(entity);
               state.canceled = runtime.bus.postFromClient(runtime.makeEvent(event,
                 after ? { player: entity } : { entity: entity }));
-            } finally { collecting = previous; }
+            } finally { collecting = previous; activeServer = previousServer; }
           }
           state.stage = 2;
         }
         if (state.stage === 2) {
-          while (state.index < state.packets.length) {
-            item = state.packets[state.index];
-            if (state.step === 0) {
-              var bytes = inb_Unpooled_buffer0($rt_createByteArrayFromData(new Int8Array(item.bytes)), item.bytes.length);
-              if ($rt_suspending()) { thread.push(state); return; }
-              bytes.$writerIndex1 = item.bytes.length;
-              item.packet = nmnps_SPacketCustomPayload__init_($rt_str(item.channel), nmn_PacketBuffer__init_(bytes));
-              state.step = 1;
-            }
-            nmn_NetHandlerPlayServer_sendPacket(item.connection, item.packet);
-            if ($rt_suspending()) { thread.push(state); return; }
-            state.index++;
-            state.step = 0;
-          }
+          flushPlayerPayloads(state);
+          if ($rt_suspending()) { thread.push(state); return; }
           state.stage = 3;
         }
         if (after || state.canceled) return;
@@ -2411,28 +2509,129 @@
     });
   };
 
-  /* Read a copy of the native custom payload without changing its reader index. */
   C.hookCustomPayload = function (accepts, receive, report) {
     return C.wrap('nmcn_NetHandlerPlayClient_handleCustomPayload', function (original) {
-      return function (handler, packet) {
-        var out = original(handler, packet);
-        if ($rt_suspending() || !packet) return out;
-        try {
-          var channel = $rt_ustr(nmnps_SPacketCustomPayload_getChannelName(packet));
-          if (!channel || !accepts(channel)) return out;
-          var buf = nmnps_SPacketCustomPayload_getBufferData(packet);
-          if (!buf) return out;
-          var length = nmn_PacketBuffer_readableBytes(buf);
-          if (length < 1 || length > 1048576) return out;
-          var copy = $rt_createByteArray(length);
-          nmn_PacketBuffer_getBytes(buf, nmn_PacketBuffer_readerIndex(buf), copy);
-          if (!$rt_suspending()) receive(channel, new Uint8Array(copy.data), handler);
-        } catch (error) {
-          if (typeof report === 'function') report(error);
-        }
-        return out;
-      };
+      return customPayloadHook(original, nmnps_SPacketCustomPayload_getChannelName,
+        nmnps_SPacketCustomPayload_getBufferData, accepts, receive, report, 1048576);
     });
+  };
+
+  C.hookRemoteForge = function (createSession) {
+    var sessions = new WeakMap();
+    function isRemote(handler) {
+      return handler?.$netManager0 instanceof nles_WebSocketNetworkManager && !handler.$isIntegratedServer;
+    }
+    var payloadHook = C.wrap('nmcn_NetHandlerPlayClient_handleCustomPayload', function (original) {
+      return customPayloadHook(original, nmnps_SPacketCustomPayload_getChannelName,
+        nmnps_SPacketCustomPayload_getBufferData, function (channel, handler) {
+          return isRemote(handler) && (channel === 'FML|HS' || sessions.has(handler));
+        }, function (channel, bytes, handler) {
+          var session = sessions.get(handler);
+          if (!session) {
+            var pending = [], active = false, stopped = false;
+            function pump() {
+              if (active || stopped || !pending.length) return;
+              active = true;
+              var entry = pending.shift(), packet;
+              setTimeout(function () {
+                if (stopped || handler.$netManager0.$clientDisconnected) return;
+                try { $rt_startThread(function () {
+                  if (!packet) {
+                    var raw = inb_Unpooled_buffer0(entry.raw, entry.raw.data.length);
+                    if ($rt_suspending()) return;
+                    raw.$writerIndex1 = entry.raw.data.length;
+                    packet = nmnpc_CPacketCustomPayload__init_1($rt_str(entry.channel), nmn_PacketBuffer__init_(raw));
+                  }
+                  return nmcn_NetHandlerPlayClient_sendPacket(handler, packet);
+                }, function (result) {
+                  active = false;
+                  if (result instanceof Error) session.reject(result.message);
+                  else pump();
+                }); } catch (error) { session.reject(error.message); }
+              }, 0);
+            }
+            session = createSession(function (outbound) {
+              if (outbound.bytes.length > 32767) throw new Error('FML client payload is too large');
+              pending.push({ channel: outbound.channel, raw: $rt_createByteArrayFromData(new Int8Array(outbound.bytes)) });
+              pump();
+            }, function (reason) {
+              if (stopped) return;
+              stopped = true; pending.length = 0;
+              setTimeout(function () {
+                if (handler.$netManager0.$clientDisconnected) return;
+                var text = nmut_TextComponentString__init_($rt_str('Forge login rejected: ' + reason));
+                $rt_startThread(function () {
+                  return nles_WebSocketNetworkManager_closeChannel(handler.$netManager0, text);
+                });
+              }, 0);
+            }, validateRemoteRegistries);
+            sessions.set(handler, session);
+          }
+          return session.receive({ channel: channel, bytes: bytes });
+        }, function (error) { fail('remote Forge payload', error); }, 1048576, null,
+        function (channel) { return channel === 'FML|HS' || channel === 'FML|MP' || channel === 'REGISTER' || channel === 'UNREGISTER'; });
+    });
+    if (payloadHook !== 'wrapped') return payloadHook;
+    var join = nmnps_SPacketJoinGame.prototype.$processPacket;
+    if (typeof join !== 'function') return 'remote Forge: missing native Join Game dispatch';
+    nmnps_SPacketJoinGame.prototype.$processPacket = function (handler) {
+      var session = !$rt_resuming() && sessions.get(handler);
+      if (session && !session.canJoin()) { session.reject('Join Game arrived before FML completed'); return; }
+      return join.apply(this, arguments);
+    };
+    return 'wrapped';
+  };
+
+  // Do not remap global client registries for a remote server. Accept only
+  // known entries already assigned exactly the IDs the server will transmit.
+  function validateRemoteRegistries(snapshot) {
+    var registries = {
+      'minecraft:blocks': nmb_Block_REGISTRY, 'minecraft:items': nmi_Item_REGISTRY,
+      'minecraft:potions': nmp_Potion_REGISTRY, 'minecraft:biomes': nmwb_Biome_REGISTRY,
+      'minecraft:soundevents': nmu_SoundEvent_REGISTRY, 'minecraft:potiontypes': nmp_PotionType_REGISTRY,
+      'minecraft:enchantments': nme_Enchantment_REGISTRY, 'minecraft:entities': nme_EntityList_field_191308_b,
+      'minecraft:recipes': nmic_CraftingManager_field_193380_a
+    };
+    var missing = [];
+    for (var [name, entry] of snapshot) {
+      if (name === 'minecraft:dataserializers' && !entry.ids.size && !entry.dummied.size && !entry.overrides.size) continue;
+      if (name === 'minecraft:villagerprofessions' && !entry.dummied.size && !entry.overrides.size) {
+        var professions = ['farmer', 'librarian', 'priest', 'smith', 'butcher', 'nitwit'];
+        for (var [profession, professionId] of entry.ids) {
+          if (!professions[professionId] || profession !== 'minecraft:' + professions[professionId]) missing.push(profession);
+        }
+        continue;
+      }
+      var registry = registries[name];
+      if (!registry || entry.dummied.size || entry.overrides.size) { missing.push(name); continue; }
+      for (var [key, id] of entry.ids) {
+        var object = nmur_RegistryNamespaced_getObjectById(registry, id);
+        var location = object && nmur_RegistryNamespaced_getNameForObject(registry, object);
+        if (!location || $rt_ustr(location.$resourceDomain) + ':' + $rt_ustr(location.$resourcePath) !== key) { missing.push(name + '/' + key); break; }
+      }
+    }
+    return missing;
+  }
+
+  C.sendForgePayloadToServer = function (channel, bytes) {
+    var connection = mc()?.$player?.$connection;
+    if (!connection) throw new Error('network: no connected client player');
+    if (!modPayloadChannel(channel) || bytes.length > 32767) throw new Error('network: invalid client custom payload');
+    var payload = $rt_createByteArrayFromData(new Int8Array(bytes)), packet;
+    setTimeout(function () {
+      if (mc()?.$player?.$connection !== connection) return;
+      try {
+        $rt_startThread(function () {
+          if (!packet) {
+            var nativeBuffer = inb_Unpooled_buffer0(payload, bytes.length);
+            if ($rt_suspending()) return;
+            nativeBuffer.$writerIndex1 = bytes.length;
+            packet = nmnpc_CPacketCustomPayload__init_1($rt_str(channel), nmn_PacketBuffer__init_(nativeBuffer));
+          }
+          return nmcn_NetHandlerPlayClient_sendPacket(connection, packet);
+        }, function (result) { if (result instanceof Error) fail('client custom payload', result); });
+      } catch (error) { fail('client custom payload', error); }
+    }, 0);
   };
 
   /* The bundled client's Runnable overload discards the future. Its Callable
@@ -2868,10 +3067,14 @@
    * widget input run from the client's own frame/input callbacks. */
   function createModsScreen(parent) {
     var port = window.ForgeJS.require('tools/forgejs/forge/gui/mod-list.js');
-    var entries = (window.__forgejsMods || []).map(function (mod, index) {
-      var reports = window.__forgejsRun && window.__forgejsRun.mods || [];
-      var report = reports.find(function (item) { return mod.mainClass && item.mainClass === mod.mainClass; }) || reports[index];
-      return Object.assign({}, mod, { state: report ? report.error ? 'Errored' : 'Loaded' : 'Not loaded' });
+    var launch = window.__forgejsRun;
+    var reports = launch && launch.mods || [];
+    var entries = (window.__forgejsMods || []).map(function (mod) {
+      var id = mod.id || mod.modid;
+      var report = reports.find(function (item) { return mod.mainClass && item.mainClass === mod.mainClass; })
+        || reports.find(function (item) { return id && item.id === id; });
+      var error = report ? report.error : launch && launch.error;
+      return Object.assign({}, mod, { state: error ? 'Errored: ' + error : report ? 'Loaded' : 'Not loaded' });
     });
     var model = new port.ModList(entries);
     var screen = new nmcg_GuiScreen();
