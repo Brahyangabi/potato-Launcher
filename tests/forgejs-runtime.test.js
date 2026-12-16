@@ -930,6 +930,41 @@ check('and it is still a java exception, so a report can tell it apart',
         fieldClient.field('net.minecraft.item.crafting.Ingredient', { $field_194140_c: [1] }, 'matchingStacksPacked').value[0] === 1);
 }
 
+{
+    const assert = require('node:assert/strict');
+    const local = createRuntime();
+    const Root = function () {};
+    const Interface = function () {};
+    const Native = function () {};
+    Root.$meta = { name: 'example.Root', superclass: null, supertypes: [] };
+    Interface.$meta = { name: 'example.Interface', superclass: null, supertypes: [] };
+    Native.$meta = { name: 'example.Native', superclass: Root, supertypes: [Root, Interface] };
+    local.useClassResolver(name => ({ 'example.Root': Root, 'example.Native': Native, 'example.Interface': Interface })[name]);
+    const classOf = receiver => local.invoke({ owner: 'java.lang.Object', name: 'getClass',
+        desc: '()Ljava/lang/Class;', kind: 'invokevirtual', receiver });
+    const reflect = (receiver, name, desc, args = []) => local.invoke({ owner: 'java.lang.Class', name, desc,
+        kind: 'invokevirtual', receiver, args });
+    const native = new Native();
+    const token = classOf(native);
+    check('native class identity matches a canonical class literal and shares native hierarchy',
+        token === local.classToken('example/Native') && token === classOf(new Native()) &&
+        reflect(token, 'getSuperclass', '()Ljava/lang/Class;') === local.classToken('example.Root') &&
+        reflect(token, 'getInterfaces', '()[Ljava/lang/Class;')[0] === local.classToken('example.Interface'));
+    check('class casts and type tests respect native assignability',
+        reflect(local.classToken('example.Interface'), 'cast', '(Ljava/lang/Object;)Ljava/lang/Object;', [native]) === native &&
+        !reflect(token, 'isInstance', '(Ljava/lang/Object;)Z', [new Root()]));
+    assert.throws(() => reflect(token, 'cast', '(Ljava/lang/Object;)Ljava/lang/Object;', [new Root()]),
+        { $throwable: 'java.lang.ClassCastException' });
+    assert.throws(() => classOf(null), { $throwable: 'java.lang.NullPointerException' });
+    const array = classOf(local.newArray('long', 1));
+    const refs = classOf(local.newArray('ref', 1, 'example/Native'));
+    check('array class tokens expose primitive and reference component types', reflect(array, 'isArray', '()Z') &&
+        reflect(array, 'getComponentType', '()Ljava/lang/Class;') === local.classToken('long') &&
+        reflect(refs, 'getComponentType', '()Ljava/lang/Class;') === token);
+    check('class literals and class lookups use the same token', local.invoke({ owner: 'java.lang.Class', name: 'forName',
+        kind: 'invokestatic', desc: '(Ljava/lang/String;)Ljava/lang/Class;', args: ['java.lang.String'] }) === classOf('text'));
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

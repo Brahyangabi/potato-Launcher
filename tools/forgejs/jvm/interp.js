@@ -297,7 +297,7 @@ function run(spec) {
           else if (op === 0x0e) push2(0);
           else if (op === 0x0f) push2(1);
           else if (op === 0x10 || op === 0x11) push(insn.value | 0);
-          else if (op === 0x12 || op === 0x13) push(insn.value);
+          else if (op === 0x12 || op === 0x13) push(insn.value?.$class && host.classToken ? host.classToken(insn.value.$class) : insn.value);
           else if (op === 0x14) push2(insn.longValue === undefined ? insn.value : BigInt(insn.longValue));
           else if (op === 0x09) push2(0n);
           else if (op === 0x0a) push2(1n);

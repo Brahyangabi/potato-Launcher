@@ -425,6 +425,7 @@ class JarModule {
         if (self.runtime && self.runtime.newObject) return self.runtime.newObject(owner);
         throw new Error('bind: cannot allocate ' + owner + ' — the jar does not ship it and the runtime does not know it');
       },
+      classToken(name) { return self.runtime?.classToken?.(name) ?? { $class: name }; },
       newArray(kind, length, component) {
         if (self.runtime && self.runtime.newArray) return self.runtime.newArray(kind, length, component);
         return new Array(length).fill(kind === 'ref' ? null : 0);

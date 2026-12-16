@@ -401,6 +401,30 @@ function createRuntime(opts = {}) {
   };
   let nativeEnumValues = null;
   let classResolver = null;               /* java class name -> the client's constructor */
+  const classTokens = new Map();
+  function classToken(name) {
+    const key = String(name).replace(/\//g, '.');
+    if (!classTokens.has(key)) {
+      classTokens.set(key, { $class: key, equals: other => other?.$class === key,
+        hashCode: () => JDK_COLLECTIONS.javaStringHash(key), toString: () => 'class ' + key });
+    }
+    const token = classTokens.get(key);
+    if (jarModule?.classes?.has(key)) token.$jarClass = true;
+    return token;
+  }
+  function classOf(value) {
+    if (value.$jar) return classToken(value.$jar);
+    if (value.$class) return classToken('java.lang.Class');
+    const native = value.constructor?.$meta;
+    if (native?.name) return classToken(native.name);
+    if (value.$javaClass) return classToken(value.$javaClass);
+    for (const [name, Ctor] of Object.entries(fluids.classes)) if (value instanceof Ctor) return classToken(name);
+    if (Array.isArray(value)) return classToken('[Ljava.lang.Object;');
+    const boxed = { string: 'String', number: 'Integer', boolean: 'Boolean', bigint: 'Long' }[typeof value];
+    return classToken(boxed ? 'java.lang.' + boxed : 'java.lang.Object');
+  }
+  const canonicalClassResult = value => value?.$class ? classToken(value.$class) : value;
+
   /* the client symbols: mounted by the page, empty in Node */
   const client = opts.client || createClientBindings({ srg: opts.srg });
   /* the keyboard, which a browser does not have as org.lwjgl.input.Keyboard:
@@ -1129,6 +1153,11 @@ function createRuntime(opts = {}) {
       }
     }
 
+    if (spec.kind !== 'invokestatic' && spec.name === 'getClass' && spec.desc === '()Ljava/lang/Class;') {
+      if (receiver == null) throw new JavaThrowable('java.lang.NullPointerException');
+      return classOf(receiver);
+    }
+
     /* `System.getProperty`, answered from the table above */
     if (owner === 'java.lang.System') {
       if (spec.name === 'getProperty') {
@@ -1264,6 +1293,31 @@ function createRuntime(opts = {}) {
       if (found) return jarModule.invokeJar(receiver.$jar, spec.name, spec.desc, args, receiver);
     }
 
+    if (owner === 'java.lang.Class' && receiver?.$class && spec.kind !== 'invokestatic') {
+      const self = receiver.$class.replace(/\//g, '.');
+      const native = classResolver && classResolver(self)?.$meta;
+      if (spec.name === 'cast' && spec.desc === '(Ljava/lang/Object;)Ljava/lang/Object;') {
+        if (args[0] != null && !classAssignable(self, classOf(args[0]).$class) && !isInstanceOf(args[0], self)) {
+          throw new JavaThrowable('java.lang.ClassCastException', self);
+        }
+        return args[0];
+      }
+      if (spec.name === 'isInstance' && spec.desc === '(Ljava/lang/Object;)Z') {
+        return args[0] != null && (classAssignable(self, classOf(args[0]).$class) || isInstanceOf(args[0], self));
+      }
+      if (spec.name === 'isArray') return self.startsWith('[');
+      if (spec.name === 'getComponentType') {
+        if (!self.startsWith('[')) return null;
+        const component = self.slice(1);
+        return classToken(({ Z: 'boolean', B: 'byte', C: 'char', S: 'short', I: 'int', J: 'long', F: 'float', D: 'double' })[component]
+          || component.replace(/^L(.*);$/, '$1'));
+      }
+      if (native && spec.name === 'isEnum') return !!native.enum;
+      if (native && spec.name === 'getSuperclass') return native.superclass?.$meta?.name ? classToken(native.superclass.$meta.name) : null;
+      if (native && spec.name === 'getInterfaces') return (native.supertypes || []).filter(type => type !== native.superclass && type.$meta?.name)
+        .map(type => classToken(type.$meta.name));
+    }
+
     if (owner === 'java.lang.Class' && receiver?.$class && spec.kind !== 'invokestatic' &&
         (spec.name === 'asSubclass' && spec.desc === '(Ljava/lang/Class;)Ljava/lang/Class;' ||
          spec.name === 'isAssignableFrom' && spec.desc === '(Ljava/lang/Class;)Z')) {
@@ -1279,14 +1333,14 @@ function createRuntime(opts = {}) {
      * metadata only the class file has. */
     if (jarModule) {
       const reflected = jarReflection.invoke(spec);
-      if (reflected.handled) return reflected.value;
+      if (reflected.handled) return canonicalClassResult(reflected.value);
     }
 
     /* `java.lang.Class`, `java.lang.invoke`, `java.lang.reflect` and the one stream
      * shape a probe uses: the classes a jar can be told exist */
     if (javaLang.owns(owner)) {
       const answer = javaLang.invoke(spec);
-      if (answer && answer.handled) return answer.value;
+      if (answer && answer.handled) return canonicalClassResult(answer.value);
     }
 
     if (owner === 'net.minecraftforge.fml.common.event.FMLInterModComms' && spec.kind === 'invokestatic') {
@@ -1593,7 +1647,7 @@ function createRuntime(opts = {}) {
       if (helped && helped.handled !== false) return helped;
     }
     const reflected = reflection.reflective(spec, receiver, args);
-    if (reflected.handled) return reflected.value;
+    if (reflected.handled) return canonicalClassResult(reflected.value);
 
     /* anything with a JS method of that name: Forge's own objects, and the
      * lifecycle event we just handed the mod. Argument count is not checked
@@ -1900,6 +1954,7 @@ function createRuntime(opts = {}) {
         'Lnet/minecraftforge/registries/IForgeRegistry;', view);
       return view;
     },
+    classToken,
     loadedMods,
     SIDE,
     CLASSES,
@@ -1982,7 +2037,13 @@ function createRuntime(opts = {}) {
       return obj[name];
     },
     putField: (obj, name, desc, value) => { if (obj) obj[name] = value; },
-    newArray: (kind, length) => new Array(length).fill(kind === 'ref' ? null : kind === 'long' ? 0n : 0),
+    newArray: (kind, length, component) => {
+      const array = new Array(length).fill(kind === 'ref' ? null : kind === 'long' ? 0n : 0);
+      const name = String(component || 'java.lang.Object').replace(/\//g, '.');
+      const primitive = { boolean: 'Z', byte: 'B', char: 'C', short: 'S', int: 'I', long: 'J', float: 'F', double: 'D' };
+      Object.defineProperty(array, '$javaClass', { value: '[' + (primitive[kind] || (name.startsWith('[') ? name : 'L' + name + ';')) });
+      return array;
+    },
     getResourceStream: () => null,
     /** see `isInstanceOf`: the port's answer to `instanceof` */
     isInstance: (value, className) => isInstanceOf(value, className),

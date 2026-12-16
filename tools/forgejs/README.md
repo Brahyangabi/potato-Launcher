@@ -952,7 +952,7 @@ The native atlas Pre callback runs and JEI enters its starter in load-complete,
 where it gets through timing, mod aliases and progress tracking. It traverses
 the native creative tabs and vanilla item/block registries, builds firework
 variants, and registers item, fluid and enchantment ingredients. The next
-blocker is an unresolved `Object.getClass()` call after ingredient registry construction. Mod resource
+blocker is `NumberFormat.getNumberInstance()` when JEI formats fuel recipe labels. Mod resource
 packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.
@@ -995,3 +995,8 @@ The JVM long batch preserves exact classfile literals, signed 64-bit arithmetic,
 wide locals, long field and array operations, and two-slot method arguments.
 Native long-array marshalling and the legacy bytecode translator's long support
 remain separate from the interpreted JAR path.
+
+The class identity batch gives interpreted literals, `getClass()`, and class
+lookups canonical tokens within a runtime. Native instance metadata supplies
+class names and hierarchy; interpreted arrays expose component classes. Native
+member reflection and full JDK type metadata are not provided by this batch.
