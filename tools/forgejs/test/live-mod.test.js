@@ -220,6 +220,15 @@ try {
         + ' nmcr_RenderItem_renderItemModel({}, {}, model, { name: "GUI" }, false);'
         + ' return { model: model, block: blockModel, quad: quads.$array1.data[0], names: atlas.names, transform: window.__testTransform, selected: window.__testPerspectiveModel };'
         + ' }, function (result) { nmc_Minecraft_theMinecraft = old; done(result); }); },'
+        + ' captureClientPayload: function (channel, bytes, done) {'
+        + ' var oldGame = nmc_Minecraft_theMinecraft, oldSend = nmcn_NetHandlerPlayClient_sendPacket;'
+        + ' nmc_Minecraft_theMinecraft = { $player: { $connection: {} } };'
+        + ' nmcn_NetHandlerPlayClient_sendPacket = function (handler, packet) {'
+        + ' try { var buf = nmnpc_CPacketCustomPayload_getBufferData(packet), count = nmn_PacketBuffer_readableBytes(buf), out = $rt_createByteArray(count);'
+        + ' nmn_PacketBuffer_getBytes(buf, nmn_PacketBuffer_readerIndex(buf), out);'
+        + ' done({ channel: $rt_ustr(nmnpc_CPacketCustomPayload_getChannelName(packet)), bytes: new Uint8Array(out.data) });'
+        + ' } finally { nmc_Minecraft_theMinecraft = oldGame; nmcn_NetHandlerPlayClient_sendPacket = oldSend; } };'
+        + ' window.forgejsClient.sendForgePayloadToServer(channel, bytes); },'
         + ' setKeyDown: function (fn) { nlei_PlatformInput_keyboardIsKeyDown = fn; return true; },'
         + ' workerBlob: function (text, suffix) { return nlesi_ClientPlatformSingleplayer_loadIntegratedServerSourceInline$js_body$_5({ text: text }, suffix); },'
         + ' handleWire: function (mc, wire) {'
@@ -232,6 +241,22 @@ try {
         + ' initTasks: function (mc) { mc.$scheduledTasks = ju_LinkedList__init_(); },'
         + ' drainTask: function (mc) { var next = ju_AbstractSequentialList_remove(mc.$scheduledTasks, 0);'
         + ' nmu_Util_runTask(next, nmc_Minecraft_LOGGER); },'
+        + ' remoteForge: function (observe, refused) {'
+        + ' var handler = new nmcn_NetHandlerPlayClient(), previousSend = nmcn_NetHandlerPlayClient_sendPacket;'
+        + ' var previousClose = nles_WebSocketNetworkManager_closeChannel;'
+        + ' handler.$netManager0 = new nles_WebSocketNetworkManager();'
+        + ' nmcn_NetHandlerPlayClient_sendPacket = function (target, packet) {'
+        + ' var buf = nmnpc_CPacketCustomPayload_getBufferData(packet), size = nmn_PacketBuffer_readableBytes(buf);'
+        + ' var bytes = $rt_createByteArray(size); nmn_PacketBuffer_getBytes(buf, 0, bytes);'
+        + ' observe(target === handler, $rt_ustr(nmnpc_CPacketCustomPayload_getChannelName(packet)), new Uint8Array(bytes.data)); };'
+        + ' nles_WebSocketNetworkManager_closeChannel = function (net, reason) { refused(net === handler.$netManager0); };'
+        + ' return { receive: function (channel, bytes) {'
+        + ' var buf = inb_Unpooled_buffer0($rt_createByteArrayFromData(new Int8Array(bytes)), bytes.length);'
+        + ' buf.$writerIndex1 = bytes.length;'
+        + ' var packet = new nmnps_SPacketCustomPayload(); packet.$channel1 = $rt_str(channel);'
+        + ' packet.$data13 = nmn_PacketBuffer__init_(buf); nmnps_SPacketCustomPayload_processPacket(packet, handler); },'
+        + ' earlyJoin: function () { (new nmnps_SPacketJoinGame()).$processPacket(handler); },'
+        + ' restore: function () { nmcn_NetHandlerPlayClient_sendPacket = previousSend; nles_WebSocketNetworkManager_closeChannel = previousClose; } }; },'
         + ' deliverPayload: function (mc, channel, bytes) {'
         + ' var buf = inb_Unpooled_buffer0($rt_createByteArrayFromData(new Int8Array(bytes)), bytes.length);'
         + ' buf.$readerIndex1 = 1; buf.$writerIndex1 = bytes.length;'
@@ -387,6 +412,32 @@ const waitFor = async (predicate, ms) => {
     /* `instanceof`, which is what decides whether a food overlay draws at all: for a
      * client object the answer is the client's own prototype chain. */
     const liveRuntime = sb.__forgejsRuntime;
+    if (liveRuntime) {
+        const fml = liveRuntime.hostedServices.handshake;
+        const packets = [], rejected = [];
+        const remote = sb.__rig.remoteForge((same, channel, bytes) => packets.push({ same, channel, bytes }), x => rejected.push(x));
+        const delay = () => new Promise(resolve => setTimeout(resolve, 25));
+        const incoming = (kind, fields = {}) => remote.receive('FML|HS', fml.encode({ kind, ...fields }));
+        try {
+            incoming('serverHello', { dimension: 0 });
+            incoming('modList', { mods: new Map([['forge', '14.23.5.2860']]) });
+            incoming('registry', { name: 'minecraft:villagerprofessions', more: false,
+                ids: new Map([['minecraft:farmer', 0]]), dummied: [], overrides: [] });
+            incoming('ack', { phase: 2 }); incoming('ack', { phase: 3 });
+            for (let wait = 0; packets.length < 7 && wait < 20; wait++) await delay();
+            check('remote WebSocket play handler emits ordered native FML registration, mods, and acknowledgements',
+                packets.length === 7 && packets.every(packet => packet.same) && packets[0].channel === 'REGISTER' &&
+                packets.slice(1).map(packet => fml.decode(packet.bytes).phase ?? fml.decode(packet.bytes).kind).join(',') ===
+                    'clientHello,modList,2,3,4,5' && fml.decode(packets[2].bytes).mods.has('appleskin') && !rejected.length,
+                JSON.stringify({ packets, error: bridge.error, rejected }));
+        } finally { remote.restore(); }
+        const early = sb.__rig.remoteForge(() => {}, x => rejected.push(x));
+        try {
+            early.receive('FML|HS', fml.encode({ kind: 'serverHello', dimension: 0 }));
+            try { early.earlyJoin(); } catch (error) { check("early Forge join does not invoke vanilla", false, String(error)); } await delay();
+            check('native virtual Join Game rejects a remote connection with unfinished FML', rejected.length === 1 && rejected[0]);
+        } finally { early.restore(); }
+    }
     const itemFoodCtor = bridge.lookup('nmi_ItemFood');
     const itemCtor = bridge.lookup('nmi_Item');
     check('the client has the item classes a mod tests against',
@@ -993,6 +1044,64 @@ const waitFor = async (predicate, ms) => {
         `;
         const workerRig = `
             self._startGate = function (fn) { nlessit_WorkerMain_setOnMessage$js_body$_3(fn); };
+            self._clientPayload = function (channel, bytes, done, capture) {
+                var packet, handler = new nmn_NetHandlerPlayServer();
+                handler.$playerEntity = { $connection0: handler, $dimension: 0, $posX: 0, $posY: 0, $posZ: 0 };
+                handler.fixtureId = 'sender';
+                var roster = iudfo_ObjectArrayList__init_2(8);
+                var players = [handler.$playerEntity,
+                    { $connection0: { fixtureId: 'near' }, $dimension: 0, $posX: 2, $posY: 0, $posZ: 0 },
+                    { $connection0: { fixtureId: 'edge' }, $dimension: 0, $posX: 3, $posY: 0, $posZ: 0 },
+                    { $connection0: { fixtureId: 'nether' }, $dimension: -1, $posX: 0, $posY: 0, $posZ: 0 }];
+                players.forEach(function (player, index) { roster.$a0.data[index] = player; });
+                roster.$size4 = players.length;
+                handler.$serverController = { $playerList: { $playerEntityList: roster } };
+                if (capture) {
+                    var watchers = iudfo_ObjectArrayList__init_2(4);
+                    watchers.$a0.data[0] = players[2]; watchers.$size4 = 1;
+                    var chunks = iudfl_Long2ObjectOpenHashMap__init_3(4);
+                    iudfl_Long2ObjectOpenHashMap_put(chunks, nmsm_PlayerChunkMap_getIndex(-1, 0), { $players4: watchers });
+                    var tracked = nmu_IntHashMap__init_0();
+                    var world = { $playerChunkMap: { $playerInstances: chunks },
+                        $theEntityTracker: { $trackedEntityHashTable: tracked } };
+                    handler.fixtureEntity = { $entityId: 55, $world0: world };
+                    var set = ju_HashSet__init_();
+                    var entityWatcher = new nmep_EntityPlayerMP();
+                    entityWatcher.$connection0 = players[1].$connection0;
+                    ju_HashSet_add(set, entityWatcher);
+                    nmu_IntHashMap_addKey(tracked, 55, { $trackedEntity: handler.fixtureEntity, $trackingPlayers: set });
+                    handler.$serverController.$worldServers = { data: [world] };
+                }
+
+                var send = nmn_NetHandlerPlayServer_sendPacket, replies = [];
+                if (capture) nmn_NetHandlerPlayServer_sendPacket = function (target, response) {
+                    if (!$rt_resuming()) {
+                        $rt_suspend(function (resume) { setTimeout(resume, 0); });
+                        return;
+                    }
+                    $rt_nativeThread().status = 0;
+                    var buf = nmnps_SPacketCustomPayload_getBufferData(response);
+                    var out = $rt_createByteArray(nmn_PacketBuffer_readableBytes(buf));
+                    nmn_PacketBuffer_getBytes(buf, nmn_PacketBuffer_readerIndex(buf), out);
+                    replies.push({ sameHandler: target === handler, recipient: target.fixtureId,
+                        channel: $rt_ustr(nmnps_SPacketCustomPayload_getChannelName(response)), bytes: new Uint8Array(out.data) });
+                };
+
+                $rt_startThread(function () {
+                    if (!packet) {
+                        var raw = inb_Unpooled_buffer0($rt_createByteArrayFromData(new Int8Array(bytes)), bytes.length);
+                        if ($rt_suspending()) return;
+                        raw.$writerIndex1 = bytes.length;
+                        packet = nmnpc_CPacketCustomPayload__init_1($rt_str(channel), nmn_PacketBuffer__init_(raw));
+                    }
+                    nmnpc_CPacketCustomPayload_processPacket(packet, handler);
+                    if (!$rt_suspending()) return nmn_PacketBuffer_readerIndex(nmnpc_CPacketCustomPayload_getBufferData(packet));
+                }, function (value) {
+                    if (capture) nmn_NetHandlerPlayServer_sendPacket = send;
+                    done(capture ? { value: value, replies: replies } : value);
+                });
+            };
+
             self._serverLifecycle = function (world, chunk, done) {
                 var server = { fixtureWorld: world };
                 nless_EaglerMinecraftServer_startServer(server);
@@ -1162,6 +1271,21 @@ const waitFor = async (predicate, ms) => {
             check('native farmland hydrates once across suspension and delegates unticketed blocks',
                 hydrated === 1 && vanilla === 0 && worker.vanillaFarmland === 1);
         } finally { worker.server.nativeFarmlandWater = nativeWater; }
+        const serverChannel = worker.server.registry.newEventDrivenChannel('forgejs:fixture');
+        const serverPacket = worker.server.eventType('net.minecraftforge.fml.common.network.FMLNetworkEvent$ServerCustomPacketEvent');
+        let rawSeen;
+        serverChannel.registerOne(serverPacket, {}, event => {
+            rawSeen = [event.getPacket().channel(), event.getPacket().payload().readUnsignedByte(), event.getHandler()];
+        }, { priority: worker.ForgeJS.require('tools/forgejs/eventbus.js').EventPriority.NORMAL });
+        const runPayload = start => new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('native custom payload timed out')), 2000);
+            start(value => { clearTimeout(timer); resolve(value); });
+        });
+        const outbound = await runPayload(done => sb.__rig.captureClientPayload('forgejs:fixture', Uint8Array.of(219), done));
+        const readerIndex = await runPayload(done => worker._clientPayload(outbound.channel, outbound.bytes, done));
+        check('client native custom payload reaches the integrated server channel without consuming the buffer',
+            outbound.channel === 'forgejs:fixture' && outbound.bytes[0] === 219 && rawSeen?.[0] === outbound.channel &&
+            rawSeen?.[1] === 219 && !!rawSeen?.[2] && readerIndex === 0, JSON.stringify({ outbound, rawSeen: rawSeen && [rawSeen[0], rawSeen[1], !!rawSeen[2]], readerIndex }));
         const updateType = worker.server.eventType('net.minecraftforge.event.entity.living.LivingEvent$LivingUpdateEvent');
         // Stop vanilla beyond the Forge seam: the fixture has no loaded world.
         worker.server.bus.registerOne(updateType, {}, event => { worker.seenUpdate = (worker.seenUpdate || 0) + 1; event.setCanceled(true); }, { priority: worker.ForgeJS.require('tools/forgejs/eventbus.js').EventPriority.LOWEST });
@@ -1183,6 +1307,50 @@ const waitFor = async (predicate, ms) => {
         }));
         check('the HUD displays exhaustion produced by the native server player',
             JSON.stringify(rects) === JSON.stringify([[488, 441, 51, 18, 30, 9]]), JSON.stringify(rects));
+        // Substitute only the interpreter boundary; packet dispatch and the
+        // resumable native send still run through the compiled worker.
+        const replyChannel = worker.server.registry.newSimpleChannel('forgejs:reply');
+        const requestClass = { $class: 'fixture.Request' }, replyClass = { $class: 'fixture.Reply' };
+        replyChannel.registerMessage('fixture.Handler', requestClass, 3, worker.server.SIDE.SERVER);
+        replyChannel.registerMessage('fixture.Handler', replyClass, 8, worker.server.SIDE.CLIENT);
+        let calls = 0;
+        worker.server.useJar({
+            classes: { has: () => true },
+            instanceOf: name => ({ $jar: name }),
+            invokeJar(owner, name, desc, args, obj) {
+                if (name === 'fromBytes') obj.value = args[0].readUnsignedByte();
+                if (name === 'onMessage') {
+                    calls++;
+                    if (args[1].getServerHandler() !== args[1].netHandler || args[1].getClientHandler() !== null) {
+                        throw new Error('incorrect server message context');
+                    }
+                    if (args[0].value === 99) {
+                        const packet = value => ({ $jar: replyClass.$class, value });
+                        const { TargetPoint } = worker.ForgeJS.require('tools/forgejs/forge/network.js');
+                        replyChannel.sendToAll(packet(1));
+                        replyChannel.sendToDimension(packet(2), -1);
+                        replyChannel.sendToAllAround(packet(3), new TargetPoint(0, 0, 0, 0, 3));
+                        replyChannel.sendToAllTracking(packet(4), new TargetPoint(0, -0.1, 10000, 0, 0));
+                        replyChannel.sendToAllTracking(packet(5), args[1].getServerHandler().fixtureEntity);
+                        replyChannel.sendToAllTracking(packet(6), new TargetPoint(7, -0.1, 0, 0, 99));
+                        replyChannel.sendToAllTracking(packet(7), new TargetPoint(0, 0, 0, 0, 99));
+                        return null;
+                    }
+                    return { $jar: replyClass.$class, value: args[0].value + 1 };
+                }
+                if (name === 'toBytes') args[0].writeByte(obj.value);
+            }
+        });
+        const response = await runPayload(done => worker._clientPayload('forgejs:reply', Uint8Array.of(3, 42), done, true));
+        const reply = response.replies[0];
+        check('a returned IMessage resumes once and replies only to the requesting player', calls === 1 &&
+            response.value === 0 && response.replies.length === 1 && reply.sameHandler && reply.channel === 'forgejs:reply' &&
+            String(reply.bytes) === '8,43', JSON.stringify({ calls, response }));
+        const broadcast = await runPayload(done => worker._clientPayload('forgejs:reply', Uint8Array.of(3, 99), done, true));
+        check('native broadcasts select roster, radius, and actual chunk/entity watchers exactly once', calls === 2 &&
+            broadcast.replies.every(packet => packet.channel === 'forgejs:reply' && packet.bytes[0] === 8) &&
+            broadcast.replies.map(packet => packet.bytes[1] + ':' + packet.recipient).join(',') ===
+                '1:sender,1:near,1:edge,1:nether,2:nether,3:sender,3:near,4:edge,5:near', JSON.stringify(broadcast));
     } catch (error) {
         check('the integrated worker fixture completes', false, String(error && error.stack || error));
     }

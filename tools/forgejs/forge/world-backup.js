@@ -1,6 +1,5 @@
 'use strict';
 
-const encoder = new TextEncoder();
 const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
   for (let bit = 0; bit < 8; bit++) n = (n >>> 1) ^ (n & 1 ? 0xedb88320 : 0);
   return n;
@@ -34,7 +33,7 @@ function zipStored(entries, date) {
   const time = (date.getHours() << 11) | (date.getMinutes() << 5) | (date.getSeconds() >>> 1);
   const day = ((Math.max(1980, Math.min(2107, date.getFullYear())) - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
   for (const { path, data, directory } of entries) {
-    const name = encoder.encode(path), length = data.length, crc = crc32(data);
+    const name = new TextEncoder().encode(path), length = data.length, crc = crc32(data);
     if (name.length > 65535 || offset + length + 30 + name.length > 0xffffffff) throw new RangeError('ZIP64 backup is not supported');
     const local = header(30, 0x04034b50);
     local.u16(4, 20); local.u16(6, 0x0800); local.u16(10, time); local.u16(12, day);

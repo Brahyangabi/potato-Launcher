@@ -344,3 +344,89 @@ test('fingerprint diagnostics expose the expected signer without inventing a tru
   assert.equal(event.getExpectedFingerprint(), '0123456789abcdef');
   assert.equal(event.getFingerprints().size(), 0);
 });
+
+test('client SimpleNetworkWrapper encodes only the server discriminator', () => {
+  const { NetworkRegistry } = require('../tools/forgejs/forge/network');
+  const { SIDE } = require('../tools/forgejs/forge/runtime').createRuntime();
+  const sent = [];
+  const registry = new NetworkRegistry(null, (channel, message, writer) => {
+    writer.writeInt(message.value);
+    sent.push([channel, [...writer.finish()]]);
+  });
+  const channel = registry.newSimpleChannel('forgejs:example');
+  const message = { $jar: 'example.Packet', value: 0x01020304 };
+  channel.registerMessage({}, { $class: message.$jar }, 5, SIDE.CLIENT);
+  channel.registerMessage({}, { $class: message.$jar }, 150, SIDE.SERVER);
+  channel.sendToServer(message);
+  assert.deepEqual(sent, [['forgejs:example', [150, 1, 2, 3, 4]]]);
+  assert.equal(channel.receive(Uint8Array.from(sent[0][1]), SIDE.CLIENT, () => assert.fail('wrong side accepted')), false);
+  assert.equal(channel.receive(Uint8Array.from(sent[0][1]), SIDE.SERVER, (_, buffer) => assert.equal(buffer.readInt(), message.value)), true);
+  assert.throws(() => channel.sendToServer({ $jar: 'example.Other' }), /no server discriminator/);
+});
+
+test('remote FML waits for compatible registry data and ordered server acknowledgements', () => {
+  const { createRemoteClient, encode } = require('../tools/forgejs/forge/handshake');
+  const make = injectSnapshot => {
+    const rejected = [], sent = [];
+    const session = createRemoteClient({ mods: new Map(), send: packet => sent.push(packet),
+      reject: reason => rejected.push(reason), injectSnapshot, complete() {} });
+    const receive = (kind, fields) => session.receive({ channel: 'FML|HS', bytes: encode({ kind, ...fields }) });
+    return { session, rejected, sent, receive };
+  };
+  const prime = peer => {
+    peer.receive('serverHello', { dimension: 0 });
+    assert.equal(peer.session.canJoin(), false);
+    peer.receive('modList', { mods: new Map() });
+    peer.receive('registry', { name: 'minecraft:blocks', more: false,
+      ids: new Map([['minecraft:stone', 1]]), dummied: [], overrides: [] });
+  };
+  const incompatible = make(() => ['minecraft:stone']);
+  prime(incompatible);
+  assert.match(incompatible.rejected[0], /missing registry entries/i);
+  assert.equal(incompatible.session.canJoin(), false);
+  const outOfOrder = make(() => []);
+  prime(outOfOrder);
+  outOfOrder.receive('ack', { phase: 3 });
+  assert.match(outOfOrder.rejected[0], /expected phase 2/);
+  assert.equal(outOfOrder.session.canJoin(), false);
+  const compatible = make(() => []);
+  assert.equal(compatible.session.canJoin(), true);
+  prime(compatible);
+  compatible.receive('ack', { phase: 2 });
+  compatible.receive('ack', { phase: 3 });
+  assert.equal(compatible.session.canJoin(), true);
+  assert.equal(compatible.rejected.length, 0);
+});
+
+test('remote FML reassembles bounded multipart registry packets and rejects a malformed part', () => {
+  const { createRemoteClient, encode } = require('../tools/forgejs/forge/handshake');
+  const ids = new Map(Array.from({ length: 1150 }, (_, id) => ['fixture:' + id + 'x'.repeat(950), id]));
+  const registry = encode({ kind: 'registry', name: 'minecraft:blocks', more: false, ids, dummied: [], overrides: [] });
+  const chunkLength = 0x100000 - 0x50 - 1;
+  const preamble = new Uint8Array(12);
+  preamble.set([6, ...Buffer.from('FML|HS'), Math.ceil(registry.length / chunkLength)]);
+  new DataView(preamble.buffer).setInt32(8, registry.length);
+  function prime() {
+    const errors = [], snapshots = [];
+    const session = createRemoteClient({ mods: new Map(), send() {}, reject: reason => errors.push(reason),
+      injectSnapshot(snapshot) { snapshots.push(snapshot); return []; }, complete() {} });
+    session.receive({ channel: 'FML|HS', bytes: encode({ kind: 'serverHello', dimension: 0 }) });
+    session.receive({ channel: 'FML|HS', bytes: encode({ kind: 'modList', mods: new Map() }) });
+    session.receive({ channel: 'FML|MP', bytes: preamble });
+    return { session, errors, snapshots };
+  }
+  const good = prime();
+  for (let offset = 0, index = 0; offset < registry.length; offset += chunkLength, index++) {
+    const chunk = registry.subarray(offset, offset + chunkLength);
+    const fragment = new Uint8Array(chunk.length + 1);
+    fragment[0] = index; fragment.set(chunk, 1);
+    assert.equal(good.session.receive({ channel: 'FML|MP', bytes: fragment }), true);
+  }
+  assert.deepEqual(good.errors, []);
+  assert.equal(good.snapshots[0].get('minecraft:blocks').ids.size, ids.size);
+  assert.equal(good.session.state(), 'PENDINGCOMPLETE');
+  const bad = prime();
+  bad.session.receive({ channel: 'FML|MP', bytes: Uint8Array.of(1, 3) });
+  assert.match(bad.errors[0], /invalid multipart.*part/i);
+  assert.equal(bad.session.canJoin(), false);
+});
