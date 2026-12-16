@@ -1,928 +1,713 @@
-# forgejs — running real Forge jars, dynamically, in the page
+# ForgeJS: a browser port of Minecraft Forge 1.12.2
 
-The goal, stated so it can be checked: **pick Forge jars in the launcher, and
-they run — the jar's own code, not a reimplementation of what the jar does.**
-No baked client per modpack, no per-mod hand-writing.
+ForgeJS runs original Forge 1.12.2 mod JARs against Potato Launcher's browser
+client. It interprets a mod's JVM bytecode and connects it to ported Forge APIs
+and the running Minecraft client. A ported API is shared by every mod that
+calls it; there is no separately compiled Minecraft client per modpack.
 
-## Why this shape
+ForgeJS is not desktop Forge under a different launcher. It does not ship a
+full JVM, and it cannot assume that every class or method from desktop
+Minecraft survived compilation into the browser client. A JAR appearing in
+Mods confirms it is present in the launch configuration, not that its code ran
+successfully.
 
-Three routes were on the table:
+- [Launch an instance](#launch-an-instance)
+- [Using the native Mods screen](#using-the-native-mods-screen)
+- [Current Forge coverage](#current-forge-coverage)
+- [How a JAR runs](#how-a-jar-runs)
+- [Ported APIs and their limits](#ported-apis-and-their-limits)
+- [Development and testing](#development-and-testing)
+- [Troubleshooting](#troubleshooting)
+- [Source-file milestones](#source-file-milestones)
 
-| route | what it is | why not |
-|---|---|---|
-| JVM in the browser (CheerpJ-style) | run real Java Forge | a JVM draws nothing: LWJGL2 is native code over OpenGL, so this needs LWJGL → WebGL, which is the largest single thing Eaglercraft already did. You would rebuild the renderer bridge to run the game you already have running. |
-| Forge + TeaVM, built ahead of time | compile Forge-patched MC to JS | real Forge, real ASM — but it produces a *fixed* client build per modpack. Mods cannot be chosen at runtime. That is the thing being ruled out. |
-| Forge-in-JS with stubs | translate jars, stub what is missing | this is the failure mode to avoid: a stub returns `undefined`, the mod "loads", behaves wrong, and nobody knows why. |
+## Launch an instance
 
-What this does instead: **bind, don't pretend.** Every symbol a jar references
-must resolve to something real — either a class of the live client (through
-`ModAPI.reflect`, which exposes real constructors, methods, static fields and
-subclassing; `mods/Duck` already subclasses `EntityAnimal` and registers a
-renderer with it) or an implementation of the Forge API whose semantics are
-ported from Forge's own source. Anything unresolved is a **hard failure for that
-jar, with the symbol named**. Nothing is silently skipped, because a silently
-skipped symbol is how a port becomes a lie.
+1. Select **1.12.2 ForgeJS** for a launcher instance. It uses the existing
+   1.12.2 game with the ForgeJS launch patch, not a second game directory.
+2. In that instance's JAR panel, select which repository JARs to include or use
+   **Add jar** to supply your own. Check that you have the Forge build for
+   Minecraft 1.12.2.
+3. Launch through the instance. Opening the unpatched 1.12.2 game URL directly
+   does not load the ForgeJS runtime or apply the instance's mod selection.
+4. Open **Mods** from the Minecraft title menu or the in-game pause menu. If
+   a mod fails during startup, check the ForgeJS run report or the browser
+   console before assuming that opening Mods means it loaded.
 
-The one genuine boundary: **coremods**. A jar whose `FMLCorePlugin` / mixin
-config patches Minecraft's own bytecode cannot be supported by binding — there
-is no bytecode to rewrite at the point we run. Those jars are detected and
-refused **by name**, before anything else happens.
+The repository manifest describes distributed JARs. Local uploads are kept in
+browser IndexedDB by `jar-store.js`; uploading one does not add it to the
+repository or to another browser profile. The launcher assembles the selected
+classpath for the client document. Repository JARs use URLs, while local JAR
+bytes are passed in the launch configuration. Changing an instance's selection
+is a change for its next launch, not a way to hot-unload a running mod.
 
-## Status
+### Standalone preview
 
-| # | milestone | state |
-|---|---|---|
-| 1 | jar → contract: parse every class in the page, list `@Mod`, phases, handlers, every Forge and Minecraft symbol, assets, coremod markers | **done** (30 checks, `test/run.js`) |
-| 1b | **visible proof inside the client**: the epilogue spliced into the classes' own scope installs a Forge-shaped Mods button in the pause menu | **done** — `page/epilogue.js`, verified against the real client by `npm run test:live-client` |
-| 2 | Forge core in JS: `EventBus` (priorities, cancelable, `receiveCanceled`), `Configuration`/`Property`, the Forge pause menu, `Loader` phases | **in progress** — `eventbus.js`, `forge/config.js`, `forge/gui/ingamemenu.js` and `loader.js` are ported and tested; what is left is the emitter and the binding |
-| 2b | symbol resolution against the live client: class table from the bundle, inheritance-aware member lookup, srg bridge, per-class report | **done** — `symbols/`; AppleSkin goes from 3.4% to 98.3% of its `net.minecraft` calls with no new game code |
-| 3 | binding layer: symbol → real client class or Forge implementation, hard fail otherwise; wired to `ModAPI.reflect` in the page | |
-| 4 | emitter: the jar's own bytecode → JS classes (a class loader, not a `mod.js` scaffold — this is the part `tools/mod2efi` does not do) | |
-| 5 | **AppleSkin runs**: 9 handlers, HUD overlay + tooltip, hunger read from the client's real `FoodStats` | |
-| 6 | content mods: `GameRegistry`/`ForgeRegistries` + the jar's own `assets/` models and textures into the client's model loader | |
-| 7 | site: choose jars in the launcher, see the contract, mount the loader | |
+From the repository root, build the browser bundle and stage a Forge 1.12.2 JAR. Substitute your JAR path, its `@Mod` entry
+class, and its mod ID:
 
-| 5b | **Mixin, without a bytecode rewriter**: a jar's `zume.mixins.json` /
-`3dskinlayers.mixins.json` read into targets, `@Inject` points and refmap names,
-then placed as wrappers on the client's own methods | **done for the edges** —
-`forge/mixins.js` plans and applies `HEAD`/`RETURN`/`TAIL`; `@Redirect`,
-`@ModifyArg`, `@ModifyVariable`, `@Overwrite`, `@Accessor` are named as
-unsupported, never half-applied. `npm run test:live-mixin` puts a real jar's
-injections on the real client |
-
-Out of scope by nature, not by laziness: coremods/ASM and injectors that rewrite a
-method's body (a wrapper can add an edge to a method, not change a call inside
-it), **shaders**, anything that needs Forge's patched-binary Minecraft
-where the client has a different compiled shape (reported per symbol, never
-guessed).
-
-Renderer *formats* are a different question from renderer *mods*. A shader pack
-needs a GLSL pipeline this build does not have, so `isShaders` stays false and says
-so. A custom sky does not: it is a stack of PNGs and a properties file in a
-resource pack (`assets/minecraft/optifine/sky/world0/…`), and reading that is data,
-not surgery — `forge/customsky.js` reads it the way the client's own resource
-manager would, and reports what a pack ships (layers in order, the blend mode it
-asks for, and every part of the format it cannot honour) instead of drawing
-something else. The drawing half is the seam in `page/forge.js`; it is a facility
-of this port, never a claim that OptiFine itself runs here.
-
-## What milestone 1 already says about a real jar
-
-`node tools/forgejs/inspect.js AppleSkin-mc1.12-1.0.14.jar`:
-
-```
-mod: appleskin "" 1.0.14  @ squeek.appleskin.AppleSkin
-classes: 22
-phases: preInit(preInit), init(init)
-@SubscribeEvent handlers: 9
-  HUDOverlayHandler#onClientTick  <- TickEvent$ClientTickEvent
-  HUDOverlayHandler#onPreRender   <- RenderGameOverlayEvent$Pre  priority LOW
-  TooltipOverlayHandler#onRenderTooltip <- RenderTooltipEvent$PostText
-  ...
-Forge API symbols: 29      Minecraft symbols: 20
-coremod: no
-verdict: needs-forge-runtime — 29 Forge API symbols to provide, 20 Minecraft symbols to bind
+```sh
+node tools/forgejs/tools/build-page-bundle.js
+node tools/forgejs/tools/build-jar-preview.js \
+  path/to/mod.jar example.package.EntryPoint example_id
+python3 -m http.server 8051 --bind 0.0.0.0 --directory out/forgejs-jar-preview
 ```
 
-That list is the work order for milestones 2 and 3 — not a guess about what
-AppleSkin needs, but what its bytecode names.
+Open the server's URL and interact with the canvas if the browser is waiting
+for input. The builder writes `out/forgejs-jar-preview/index.html`; rerunning it
+for a different JAR replaces that entry point. Use separate output copies and
+ports if you need multiple previews at once.
 
-## Testing it in the launcher, today
+The standalone preview enables an opt-in native startup gate: it lets JAR
+pre-init run before the first native resource refresh, then resumes the client
+before init. The regular launcher path does not enable this preview gate.
+Report which path you tested, since they do not exercise identical startup
+ordering.
 
-There is a **1.12.2 ForgeJS** entry in the Versions tab. It is not a second
-client and there is no `game/1.12.2-forgejs` folder: the catalog entry carries
+## Using the native Mods screen
 
-```js
-{ id: '1.12.2-forgejs', base: '1.12.2', patch: 'forgejs', … }
+**Mods** opens a Minecraft `GuiScreen` with native widgets, drawing and input.
+Select a row to see the mod details, type into search to filter the list, and
+use the sort controls for the original or name-sorted order. **Done** or
+**Escape** returns to the screen that opened the list. The menu finds space
+among the buttons the client actually created, so exact placement can vary
+between the title screen, pause screen and different game layouts.
+
+The list uses launch metadata, including fields from `mcmod.info` when
+available. It does not execute a mod to get its name or description. A supported
+logo declared in JAR metadata can be decoded and uploaded as a native dynamic
+texture, then fitted within the Forge logo bounds. That texture belongs to the
+screen; it is separate from loading the JAR's world or HUD assets. A missing
+logo does not prevent the mod from being listed.
+
+**Config** and **Disable** are available through registered host callbacks.
+ForgeJS does not automatically discover and instantiate arbitrary Forge config
+GUI factories, and clicking a host Disable action is not an implementation of
+Forge class unloading. Use the launcher instance's JAR selection and relaunch
+when you need to change which mods are loaded.
+
+The list state lives in `forge/gui/mod-list.js`. `page/epilogue.js` creates and
+opens the actual screen inside the compiled client and owns its widgets, input,
+textures and navigation. Test the menu by opening it and interacting with the
+controls, not by checking a log message or a modification to the button label.
+
+## Current Forge coverage
+
+**522 of 695 upstream Forge 1.12.x Java source files (75.1%)** have a partial or
+complete ForgeJS counterpart. This is a breadth measure, not a measure of
+complete method coverage or working mods. The 50% milestone adds custom
+registries, model loading and baking interfaces, config controls and adapters,
+and world-generation helpers. The 55% milestone adds entity registration and
+renderer factories, biome and dungeon tables, versioned data fixes, animation
+state transitions, fluid-host and inventory adapters, selector dispatch,
+dependency graphs, timing samples, and byte-array GDiff support. The 60%
+milestone adds hosted FML handshake transitions and packet codecs, Forge
+binary patch records and application, server commands and chunk generation
+workers, Maven-style mod lists and repositories, and console formatting. The
+65% milestone adds class-file and cached annotation discovery, chunk I/O
+coordination, Forge blockstate variants and composite models, runtime network
+message handlers, and terminal command I/O. The 70% milestone adds classic
+and finite fluid simulation, config editing, animation rendering adapters, OBJ
+and Blitz3D loading, and item and fluid mesh generation. The 75% milestone adds
+hosted launch sequencing, class transformers, mod container and API resolution,
+client lighting and render services, startup prompts, and ZIP world backups.
+
+The port runs original JAR bytecode through client lifecycle phases and provides
+native Mods screen interaction, configuration, event dispatch, registry reads,
+and item, fluid, and energy APIs. Chromium checks exercise title-screen startup,
+search and sorting in the native Mods screen, logo rendering, host actions, and
+returning to the parent menu. The compiled-client harness also exercises the
+singleplayer server-to-client exhaustion update and HUD drawing. These are
+checks of ForgeJS features, not a list of supported mods.
+
+ForgeJS supports selected Mixin method-edge injections (`HEAD`, `RETURN`, and
+`TAIL`). Arbitrary ASM transforms and bytecode rewriting such as `@Redirect`
+and `@Overwrite` are outside that mechanism. Custom Skies and connected
+textures are supported resource-pack formats. Shader packs are not supported,
+and the hosted Forge handshake is not wired to the browser's network transport.
+
+### Coremod startup groundwork
+
+The startup loader now recognizes `FMLCorePlugin` declarations per JAR, reads
+loading-plugin annotations, and has an interpreter-backed pipeline for chaining
+`IClassTransformer` calls before a class definition is installed. Tests cover
+real plugin discovery and transformer declaration, plus class-definition
+ordering, exclusions and failure handling, and ordinary interpreter dispatch
+through a lazily defined transformed class. To diagnose an original plugin's
+startup dependencies, run:
+
+```sh
+node tools/forgejs/tools/probe-coremod.js <mod.jar> [library.jar ...]
 ```
 
-so `resolveGameUrl()` asks the same mirror for `game/1.12.2/index.html` that the
-plain 1.12.2 entry asks for, and `injectForgeJsIntoHtml()` patches the HTML the
-launcher was already rewriting.
+By default this command runs plugin startup only. Add
+`--transform <raw-name> <mapped-name> <input.class> <output.class>` to run the
+transformer chain on a single class file without starting the game.
 
-**The patch cannot be a script at the end of the body.** That page does not ship
-its classes as text: they sit in a `<script type="text/plain" id="eagler-js-0">`
-payload, and `eaglerRunJS()` decodes and evaluates them at runtime. A script
-appended at `</body>` runs in global scope and cannot see `nmc_Minecraft` or
-`jl_String` — the first version of this patch did exactly that, and the client
-launched looking completely unchanged. The launcher therefore does three things:
+With ASM 6.0 (`asm`, `asm-tree`, `asm-analysis`, `asm-commons`, `asm-util`)
+JARs in a directory, run the stock FoamFix regression:
 
-1. puts `page/epilogue.js` in the document, in a text/plain element, **before**
-   the `eaglerRunJS("eagler-js-0", …)` call;
-2. rewrites the one decode statement inside `eaglerRunJS` so the decoded text
-   goes through `__forgejsSplice(id, text)`, which appends the epilogue just
-   before the last `}))` of the client script — the end of the function body that
-   holds the classes;
-3. carries `page/boot.js` inline (fetched before the rewrite, so a patched
-   client does not depend on a second request) and sets `window.__forgejsConfig`
-   with the instance it was patched into.
-
-What you should see, on a 1.12.2 ForgeJS launch: a **Mods** button in the pause
-menu, full width, in the row Forge frees for "Open to LAN" (this client's own
-`initGui` leaves it empty — `Back to Game` is a row above, `Options…`/`Invite` a
-row below), a panel bottom-left reading `ForgeJS · 1.12.2-forgejs` with
-`menu: Mods button in (forge-lan-row via ju_ArrayList_add)`, and a
-`[forgejs] Mods button added into …` line in the console. Clicking Mods is the
-proof that code inside the client is running: the label becomes `Mods OK` and
-the console records the click.
-
-`forgejs.status()` answers with the instance, the client version, the
-client-script blob once the client hands its classes to its worker, and
-`bridge: { ok, added, where, how, handler, clicks, tries }`.
-
-`forgejs.ready` is false: no jar is executed yet, and the panel says so rather
-than implying otherwise.
-
-### Which jars a launch carries
-
-A launch carries a **classpath**, not one jar. The list has two sources:
-
-* **the repository.** `tools/forgejs/tools/list-jars.js` scans the repo for `*.jar`
-  and writes `tools/forgejs/jars.json`; the deploy runs it again so the published
-  manifest always matches the published files. Dropping a jar into the repository
-  is all it takes for it to appear — no code, no build step remembered by hand.
-  A jar is marked `forge` by the same reader that will read it (`mcmod.info` inside
-  it), and one that is not a Forge 1.12.2 mod is listed **by name with that
-  reason** rather than dropped: the Fabric build products in this repository share
-  the folder. The same reader names the `@Mod` class — from the annotation cache
-  when the jar ships one, and otherwise by reading class files for the `@Mod`
-  annotation — and flags a jar whose manifest says `MixinTweaker`/`MixinConfigs` as
-  a **Mixin mod**: this port runs the Forge events a jar asks for, it does not weave
-  bytecode, and a row that said nothing would read as a broken mod.
-* **this browser.** The launcher's instance panel has an **Add jar** button (and
-  drag-and-drop still works). The bytes go to IndexedDB (`tools/forgejs/jar-store.js`),
-  because a web page has no folder to copy into, and `Remove` takes them back out.
-
-The client runs in a *different document* — a blob page, or a window written after
-a fetch — so it cannot read the launcher's storage. A jar added here therefore
-travels as a `data:` URL in `__forgejsConfig.jars`, while a repository jar travels
-as an absolute URL. `page/forge.js` merges every jar into one file map (first jar
-wins a duplicate path, the way a classpath does), runs each `@Mod` class through
-its own `preInit`/`init`, and reports **per mod**: `run.mods` says which class,
-which jar and how many calls, and one mod stopping does not unload the rest.
-
-### How that is verified without a browser
-
-`npm run test:live-client` takes `game/1.12.2/index.html`, decodes the
-`eagler-js-0` payload **with the page's own decoder**, splices the real epilogue
-in at the same offset, and evaluates the resulting 61 MB client in a sandbox. It
-then builds a real `ju_ArrayList`, real `GuiButtonWithStupidIcons` and a real
-`GuiIngameMenu`, and asserts that
-
-* `typeof nmc_Minecraft` at the splice point is `function` — the splice is in the
-  class scope, which is the mistake that made the first launch a no-op;
-* the button is appended with the client's own `ju_ArrayList_add(list, item)`,
-  lands in the LAN row at `(W/2-100, H/4+72-16, 200×20)`, and the list's `$size0`
-  grows by exactly one;
-* the label is a real `jl_String` that reads `Mods`, with the donor's icons
-  cleared;
-* the click handler is installed on `$actionPerformed`, which is what
-  `GuiScreen.mouseClicked` actually calls (`$this.$actionPerformed(button)` —
-  patching `actionPerformed` does nothing), and clicking relabels the button to
-  `Mods OK` and counts the click.
-
-## SRG names: the reason this looked impossible
-
-A Forge mod jar is compiled against **SRG** names — `func_71410_x`,
-`field_71432_P` — because that is what Forge's reobfuscation leaves behind. This
-client is a TeaVM build of a *deobfuscated* 1.12.2, so its symbols are named
-`Minecraft_getMinecraft`, `FontRenderer_drawStringWithShadow`. Nothing is missing;
-the two sides simply use different naming schemes, and only MCP's mappings join
-them.
-
-Resolving AppleSkin with and without the table, same client, same code:
-
-| | without MCP | with MCP |
-|---|---|---|
-| `net.minecraft` method refs resolved | **5 / 59** (8.5%) | **58 / 59** (98.3%) |
-| methods resolved | 57 | 110 |
-| methods missing | 167 | 114 |
-
-The one reference that still does not resolve is Forge's own code, which is the
-loader's job, not the client's.
-
-* `tools/build-mappings.js` regenerates `data/mcp-1.12.2.json` from MCP stable_39
-  for 1.12.2 (`--csv <dir>` or `--download` from the MCP archive mirror). The
-  file holds 9,654 method names and 10,005 field names — names only, no code.
-* `symbols/srg.js` reads it: `isSrg()`, `method()`, `field()`, `translate()`, and
-  `renameMap()` in the shape `createResolver` already wanted.
-* `resolve-jar.js` uses it by default; `--mcp <dir>` overrides with CSVs on disk.
-
-## The interpreter
-
-`jvm/interp.js` executes the jar's own bytecode. It is one stack machine for
-**every** mod, which is the point: `invokevirtual` is implemented once, not
-translated per method shape.
-
-* Java's slots are honoured: a `double` takes two locals and two operand-stack
-  slots, with a hole marker for the second. Collapsing them works until a method
-  mixes doubles and references, then reads the wrong local silently.
-* Integer arithmetic wraps as Java's does (`Math.imul`, `| 0`), `dcmpl`/`dcmpg`
-  differ on NaN as they must, and `i2b`/`i2s` sign-extend.
-* Fields, calls, allocation and casts go through a `host` object, which is the seam
-  where the client's symbols get bound (next step).
-* Unimplemented opcodes (`invokedynamic`, `long` arithmetic, `jsr`, `wide`) throw
-  **by name** instead of computing something plausible.
-
-Against AppleSkin: **92 methods, 2,058 instructions, all decodable and all
-executable** — the decoder reports no desync and the opcode set covers 100% of
-what the jar contains. What is still missing is not instructions but bindings:
-every `getstatic` and `invoke*` in AppleSkin points at a client symbol that exists
-(it resolves) and has no JS entry point attached yet.
-
-## First light: a mod's own bytecode writes its own config
-
-`preInit` is where FML hands a mod its lifecycle event, and it is the smallest
-honest test of the whole stack — jar, interpreter, binder, Forge classes, event
-bus — because its result is a file.
-
-What runs today, with nothing written for any particular jar:
-
-1. the jar is opened and its classes modelled (`jvm/classes.js`);
-2. FML's order is followed: the mod class is instantiated, then `preInit` is
-   invoked on that instance with a `FMLPreInitializationEvent`;
-3. every call the bytecode makes is dispatched by *whether the jar ships the
-   class*: its own methods are interpreted, Forge's come from `forge/runtime.js`,
-   and the JDK (`String.equals`, `Math.max`) is bound because that is the mod's own
-   logic, not the client's;
-4. `MinecraftForge.EVENT_BUS.register(this)` is answered with a real registration:
-   the jar's `@SubscribeEvent` methods become listeners whose event type comes from
-   the descriptor and whose priority comes from the annotation;
-5. posting the event runs the mod's handler, which re-syncs its settings.
-
-The observable result, from `tests/forgejs-bind.test.js`:
-
-```
-# Configuration file
-
-# These config settings are client-side only
-client {
-    # If true, shows the hunger and saturation values of food ...
-    I:show.food.values.in.tooltip=1
-    ...
-}
+```sh
+FORGEJS_ASM_DIR=/path/to/asm-jars node --test tests/forgejs-coremods.test.js
 ```
 
-That file is written by the mod's bytecode through the ported `Configuration`,
-and reading it back works too — a value already in the file overrides the default,
-which is the difference between "we can write a file" and "the config system works".
+The test uses a synthetic class with Forge's `BlockStateContainer.createState`
+signature. It verifies that FoamFix adds `foamfix_mapper`, splices `createState`,
+and runs the new body through an ordinary interpreter call. A second fixture
+passes a non-null block across a dispatch slot, creates `FoamyBlockState`, and
+verifies that two state creations reuse the same `PropertyValueMapper`.
 
-Two conversion bugs this found, both the kind that look like the port failing:
+To compare the same dispatch fixture with and without the stock JAR in Chromium,
+build and open this standalone page (a successful run sets `window.result`
+with the two outcomes):
 
-* a JS `false` returned from `Loader.isModLoaded` is not the Java `int` 0, so
-  `ifne` branched on it and the mod believed an absent mod was installed. Returns
-  are now converted by their descriptor.
-* `Property.getBoolean` insisted the property be typed `B`, so a value written as
-  `I:name=0` read back as its default. It now parses the value, as Forge does.
-
-What is still unbound is named, in order: `runtime.unbound()` is the binding
-backlog, and it is empty for `preInit` — the first phase needs no client symbols
-at all. The rendering handlers are where `net.minecraft.*` starts.
-
-## init, and the wall that is the client itself
-
-`init` runs to completion as well — 25 interpreted calls, no unbound symbols — and
-the mod's static state is real: it opens its network channel, registers two
-messages on two discriminators, and registers five handlers on the event bus.
-
-Running it needed three things that are easy to miss and impossible to fake:
-
-* **`<clinit>` runs before a class is used.** A mod builds its channel and its
-  config object in a static initialiser, so calling a static method without one
-  sees `null` where the mod expects its own object. Classes initialise once,
-  superclasses first, as the JVM does.
-* **Networking exists even offline.** `registerMessage` must succeed and be
-  recorded; the client-to-server Forge route is not implemented, so those sends are
-  accepted and marked undelivered instead of pretending.
-* **The JDK is the mod's own language runtime** — `HashMap.put` answering the
-  previous value, `List.add` answering a boolean, an iterator running out,
-  `String.format`, `Locale.ROOT`, `DecimalFormat`. All of `forge/jdk.js`.
-
-Then the HUD path runs, and stops at exactly one thing:
-
-```
-runtime: client method (func_71410_x) net.minecraft.client.Minecraft.getMinecraft() is not bound
+```sh
+node tests/fixtures/build-coremod-browser.js /path/to/asm-jars /tmp/coremod-fixture.html
 ```
 
-That message is the seam. Three names stand between a mod and a pixel:
+This is a browser fixture, not an in-game test.
 
-| | | |
-|---|---|---|
-| `func_71410_x` | SRG, what the jar's bytecode says | `symbols/srg.js` |
-| `getMinecraft` | MCP, what Minecraft calls it | `symbols/resolve.js` |
-| `nmc_Minecraft_getMinecraft` | this client's symbol | the page at runtime |
+`jvm/native-coremods.js` supplies a dispatch adapter for compiler builds that
+preserve method boundaries: those builds must provide original class bytes and
+slot metadata, and route normal compiled calls through `dispatch`. Unchanged
+classes keep the compiled implementation; transformed calls keep the native
+receiver, with transformer-added instance fields stored per object. The test
+suite exercises the adapter with a fixture slot. The shipped TeaVM client has
+neither those generated slots nor matching transformable Minecraft definitions. Startup reports that missing backend explicitly instead of
+running a coremod as if it were a plain mod. This is groundwork, not verified
+in-game transformation support, and it does not change the milestone inventory.
 
-`forge/client.js` is the third column: `mount(owner, member, fn)` and `wanted()`.
-Nothing is mounted in Node because the client's methods are TeaVM code that needs
-its own runtime — so the honest state is "translated, resolved, not callable yet",
-and the error says so in MCP terms with the SRG name in parentheses.
+### Native integration checkpoint
 
-`minecraft.js` holds the Minecraft classes that are **values** — `ResourceLocation`
-is two strings and a `toString`, so a JS object behaves identically for everything
-a mod does with it, and the two strings can be copied into the client's own
-instance when it wants one. Classes with real client state are not there.
+Lifecycle wiring does not change the file inventory. The compiled client
+now posts client tick START and END from its own game loop, not a webpage
+timer. The integrated server posts its own tick phases, runs world workers on
+server ticks, and clears pending workers when it stops. The two logical sides
+keep separate event buses. World transitions and server saves emit world
+events, and native chunk load/unload emits chunk events; server chunk unload
+also updates active farmland water tickets.
 
-## Inside the running client: the client is the symbol table
+Resource managers call registered JAR listeners from their native listener
+list. Selective listeners receive the active Forge predicate through that
+callback. For explicit `ModelLoader.setCustomModelResourceLocation` item and
+metadata registrations, native atlas reload collects loader and dependency
+textures before stitching, then bakes against the stitched atlas. The native
+item mesher selects the resulting model. Models that cannot be loaded or baked
+leave vanilla rendering in place. `setCustomStateMapper` also routes explicit
+block-state mappings backed by custom loaders through texture stitching and
+baking with the block vertex format. Native block-model lookup selects the
+baked result by state. Held and GUI item rendering honor a custom baked
+model’s `handlePerspective` result, including a replacement model and an
+optional matrix. This does not implement every built-in Forge loader or replace
+all special renderers.
 
-The starter (`page/forge.js`) now does in the page what the Node runs did: it
-fetches the jar and the mapping table, builds the runtime and a `JarModule`, and
-runs `preInit` and `init`. Against the client that actually ships — decoded,
-spliced, and evaluated by `tools/forgejs/test/live-mod.test.js` — that is:
+In the integrated server, biome decoration posts pre/post events and consults
+Forge decisions for supported feature categories: flowers, grass, cactus,
+reeds, lily pads, dead bushes and pumpkins. Standard ore generation posts its
+own pre/post events and skips denied ore groups; sapling growth also honors
+`DENY`. The overworld generator exposes initialization events for its map and
+structure generators; replacements must be compatible with the concrete
+compiled generator type. Nether and End generation also expose compatible map
+and noise-generator replacement before their first chunk. Overworld and flat
+population, Nether population, and End population emit scoped pre/post events.
+Supported gates include lakes, dungeons, animals, ice/snow, Nether fire,
+glowstone, lava, magma and quartz, and End islands and gateways. Population
+pre-events bracket entry to the native call and do not promise Forge’s exact
+RNG checkpoint. Valid water tickets keep server farmland hydrated on its
+native update path; untracked blocks still use vanilla hydration.
 
-```
-[preInit] 11 calls so far
-[init]    25 calls so far
-[phases]  done: 25 interpreted calls, 0 unbound
-```
+## How a JAR runs
 
-with the config written through localStorage and **5,614 class names** taken from
-the client itself. Four pieces make that possible, and none of them is specific to
-a mod:
+### 1. Read the mod contract and stage the client
 
-* **A field is `$name` on the object.** TeaVM emits `this.$player`, so an SRG
-  field reference is three steps: `field_71439_g` → MCP `player` → `$player`. The
-  middle step is the mapping table, the last is a property read — nothing that
-  can suspend, which is why fields work everywhere methods cannot yet.
-  Where this build disagrees with MCP stable_39 (`fontRenderer` is
-  `$fontRendererObj`), that is data in `symbols/field-aliases.js`, verified
-  against the client's own field list, and a field that is neither is *named* in
-  the error instead of arriving as a null.
-* **`getResolution()` comes from the client.** Forge hands its overlay events a
-  `ScaledResolution`; the client keeps exactly that object at
-  `Minecraft.$scaledResolution`, updated every frame, so the event carries a view
-  of the client's own numbers rather than a second calculation that could
-  disagree with the screen.
-* **`java.lang.reflect`, because mods read private client state.** `forge/reflect.js`
-  answers `ReflectionHelper.findField(FoodStats.class, "foodExhaustionLevel",
-  "field_75125_b", "c")` with the list of names, and `Field.getFloat(player)` with
-  the first of them that exists on the object. A `Method` invokes back through the
-  same seam as a direct call.
-* **Statics come from the client's own scope.** A client static is
-  `jsClass_method` — a plain function declaration inside the client's function
-  body, so nothing outside that body can reach it by name. The epilogue is inside
-  it, which is the whole reason it exists: `forgejsClient.lookup(name)` evaluates
-  the name there and returns the client's own function. The java class → js class
-  direction is the client's own obfuscation map
-  (`nleit_TeaVMRuntimeDeobfuscator_getAllClasses`), decoded in the page; the
-  classes this build moved to another package are `symbols/aliases.js`. Nothing
-  is generated and nothing is guessed: a name that does not resolve is reported.
+`jar-meta.js` reads metadata for the launcher and Mods screen. `contract.js`
+looks at class files and annotations to discover mod entry points, phase
+handlers, subscribers, external references and coremod markers. The two jobs
+are different: metadata helps display a JAR, while class analysis determines
+what it asks the runtime to execute.
 
-**The client's classes are not page globals.** The client is evaluated as one big
-function body, so `nmc_Minecraft`, `nmc_Minecraft_theMinecraft` and friends are
-bindings *in that function's scope*. The page read `window.nmc_Minecraft_theMinecraft`,
-which is undefined in a browser — and the sandbox agreed with the page only because
-the fake client was a global there. The result was a launcher that reported "waiting
-for a running game: the client has no ScaledResolution yet" while the game was
-running. Everything on the page now goes through the epilogue's
-`forgejsClient.lookup(name)`, `window[name]` is a fallback that is never first, and
-the sandbox reaches its fake client the same way so it can fail the same way.
+Inspect a Forge JAR without opening Minecraft:
 
-**A client method takes its receiver as its first parameter.** The client's
-methods are scope functions in the same body, written the way TeaVM emits them:
-
-```js
-function nmep_EntityPlayer_getFoodStats($this) { return $this.$foodStats; }
+```sh
+node tools/forgejs/inspect.js path/to/mod.jar
+node tools/forgejs/inspect.js path/to/mod.jar --json
 ```
 
-They are *not* properties of the object. So an instance call has to be
-`nmep_EntityPlayer_getFoodStats(player)`, and a static call has to be bare — the
-seam in `forge/client.js` decides that from whether the call has a receiver. The
-first launch that reached the overlay reported
-`stopped at Cannot read properties of undefined (reading '$foodStats')`: a raw
-TypeError from inside the client, because the call had dropped its receiver and
-`$this` was `undefined`. The sandbox had missed it by faking the client with
-`player.$getFoodStats = function () { … this.$foodStats … }`, a shape this build
-does not have; it now stands up the same scope functions, so the mistake fails in
-`npm test` instead of in a world.
+A static inventory lists what the bytecode references, including paths a mod
+might not take. It neither proves those references are bound nor demonstrates
+that a mod fails on every unresolved reference listed. Check the actual run
+report to see which path it took.
 
-**An inherited method is declared by the class that owns it.** A jar names the
-class it *called* — `EntityPlayer.getHeldItemMainhand` — while the build emits the
-method on the class that declares it, `nme_EntityLivingBase_getHeldItemMainhand`.
-So the resolver tries the owner's own js name first, then the member's single
-declaration in the client's table. "Single" is the whole rule: a name this build
-declares in exactly one class is that method, and a name it declares in several is
-reported instead of guessed at. The substitution is recorded in the report
-(`run.inherited`) so a reader can see which symbol answered.
+The launcher supplies the instance data to the patched game document. That
+document loads the page bootstrap plus the runtime bundle. The epilogue is
+inserted inside the decoded client script so it can access TeaVM's game
+symbols in their real scope. A global script appended after the client loads
+cannot reach those declarations just because they have recognizable names.
 
-**The client is a different document.** The launcher page loads `jar-meta.js` as a
-script; the client runs in a blob (or a window written after a fetch), where that
-global does not exist. The first launch of this stage reported exactly that —
-`Load: stopped at no jar reader in the page (jar-meta.js)` — so the jar reader now
-travels in the patched document with the runtime and the starter, like everything
-else that has to be there.
+### 2. Initialize classes and interpret mod code
 
-**The frame hook.** A probe from a timer can only ask "is there a game yet". The
-loader now wraps the client's own HUD render — `nmcg_GuiIngame_renderGameOverlay`,
-a plain function declaration inside the client's body, replaced by a direct `eval`
-assignment from the epilogue (strict mode forbids eval from *creating* bindings in
-that scope, but assignment resolves to the existing one). The wrapper runs the
-client's code first, unchanged, then hands the frame to the page if the frame did
-not suspend; three failures and it stops rather than costing a frame forever. The
-live client proves the assignment works in the real scope (24 checks), because that
-part cannot be tested anywhere else.
+`jvm/classes.js` represents JAR classes and their members. `jvm/interp.js`
+executes bytecode, maintaining locals, the operand stack and JVM value widths.
+`jvm/bind.js` handles class initialization and invocation across JAR and host
+objects. Method descriptors distinguish overloads and describe what crosses
+the Java/JavaScript boundary. That distinction matters for APIs such as
+`List.remove(int)` and `List.remove(Object)`, which have the same source name
+but different behavior. The interpreter supports the instructions and standard
+library paths implemented in the port, not the whole JVM or JDK.
 
-**Methods this build pruned.** A TeaVM build keeps only what something inside it
-calls. `TextureManager.bindTexture` exists as `bindTexture(ITextureObject)` but not
-as `bindTexture(ResourceLocation)` — which is the one every 1.12.2 overlay calls and
-the one that *loads* a texture. `forge/shims.js` writes the pruned method back in
-vanilla's terms (`getTexture` + `GlStateManager.bindTexture`), distinguishes the two
-overloads by the argument, and where the client has no texture it names the missing
-location instead of binding whatever was left over. Loading it needs the jar's
-assets in the client's resource manager, which is the next piece of work.
+`page/forge.js` mounts client bindings and dispatches the supported lifecycle
+phases. `loader.js` and the runtime provide containers, sided proxies and
+related loader behavior. During a phase the mod can use its own JAR classes,
+ported Java libraries and Forge APIs. FML lifecycle payloads are distinct
+from gameplay events passed through `MinecraftForge.EVENT_BUS`.
 
-**`instanceof`, and the difference between "not yet" and "stopped".** A mod's
-`stack.getItem() instanceof ItemFood` decides whether it draws anything, and the old
-fallback answered *yes* for every object — which looks exactly like a mod that does
-nothing. The client links JS prototypes along the java hierarchy
-(`cls.prototype = Object.create(super.prototype)`), so a client object answers its
-own `instanceof`, a jar object answers from the jar's class chain, and only an
-object nobody claims falls back to "truthy".
+### 3. Bind Minecraft calls to the running game
 
-A frame is also allowed to be too early. A client method called on `null` is
-`the client has not made that object yet` — the HUD is measured before a world
-exists — so the frame hook skips it, the probe retries instead of failing, and a
-frame that later draws clears the earlier miss. The launch that reported
-`196 frames … stopped at getFoodStats() was called on null` was that: 196 good
-frames and one early one, with the menu reading the early one as the verdict.
+Minecraft bytecode references commonly use SRG names such as `func_71410_x`.
+The mapping table in `data/mcp-1.12.2.json` and `symbols/` translate and resolve
+those references against the compiled client's names and class hierarchy.
+`forge/client.js` is the call/field boundary. Known naming differences belong
+in aliases or explicit bindings, not in a guess based on a coincidentally
+matching method name.
 
-**Textures for assets the client never had.** A mod ships its own PNGs in its jar
-(`assets/<domain>/<path>`) and binds them exactly like a vanilla one —
-`TextureManager.bindTexture(new ResourceLocation(...))`. This build cannot answer
-that: the location overload was pruned, and the method that would load it
-(`SimpleTexture` → `TextureUtil.readBufferedImage`) *suspends*, because it goes
-through the client's async resource manager. So the port puts the texture into the
-client's GL state a different way, and reads nothing through the client:
+These are different failure cases:
 
-* the page decodes the jar's PNG with the browser (`createImageBitmap`) and uploads
-  it with plain WebGL into a texture **the client generated**
-  (`GlStateManager.generateTexture`), so the handle is in the client's own texture
-  map and its `bindTexture(int)` accepts it — a texture the page made on its own
-  would be a number the client has never heard of;
-* the first bind of a location that is still uploading is not a failure: it is
-  `pending`, the frame is skipped, and the menu says
-  `the overlay is ready; its texture is uploading (…)` instead of "stopped at";
-* a location that no loaded jar ships stays a named miss
-  (`the client has no texture loaded for …`), and a PNG that will not decode says
-  so rather than drawing whatever was left bound.
+- A mapping can exist even though TeaVM pruned the method from this build.
+- A scope function can exist but need a receiver, argument conversion, or an
+  exact descriptor to distinguish an overload.
+- A ported JavaScript value can behave correctly in the interpreter while a
+  native consumer needs a real compiled-client object or array.
+- A method may be callable at the right game phase but not from a timer. Some
+  TeaVM calls can suspend and need the client's scheduler and continuation.
 
-The upload trick is why the overlay now draws: the sandbox drives the whole chain
-(handle generated by the fake client, `texImage2D`, then the next frame binding it)
-and the live client proves the two statics it needs exist in that scope.
+When a member is unavailable, the useful report is the exact class, method or
+field, and descriptor. If the runtime can implement the missing operation in
+terms of verified native members, that belongs in a generic bridge. A missing
+binding should not be turned into a success return merely to push one JAR
+through startup.
 
-**Inheritance and overloads come from the client, not from a guess.** A jar calls
-`GuiIngame.drawTexturedModalRect(...)`; this build declares it on `Gui`, as one of
-three overloads that share the java name and are numbered by TeaVM
-(`nmcg_Gui_drawTexturedModalRect`, `…0`, `…1`). Two pieces of client data answer
-both halves: every class constructor carries `$meta.superclass`, so the hierarchy
-is walkable (and `$meta.name` — the *java* name — is null for classes no jar has
-reflected on, so the superclass is identified by its declared function name), and
-each js function's parameter count selects the overload the descriptor asks for. When
-two overloads share an arity the unsuffixed one wins, because that is the first
-declared; nothing is ever swapped for a call with a different shape than the jar
-made. The launch that reported `drawTexturedModalRect(IIIIII)V is not bound` is what
-put this in.
+## Ported APIs and their limits
 
-**A method the client only names once.** `ItemStack.isEmpty` is in this build, but
-as `nmi_ItemStack_func_190926_b`: MCP never named it, because nothing the build kept
-called it. So the resolver tries both spellings — the MCP name and the one the jar
-carried — and the client's own function table decides which exists.
+### Lifecycle, events and configuration
 
-**Values, from both sides.** A mod's `ResourceLocation` is used by the client's own
-code (`map.get(location)` asks `location.$hashCode0()`, `SimpleTexture` reads
-`$resourcePath`), so the model carries both spellings of one object: MCP names for
-the jar, `$`-names and `$resourceDomain`/`$resourcePath` for the client —
-`minecraft.js`, `bridgeClientNames`.
+`eventbus.js` provides listener registration, priority ordering and delivery
+rules including cancellation and `receiveCanceled`. `forge/gameplay-events.js`
+contains typed event and lifecycle payloads. A payload can have the correct
+constructor, inheritance and result handling without having a corresponding
+native engine firing point. This applies especially to terrain, render and
+server events. Constructible FML server payloads likewise do not establish
+that the integrated server emits the full Forge lifecycle.
 
-What the overlay probe does *not* do is invent a game. At launch the client has
-loaded but no world is open: there is no `ScaledResolution` and no player, and
-Forge would not have fired an overlay event either. So the probe waits, and says
-so —
+The configuration port reads and writes the Forge `.cfg` dialect and lets
+stored values override defaults. Mod metadata, loader state, version
+comparison/ranges and dependency parsing are available on supported paths.
+Those dependency utilities do not enforce the complete Forge dependency graph
+and ordering. Error counterparts cover message, cause and catch ancestry, not
+all enhanced Forge error formatting.
 
-```
-[hud] waiting: a running game: the client has no ScaledResolution yet
-```
+### Registries, crafting and gameplay helpers
 
-— which is a different state from "stopped at a missing symbol", and the Mods menu
-shows which one it is. The next step is to post the event from the client's own
-HUD render, where both exist by construction.
+Read-only views expose vanilla registry keys, values, iteration and reverse
+lookup over native entries. The views are not a general Forge registration,
+remapping or synchronization implementation. Ore dictionary lookups, brewing
+and furnace APIs cover ported data and operations; not every native crafting
+or brewing call is redirected through those APIs. `RecipeMatcher.findMatches`
+computes a one-to-one assignment of inputs to recipe predicates. It does not
+register a recipe or install a crafting hook.
 
-```
-npm test              # 20 suites, page included
-npm run test:live-mod # the mod, running in the client that ships
-```
+### Item, fluid and energy storage
 
-## The rule: port the API, not the callers
+`ItemStackHandler` tracks slots, limits, insertion remainders and extraction.
+Simulation lets a caller check a transfer without changing inventory or NBT.
+The range and combined wrappers translate slot indices, the sided wrapper
+checks directional rules, and player and entity equipment wrappers reach the
+appropriate native inventory or equipment slots when the client exposes them.
 
-Forge is a contract, and the way to run Forge mods is to honour it:
+`FluidTank` handles transfer, NBT, fill/drain controls and live tank properties.
+Empty and void handlers retain no fluid. Concatenated handlers try children in
+order and keep a drain to one fluid; fluid-map handlers route typed requests
+by fluid. Item fluid handlers store fluid in the passed item's NBT. The partial
+and all-or-nothing templates have different transfer rules and support
+consumable and swap-empty variants. Energy storage implements capacity and
+transfer limits, also with simulation.
 
-* a jar declares `@Mod(modid = ..., version = ...)`, and FML constructs its
-  `@Mod.Instance` object, injects `@Mod.Metadata` / `@SidedProxy`, and calls
-  `preInit` / `init` / `postInit`;
-* it then asks to be told about events through `MinecraftForge.EVENT_BUS`,
-  `@Mod.EventBusSubscriber`, `@SubscribeEvent`, and the registry events;
-* everything else it does is ordinary Minecraft and Forge API calls, and those
-  are what has to exist and behave.
+The capability manager registers a
+capability by its interface type and supplies its factory and NBT storage hooks.
+It scans JAR annotations for static capability fields and callbacks, and injects
+registered capabilities at those sites. A dispatcher queries explicit providers
+in order (parent first) and serializes those that implement the NBT contract.
+Native world and chunk load and integrated-server entity hooks gather providers
+via `AttachCapabilitiesEvent`. Supported native hosts without a lifecycle hook
+gather them on the first capability query. Providers are scoped to each runtime
+and object instance. Typed JAR subscribers with a concrete class argument are
+filtered by the event’s declared generic type. Native `ForgeCaps` persistence,
+stack copy propagation, and item-supplied default providers are not wired. Stock
+stacks do not gain a fluid capability just because the item fluid handler exists.
 
-So **no loader path may know a mod by name.** No `if (mod.id === ...)`, no
-special case for the two or three classes one jar happens to touch, no "this mod
-needs these five methods" table. If a mod fails, the fix is the missing piece of
-the API it called — because that piece is missing for **any 1.12.2 mod**, and the
-next jar will need it too. `tests/forgejs-generic-loader.test.js` enforces this:
-no file under `tools/forgejs/` (outside its own test fixtures) may name a mod,
-and the in-client shim may not branch on a mod id.
+### Model states, transforms and block properties
 
-What *is* mod-specific is data, and stays data: which jars to show in the list,
-which jar a test fixture uses. Those never decide behaviour.
+Model states can look up named or wrapped parts, apply a default state, compose
+transforms, and scope a state to the indexed children of a multi-model state.
+The transformation counterpart covers matrix and component construction,
+composition, inversion, and transforming vectors. General decomposition of
+arbitrary matrices and the full set of rendering conversions are separate
+paths. Joint clips provide identity or delegate sampling to a model clip; they
+are usable without installing a full animation state machine.
 
-### Mod resources: one pack per mod, and 1.12.2 does not show it
+Baked model wrappers forward calls to an existing model. That is distinct
+from registering model loaders or wiring into native model baking. Unlisted
+float properties support range and predicate validation, and a property adapter
+exposes a listed property's name, type and allowed values through the unlisted
+contract. Registry delegates keep a type and a name while allowing their
+referent to change. They are not a native registry remapping pipeline.
 
-A mod's textures and lang files are resource-pack files under `assets/<modid>/`,
-and Forge makes them work by wrapping each mod jar in an `IResourcePack`
-(`FMLFileResourcePack`) and handing it to Minecraft alongside the other packs.
-`forge/packs.js` is that wrapper, plus the `FMLClientHandler` lookup table.
+### Crafting, config elements, and explicit world services
 
-The Fabric comparison is worth answering precisely, because it looks the same and
-is arranged differently:
+The crafting API registers condition, ingredient, and recipe factories separately.
+A JSON context resolves mod-local names and ingredient constants. Compound
+ingredients aggregate alternatives; ore ingredients read live ore registrations;
+NBT ingredients compare item identity, damage, and the item's shared tag without
+comparing stack count. Shaped ore recipes check offsets and mirroring, and
+shapeless recipes use an assignment matcher so an overlapping ingredient does
+not consume the only input another ingredient can use. The factory API does not
+by itself scan the client's recipe assets or install native recipes.
 
-| | Fabric | Forge 1.12.2 | Forge 1.13+ |
-|---|---|---|---|
-| packs | one per mod | one per mod | one per mod |
-| shown in the Resource Packs screen | yes, as one **"Fabric Mods"** marker | **no — invisible** | yes, as **"Mod Resources"** |
-| can the player disable mod resources | no | no | no |
+Config elements expose categories, visibility, typed property lists and defaults.
+Dummy elements provide configurable entries without needing a backing file.
+These are the models that a config screen can consume, not a new screen renderer.
+Vertex consumers can forward metadata, transform positions and normals, and
+assemble four vertices into a quad. They are explicit rendering APIs, not a
+replacement for native model loading or tessellation.
 
-So the "Fabric Mods" row you see is a *placeholder for hidden packs*, added
-because modern Minecraft's pack list needs something to click. 1.12.2 predates
-that: mod packs go into Minecraft's default pack list, which is always on and is
-never drawn. A faithful 1.12.2 port therefore gains **no row** in that screen —
-adding one would be a Fabric-ism, not Forge.
+Selective reload supplies resource predicates to compatible reload listeners.
+Ticket managers support validation, invalidation and master/secondary chunk
+membership. Explicit farmland queries are scoped to their server world. Worker
+callbacks can yield until the next tick; tick and unload calls are explicit,
+not new hooks installed on the stock server. Fluid blocks can be wrapped as
+handlers with simulated placement or drainage. The username cache uses the
+virtual game directory and exposes a read-only snapshot.
 
-Priority is user packs, then mod packs, then vanilla, which is what lets a
-resource pack retexture a mod while a mod still retextures vanilla.
-`tests/forgejs-resource-packs.test.js` checks that order, that a miss is `null`
-rather than an exception, and that the pack is not listed.
+### Custom registries, model loading, and configuration controls
 
-`jar-meta.js` also counts what each jar would contribute (`resources: {assets,
-data, textures, lang}`), and the Mods menu prints it — for AppleSkin, one file:
-`assets/appleskin/textures/icons.png`, the hunger icons its HUD draws. That single
-texture is the whole resource-pack surface between AppleSkin and a working overlay.
+`RegistryBuilder` creates an explicit Forge registry with a type, name, ID range,
+and optional default entry. Registry stages support key and type lookup,
+callbacks, and snapshots. Namespaced wrappers expose these registries through
+Minecraft's registry method shapes. Registration and missing-mapping event
+payloads carry the registry's generic type; missing mappings support per-mod
+filtering and validated remap targets. These are explicit registries and event
+contracts, not a native save migration or a replacement for the client's
+vanilla registries.
 
-### The Mods menu, and where the mod list comes from
+Custom model loaders can opt in to locations, cache returned models, and
+contribute dependency and texture lists to registered item models. The registry can detect competing
+loaders and alias cycles. Perspective wrappers and baked item models expose
+camera transforms and GUI-specific quads. The vertex helpers pack and unpack
+attributes and write completed quads to a buffer. These paths do not replace the compiled client's entire asset pipeline.
 
-The pause menu's **Mods** button opens a real menu, laid out like Forge's own mod
-list: the mods on the left with their versions, the selected one's details on the
-right (name, version, modid, Minecraft version, credits, authors, description,
-file), a Done button at the bottom, and Up/Down walking the list.
+Forge config controls provide button text fitting, checkbox toggling, Unicode
+labels, slider callbacks, and tiled button backgrounds. Field wrappers and
+type adapters connect reflected config fields to backing properties. The world helpers post to the appropriate Forge bus; supported native generation sites are listed in the integration checkpoint above.
 
-It is a **DOM overlay**, not a `GuiScreen`, and that is a safety decision, not a
-shortcut. Drawing inside the client means calling `nmcg_FontRenderer_drawString`
-and `nmcg_Gui_drawRect`, which TeaVM compiles as resumable functions: safe only
-while a runtime thread is live, and quietly fatal when a call suspends (see the
-next section). A DOM panel has none of that risk, uses the launcher's real
-Minecraft font (`resources/fonts/Minecraft.ttf`, passed to the page as
-`assetBase`), scrolls for free, and can draw a jar's **logo PNG** — which the GL
-path cannot do without a texture pipeline that does not exist yet.
+### Permissions and animation
 
-So: **images work in the mod list, textures in the world do not.** A logo from
-`mcmod.info` is turned into a data URL by the launcher and shown at 32×32; the
-mod's own in-game textures are still unread by anything.
+`PermissionAPI` supports registration after pre-init with a handler chosen
+through pre-init. Contexts describe the player, world, area, target or block;
+block state is looked up on demand. Operator checks require a trusted server
+adapter. Profile metadata supplied in the browser is not proof of operator
+status.
 
-The list is built **before the game starts**, by reading the jars themselves:
+The animation value classes support time expressions, constants, variables,
+composition, lazy parameter resolution and event ordering. They do not
+install an animation state machine or renderer/model pipeline. The JSON
+adapters for time values are not part of this ported subset.
 
-* `tools/forgejs/jar-meta.js` opens a jar in the page — central directory by
-  hand, `DecompressionStream('deflate-raw')` — and inflates only `mcmod.info`
-  and the logo, not the classes, which is 57 ms for both sample jars.
-* `mcmod.info` supplies what Forge would show: modid, name, version, authors,
-  credits, description, `mcversion`, `logoFile`. No metadata is invented: a jar
-  without `mcmod.info` is listed under its file name and says so in the footer.
-* Drop `.jar` files on the launcher and they are added to the list (deduplicated,
-  stored in localStorage). The sample jars in the repository are listed by
-  default so the menu is not empty on a fresh profile.
-* `window.__forgejsMods` carries the list into the client page; the menu renders
-  it. Nothing is executed, and the footer says exactly that.
+### Resources, rendering and networking
 
-### Where the Mods button goes, and why it is not a search
+Mod assets follow resource paths under `assets/<namespace>/`. Forge 1.12.2's
+mod packs are not intended to appear as a separate toggle in the
+Resource Packs screen. ForgeJS has selected mod pack and texture loading paths;
+this is not a guarantee that any JAR's custom atlas entries or models will
+load. Custom Skies and CTM read supported files from the game's mounted packs
+in resource-manager priority order. They do not infer what is active from
+repository files, display names or launcher storage.
 
-The pause menu has a hole Forge itself leaves for "Open to LAN" (`H/4+72-16`, full
-width), so the button goes there. The **title screen has no hole**: every row is
-full, and the logo sits *above* the first row — so "find a free cell, searching
-from the top" lands on the logo, which is what the first attempt did.
+The HUD and tooltip integration uses native draw positions and game state.
+For the tested exhaustion path, the integrated game updates exhaustion on
+its server side and the mod sends a payload through the player's native
+connection. The client dispatches it to the JAR's registered message handler;
+it does not estimate exhaustion from movement. In supported singleplayer
+paths the server runtime is separate from the client runtime, so their JAR
+statics and listeners are not shared. This does not implement general
+client-to-server Forge messages, broadcasts, a full Forge mod handshake, or
+ForgeJS on Realms servers.
 
-The order is now the one a person would use, and every candidate is checked
-against the buttons the client actually put on screen:
+## Development and testing
 
-1. on the title screen, **Forge's own patch**: the 200-wide row that has no
-   sibling is split in two and the client's button keeps the right half. That is
-   literally what Forge does to the "Minecraft Realms" row, and it is why a
-   modded title screen says `Mods | Minecraft Realms` and not "Mods, under the
-   menu" — a row of our own at the bottom covers the copyright line and looks
-   bolted on;
-2. the two rows Forge itself frees (`forge-lan-row`, `forge-modoptions`);
-3. the left half of a half-width row whose right half is taken;
-4. a row of its own, directly under the lowest button the client drew;
-5. and only then a search, which also starts under the menu.
+### Where to work
 
-At 854×480 the title screen splits its `Credits` row: `Mods` at
-`(327, 216, 98×20)`, `Credits` moved to `(429, 216, 98×20)` — same size, same
-click handler, the row the client already had.
+| Path | Responsibility |
+| --- | --- |
+| `contract.js`, `inspect.js`, `jar-meta.js` | Mod contract inspection and launch metadata. |
+| `jar-store.js`, `jar-panel.js`, `tools/list-jars.js` | Local JAR storage, instance UI, repository manifest. |
+| `jvm/` | Interpreted classes, instruction execution, initialization and calls. |
+| `symbols/`, `data/mcp-1.12.2.json`, `forge/client.js` | Native class/member resolution and invocation. |
+| `forge/runtime.js`, `forge/loader-api.js`, `forge/versioning.js` | Main port dispatch, loader APIs and version handling. |
+| `eventbus.js`, `forge/gameplay-events.js` | Event bus and payload contracts. |
+| `forge/items.js`, `forge/fluids.js`, `forge/fluid-handlers.js`, `forge/energy.js` | Storage and inventory API counterparts. |
+| `forge/permissions.js`, `forge/animation-values.js`, `forge/recipe-matcher.js` | Contexts and permissions, animation values, recipe assignment. |
+| `forge/model-state.js`, `forge/capabilities.js`, `forge/property-api.js` | Model state and transforms, capability registration and dispatch, properties and registry delegates. |
+| `forge/crafting-api.js`, `forge/config-elements.js` | Factory dispatch, ingredients, ore recipes and config entry models. |
+| `forge/world-tickets.js`, `forge/selective-reload.js`, `forge/vertex-pipeline.js` | Explicit world tickets and workers, selective reload, and vertex consumers. |
+| `forge/custom-registries.js`, `forge/model-loaders.js` | Explicit custom registries, stage snapshots, model loading and perspective contracts. |
+| `forge/config-reflection.js`, `forge/config-widgets.js`, `forge/forge-helpers.js` | Config field adapters and controls; terrain and item-stack helpers. |
+| `forge/packs.js`, `forge/textures.js`, `forge/customsky.js`, `forge/ctm.js` | Resource and rendering paths. |
+| `forge/network.js`, `page/forge.js` | Network APIs and their startup/client integration. |
+| `forge/gui/mod-list.js`, `page/epilogue.js` | Native Mods screen and compiled-client hooks. |
+| `page/boot.js`, `page/runtime.js` | Page startup/diagnostics and generated browser bundle. |
 
-The client's real title-screen rows were read out of `nmcg_GuiMainMenu_initGui`,
-not guessed: `j = H/4+48`, three 200×20 rows at `j`, `j+24`, `j+48`, then a split
-row at `j+84` (98+98) and the language button at `W/2-124`. Every cell is taken,
-so at 854×480 the button lands at `(327, 280, 200×20)` — a row under the menu,
-covering nothing. `tools/forgejs/test/live-client.test.js` seeds exactly those
-rows and asserts the button overlaps none of them.
+Use upstream 1.12.x behavior as the reference for an API. Bind by owner and JVM
+descriptor. Test the real observable behavior: for a transfer, check both the
+simulation and the committed operation; for a new event payload, test the
+listener inheritance, cancellation or result as appropriate. Then test the
+native firing point separately if the change adds one. Avoid mod IDs as runtime
+behavior switches. Use mod-specific JARs as integration fixtures, not as API
+implementations.
 
-### The two seams a food overlay needs, and the tick it animates in
+### Test commands
 
-Forge's food support is three separate events, and a port that fires fewer of them
-draws half a feature:
+Run from the repository root:
 
-* `RenderGameOverlayEvent.Pre(FOOD)`, before the client draws the hunger row —
-  this is where the exhaustion underlay (the dark strip that grows as you get
-  closer to losing a hunger point) is drawn *behind* the icons;
-* `Post(FOOD)`, after that row — the saturation overlay and the food values;
-* `TickEvent.ClientTickEvent` — the "food you are about to eat" flash steps its
-  alpha here, so with no ticks it is a still frame at alpha 0.
-
-The epilogue therefore wraps `GuiIngame.renderPlayerStats` (the pass that draws
-food in this build) and hands the page `pre` and `post` callbacks, and the page
-posts Forge's client tick on a 50 ms timer — twenty a second, Forge's own rate.
-
-`RenderTooltipEvent.PostText` is the same idea one screen up: the epilogue wraps
-`GuiScreen.renderToolTip` (which is handed the `ItemStack`) and
-`GuiScreen.drawHoveringText` (which draws the box), and posts the event after the
-client has drawn it. The width and height are Forge's definition — the widest
-line and the box height, measured with the client's own `FontRenderer` — because
-the client does not hand those two numbers out and a constant would put the mod's
-numbers somewhere the tooltip is not.
-
-**`Pre(FOOD)` needs LWJGL.** It is the one draw in a food overlay that blends:
-`GlStateManager.color(1,1,1,.75)` then
-`GlStateManager.blendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)`, and
-those two constants live on `org.lwjgl.opengl.GL11`, a class no browser ships. A
-`getstatic` of an unbound static is a *named miss* and therefore a throw — so the
-exhaustion underlay stopped before it drew a pixel, while everything drawn at
-full alpha (which returns from `enableAlpha` before the blend call) worked. The
-numbers are OpenGL's, `770` and `771`, and `forge/runtime.js` now binds them
-alongside `GL12`…`GL30`, which is API, not a mod.
-
-A half of the food event that throws is no longer silent: the epilogue catches it
-inside the client so the frame survives, forwards it to the page, and the menu
-prints `one half of the food event stopped: <symbol>`.
-
-**The loader's line on the title screen.** Forge prints `Forge 1.12.2-… (2 mods
-loaded)` there, and it is the only place the answer is visible without opening a
-menu. The epilogue wraps `GuiMainMenu.drawScreen` and draws
-`ForgeJS <version> (<n> mods installed)` with the client's own `FontRenderer` and
-`Gui.drawString`, one line above the copyright, in Forge's yellow (`0xFFFF55`).
-
-**Two more classes of miss, found the same way.**
-
-*The client's texture map cannot be keyed by a jar object.* `bindTexture(ResourceLocation)`
-is a shim, and its first move is the client's own `TextureManager.getTexture(location)`
-— a java `HashMap` lookup with a `ResourceLocation` the *jar* made. Asking for that
-key can throw inside the client (a jar object has no java `hashCode`), and the throw
-used to take the whole frame with it. A lookup that cannot answer means "this
-location is not in the client's map", which is exactly the case the mod's own
-`assets/` are for; only a suspension is re-thrown. `forge/shims.js`.
-
-*A keyboard no browser has.* The tooltip gate is `Keyboard.isKeyDown(42)` on
-`org.lwjgl.input.Keyboard`. `forge/runtime.js` now answers it from the client's own
-platform input state (`nlei_PlatformInput_keyboardIsKeyDown`, via `forgejsClient.keyDown`),
-and keeps it a named miss when the page has no input state yet — "not held" would
-look exactly like a working gate. The upload also targets the client's own
-`WebGLTexture` (the `$ptr0` inside `EaglercraftGPU.mapTexturesGL`) instead of asking
-GL what happens to be bound.
-
-**The frame report says what was drawn.** "Drew nothing" and "drew where nobody can
-see" are the same picture, and a status line that only says "ran" cannot tell them
-apart. `C.hookDrawTrace` wraps the client's own `Gui.drawTexturedModalRect` (keeping
-each overload's declared arity, because this build separates them by it) and
-`forgejsRenderHalf` records the blits a half makes; the menu prints
-`pre drew 60x9 at (458,441) from sprite (21,18)` or `pre drew nothing`. It records,
-it never draws.
-
-**The title line is a *virtual* draw, and the string is a java String.** Rebinding a
-global function only reaches call sites that name it. `GuiMainMenu.drawScreen` is
-dispatched as `$currentScreen.$drawScreen(..)`, and its prototype entry came out of
-`$rt_wrapFunction3` at load time — so `C.wrapMethod` replaces the prototype entry,
-and wrapping the global name (the first attempt) reported "wrapped" and drew
-nothing. `Gui.drawString` and `FontRenderer.getStringWidth` take a `jl_String`, not
-a JS string: passing one is a `Cannot read properties of undefined (reading 'data')`
-inside the font, caught and reported as text nobody read. `$rt_str` is the client's
-own conversion and is what the line now goes through.
-
-What is verified where: `tools/forgejs/test/live-client.test.js` asserts both seams
-replace what the client actually dispatches, that the title line is drawn at
-`(854 - width - 2, 460)` in `0xFFFF55` with the version string, and that nothing is
-posted for a tooltip with no `ItemStack` behind it; `tools/forgejs/test/live-mod.test.js`
-gives the mod the objects Forge would (a Minecraft, a player at exhaustion 3.0, a
-texture manager) and checks the blit its own handler issues — `(458, 441)`, sprite
-`(21, 18)`, 60x9, after `blendFunc(770,771)`, with the mod's texture bound first and
-the vanilla icons rebound after — and that `Keyboard.isKeyDown(42)` answers from the
-client's input state; `tests/forgejs-page.test.js` posts the same `Pre(FOOD)` and
-checks the same numbers, including when the client's texture map throws on the
-location the jar made.
-
-### Never call a resumable client method from a timer
-
-The first version of the epilogue asked the client for its instance the obvious
-way — `nmc_Minecraft_getMinecraft()` — from a `setInterval` callback. TeaVM
-compiles any Java method that can suspend into a resumable function: it checks
-`$rt_resuming()`, and when a class initializer it touches suspends, it does
-`$rt_nativeThread().push($ptr)` and returns, expecting the scheduler to resume it
-later. Called from outside a TeaVM thread, that push lands on the game's own
-thread and corrupts the scheduler. The client then died at startup:
-
-```
-java.util.Date.setTime()  <- oall_Logger_dateInstance is null
-org.apache.logging.log4j.Logger.log()  <- EagRuntime.create()
+```sh
+npm run test:forgejs
+node --test tests/forgejs-{runtime,jvm,page,instance,loader-api,mod-list,storage-permissions,next-batch,model-capabilities,ticket-reload-crafting,custom-registries,50-api,55-api}.test.js
+node tools/forgejs/tools/build-page-bundle.js
+git diff --check
 ```
 
-because `oall_Logger`'s class initializer had been started (and its
-`$clinitCalled` flag set) but never resumed, leaving `dateInstance` null.
+The aggregate ForgeJS suite and the focused Node tests cover runtime behavior,
+launch configuration and startup integration without requiring a browser.
+The brace expansion in the focused command uses Bash; in another shell,
+pass the test paths explicitly. Rebuild `page/runtime.js` after changing its
+inputs. Do not hand-edit the generated bundle. `npm test` is the wider launcher
+suite and should be reported separately.
 
-So the epilogue only ever **reads fields**, and only calls client functions whose
-source shows no scheduler machinery (`isResumable()` in the epilogue). In this
-build the instance is the plain static `nmc_Minecraft_theMinecraft`;
-`getMinecraft()` is resumable and is not called. `ju_ArrayList_add` is a plain
-function, which is why appending through it is safe. The live test poisons
-`getMinecraft()` and fails if the epilogue ever enters it.
+For paths that require the compiled game, use the scripts defined in the root
+`package.json`:
 
-Three things that run only in the live test, because they need the real classes:
-the class name is `net.minecraft.client.gui.GuiIngameMenu` (TeaVM reports the
-Java binary name, not its own `nmcg_GuiIngameMenu`), the button list is a
-`java.util.ArrayList` the client grows through `ju_ArrayList_add`, and clicks
-arrive on `$actionPerformed`. Each of those was wrong in the first draft and
-would have looked exactly like "nothing changed".
-
-Regular mode opens the raw URL, which would skip the patch entirely, so a
-patched instance is launched as a blob even when Regular is selected.
-
-## What the symbol layer already says
-
-`node tools/forgejs/resolve-jar.js AppleSkin-mc1.12-1.0.14.jar <bundle> --mcp <mcp_stable dir>`
-
-```
-bundle  eag12.bin  (5778 classes, 5612 named, 5614 from the deobf table, 30680 functions)
-mapping 19659 srg names from MCP
-
-net.minecraft method references
-  flat owner#member      2/59    3.4%
-  with inheritance       58/59   98.3%
+```sh
+npm run test:live-client
+npm run test:live-mod
+npm run test:live-mixin
 ```
 
-Two facts that only come out of reading the client's own tables:
+Those harnesses exercise the compiled client and relevant JAR paths. They do
+not replace a browser test of a real world or menu interaction. For a Mods
+screen browser check, start at the title screen, open the list, select a mod,
+search, change sort direction, and return via both Done and Escape. For a logo
+check, use a JAR with a valid declared logo. Check Config/Disable separately
+with host actions installed; disabled controls without host actions are not
+a mod-load failure.
 
-- 2,933 of the 5,778 classes are **unnamed** in `$rt_metadata` — including
-  `Minecraft` and `GuiScreen`. Their names live in
-  `nleit_TeaVMRuntimeDeobfuscator_getAllClasses()`: a string pool plus
-  base64 five-bit varint indices into it. Parsing that is what turns
-  "class not in this client" into `nmc_Minecraft`.
-- the client is **not uniformly deobfuscated**: most symbols are
-  `Class_getFoodStats`, but some kept srg names (`nmi_ItemStack_func_190926_b`).
-  Resolution tries both, and reports which one it found.
-- `net.minecraft.client.renderer.GlStateManager` **does not exist** in this
-  build; the client's own copy is
-  `net.lax1dude.eaglercraft.opengl.GlStateManager`. That is in
-  `symbols/aliases.js`, declared by hand, because fuzzy name matching would be
-  a lie.
+## Troubleshooting
 
-The single remaining `net.minecraft` miss in AppleSkin is
-`FoodStats#func_75119_b` (`setFoodSaturationLevel`): the client pruned it,
-since nothing in the client calls it. The field is `$foodSaturationLevel`, so
-the port writes the field. That is the difference between "98.3% and a named
-gap" and "loads and behaves wrong".
+| Symptom | What to check first |
+| --- | --- |
+| No Mods button | Confirm you launched the ForgeJS instance instead of the raw vanilla URL. Check whether the client patch loaded. |
+| JAR is not listed | Check the instance's enabled JARs, Minecraft version and loader type; confirm local uploads are present in the current browser profile. |
+| JAR is listed, but does nothing | Check the lifecycle outcome and first exception. Metadata and a rendered logo do not exercise class initialization. |
+| Missing texture or model | Check whether it is a screen logo, a mod-JAR asset, or an active resource-pack asset. These follow different loading paths. |
+| Unbound method or field | Capture the exact owner, SRG/MCP name and descriptor, and whether the receiver was native or a JAR object if the log provides it. |
+| Preview works but launcher does not | Compare JAR selection, entry point and native startup ordering. The standalone gate is not enabled by the normal launcher. |
 
-## Files
+The browser console and `window.__forgejsRun` are useful for tracking per-mod
+startup. Include the JAR filename and version, the phase that failed, the
+first exception or unresolved symbol, and whether a title screen or actual
+world was reached. A section around the first failure plus the nearby call
+trace is more useful than an entire unfiltered console log. Native errors
+while the client is shutting down can be consequences of an earlier failure.
 
-- `bytes.js` — Buffer-shaped reads over a `Uint8Array`, so `mod2efi/lib/classfile.js`
-  is reused unchanged in the page (no forked parser; the `subarray`-must-stay-
-  adapted bug is covered by a test).
-- `contract.js` — jar files (`Map<name, Uint8Array>`, exactly what `packs.js`
-  produces from `DecompressionStream`) → the contract. Optional `resolve(name)`
-  callback turns it into pass/fail against the live client.
-- `inspect.js` — Node CLI wrapper.
-- `symbols/metadata.js` — the client's class table, read out of the bundle:
-  `$rt_packages`, `$rt_metadata`, and the deobf name table (base64 five-bit
-  varints into a string pool).
-- `symbols/resolve.js` — inheritance-aware `owner#member` resolution plus a
-  per-class report; srg and deobf symbol names, declared class aliases.
-- `symbols/aliases.js` — classes this build moved, listed explicitly.
-- `symbols/field-aliases.js` — fields this build spells differently from MCP
-  stable_39, listed explicitly and verified against the client's field list.
-- `symbols/metadata.js` — also `classesFromDeobf(raw)`: the same table built from
-  the *running* client's own obfuscation map, which is what the page uses.
-- `forge/shims.js` — methods this client build pruned but the 1.12.2 API has
-  (`TextureManager.bindTexture(ResourceLocation)` first), written back in vanilla's
-  terms from methods the build kept.
-- `forge/reflect.js` — `ReflectionHelper.findField` / `findMethod`,
-  `java.lang.reflect.Field` (`get`, `getInt`, `getFloat`, `set`, …) and `Method`,
-  over the same `$name` field seam.
-- `forge/client.js` — the seam: `mount`, `mountField`, `useStaticResolver`,
-  `field`, `wanted` (with `kind: 'method' | 'field'`), `fromClient`.
-- `forge/mixins.js` — Mixin as this port can honour it: `plan` reads a config's
-  `package`, its mixin entries (relative to the package even when dotted), each
-  mixin's `@Mixin` targets, its `@Shadow` fields and methods, its `@Inject`/`@At`
-  points and the refmap; `apply` asks a seam for each target method's address and
-  installs a wrapper that runs the jar's handler at the edge. The config's
-  `plugin` is honoured too (`shouldApplyMixin`), which is how one jar carries the
-  mixins of several game versions and declines the ones for this one.
-- `page/forge.js` — the starter: jar + mapping table, the runtime and a
-  `JarModule`, the client mounts, `preInit`/`init`, then the overlay probe (which
-  waits for a world rather than inventing one). Its whole outcome is
-  `window.__forgejsRun`.
-- `page/runtime.js` — the loader flattened into one script by
-  `tools/build-page-bundle.js`; regenerate after any loader edit.
-- `test/live-mixin.test.js` — a Mixin jar's config read and its injections placed
-  on the real client, with the wrapper shown to run the jar's handler
-  (`npm run test:live-mixin`).
-- `test/live-mod.test.js` — the starter and the real runtime inside the real
-  client's own classes, with the jar served from disk
-  (`npm run test:live-mod`).
-- `resolve-jar.js` — `node tools/forgejs/resolve-jar.js <jar> <bundle> --mcp <dir>`.
-- `eventbus.js` — `EventBus`, `ListenerList`, `Event`, `EventPriority` ported
-  from `fml/common/eventhandler`, including the priority markers in the cache
-  and `receiveCanceled` handling inside the listener (as `ASMEventHandler`).
-- `forge/config.js`, `forge/file.js` — `Configuration`/`Property` with the real
-  `.cfg` dialect; writes go through a File shim (IndexedDB in the page).
-- `loader.js` — `Loader`: `@Mod` containers, `@Instance`, `@SidedProxy`, the
-  phase order (`preInit`, `init`, `postInit`, `loadComplete`), with the active
-  container stamped around every phase so the bus can blame the right jar.
-- `page/boot.js` — what the launcher injects into a `1.12.2-forgejs` instance:
-  the status panel, the `createObjectURL` watch that finds the client's own
-  compiled script, and `window.forgejs`.
-- `page/epilogue.js` — the part that runs **inside** the client's compiled
-  script, spliced in by `__forgejsSplice`: finds `nmc_Minecraft`, waits for
-  `GuiIngameMenu`, clones a real button, and installs the Mods handler on
-  `$actionPerformed`. Everything it does is guarded: a broken button must cost
-  the button, not the launch.
-- `test/live-client.test.js` — the epilogue against the real client's own
-  classes, decoded and evaluated in node (`npm run test:live-client`).
-- `jar-meta.js` — the jar reader for the page: zip central directory by hand,
-  `DecompressionStream` for the inflate, `mcmod.info` and logos out of it.
-- `jar-store.js` — the jars added in this browser: IndexedDB, one record per file
-  name, bytes plus what the reader found in them.
-- `jar-panel.js` — the instance panel's jar list and **Add jar** button: the
-  repository's jars beside the ones added here, each saying where it came from.
-- `jars.json` / `tools/list-jars.js` — the manifest of `*.jar` files in the
-  repository, written by the script and refreshed by the deploy.
-- `test/../tests/forgejs-jar-*.test.js` — the store, the panel, the manifest and
-  what a launch carries out of them.
-- `page/boot.js` also owns `window.forgejsUI`: the Mods overlay (layout, list,
-  selection, Done/Esc), which reads `window.__forgejsMods`.
-- `forge/gui/ingamemenu.js` — Forge's pause menu from
-  `GuiIngameMenu.java.patch`: rows, button ids, `showInGameModOptions`, and a
-  collision check so a Forge slot that this client already uses (Invite, in the
-  Options row) is reported instead of drawn over.
-- `test/run.js` — runs the whole thing in a sandbox with **no Buffer, no process,
-  no require**, on the real AppleSkin jar. That is the page constraint, enforced.
+Treat Java library and native Minecraft errors as separate binding layers. For
+example, passing a Java regex call says nothing about whether a later native
+registry lookup succeeds. The regex bridge implements compilation, splitting,
+and selected matcher operations as shared runtime APIs.
 
-### Custom Skies and connected-texture pack source
+## Source-file milestones
 
-Both features use the pack objects passed to the running client's
-`SimpleReloadableResourceManager.reloadResources`, in the manager's highest-first
-priority order. For each supported mounted folder pack, reads use the game's
-`VFile2` with that object's exact `$prefix` and `$resourcePackFile` — the same
-path construction the native folder pack uses. No IndexedDB discovery, repository
-packs, launcher settings, name matching, or mod-JAR fallback is used by these
-features. Unmounted or unsupported packs are not substituted. File reads wait
-until the client is up, and a new resource reload replaces the previous snapshot.
-CTM still writes to the live atlas without requesting an atlas rebuild.
+The denominator counts Java source files under upstream Forge 1.12.x's
+production `net/minecraftforge` tree. A file with nested classes still counts
+as one. A reference with no implemented contract does not count. Extending a
+file already counted does not add another file, and Java-library shims,
+Minecraft bindings, generated bundles and native hooks add nothing to this
+numerator by themselves.
 
-### Item tooltip geometry and authoritative exhaustion
+| Files | Batch |
+| ---: | --- |
+| 60 | Baseline and initial world, block, entity and living event batch. |
+| 73 | Player events and the two native mod-list GUI counterparts. |
+| 105 | More entity-item, minecart and living event contracts. |
+| 139 | Client, chat, player, brewing and terrain events. |
+| 174 | Sound, gameplay, capability, UI and terrain events; fluid and energy APIs. |
+| 209 | FML lifecycle payloads, version utilities, loader metadata/helpers and errors. |
+| 244 | Permission/context types, item handlers and wrappers, fluid tanks and properties. |
+| 253 | Five fluid handler counterparts, three animation counterparts and `RecipeMatcher`. |
+| 278 | Fifteen model/state and joint-clip counterparts, five capability counterparts, three property counterparts and two registry delegates. |
+| 313 | 35 additional crafting, ticket, reload, vertex, config, fluid and utility counterparts. |
+| 348 | 35 additional registry, model, config, terrain, event and data counterparts. |
+| 384 | 36 world-data, entity, rendering, animation, inventory, selector, timing, graph and GDiff counterparts. |
+| 418 | 34 handshake, binary patch, command, repository and terminal counterparts. |
+| 453 | 35 discovery, chunk I/O, blockstate/model, runtime channel and terminal counterparts. |
+| 487 | 34 fluid block, config screen, animation, geometry and mesh counterparts. |
+| **522** | 35 launch, transformation, rendering, mod-container, startup and backup counterparts. |
 
-The compiled 1.12.2 `GuiScreen.drawHoveringText` takes the lines and cursor
-coordinates, then reads `GuiScreen.$fontRendererObj0` and offsets/clamps the text
-box. `RenderTooltipEvent.PostText` describes the drawn box (as in Forge 1.12.x's
-`GuiUtils`), not the cursor. The live-client fixture now compares the event
-against the native font calls near a screen edge. The live-mod fixture follows
-an item tooltip through the real jar to its food-icon blits, with canvas draws
-stubbed. `new ScaledResolution(Minecraft)` uses the existing client allocation
-and `ScaledResolution.update(Minecraft)`; `Float.compare` follows the client's
-NaN and signed-zero ordering.
+The [75% inventory](milestones/75-percent.txt) records 35 additions after 70%.
+`launchLifecycle` and `classTransformers` cover hosted launch sequencing and
+classfile access, side and optional API transforms. `blockLighting` and
+`clientRender` cover light sampling, ambient occlusion, cloud draw planning,
+render caches and client commands. `modContainers` resolves API packages and
+dependencies and exposes hosted class-loader and container adapters.
+`startupServices` provides queries, diagnostics, tracing and certificate
+fingerprints. `worldBackup` emits a standard stored ZIP, in memory, through
+the host filesystem adapter. It does not support ZIP64.
 
-The exhaustion rendering fixture supplies a nonzero value deliberately. It does
-not prove the live client receives one. Vanilla `SPacketUpdateHealth` contains
-health, food level and saturation, not exhaustion, and the compiled player's
-`addExhaustion` only updates the authoritative (non-remote) world. The jar's
-server-side `SyncHandler` sends `MessageExhaustionSync` via Forge networking.
-In singleplayer, the integrated worker loads the selected JARs and server-side
-ForgeJS runtime before continuing native startup. Forced same-thread mode also
-uses an isolated runtime, so server listeners and JAR statics do not overwrite
-the client ones. The compiled server posts `LivingUpdateEvent` at the head of
-the living update and `PlayerLoggedInEvent` after connection setup.
+### 75% wiring status
 
-`SimpleNetworkWrapper.sendTo` calls the registered JAR message's `toBytes`,
-prefixes the discriminator, and sends a native `SPacketCustomPayload` on the
-player's existing connection. The client uses the registered JAR's `fromBytes`
-and `onMessage`, including any task the handler schedules. Neither the server
-transport nor the HUD infers exhaustion from movement.
+- Browser client and worker startup now use JAR discovery and the launch
+  handler. The definition pipeline applies side and optional API transforms,
+  manifest access rules, and binary patches when the backend supplies them.
+  Discovery reads class bytes without defining them. Duplicate IDs fail startup; Minecraft
+  version mismatches appear as warnings to preserve existing 1.12-targeted
+  browser instances.
+- When a coremod-capable backend is supplied, the pipeline also invokes the
+  original plugin-declared access transformers and constructs declared mod
+  containers. The stock FoamFix browser fixture exercises that path. The
+  shipped TeaVM build still lacks the original class definitions and preserved
+  `createState` dispatch needed for normal gameplay. It still rejects a
+  coremod launch rather than silently running it without transforms.
+- Native chat dispatch runs registered client commands before sending text.
+  Native world-pass and block-layer calls scope the renderer context exposed by
+  `MinecraftForgeClient`, and the player FOV path posts `FOVUpdateEvent`.
+  The client merges Forge command candidates into the native tab-completion
+  response when vanilla sends a request. Local matches can also complete without
+  sending a request.
+  Dimension providers can replace native sky, cloud, and weather rendering via
+  `IRenderHandler`, with vanilla fallback when no handler is registered. The
+  Forge light pipeline is on by default. Set
+  `__forgejsConfig.forgeLightPipelineEnabled = false` before launch to use
+  vanilla lighting, or change the corresponding `ForgeModContainer` field
+  from a mod. The native hooks replace flat and smooth lightmaps and supply
+  smooth ambient-occlusion multipliers. Vanilla still handles geometry, tint,
+  and the final color writes.
+  Face batches reuse the last block’s light samples within each chunk rebuild.
+  Chromium verified both paths on terrain streamed by the integrated server
+  and meshed by the ordinary client render loop. The verification did not call
+  the block dispatcher directly or inject client chunks.
+- Full client chunk packets post `ChunkEvent.Load` after native decoding, not
+  when the empty chunk is allocated. Partial updates do not post load events.
+  Replaced or removed chunks and chunks discarded on world exit post unload
+  once per loaded chunk.
+- `forgejsClient.backupForgeWorld(folder)` writes a ZIP next to a stopped
+  singleplayer world's save through the same VFS as the save picker. The backup
+  runs in memory (128 MiB input limit), and is available from Edit World.
+  It requires `level.dat`, rejects overlapping backups of the same save, and
+  checks that the new archive exists in the VFS before reporting success.
+  **Restore Backup** in Edit World restores a ForgeJS ZIP from that directory
+  into a new save, without overwriting an existing world. The API is
+  `forgejsClient.restoreForgeWorld(zipFilename, newFolder)`. The restore checks
+  archive paths and CRCs before writing, verifies `level.dat` with the native
+  save loader, then adds the save to the world list. Reopen Singleplayer to
+  refresh the picker.
+- Injected containers with an accepted `registerBus` receive FML lifecycle
+  events on their own Guava-style channels. The integrated server emits startup
+  and shutdown callbacks. `Starting` runs after world and player-save setup,
+  before the server marks itself running; `Started` follows successful startup.
+- Interpreted `StartupQuery` uses browser dialogs on the client. The worker
+  needs an explicit `__forgejsConfig.startupQueryResult` (`confirm` or `cancel`)
+  for confirmations. Launch output from
+  interpreted Java `System.out` and `System.err` carries interpreter call-site
+  context when available.
+- A launch can pin the exact JAR bytes: set `sha256` on a trusted launch JAR
+  entry and optionally set `requireJarSha256: true` to reject unpinned JARs.
+  Pins are checked before archive parsing on both client and worker. A mod
+  declaring `@Mod(certificateFingerprint=...)` gets a fingerprint violation
+  event before pre-init when ForgeJS cannot establish a matching signer.
+  SHA-256 byte pins are not Java signer certificates. Java signed-JAR trust
+  verification and the desktop LaunchWrapper tweaker chain remain incomplete.
 
-The compiled-client test exercises worker bootstrap, native player exhaustion,
-JAR event handling, native packet framing across a TeaVM suspension, client
-packet decoding, and the HUD after the JAR's scheduled task. In a separate
-Chromium smoke test, moving and jumping in a real singleplayer world increased
-server exhaustion from zero and the client HUD grew an 11-pixel underlay.
-These hooks are not a full Forge server lifecycle or network stack: client-to-server messages, broadcasts, mod handshakes, and
-Realms servers are not added by this feature.
+The [70% inventory](milestones/70-percent.txt) records the additions in six
+hosted services. `fluidBlocks` handles displacement, finite quanta transfer,
+classic source recovery and container dispensing. `configScreens` provides
+validation, default/undo, selection, array editing and restart notifications.
+`animationRender` samples animation time and passes poses to item, entity and
+tile rendering adapters. `geometryModels` reads OBJ materials and BB3D chunks,
+and samples BB3D joint keys. `itemMesh` generates and pipes quads;
+`specialModels` builds item, bucket, fluid and missing-model geometry and
+provides delegate-based item model lookup. This is hosted coverage: the new
+flows do not yet replace the native renderer, config screens or world fluids.
+The BB3D path parses mesh and bone data but does not perform full in-game
+skinning, and the hosted fluid mesh is not a native fluid-render hookup.
+
+The [65% inventory](milestones/65-percent.txt) records the new hosted paths.
+`forge/mod-discovery.js` discovers entrypoints in stock AppleSkin, FoamFix and
+JEI JARs and reads cached FML annotation values. `forge/chunk-io.js` coalesces
+reads and separates data loading from main-thread chunk publication.
+`forge/blockstate-models.js` handles Forge marker-v1 properties, overrides,
+weighted submodels, smart variant hooks and layered quads. Runtime dimension,
+fluid and GUI packets and mod-version checking live in
+`forge/runtime-network.js`; `forge/server-console.js` supplies hosted prompt,
+completion and command handling. The tests use injected hosts: this does not
+switch the live loader, renderer, chunk store, multiplayer transport or console
+to the new paths.
+
+The [60% inventory](milestones/60-percent.txt) lists the new files. The hosted
+implementations are exposed under `createRuntime().hostedServices`:
+
+| Source family | Implementation | Verified behavior |
+| --- | --- | --- |
+| FML handshake and completion | `forge/handshake.js` | Packet widths and discriminators, channel registration, client/server state exchange, local login, registry and mod rejection. |
+| Class patcher | `forge/class-patches.js` | Read/write `.binpatch` records, Adler-32 checks, side selection, ordered GDiff application, cache isolation. |
+| Server commands | `forge/server-commands.js` | Command/alias dispatch, permission-filtered help, dimension and TPS queries, generation spiral and save backpressure, entity listing and transfer requests. |
+| FML libraries | `forge/library-repository.js` | Artifact paths and versions, linked snapshots, repository lookups, parent/child list flattening. |
+| Terminal formatters | `forge/terminal-format.js` | Section-sign formatting, warning/error highlighting, and logger-name pattern selection. |
+
+These are hosted services, not native integration: handshake tests use an
+in-memory transport, the patch manager takes **unpacked** Forge patch entries,
+commands take an injected server adapter, and repositories take an injected file
+store. The hosted patch manager does not load `binpatches.pack.lzma` or retrofit
+coremod dispatch into the shipped TeaVM client. No multiplayer login, automatic
+library installation, or native `/forge` command registration is claimed.
+
+The [55% inventory](milestones/55-percent.txt) lists only newly counted upstream
+files. These are working hosted paths, not a claim that all methods or vanilla
+call sites are wired. The biome and entity registries do not replace vanilla
+registries; the data fixer is callable but is not installed in the save pipeline.
+Renderer factories, selectors, animation state machines and profiling have no
+new automatic game hooks in this batch. GDiff supports in-memory patches, not
+Forge’s desktop class patch manager or every file/stream overload.
+
+The next integration checkpoint is 75% coverage; after the 100% file milestone,
+the remaining method and native-integration gaps still need separate verification.
+
+The [50% inventory](milestones/50-percent.txt) lists the 35 additions. It
+includes four previously uncounted crafting and advancement contracts.
+Additional work in a previously counted file, such as the JSON type adapters,
+does not increment the count.
+
+
+The [45% inventory](milestones/45-percent.txt) lists the 35 new upstream files
+one per line. The count is conservative: it excludes additional factory and
+advancement-predicate work, marker-only contracts, and the native
+`ResourceLocation` namespace binding.
+
+The 40% batch adds these distinct upstream counterparts:
+
+- **Model and joint contracts (15):** `HiddenModelPart`, `IModelPart`,
+  `IModelState`, `ITransformation`, `Models`, `TRSRTransformation`,
+  `MapModelState`, `ModelStateComposition`, `MultiModelState`,
+  `SimpleModelState`, `BakedModelWrapper`, `IClip`, `IJoint`, `IJointClip`, and
+  `JointClips`.
+- **Capabilities (5):** `Capability`, `CapabilityManager`,
+  `CapabilityDispatcher`, `ICapabilitySerializable`, and `CapabilityInject`.
+- **Properties (3):** `IUnlistedProperty`, `Properties`, and `PropertyFloat`.
+- **Registry delegates (2):** `IRegistryDelegate` and `RegistryDelegate`.
+
+Matrix and Optional runtime support, nested classes, and integration with
+existing provider interfaces are not counted as additional Forge files.

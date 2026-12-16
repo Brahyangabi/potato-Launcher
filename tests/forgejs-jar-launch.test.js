@@ -134,6 +134,14 @@ vm.runInContext(script, sandbox);
   check('the Fabric jar is not carried: it is not a Forge mod',
     !config.jars.some(j => /fabric-api/.test(j.name)), JSON.stringify(config.jars.map(j => j.name)));
 
+  const pinned = 'ab'.repeat(32);
+  const pinnedHtml = sandbox.injectForgeJsIntoHtml(html, '1.12.2-forgejs', {
+    mods: { list: [{ jar: 'fixture.jar' }, { jar: 'fixture.jar', sha256: pinned }] }, requireJarSha256: true
+  });
+  const pinConfig = JSON.parse(/window\.__forgejsConfig = (\{.*?\});/.exec(pinnedHtml)[1]);
+  check('launch carries the trusted pin once per JAR and preserves the strict policy',
+    pinConfig.requireJarSha256 === true && pinConfig.jars.length === 1 && pinConfig.jars[0].sha256 === pinned);
+
   const modsText = /window\.__forgejsMods = (\[.*?\]);window/.exec(out);
   check('the mod list is still injected', !!modsText);
   check('and it does not repeat the jar bytes in every entry',

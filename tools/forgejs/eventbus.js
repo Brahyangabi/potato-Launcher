@@ -190,7 +190,7 @@ function SubscribeEvent(target, method, eventType, opts = {}) {
   if (typeof fn !== 'function') {
     throw new TypeError('SubscribeEvent: ' + String(method) + ' is not a function');
   }
-  if (typeof eventType !== 'function' || !(eventType.prototype instanceof Event)) {
+  if (typeof eventType !== 'function' || !(eventType === Event || eventType.prototype instanceof Event)) {
     throw new TypeError('SubscribeEvent: event type must extend Event');
   }
   fn.$subscribeEvent = {

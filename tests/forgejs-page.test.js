@@ -80,6 +80,8 @@ function deobfTable(classes, methods) {
 /* the classes this sandbox's fake client answers, named the way the build names
  * them (the js name is the one the client's own table reports) */
 const deobfClasses = [
+    ['net.minecraft.util.NonNullList', 'nmu_NonNullList'],
+    ['java.lang.Object', 'jl_Object'],
     ['net.minecraft.client.Minecraft', 'nmc_Minecraft'],
     ['net.minecraft.entity.EntityLivingBase', 'nme_EntityLivingBase'],
     ['net.minecraft.client.gui.Gui', 'nmcg_Gui'],
@@ -98,6 +100,7 @@ const deobfClasses = [
  * is declared on `EntityLivingBase`, not on `EntityPlayer`, which is exactly the
  * case a jar has to be able to call. */
 const deobfMethods = [
+    ['gco_Ordering_from', 'from'],
     ['nmep_EntityPlayer_getFoodStats', 'getFoodStats'],
     ['nme_EntityLivingBase_getHeldItemMainhand', 'getHeldItemMainhand'],
     ['nme_EntityLivingBase_getHeldItemOffhand', 'getHeldItemOffhand'],
@@ -290,6 +293,16 @@ function makeSandbox(opts = {}) {
             clientCalls.push(name);
             return impl.apply(this, arguments);
         }; };
+        function NonNullList(delegate, fallback) { Object.assign(this, { delegate, fallback }); }
+        NonNullList.$meta = { name: 'net.minecraft.util.NonNullList' };
+        clientScope.nmu_NonNullList = NonNullList;
+        clientScope.jl_Object = Object;
+        clientScope.$rt_createArrayFromData = (_type, data) => ({ data });
+        clientScope.ju_Arrays_asList = nativeArray => nativeArray.data;
+        clientScope.nmu_NonNullList__init_1 = (delegate, fallback) => new NonNullList(delegate, fallback);
+        clientScope.nmu_NonNullList_func_191196_a = () => new NonNullList([], null);
+        clientScope.nmu_NonNullList_func_191197_a = (size, fallback) => new NonNullList(Array(size).fill(fallback), fallback);
+        clientScope.gco_Ordering_from = () => { throw new Error('wrong same-named method selected'); };
         scopeMethod('nmc_Minecraft_getTextureManager', $this => $this.$renderEngine);
         scopeMethod('nmep_EntityPlayer_getFoodStats', $this => $this.$foodStats);
         /* declared on the superclass, called on the player: the shape the build has */
@@ -493,6 +506,29 @@ function waitFor(sb, predicate, ms) {
         return r && (r.ok === true || r.error !== null || r.waitingFor);
     }, 8000);
     const richRun = rich.sb.__forgejsRun || {};
+    {
+        const assert = require('node:assert/strict');
+        const NNL = 'net.minecraft.util.NonNullList';
+        const type = 'Lnet/minecraft/util/NonNullList;';
+        const obj = 'Ljava/lang/Object;';
+        const factory = (name, desc, args = []) => rich.sb.__forgejsRuntime.invoke({ kind: 'invokestatic', owner: NNL, name, desc, args });
+        const empty = factory('func_191196_a', '()' + type);
+        const fill = { native: 'default' };
+        const fixed = factory('func_191197_a', '(I' + obj + ')' + type, [2, fill]);
+        const source = [{ native: 'first' }, { native: 'second' }];
+        const backed = factory('func_193580_a', '(' + obj + '[' + obj + ')' + type, [fill, source]);
+        source[1] = fill;
+        check('all NonNullList factory descriptors return native lists, not a same-named foreign method',
+            [empty, fixed, backed].every(value => value.constructor.$meta.name === NNL) && empty.delegate.length === 0 &&
+            fixed.delegate.every(value => value === fill) && backed.delegate.length === 2 && backed.delegate[1] === fill && backed.fallback === fill);
+        assert.throws(() => factory('func_193580_a', '(' + obj + '[' + obj + ')' + type, [fill, null]),
+            { $throwable: 'java.lang.NullPointerException' });
+        assert.throws(() => factory('func_191197_a', '(I' + obj + ')' + type, [-1, fill]),
+            { $throwable: 'java.lang.NegativeArraySizeException' });
+        assert.throws(() => factory('from', '()' + type), /not bound/);
+
+    }
+
     const richCalls = rich.sb.__clientCalls || [];
     if (process.env.FORGEJS_DEBUG) {
         console.log('  rich: ' + JSON.stringify({ stage: richRun.stage, error: richRun.error, ok: richRun.ok,

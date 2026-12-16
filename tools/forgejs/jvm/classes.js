@@ -37,7 +37,7 @@ function firstParam(desc) {
 function defaultOf(desc) {
   const t = String(desc || '');
   if (t === 'I' || t === 'S' || t === 'B' || t === 'C' || t === 'Z') return 0;
-  if (t === 'J') return 0;
+  if (t === 'J') return 0n;
   if (t === 'F') return 0;
   if (t === 'D') return 0;
   return null;
@@ -54,10 +54,14 @@ function model(cls) {
     const priority = ann.values && ann.values.priority && ann.values.priority.name
       ? String(ann.values.priority.name).toUpperCase()
       : 'NORMAL';
+    // Forge's generic event handlers compare the declared type argument to
+    // IGenericEvent.getGenericType(). A raw listener remains unfiltered.
+    const generic = /^\(L[^;<]+<L([^;<]+);>;\)V$/.exec(m.signature || '');
     handlers.push({
       name: m.name,
       desc: m.desc,
       eventType: firstParam(m.desc),
+      genericEventType: generic ? dotted(generic[1]) : null,
       priority: PRIORITIES.indexOf(priority) >= 0 ? priority : 'NORMAL',
       receiveCanceled: !!(ann.values && ann.values.receiveCanceled)
     });
@@ -90,6 +94,29 @@ class JarClasses {
     this.files = files instanceof Map ? files : new Map(Object.entries(files || {}));
     this.loaded = new Map();
     this.problems = [];
+    this.classSource = null;
+    this.localTransformer = null;
+  }
+
+  useClassSource(source, pipeline) {
+    if (this.classSource) throw new Error('A class definition source is already installed');
+    for (const name of this.loaded.keys()) {
+      if (source.has(name)) throw new Error('Class was resolved before coremod startup: ' + name);
+    }
+    this.classSource = { source, pipeline };
+  }
+
+  useLocalTransformer(transform) {
+    if (this.localTransformer) throw new Error('Local class transformer already installed');
+    this.localTransformer = transform;
+  }
+
+  readClassBytes(name) {
+    const key = dotted(name);
+    const local = this.files.get(key.replace(/\./g, '/') + '.class');
+    if (local) return local;
+    const source = this.classSource?.source;
+    return source?.has(key) ? source.read(key).bytes : null;
   }
 
   /** entry names, e.g. `com/example/ModMain` */
@@ -99,7 +126,7 @@ class JarClasses {
 
   has(name) {
     const entry = dotted(name).replace(/\./g, '/') + '.class';
-    return this.files.has(entry);
+    return this.files.has(entry) || !!this.classSource?.source.has(dotted(name));
   }
 
   /**
@@ -111,16 +138,30 @@ class JarClasses {
     const dottedName = dotted(name);
     if (this.loaded.has(dottedName)) return this.loaded.get(dottedName);
     const entry = dottedName.replace(/\./g, '/') + '.class';
+    const external = this.classSource;
+    if (external?.source.has(dottedName)) {
+      if (this.files.has(entry)) throw new Error('Multiple sources for class ' + dottedName);
+      const input = external.source.read(dottedName);
+      return external.pipeline.define(input.rawName ?? dottedName, dottedName, input.bytes,
+        (_, bytes) => {
+          const parsed = parse(compat(bytes), { annotations: true, invisibleAnnotations: true, lineNumbers: true });
+          if (dotted(parsed.name) !== dottedName) throw new Error('Expected definition for ' + dottedName);
+          const built = model(parsed);
+          this.loaded.set(dottedName, built);
+          return built;
+        });
+    }
     const bytes = this.files.get(entry);
     if (!bytes) return null;
-    const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const buf = this.localTransformer ? this.localTransformer(dottedName, input) : input;
     let parsed;
     try {
       /* Mixin's annotations are @Retention(CLASS), so they sit in
        * RuntimeInvisibleAnnotations: a reader that only asks for the visible ones
        * sees a mixin class with no target and an injector with no injection point. */
       parsed = parse(compat(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)),
-        { annotations: true, invisibleAnnotations: true });
+        { annotations: true, invisibleAnnotations: true, lineNumbers: true });
     } catch (e) {
       this.problems.push(entry + ': ' + e.message);
       return null;

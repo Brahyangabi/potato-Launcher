@@ -15,5 +15,20 @@
  * field, which is worse than a named error.
  */
 module.exports = new Map([
-  ['net.minecraft.client.Minecraft#fontRenderer', 'fontRendererObj']
+  ['net.minecraft.client.Minecraft#fontRenderer', 'fontRendererObj'],
+  ['net.minecraft.world.biome.Biome#decorator', 'theBiomeDecorator'],
+  ['net.minecraft.util.math.ChunkPos#x', 'chunkXPos'],
+  ['net.minecraft.util.math.ChunkPos#z', 'chunkZPos'],
+  ['net.minecraft.util.math.Vec3d#x', 'xCoord'],
+  ['net.minecraft.util.math.Vec3d#y', 'yCoord'],
+  ['net.minecraft.util.math.Vec3d#z', 'zCoord'],
+  ['net.minecraft.enchantment.EnchantmentData#enchantment', 'enchantmentobj'],
+  ['net.minecraft.enchantment.Enchantment#type', 'type3'],
+  ['net.minecraft.enchantment.Enchantment#name', 'name15'],
+  ['net.minecraft.item.crafting.Ingredient#matchingStacks', 'field_193371_b'],
+  ['net.minecraft.item.crafting.Ingredient#matchingStacksPacked', 'field_194140_c'],
+  ['net.minecraft.item.crafting.ShapedRecipes#group', 'field_194137_e'],
+  ['net.minecraft.item.crafting.ShapelessRecipes#group', 'field_194138_c'],
+  ['net.minecraft.item.crafting.ShapelessRecipes#recipeItems', 'recipeItems0'],
+  ['net.minecraft.item.crafting.ShapelessRecipes#recipeOutput', 'recipeOutput0']
 ]);

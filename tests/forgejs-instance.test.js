@@ -415,11 +415,20 @@ group('with no epilogue source the page is still loadable and says what is missi
 group('the splice function itself puts the epilogue inside the class scope', () => {
   const parts = 'AAA}))BB';
   const localDoc = { getElementById: id => (id === 'forgejs-epilogue' ? { textContent: EPILOGUE } : null) };
-  const fn = vm.runInNewContext('(' + FORGEJS_SPLICE_FN + ')', { document: localDoc });
+  const fn = vm.runInNewContext('(' + FORGEJS_SPLICE_FN + ')', { document: localDoc, window: {} });
   check('spliced before the last ))', fn('eagler-js-0', parts) === 'AAA\n' + EPILOGUE + '\n}))BB',
     JSON.stringify(fn('eagler-js-0', parts)));
   check('and the class closers survive', /\}\)\)BB$/.test(fn('eagler-js-0', parts)));
   check('untouched for other payloads', fn('eagler-blob-1', parts) === parts);
+  const gate = vm.runInNewContext('(' + FORGEJS_SPLICE_FN + ')', {
+    document: localDoc, window: { __forgejsNativeStartupGate: true }
+  });
+  const clear = 'ju_HashMap_clear($this.$mapRegisteredSprites);';
+  const gateParts = 'AAA' + clear + 'BBB' + clear + 'CCC}))';
+  check('opt-in gate installs both atlas callbacks without losing the epilogue',
+    (gate('eagler-js-0', gateParts).match(/fireTextureStitch\("Pre",\$this\)/g) || []).length === 2 &&
+    gate('eagler-js-0', gateParts).includes(EPILOGUE));
+  check('default splice does not install opt-in atlas callbacks', !fn('eagler-js-0', gateParts).includes('fireTextureStitch("Pre",$this)'));
   const noElement = vm.runInNewContext('(' + FORGEJS_SPLICE_FN + ')',
     { document: { getElementById: () => null } });
   check('untouched when the epilogue is absent', noElement('eagler-js-0', parts) === parts);
@@ -602,7 +611,8 @@ group('the real epilogue, run against a real-shaped pause menu, adds the button'
       /* make it look thread-style, the way the real one does */
       sb.nmc_Minecraft_getMinecraft.toString = function () { return 'function (){ $rt_resuming() }'; };
     }
-    sb.forgejsUI = { openMods: function () { sb.__opened = (sb.__opened || 0) + 1; return true; } };
+    sb.ForgeJS = {};
+    sb.forgejsUI = { openMods: function () { throw new Error("Mods must not use the DOM overlay"); } };
     sb.window = sb;
     vm.createContext(sb);
     let threw = null;
@@ -640,7 +650,7 @@ group('the real epilogue, run against a real-shaped pause menu, adds the button'
   check('the click handler was put where the client looks for it', st.handler === '$actionPerformed');
   sc.$actionPerformed(mine);
   check('clicking it is recorded', st.clicks === 1);
-  check('the click opens the mods menu', run.sb.__opened === 1, String(run.sb.__opened));
+  check('the click queues the native Mods screen', st.menuOpen && run.sb.forgejsClient.screens.pending?.name === 'GuiModList');
   check('and the button keeps its name', label(mine) === 'Mods');
   check('the client did not also handle that click', sc.calls.indexOf(4244) < 0);
   check('other buttons still reach the client', (sc.$actionPerformed(arr[0]), sc.calls.indexOf(arr[0].$id1) === 0));

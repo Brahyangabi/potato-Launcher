@@ -361,6 +361,8 @@ const FORGEJS_SPLICE_FN =
     'function __forgejsSplice(id,t){try{if(id==="eagler-js-0"){'
   + 'var e=document.getElementById("forgejs-epilogue");'
   + 'if(e&&e.textContent){var k=t.lastIndexOf("}))");if(k<0)k=t.length;'
+  + 'if(window.__forgejsNativeStartupGate===true){var needle="ju_HashMap_clear($this.$mapRegisteredSprites);";'
+  + 'var parts=t.split(needle);if(parts.length===3){t=parts.join(needle+"window.forgejsClient.fireTextureStitch(\\"Pre\\",$this);");k=t.lastIndexOf("}))");if(k<0)k=t.length;}}'
   + 'return t.slice(0,k)+String.fromCharCode(10)+e.textContent+String.fromCharCode(10)+t.slice(k)}}}'
   + 'catch(x){}return t}';
 
@@ -586,7 +588,8 @@ function injectForgeJsIntoHtml(html, versionId, page) {
     /* 1. the epilogue has to be in the document before the classes are decoded */
     if (sources.epilogue && CLIENT_CALL.test(out) && out.indexOf('id="forgejs-epilogue"') < 0) {
         out = out.replace(CLIENT_CALL, function (call) {
-            return '<script type="text/plain" id="forgejs-epilogue">'
+            return (sources.startupGate ? '<script>window.__forgejsNativeStartupGate=true;</script>' : '')
+                + '<script type="text/plain" id="forgejs-epilogue">'
                 + sources.epilogue + '</script>' + call;
         });
         notes.push('epilogue element');
@@ -621,15 +624,27 @@ function injectForgeJsIntoHtml(html, versionId, page) {
      * is a data URL, because the client runs in another document and cannot reach
      * this origin's storage; a jar from the repo is an absolute URL to the site. */
     const carriedJars = [];
-    const seenJars = new Set();
+    const seenJars = new Map();
     (mods.list || []).forEach(m => {
         const name = m && m.jar;
-        if (!name || seenJars.has(name)) return;
-        seenJars.add(name);
-        carriedJars.push({
+        if (!name) return;
+        const existing = seenJars.get(name);
+        if (existing) {
+            if (m.sha256 != null) {
+                if (existing.sha256 != null && String(existing.sha256).toLowerCase() !== String(m.sha256).toLowerCase()) {
+                    throw new Error('Conflicting SHA-256 pins for ' + name);
+                }
+                existing.sha256 = m.sha256;
+            }
+            return;
+        }
+        const entry = {
             name: name,
-            url: (m && m.jarData) ? m.jarData : abs(encodeURI(name).replace(/%2F/g, '/'))
-        });
+            url: m.jarData ? m.jarData : abs(encodeURI(name).replace(/%2F/g, '/'))
+        };
+        if (m.sha256 != null) entry.sha256 = m.sha256;
+        seenJars.set(name, entry);
+        carriedJars.push(entry);
     });
     /* the bytes travel once, in `jars`: repeating a multi-megabyte data URL inside
      * every mod entry would bloat the page for no reader */
@@ -642,7 +657,7 @@ function injectForgeJsIntoHtml(html, versionId, page) {
     const config = '<script>window.__forgejsConfig = ' + asJson({
         instance: patch.instance, minecraft: patch.minecraft, patch: 'forgejs', assetBase: assetBase,
         workerScripts: ['runtime.js', '../jar-meta.js', 'forge.js'].map(file => abs('tools/forgejs/page/' + file + '?v=170')),
-        jarUrl: jarUrl, jars: carriedJars, srgUrl: abs('tools/forgejs/data/mcp-1.12.2.json'),
+        jarUrl: jarUrl, jars: carriedJars, requireJarSha256: sources.requireJarSha256 === true, srgUrl: abs('tools/forgejs/data/mcp-1.12.2.json'),
         modClass: (first && first.mainClass) || null,
         /* the line the title screen shows: what is running, and on how many mods */
         version: FORGEJS_VERSION

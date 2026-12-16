@@ -23,6 +23,35 @@
 (function () {
   'use strict';
 
+  // Compiled calls may suspend and reenter; only emit START on entry and END
+  // once vanilla finishes. Observers themselves must not suspend.
+  function lifecycle(original, before, after) {
+    var marker = {};
+    return function () {
+      var state, thread = $rt_nativeThread();
+      if ($rt_resuming()) {
+        // Client hooks can be installed while vanilla is already suspended.
+        // Only consume a frame this particular wrapper put on the stack.
+        var frame = thread.stack[thread.stack.length - 1];
+        if (!frame || frame.marker !== marker) return original.apply(this, arguments);
+        state = thread.pop().state;
+      } else state = before && before.apply(null, arguments);
+      var result = original.apply(this, arguments);
+      if ($rt_suspending()) $rt_nativeThread().push({ marker: marker, state: state });
+      else if (after) after(state, arguments, result);
+      return result;
+    };
+  }
+
+  // TeaVM's virtual slots capture the original function object when metadata
+  // is initialized. Updating its named binding alone only reaches direct calls.
+  function bindVirtual(cls, slot, method) {
+    if (typeof cls !== 'function' || typeof cls.prototype[slot] !== 'function') return;
+    cls.prototype[slot] = function () {
+      return method.apply(null, [this].concat(Array.prototype.slice.call(arguments)));
+    };
+  }
+
   /* Both logical server modes execute these same TeaVM symbols. Keep the
    * JAR runtime separate from the page, even in single-thread mode. */
   function singleplayer(global, bridge, worker) {
@@ -65,6 +94,7 @@
             var previous = collecting;
             collecting = state.packets;
             try {
+              runtime.nativeAttachEntity(entity);
               state.canceled = runtime.bus.postFromClient(runtime.makeEvent(event,
                 after ? { player: entity } : { entity: entity }));
             } finally { collecting = previous; }
@@ -102,6 +132,417 @@
     nmsm_ServerConfigurationManager_initializeConnectionToPlayer = eventHook(
       nmsm_ServerConfigurationManager_initializeConnectionToPlayer,
       'net.minecraftforge.fml.common.gameevent.PlayerEvent$PlayerLoggedInEvent', 2, true);
+
+    function deliver(target, method, args) {
+      if (!target) return;
+      try { target[method].apply(target, args); }
+      catch (error) { global.console.error('[forgejs] ' + method + ' failed', error); }
+    }
+    if (typeof nms_MinecraftServer_tick === 'function') {
+      nms_MinecraftServer_tick = lifecycle(nms_MinecraftServer_tick, function () {
+        deliver(runtime, 'nativeTick', ['START']);
+      }, function () { deliver(runtime, 'nativeTick', ['END']); });
+    }
+    function serverWorlds(server, phase) {
+      var worlds = server.$worldServers && server.$worldServers.data;
+      if (!worlds) return;
+      for (var i = 0; i < worlds.length; i++) {
+        if (worlds[i]) deliver(runtime, 'nativeWorld', [phase, worlds[i]]);
+      }
+    }
+    var startingServers = new WeakMap();
+    function serverStarting(server) {
+      if (startingServers.get(server) !== false) return;
+      startingServers.set(server, true);
+      serverWorlds(server, 'Load');
+      deliver(runtime, 'nativeServerStarting', [server]);
+    }
+    // The integrated server updates its startup message after loading worlds
+    // and wiring the player save manager, before setting serverRunning.
+    if (typeof nms_MinecraftServer_setUserMessage === 'function') {
+      nms_MinecraftServer_setUserMessage = lifecycle(nms_MinecraftServer_setUserMessage, function (server) {
+        if (server.$playerList && server.$playerList.$playerNBTManagerObj && server.$worldServers?.data?.[0]) serverStarting(server);
+      });
+    }
+    if (typeof nless_EaglerMinecraftServer_startServer === 'function') {
+      nless_EaglerMinecraftServer_startServer = lifecycle(nless_EaglerMinecraftServer_startServer, function (server) {
+        startingServers.set(server, false);
+        deliver(runtime, 'nativeServerAboutToStart', [server]);
+        return server;
+      }, function (server, _, result) {
+        if (result && server) {
+          serverStarting(server);
+          deliver(runtime, 'nativeServerStarted', [server]);
+        }
+        if (server) startingServers.delete(server);
+      });
+    } else if (typeof nms_MinecraftServer_loadAllWorlds === 'function') {
+      nms_MinecraftServer_loadAllWorlds = lifecycle(nms_MinecraftServer_loadAllWorlds, null,
+        function (_, args) { serverWorlds(args[0], 'Load'); });
+    }
+    if (typeof nms_MinecraftServer_stopServer === 'function') {
+      nms_MinecraftServer_stopServer = lifecycle(nms_MinecraftServer_stopServer, function (server) {
+        deliver(runtime, 'nativeServerStopping', [server]);
+        var worlds = server.$worldServers && server.$worldServers.data;
+        return { server: server, worlds: worlds ? worlds.slice() : [] };
+      }, function (state) {
+        if (!state) return;
+        for (var i = 0; i < state.worlds.length; i++) if (state.worlds[i]) deliver(runtime, 'nativeWorld', ['Unload', state.worlds[i]]);
+        deliver(runtime, 'nativeServerStopped', [state.server]);
+      });
+    }
+    if (typeof nmw_WorldServer_saveAllChunks === 'function') {
+      nmw_WorldServer_saveAllChunks = lifecycle(nmw_WorldServer_saveAllChunks, null,
+        function (_, args) { deliver(runtime, 'nativeWorld', ['Save', args[0]]); });
+    }
+    // A full client packet allocates a chunk without calling Chunk.onChunkLoad.
+    // Wait until its sections have been decoded before exposing it to mods.
+    var clientChunks = new WeakMap();
+    function clientChunk(chunk, world, phase) {
+      if (!bridge.clientLifecycleRuntime) return;
+      var chunks = clientChunks.get(world), x = chunk.$xPosition, z = chunk.$zPosition;
+      var key = x + ',' + z, previous = chunks?.get(key);
+      if (phase === 'Load') {
+        if (previous === chunk) return;
+        if (!chunks) { chunks = new Map(); clientChunks.set(world, chunks); }
+        chunks.set(key, chunk);
+        if (previous) deliver(bridge.clientLifecycleRuntime, 'nativeChunk', ['Unload', previous, world, x, z]);
+      } else {
+        if (previous !== chunk) return;
+        chunks.delete(key);
+      }
+      deliver(bridge.clientLifecycleRuntime, 'nativeChunk', [phase, chunk, world, x, z]);
+    }
+    bridge.flushForgeClientChunks = function (world) {
+      var chunks = world && clientChunks.get(world);
+      if (!chunks) return;
+      clientChunks.delete(world);
+      chunks.forEach(function (chunk) {
+        deliver(bridge.clientLifecycleRuntime, 'nativeChunk', ['Unload', chunk, world, chunk.$xPosition, chunk.$zPosition]);
+      });
+    };
+    function chunkEvent(original, phase) {
+      return lifecycle(original, null, function (_, args) {
+        var chunk = args[0], world = chunk.$worldObj2 || chunk.$worldObj4;
+        if (!world) return;
+        if (world.$isRemote) clientChunk(chunk, world, phase);
+        else deliver(runtime, 'nativeChunk', [phase, chunk, world, chunk.$xPosition, chunk.$zPosition]);
+      });
+    }
+    if (typeof nmwc_Chunk_fillChunk === 'function') {
+      nmwc_Chunk_fillChunk = lifecycle(nmwc_Chunk_fillChunk, null, function (_, args) {
+        var chunk = args[0], world = chunk.$worldObj2 || chunk.$worldObj4;
+        if (world?.$isRemote && args[3]) clientChunk(chunk, world, 'Load');
+      });
+    }
+    if (typeof nmwc_Chunk_onChunkLoad === 'function') nmwc_Chunk_onChunkLoad = chunkEvent(nmwc_Chunk_onChunkLoad, 'Load');
+    if (typeof nmwc_Chunk_onChunkUnload === 'function') nmwc_Chunk_onChunkUnload = chunkEvent(nmwc_Chunk_onChunkUnload, 'Unload');
+
+    function generation(phase, world, rand, pos, extra) {
+      if (!runtime || !world || world.$isRemote) return null;
+      try { return runtime.nativeGeneration(phase, world, rand, pos, extra); }
+      catch (error) { global.console.error('[forgejs] terrain hook failed', error); return null; }
+    }
+    function generationPair(original, prefix, details) {
+      return lifecycle(original, function () {
+        var data = details.apply(null, arguments);
+        generation(prefix + 'Pre', data.world, data.rand, data.pos, data.extra);
+        return data;
+      }, function (data) { generation(prefix + 'Post', data.world, data.rand, data.pos, data.extra); });
+    }
+    if (typeof nmwb_Biome_decorate === 'function') {
+      nmwb_Biome_decorate = lifecycle(nmwb_Biome_decorate, function (biome, world, rand, pos) {
+        if (!runtime || !world || world.$isRemote || seenDecorators.has(biome)) return;
+        seenDecorators.add(biome);
+        var original = biome.$theBiomeDecorator;
+        var event = generation('BiomeEvent$CreateDecorator', world, rand, pos, { biome: biome, original: original, replacement: original });
+        var replacement = event && event.getNewBiomeDecorator();
+        if (replacement && typeof replacement.$decorate === 'function') biome.$theBiomeDecorator = replacement;
+      });
+    }
+    var seenDecorators = new WeakSet();
+    function noiseGenerators(generator, world, rand, context, fields) {
+      var keys = Object.keys(fields);
+      var initial = keys.map(function (key) { return generator['$' + fields[key]]; });
+      if (initial.some(function (value) { return !value; })) return;
+      try {
+        var result = runtime.nativeNoise(context, world, rand, initial);
+        keys.forEach(function (key, index) {
+          var next = result && result[key];
+          if (next && next instanceof initial[index].constructor) generator['$' + fields[key]] = next;
+        });
+      } catch (error) { global.console.error('[forgejs] generator noise hook failed', error); }
+    }
+    if (typeof nmwg_ChunkGeneratorOverworld__init_ === 'function') {
+      var mapGenerators = {
+        caveGenerator: 'CAVE', strongholdGenerator: 'STRONGHOLD', villageGenerator: 'VILLAGE',
+        mineshaftGenerator: 'MINESHAFT', scatteredFeatureGenerator: 'SCATTERED_FEATURE',
+        ravineGenerator: 'RAVINE', oceanMonumentGenerator: 'OCEAN_MONUMENT', field_191060_C: 'WOODLAND_MANSION'
+      };
+      nmwg_ChunkGeneratorOverworld__init_ = lifecycle(nmwg_ChunkGeneratorOverworld__init_, null, function (_, args) {
+        var target = args[0], world = args[1];
+        if (!runtime || !world || world.$isRemote) return;
+        noiseGenerators(target, world, target.$rand9, 'Overworld', {
+          lperlin1: 'minLimitPerlinNoise', lperlin2: 'maxLimitPerlinNoise', perlin: 'mainPerlinNoise',
+          height: 'surfaceNoise', scale: 'scaleNoise', depth: 'depthNoise', forest: 'forestNoise'
+        });
+        Object.keys(mapGenerators).forEach(function (field) {
+          var original = target['$' + field];
+          if (!original) return;
+          try {
+            var replacement = runtime.nativeMapGenerator(world, original, mapGenerators[field]);
+            // The compiled generator calls concrete TeaVM methods as well as
+            // virtual ones. A hosted or unrelated generator cannot occupy it.
+            if (replacement && replacement instanceof original.constructor) target['$' + field] = replacement;
+          } catch (error) { global.console.error('[forgejs] map generator hook failed', error); }
+        });
+      });
+    }
+    var decorationThreads = new WeakMap();
+    if (typeof nmwb_BiomeDecorator_genDecorations === 'function') {
+      var decorateNative = lifecycle(nmwb_BiomeDecorator_genDecorations, function (decorator, biome, world, rand) {
+        var thread = $rt_nativeThread(), pos = decorator.$chunkPos;
+        if (!runtime || !thread || !pos || !world || world.$isRemote) return null;
+        var chunk = nmum_ChunkPos__init_1(pos.$x0 >> 4, pos.$z0 >> 4);
+        var state = { previous: decorationThreads.get(thread), pos: pos, chunk: chunk, world: world, rand: rand, allow: Object.create(null) };
+        decorationThreads.set(thread, state);
+        generation('DecorateBiomeEvent$Pre', world, rand, pos, { chunk: chunk });
+        return state;
+      }, function (state) {
+        if (!state) return;
+        var thread = $rt_nativeThread();
+        if (state.previous) decorationThreads.set(thread, state.previous);
+        else decorationThreads.delete(thread);
+        generation('DecorateBiomeEvent$Post', state.world, state.rand, state.pos, { chunk: state.chunk });
+      });
+      nmwb_BiomeDecorator_genDecorations = function () {
+        try { return decorateNative.apply(this, arguments); }
+        catch (error) { decorationThreads.delete($rt_nativeThread()); throw error; }
+      };
+    }
+    function decorationFeature(original, kind) {
+      return function (generator, world, rand, pos) {
+        var state = !$rt_resuming() && decorationThreads.get($rt_nativeThread());
+        if (state && world === state.world) {
+          if (!(kind in state.allow)) {
+            try { state.allow[kind] = runtime.nativeDecoration(world, rand, state.pos, state.chunk, pos, kind); }
+            catch (error) { global.console.error('[forgejs] decoration hook failed', error); state.allow[kind] = true; }
+          }
+          if (!state.allow[kind]) return 0;
+        }
+        return original.apply(this, arguments);
+      };
+    }
+    if (typeof nmwgf_WorldGenFlowers_generate === 'function') nmwgf_WorldGenFlowers_generate = decorationFeature(nmwgf_WorldGenFlowers_generate, 'FLOWERS');
+    if (typeof nmwgf_WorldGenTallGrass_generate === 'function') nmwgf_WorldGenTallGrass_generate = decorationFeature(nmwgf_WorldGenTallGrass_generate, 'GRASS');
+    if (typeof nmwgf_WorldGenCactus_generate === 'function') nmwgf_WorldGenCactus_generate = decorationFeature(nmwgf_WorldGenCactus_generate, 'CACTUS');
+    if (typeof nmwgf_WorldGenReed_generate === 'function') nmwgf_WorldGenReed_generate = decorationFeature(nmwgf_WorldGenReed_generate, 'REED');
+    if (typeof nmwgf_WorldGenWaterlily_generate === 'function') nmwgf_WorldGenWaterlily_generate = decorationFeature(nmwgf_WorldGenWaterlily_generate, 'LILYPAD');
+    if (typeof nmwgf_WorldGenDeadBush_generate === 'function') nmwgf_WorldGenDeadBush_generate = decorationFeature(nmwgf_WorldGenDeadBush_generate, 'DEAD_BUSH');
+    if (typeof nmwgf_WorldGenPumpkin_generate === 'function') nmwgf_WorldGenPumpkin_generate = decorationFeature(nmwgf_WorldGenPumpkin_generate, 'PUMPKIN');
+    if (typeof nmwb_BiomeDecorator_generateOres === 'function') {
+      nmwb_BiomeDecorator_generateOres = generationPair(nmwb_BiomeDecorator_generateOres, 'Ore', function (decorator, world, rand) {
+        return { world: world, rand: rand, pos: decorator.$chunkPos };
+      });
+    }
+    function standardOre(original) {
+      var ores = ['dirt', 'gravel', 'diorite', 'granite', 'andesite', 'coal', 'iron', 'gold', 'redstone', 'diamond', 'lapis'];
+      return function (decorator, world, rand, count, generator) {
+        if (!$rt_resuming() && runtime && world && !world.$isRemote && generator) {
+          var kind = 'CUSTOM';
+          for (var i = 0; i < ores.length; i++) if (decorator['$' + ores[i] + 'Gen'] === generator) { kind = ores[i].toUpperCase(); break; }
+          try { if (!runtime.nativeOre(world, rand, decorator.$chunkPos, generator, kind)) return; }
+          catch (error) { global.console.error('[forgejs] ore hook failed', error); }
+        }
+        return original.apply(this, arguments);
+      };
+    }
+    if (typeof nmwb_BiomeDecorator_genStandardOre1 === 'function') nmwb_BiomeDecorator_genStandardOre1 = standardOre(nmwb_BiomeDecorator_genStandardOre1);
+    if (typeof nmwb_BiomeDecorator_genStandardOre2 === 'function') nmwb_BiomeDecorator_genStandardOre2 = standardOre(nmwb_BiomeDecorator_genStandardOre2);
+    if (typeof nmb_BlockSapling_generateTree === 'function') {
+      var growTree = nmb_BlockSapling_generateTree;
+      nmb_BlockSapling_generateTree = function (block, world, pos, state, rand) {
+        if (!$rt_resuming()) {
+          var event = generation('SaplingGrowTreeEvent', world, rand, pos);
+          if (event && (event.getResult() === 'DENY' || event.getResult() && event.getResult().$enumName === 'DENY')) return;
+        }
+        return growTree.apply(this, arguments);
+      };
+    }
+
+    var populationThreads = new WeakMap(), initializedDimensions = new WeakSet();
+    function dimensionGenerators(generator, world, dimension) {
+      if (dimension !== 'nether' && dimension !== 'end' || initializedDimensions.has(generator)) return;
+      initializedDimensions.add(generator);
+      if (dimension === 'nether') noiseGenerators(generator, world, generator.$rand10, 'Hell', {
+        lperlin1: 'lperlinNoise10', lperlin2: 'lperlinNoise20', perlin: 'perlinNoise10',
+        perlin2: 'slowsandGravelNoiseGen', perlin3: 'netherrackExculsivityNoiseGen', scale: 'scaleNoise0', depth: 'depthNoise0'
+      });
+      else noiseGenerators(generator, world, generator.$rand8, 'End', {
+        lperlin1: 'lperlinNoise1', lperlin2: 'lperlinNoise2', perlin: 'perlinNoise1',
+        scale: 'noiseGen5', depth: 'noiseGen6', island: 'islandNoise'
+      });
+      var fields = dimension === 'nether' ? { genNetherBridge: 'NETHER_BRIDGE', genNetherCaves: 'NETHER_CAVE' } : { endCityGen: 'END_CITY' };
+      Object.keys(fields).forEach(function (field) {
+        var original = generator['$' + field];
+        if (!original) return;
+        try {
+          var next = runtime.nativeMapGenerator(world, original, fields[field]);
+          if (next && next instanceof original.constructor) generator['$' + field] = next;
+        } catch (error) { global.console.error('[forgejs] dimension generator hook failed', error); }
+      });
+    }
+    function populationHook(original, kind, worldField, randomField) {
+      var wrapped = lifecycle(original, function (generator, x, z) {
+        var thread = $rt_nativeThread(), world = generator[worldField];
+        if (!thread || !runtime || !world || world.$isRemote) return null;
+        dimensionGenerators(generator, world, kind);
+        var scope = { generator: generator, world: world, rand: generator[randomField], x: x, z: z,
+          kind: kind, village: false, allowed: Object.create(null), previous: populationThreads.get(thread) };
+        populationThreads.set(thread, scope);
+        runtime.nativePopulation('Pre', generator, world, scope.rand, x, z, false);
+        return scope;
+      }, function (scope) {
+        if (!scope) return;
+        var thread = $rt_nativeThread();
+        if (scope.previous) populationThreads.set(thread, scope.previous);
+        else populationThreads.delete(thread);
+        runtime.nativePopulation('Post', scope.generator, scope.world, scope.rand, scope.x, scope.z, scope.village);
+      });
+      return function () {
+        try { return wrapped.apply(this, arguments); }
+        catch (error) { populationThreads.delete($rt_nativeThread()); throw error; }
+      };
+    }
+    function hookPopulation(cls, original, kind, world, random) {
+      var wrapped = populationHook(original, kind, world, random);
+      bindVirtual(cls, '$populate', wrapped);
+      return wrapped;
+    }
+    if (typeof nmwg_ChunkGeneratorOverworld_populate === 'function') nmwg_ChunkGeneratorOverworld_populate = hookPopulation(nmwg_ChunkGeneratorOverworld, nmwg_ChunkGeneratorOverworld_populate, 'overworld', '$worldObj15', '$rand9');
+    if (typeof nmwg_ChunkGeneratorFlat_populate === 'function') nmwg_ChunkGeneratorFlat_populate = hookPopulation(nmwg_ChunkGeneratorFlat, nmwg_ChunkGeneratorFlat_populate, 'overworld', '$worldObj14', '$random6');
+    if (typeof nmwg_ChunkGeneratorHell_populate === 'function') nmwg_ChunkGeneratorHell_populate = hookPopulation(nmwg_ChunkGeneratorHell, nmwg_ChunkGeneratorHell_populate, 'nether', '$world13', '$rand10');
+    if (typeof nmwg_ChunkGeneratorEnd_populate === 'function') nmwg_ChunkGeneratorEnd_populate = hookPopulation(nmwg_ChunkGeneratorEnd, nmwg_ChunkGeneratorEnd_populate, 'end', '$worldObj12', '$rand8');
+    function beforeProvide(original, kind, worldField) {
+      return lifecycle(original, function (generator) {
+        var world = generator[worldField];
+        if (runtime && world && !world.$isRemote) dimensionGenerators(generator, world, kind);
+      });
+    }
+    if (typeof nmwg_ChunkGeneratorHell_provideChunk === 'function') {
+      nmwg_ChunkGeneratorHell_provideChunk = beforeProvide(nmwg_ChunkGeneratorHell_provideChunk, 'nether', '$world13');
+      bindVirtual(nmwg_ChunkGeneratorHell, '$provideChunk', nmwg_ChunkGeneratorHell_provideChunk);
+    }
+    if (typeof nmwg_ChunkGeneratorEnd_provideChunk === 'function') {
+      nmwg_ChunkGeneratorEnd_provideChunk = beforeProvide(nmwg_ChunkGeneratorEnd_provideChunk, 'end', '$worldObj12');
+      bindVirtual(nmwg_ChunkGeneratorEnd, '$provideChunk', nmwg_ChunkGeneratorEnd_provideChunk);
+    }
+    if (typeof nmwgs_MapGenStructure_generateStructure === 'function') {
+      nmwgs_MapGenStructure_generateStructure = lifecycle(nmwgs_MapGenStructure_generateStructure, null, function (_, args, result) {
+        var scope = populationThreads.get($rt_nativeThread());
+        if (scope && result && args[0] instanceof nmwgs_MapGenVillage) scope.village = true;
+      });
+    }
+    function allowedPopulation(scope, kind) {
+      if (!kind) return true;
+      if (!(kind in scope.allowed)) {
+        // A listener can query the same world feature without reposting itself.
+        scope.allowed[kind] = true;
+        scope.allowed[kind] = runtime.nativePopulation('Populate', scope.generator, scope.world, scope.rand, scope.x, scope.z, scope.village, kind);
+      }
+      return scope.allowed[kind];
+    }
+    function populationFeature(original, classify) {
+      return function (feature, world) {
+        var scope = !$rt_resuming() && populationThreads.get($rt_nativeThread());
+        if (scope && scope.world === world && !allowedPopulation(scope, classify(scope, feature))) return 0;
+        return original.apply(this, arguments);
+      };
+    }
+    if (typeof nmwgf_WorldGenDungeons_generate === 'function') nmwgf_WorldGenDungeons_generate = populationFeature(nmwgf_WorldGenDungeons_generate, function () { return 'DUNGEON'; });
+    if (typeof nmwgf_WorldGenLakes_generate === 'function') nmwgf_WorldGenLakes_generate = populationFeature(nmwgf_WorldGenLakes_generate, function (_, lake) { return lake.$block11 === nmi_Blocks_LAVA || lake.$block11 === nmi_Blocks_FLOWING_LAVA ? 'LAVA' : 'LAKE'; });
+    if (typeof nmwgf_WorldGenFire_generate === 'function') nmwgf_WorldGenFire_generate = populationFeature(nmwgf_WorldGenFire_generate, function (s) { return s.kind === 'nether' ? 'FIRE' : null; });
+    function glowstone(scope) { return scope.kind === 'nether' ? 'GLOWSTONE' : null; }
+    if (typeof nmwgf_WorldGenGlowStone1_generate === 'function') nmwgf_WorldGenGlowStone1_generate = populationFeature(nmwgf_WorldGenGlowStone1_generate, glowstone);
+    if (typeof nmwgf_WorldGenGlowStone2_generate === 'function') nmwgf_WorldGenGlowStone2_generate = populationFeature(nmwgf_WorldGenGlowStone2_generate, glowstone);
+    if (typeof nmwgf_WorldGenHellLava_generate === 'function') nmwgf_WorldGenHellLava_generate = populationFeature(nmwgf_WorldGenHellLava_generate, function (s, f) {
+      return s.kind === 'nether' ? f === s.generator.$lavaTrapGen ? 'NETHER_LAVA2' : 'NETHER_LAVA' : null;
+    });
+    function endFeature(scope) { return scope.kind === 'end' ? 'CUSTOM' : null; }
+    if (typeof nmwgf_WorldGenEndIsland_generate === 'function') nmwgf_WorldGenEndIsland_generate = populationFeature(nmwgf_WorldGenEndIsland_generate, endFeature);
+    if (typeof nmwgf_WorldGenEndGateway_generate === 'function') nmwgf_WorldGenEndGateway_generate = populationFeature(nmwgf_WorldGenEndGateway_generate, endFeature);
+    if (typeof nmw_WorldEntitySpawner_performWorldGenSpawning === 'function') {
+      var spawnPopulation = nmw_WorldEntitySpawner_performWorldGenSpawning;
+      nmw_WorldEntitySpawner_performWorldGenSpawning = function (world) {
+        var scope = !$rt_resuming() && populationThreads.get($rt_nativeThread());
+        if (scope && scope.world === world && !allowedPopulation(scope, 'ANIMALS')) return;
+        return spawnPopulation.apply(this, arguments);
+      };
+    }
+    function icePopulation(original) {
+      return function (world) {
+        var scope = !$rt_resuming() && populationThreads.get($rt_nativeThread());
+        if (scope && scope.kind === 'overworld' && scope.world === world && !allowedPopulation(scope, 'ICE')) return 0;
+        return original.apply(this, arguments);
+      };
+    }
+    if (typeof nmw_World_canBlockFreezeWater === 'function') nmw_World_canBlockFreezeWater = icePopulation(nmw_World_canBlockFreezeWater);
+    if (typeof nmw_World_canSnowAt === 'function') nmw_World_canSnowAt = icePopulation(nmw_World_canSnowAt);
+    if (typeof nmwgf_WorldGenMinable_generate === 'function') {
+      var minablePopulation = nmwgf_WorldGenMinable_generate;
+      nmwgf_WorldGenMinable_generate = function (gen, world, rand) {
+        var scope = !$rt_resuming() && populationThreads.get($rt_nativeThread());
+        if (scope && scope.kind === 'nether' && scope.world === world) {
+          if (gen === scope.generator.$magmaGen && !allowedPopulation(scope, 'NETHER_MAGMA')) return 0;
+          if (gen === scope.generator.$quartzGen) {
+            if (!('QUARTZ' in scope.allowed)) {
+              scope.allowed.QUARTZ = true;
+              scope.allowed.QUARTZ = runtime.nativeOre(world, rand, nmum_BlockPos__init_0(scope.x << 4, 0, scope.z << 4), gen, 'QUARTZ');
+            }
+            if (!scope.allowed.QUARTZ) return 0;
+          }
+        }
+        return minablePopulation.apply(this, arguments);
+      };
+    }
+
+    if (typeof nmb_BlockFarmland_updateTick === 'function') {
+      var farmlandTick = nmb_BlockFarmland_updateTick;
+      var wetFrame = {};
+      nmb_BlockFarmland_updateTick = function (block, world, pos, state, rand) {
+        var thread = $rt_nativeThread(), frame;
+        if ($rt_resuming()) {
+          var top = thread.stack[thread.stack.length - 1];
+          if (!top || top.marker !== wetFrame) return farmlandTick.apply(this, arguments);
+          frame = thread.pop();
+        } else {
+          var watered = false;
+          if (runtime && world && !world.$isRemote) {
+            try { watered = runtime.nativeFarmlandWater(world, pos); }
+            catch (error) { global.console.error('[forgejs] farmland water hook failed', error); }
+          }
+          if (!watered) return farmlandTick.apply(this, arguments);
+          frame = { marker: wetFrame, stage: 0, moisture: jl_Integer_valueOf0(7), state: state };
+        }
+        if (frame.stage === 0) {
+          var wet = nmbs_BlockStateContainer$StateImplementation_withProperty(frame.state, nmb_BlockFarmland_MOISTURE, frame.moisture);
+          if ($rt_suspending()) { thread.push(frame); return; }
+          if (wet === frame.state) return;
+          frame.state = wet;
+          frame.stage = 1;
+        }
+        world.$setBlockState(pos, frame.state, 2);
+        if ($rt_suspending()) thread.push(frame);
+      };
+    }
+
+    if (typeof nmwc_Chunk !== 'undefined') bindVirtual(nmwc_Chunk, '$onChunkUnload', nmwc_Chunk_onChunkUnload);
+    if (typeof nmwb_Biome !== 'undefined') bindVirtual(nmwb_Biome, '$decorate0', nmwb_Biome_decorate);
+    if (typeof nmwb_BiomeDecorator !== 'undefined') {
+      bindVirtual(nmwb_BiomeDecorator, '$genDecorations', nmwb_BiomeDecorator_genDecorations);
+      bindVirtual(nmwb_BiomeDecorator, '$generateOres', nmwb_BiomeDecorator_generateOres);
+    }
+    if (typeof nmb_BlockFarmland !== 'undefined') bindVirtual(nmb_BlockFarmland, '$updateTick0', nmb_BlockFarmland_updateTick);
 
     if (worker) {
       var listen = nlessit_WorkerMain_setOnMessage$js_body$_3;
@@ -554,22 +995,14 @@
     screen[key] = function (btn) {
       if (btn && btn.$id1 === ID) {
         B.state.clicks++;
-        /* the menu itself is DOM, built by the loader (window.forgejsUI): drawing a
-         * screen from here would mean calling the client's font and rect renderers,
-         * which are resumable and unsafe to call from a plain click handler. */
         var opened = false;
         try {
-          if (window.forgejsUI && window.forgejsUI.openOverlay) {
-            opened = window.forgejsUI.openOverlay('mods');
-          } else if (window.forgejsUI && window.forgejsUI.openMods) {
-            opened = window.forgejsUI.openMods();
-          }
-        } catch (e) { fail('open mods', e); }
+          opened = !!(window.forgejsClient && window.forgejsClient.openModsScreen && window.forgejsClient.openModsScreen(screen));
+        } catch (e) { fail('open native mod list', e); }
         B.state.menuOpen = !!opened;
         if (window.console) {
           window.console.log('%c[forgejs] Mods clicked — ' + (opened
-            ? 'menu opened (' + (B.state.modsCount || 0) + ' mods listed)'
-            : 'no menu to open: window.forgejsUI is missing'), 'color:#29c;font-weight:bold');
+            ? 'native GuiModList queued' : 'native mod list unavailable'), 'color:#29c;font-weight:bold');
         }
         return;
       }
@@ -1316,6 +1749,551 @@
     return 'wrapped';
   };
 
+  var commandRuntime = null;
+  C.installClientCommands = function (runtime) {
+    commandRuntime = runtime;
+    if (C.clientCommandHook) return C.clientCommandHook;
+    C.clientCommandHook = C.wrap('nmce_EntityPlayerSP_sendChatMessage', function (original) {
+      return function (player, text) {
+        // A resumed send owns the stack; only intercept a fresh chat send.
+        if (commandRuntime && !$rt_resuming() && text != null) {
+          var handled = commandRuntime.runClientCommand(player, $rt_ustr(text), function (message) {
+            commandRuntime.showClientCommandError(player, message);
+          });
+          if (handled !== 0) return;
+        }
+        return original.apply(this, arguments);
+      };
+    });
+    C.clientCommandLocalCompletionHook = C.wrap('nmu_TabCompleter_complete', function (original) {
+      var localThreads = new WeakMap();
+      return function (completer) {
+        var thread = $rt_nativeThread(), resuming = $rt_resuming();
+        var local = resuming ? localThreads.get(thread) : null;
+        if (!resuming && commandRuntime && !completer.$didComplete) {
+          var game = mc(), screen = game && game.$currentScreen, field = completer.$textField;
+          if (screen && screen.$tabCompleter === completer && field && field.$text1) {
+            try {
+              var left = $rt_ustr(field.$text1).slice(0, field.$cursorPosition);
+              var matches = commandRuntime.completeClientCommand(game.$player, left, true);
+              if (matches.length) {
+                local = $rt_createArrayFromData(jl_String, matches.map(function (name) { return $rt_str(name); }));
+                completer.$requestedCompletions = 1;
+              }
+            } catch (error) { globalThis.console?.warn('[forgejs] local command completion failed', error); }
+          }
+        }
+        if (!local) return original.apply(this, arguments);
+        nmu_TabCompleter_setCompletions(completer, local);
+        if ($rt_suspending()) localThreads.set(thread, local);
+        else { localThreads.delete(thread); completer.$requestedCompletions = 0; }
+      };
+    });
+    C.clientCommandCompletionHook = C.wrap('nmcg_GuiChat_setCompletions', function (original) {
+      return function (screen, answers) {
+        // The vanilla response handler owns cycling, cursor replacement and its
+        // resumable stack. Only augment the response on the initial call.
+        if (!$rt_resuming() && commandRuntime && answers && answers.data) {
+          var game = mc(), completer = screen && screen.$tabCompleter;
+          var field = completer && completer.$textField;
+          if (game && game.$currentScreen === screen && completer && completer.$requestedCompletions && field && field.$text1) {
+            try {
+              var left = $rt_ustr(field.$text1).slice(0, field.$cursorPosition);
+              var additions = commandRuntime.completeClientCommand(game.$player, left, true);
+              if (additions.length) {
+                var merged = new Map();
+                for (var i = 0; i < answers.data.length; i++) {
+                  var answer = answers.data[i];
+                  if (answer != null) merged.set($rt_ustr(answer), answer);
+                }
+                additions.forEach(function (answer) { if (!merged.has(answer)) merged.set(answer, $rt_str(answer)); });
+                answers = $rt_createArrayFromData(jl_String, Array.from(merged.values()));
+              }
+            } catch (error) { globalThis.console?.warn('[forgejs] client command completion failed', error); }
+          }
+        }
+        return original.call(this, screen, answers);
+      };
+    });
+    return C.clientCommandHook;
+  };
+
+  // Replace lightmaps and smooth AO multipliers; vanilla still owns geometry and tint.
+  var forgeLightPipelineEnabled = function () { return true; };
+  C.installForgeFlatLighting = function (enabled) {
+    if (typeof enabled === 'function') forgeLightPipelineEnabled = enabled;
+    if (C.forgeFlatLighting) return C.forgeFlatLighting;
+    var lighting = window.ForgeJS.require('tools/forgejs/forge/block-lighting.js');
+    var active = new WeakMap(), pending = new WeakMap();
+    // A RegionRenderCache is created per rebuild. Keep only its last block's
+    // lightmap, so face batches reuse samples without retaining a chunk grid.
+    var flatSamples = new WeakMap(), smoothSamples = new WeakMap();
+    function meshSample(cache, args) {
+      var access = args[1], pos = args[3];
+      if (typeof nmcr_RegionRenderCache !== 'function' || !(access instanceof nmcr_RegionRenderCache)) return null;
+      var hit = cache.get(access);
+      if (hit && hit.block === args[2] && hit.x === pos.$x0 && hit.y === pos.$y0 && hit.z === pos.$z0) return hit;
+      var entry = { block: args[2], x: pos.$x0, y: pos.$y0, z: pos.$z0 };
+      cache.set(access, entry);
+      return entry;
+    }
+    var sides = [[null,0,0,0], ['DOWN',0,-1,0], ['UP',0,1,0], ['NORTH',0,0,-1],
+      ['SOUTH',0,0,1], ['WEST',-1,0,0], ['EAST',1,0,0]];
+    if (typeof nleo_WorldRenderer_addVertexData !== 'function' || typeof nleo_WorldRenderer_putBrightness4 !== 'function' ||
+        typeof nmbs_BlockStateContainer$StateImplementation_getPackedLightmapCoords !== 'function' ||
+        typeof nmbs_BlockStateContainer$StateImplementation_isFullCube !== 'function' ||
+        typeof nmum_BlockPos__init_0 !== 'function' || typeof nmcr_BlockModelRenderer_renderQuadsFlat !== 'function') return 'native flat lighting unavailable';
+    var stats = C.forgeFlatLightingStats = { calls: 0, batches: 0, vertexWrites: 0, lightWrites: 0, quads: 0, smoothQuads: 0, changedFlat: 0, changedSmooth: 0, smoothShadedQuads: 0 };
+    C.wrap('nleo_WorldRenderer_addVertexData', function (original) {
+      return function (buffer, data) {
+        var state = active.get($rt_nativeThread());
+        if (state && state.buffer === buffer && data && data.data && data.data.length === 28) { state.vertices = data.data; stats.vertexWrites++; }
+        return original.apply(this, arguments);
+      };
+    });
+    C.wrap('nleo_WorldRenderer_putBrightness4', function (original) {
+      return function (buffer) {
+        var state = active.get($rt_nativeThread());
+        if (!$rt_resuming() && state && state.buffer === buffer && state.vertices) {
+          stats.lightWrites++;
+          var computed = state.lightmap(state.vertices);
+          var light = state.smooth ? computed?.light : computed;
+          state.vertices = null;
+          if (light && light.every(Number.isInteger)) {
+            var changed = light[0] !== arguments[1] || light[1] !== arguments[2] ||
+              light[2] !== arguments[3] || light[3] !== arguments[4];
+            if (state.smooth) {
+              stats.smoothQuads++;
+              if (changed) stats.changedSmooth++;
+              // The renderer has just computed vanilla AO. Replace its four
+              // multipliers before it reads them to apply tinted/untinted color.
+              var colors = state.args[8]?.$vertexColorMultiplier?.data;
+              if (colors?.length === 4 && computed.shade?.every(Number.isFinite)) {
+                for (var i = 0; i < 4; i++) colors[i] = computed.shade[i];
+                stats.smoothShadedQuads++;
+              }
+            }
+            else { stats.quads++; if (changed) stats.changedFlat++; }
+            return original.call(this, buffer, light[0], light[1], light[2], light[3]);
+          }
+        }
+        return original.apply(this, arguments);
+      };
+    });
+    C.forgeFlatLighting = C.wrap('nmcr_BlockModelRenderer_renderQuadsFlat', function (original) {
+      return function (renderer, access, block, pos) {
+        stats.calls++;
+        var thread = $rt_nativeThread(), resuming = $rt_resuming(), state = resuming ? pending.get(thread) : null;
+        if (!state) {
+          if (resuming || !forgeLightPipelineEnabled() || !thread || !block || !block.$block || !pos || !access ||
+              typeof block.$block.$isFullCube0 !== 'function' || typeof block.$block.$getPackedLightmapCoords0 !== 'function') {
+            return original.apply(this, arguments);
+          }
+          stats.batches++;
+          var args = Array.prototype.slice.call(arguments), sample = meshSample(flatSamples, args);
+          state = { args: args, entry: sample, packed: new Map(), buffer: arguments[6], index: 0, stage: 0 };
+          if (sample?.lightmap) {
+            state.lightmap = sample.lightmap;
+            state.index = sides.length;
+            state.stage = 1;
+          }
+        }
+        function pause() { pending.set(thread, state); }
+        var args = state.args;
+        if (!state.stage) {
+          state.full = !!nmbs_BlockStateContainer$StateImplementation_isFullCube(args[2]);
+          if ($rt_suspending()) { pause(); return; }
+          state.stage = 1;
+        }
+        while (state.index < sides.length) {
+          var side = sides[state.index], base = args[3];
+          state.sample ||= nmum_BlockPos__init_0(base.$x0 + side[1], base.$y0 + side[2], base.$z0 + side[3]);
+          var value = nmbs_BlockStateContainer$StateImplementation_getPackedLightmapCoords(args[2], args[1], state.sample);
+          if ($rt_suspending()) { pause(); return; }
+          state.packed.set(side[0], value);
+          state.index++;
+          state.sample = null;
+        }
+        if (!state.lightmap) {
+          var full = state.full, samples = state.packed;
+          state.lightmap = words => lighting.flatQuadBrightness(words, full, samples);
+          if (state.entry) state.entry.lightmap = state.lightmap;
+        }
+        active.set(thread, state);
+        try { return original.apply(this, args); }
+        finally {
+          active.delete(thread);
+          if ($rt_suspending()) pause(); else pending.delete(thread);
+        }
+      };
+    });
+    C.installForgeSmoothLightmap = function () {
+      if (C.forgeSmoothLightmap) return C.forgeSmoothLightmap;
+      if (typeof nmcr_RegionRenderCache_getBlockState !== 'function') return 'native region cache unavailable';
+      var smoothPending = new WeakMap();
+      C.forgeSmoothLightmap = C.wrap('nmcr_BlockModelRenderer_renderQuadsSmooth', function (original) {
+        return function (renderer, access, block, pos, buffer) {
+          var thread = $rt_nativeThread(), resume = $rt_resuming(), state = resume && smoothPending.get(thread);
+          if (!state) {
+            if (resume || !forgeLightPipelineEnabled() || !thread || !block?.$block || !pos || typeof nmcr_RegionRenderCache !== 'function' ||
+                !(access instanceof nmcr_RegionRenderCache)) return original.apply(this, arguments);
+            var args = Array.prototype.slice.call(arguments), sample = meshSample(smoothSamples, args);
+            state = { args: args, entry: sample, lightmap: sample?.lightmap, smooth: true, buffer: buffer, samples: [] };
+          }
+          var args = state.args;
+          try {
+            if (state.fallback) return original.apply(this, args);
+            while (!state.lightmap && state.samples.length < 27) {
+              var i = state.samples.length, base = args[3];
+              state.sample ||= nmum_BlockPos__init_0(base.$x0 + (i / 9 | 0) - 1,
+                base.$y0 + ((i % 9) / 3 | 0) - 1, base.$z0 + i % 3 - 1);
+              if (!state.neighbor) {
+                state.neighbor = nmcr_RegionRenderCache_getBlockState(args[1], state.sample);
+                if ($rt_suspending()) return;
+                if (!state.neighbor?.$block || typeof state.neighbor.$block.$getPackedLightmapCoords0 !== 'function') {
+                  state.fallback = true;
+                  return original.apply(this, args);
+                }
+              }
+              if (state.packed === undefined) {
+                var packed = nmbs_BlockStateContainer$StateImplementation_getPackedLightmapCoords(state.neighbor, args[1], state.sample);
+                if ($rt_suspending()) return;
+                state.packed = packed;
+              }
+              var shade;
+              if (typeof nmbs_BlockStateContainer$StateImplementation_getAmbientOcclusionLightValue === 'function' &&
+                  typeof state.neighbor.$block.$getAmbientOcclusionLightValue === 'function') {
+                shade = nmbs_BlockStateContainer$StateImplementation_getAmbientOcclusionLightValue(state.neighbor);
+                if ($rt_suspending()) return;
+              }
+              state.samples.push({ packed: state.packed, opacity: state.neighbor.$block.$lightOpacity, ao: shade });
+              state.neighbor = state.sample = null;
+              state.packed = undefined;
+            }
+            state.lightmap ||= lighting.nativeSmoothLighting(state.samples, args[2].$block.$lightOpacity >= 15);
+            if (state.lightmap) {
+              if (state.entry) state.entry.lightmap = state.lightmap;
+              active.set(thread, state);
+            }
+            return original.apply(this, args);
+          } finally {
+            active.delete(thread);
+            if ($rt_suspending()) smoothPending.set(thread, state); else smoothPending.delete(thread);
+          }
+        };
+      });
+      return C.forgeSmoothLightmap;
+    };
+    return C.forgeFlatLighting;
+  };
+
+  C.installForgeRenderContext = function (runtime) {
+    if (C.forgeRenderContext) return C.forgeRenderContext;
+    function scoped(symbol, property) {
+      var resumed = new WeakMap();
+      return C.wrap(symbol, function (original) {
+        return function (receiver, value) {
+          var thread = $rt_nativeThread(), previous = runtime.forgeClient[property];
+          if (thread && $rt_resuming() && resumed.has(thread)) value = resumed.get(thread);
+          if (value !== undefined) runtime.forgeClient[property] = value;
+          try { return original.apply(this, arguments); }
+          finally {
+            if (thread && $rt_suspending()) resumed.set(thread, value);
+            else if (thread) resumed.delete(thread);
+            runtime.forgeClient[property] = previous;
+          }
+        };
+      });
+    }
+    function dimensionOverride(symbol, kind) {
+      return C.wrap(symbol, function (original) {
+        return function (renderer, partialTicks) {
+          if (!$rt_resuming()) {
+            var game = mc(), world = game && game.$world;
+            if (world && runtime.renderDimensionOverride(kind, partialTicks, world, game)) return;
+          }
+          return original.apply(this, arguments);
+        };
+      });
+    }
+    var fovPlayers = new WeakMap();
+    C.forgeRenderContext = {
+      pass: scoped('nmcr_EntityRenderer_renderWorldPass', 'pass'),
+      layer: scoped('nmcr_RenderGlobal_renderBlockLayer', 'layer'),
+      sky: dimensionOverride('nmcr_RenderGlobal_renderSky0', 'Sky'),
+      cloud: dimensionOverride('nlem_EaglerCloudRenderer_renderClouds', 'Cloud'),
+      weather: dimensionOverride('nmcr_EntityRenderer_renderRainSnow', 'Weather'),
+      fov: C.wrap('nmce_AbstractClientPlayer_getFovModifier', function (original) {
+        return function (player) {
+          var thread = $rt_nativeThread();
+          if (thread && $rt_resuming() && fovPlayers.has(thread)) player = fovPlayers.get(thread);
+          var value = original.apply(this, arguments);
+          if ($rt_suspending()) {
+            if (thread) fovPlayers.set(thread, player);
+            return value;
+          }
+          if (thread) fovPlayers.delete(thread);
+          if (!player || !Number.isFinite(value)) return value;
+          var adjusted = runtime.clientHooks.getOffsetFOV(player, value);
+          return Number.isFinite(adjusted) ? adjusted : value;
+        };
+      })
+    };
+    return C.forgeRenderContext;
+  };
+
+  // getTexture can cache a miss. A later bind must load the texture instead
+  // of dereferencing the cached null (notably when entering the world's HUD).
+  if (typeof nmcrt_TextureManager_bindTexture === 'function') {
+    nmcrt_TextureManager_bindTexture = lifecycle(nmcrt_TextureManager_bindTexture,
+      function (_, location) {
+        if (location && location.$cachedPointerType === 1 && location.$cachedPointer === null) {
+          location.$cachedPointerType = 0;
+        }
+      });
+  }
+
+  C.installForgeLifecycle = function (runtime, onTick) {
+    C.clientLifecycleRuntime = runtime;
+    function worldEvent(phase, value) {
+      if (!value) return;
+      try { runtime.nativeWorld(phase, value); }
+      catch (error) { fail('client world ' + phase, error); }
+    }
+    var worldLoadSymbol = C.lookup('nmc_Minecraft_loadWorld0') ? 'nmc_Minecraft_loadWorld0' : 'nmc_Minecraft_loadWorld';
+    C.wrap(worldLoadSymbol, function (original) {
+      return lifecycle(original, function (game, next) {
+        var prev = game.$world !== undefined ? game.$world : game.$theWorld;
+        if (prev !== next) {
+          C.flushForgeClientChunks?.(prev);
+          worldEvent('Unload', prev);
+        }
+        return prev;
+      }, function (prev, args) {
+        var current = args[0].$world !== undefined ? args[0].$world : args[0].$theWorld;
+        if (current !== prev) worldEvent('Load', current);
+      });
+    });
+    return C.wrap('nmc_Minecraft_runTick', function (original) {
+      return lifecycle(original, function () { onTick('START'); }, function () { onTick('END'); });
+    }) === 'wrapped';
+  };
+
+  C.installForgeModels = function (runtime) {
+    var pendingModels = new WeakMap();
+    var adaptedModels = new WeakMap();
+    C.wrap('nmcrt_TextureMap_loadTextureAtlas', function (original) {
+      return lifecycle(original, function (atlas) {
+        var game = mc();
+        if (!game || atlas !== game.$textureMapBlocks) return;
+        try {
+          pendingModels.set(atlas, runtime.nativePrepareItemModels(function (name) {
+            nmcrt_TextureMap_registerSprite(atlas, nmu_ResourceLocation__init_3($rt_str(name)));
+          }));
+        } catch (error) { fail('custom model textures', error); }
+      });
+    });
+    var modelReload = C.wrap('nmcrbm_ModelManager_onResourceManagerReload', function (original) {
+      return lifecycle(original, function (modelManager, manager) {
+        try {
+          if (modelManager.$texMap) pendingModels.delete(modelManager.$texMap);
+          runtime.nativeModelReload(manager);
+        } catch (error) { fail('model reload', error); }
+      }, function (_, args) {
+        var atlas = args[0].$texMap;
+        if (!atlas || !pendingModels.has(atlas)) return;
+        var plan = pendingModels.get(atlas);
+        pendingModels.delete(atlas);
+        try {
+          runtime.nativeBakeItemModels(plan, nmcrv_DefaultVertexFormats_ITEM, function (name) {
+            return nmcrt_TextureMap_getAtlasSprite(atlas, $rt_str(name));
+          }, nmcrv_DefaultVertexFormats_BLOCK);
+          adaptedModels = new WeakMap();
+        } catch (error) { fail('custom model bake', error); }
+      });
+    });
+    if (modelReload === 'wrapped') {
+      bindVirtual(nmcrbm_ModelManager, '$onResourceManagerReload', nmcrbm_ModelManager_onResourceManagerReload);
+    }
+    function adaptModel(model, fallback) {
+      if (typeof model.$getQuads === 'function') return model;
+      if (adaptedModels.has(model)) return adaptedModels.get(model);
+      function forward(name, descriptor, nativeName) {
+        return function () {
+          try {
+            var result = runtime.nativeModelCall(model, name, descriptor, Array.prototype.slice.call(arguments));
+            return result;
+          } catch (error) {
+            fail('baked model ' + name, error);
+            return fallback[nativeName].apply(fallback, arguments);
+          }
+        };
+      }
+      var adapter = {
+        $forgejsBakedModel: model,
+        $getQuads: function (state, side, seed) {
+          try {
+            if (model.$jar && seed && typeof seed === 'object' && Number.isInteger(seed.lo) && Number.isInteger(seed.hi)) {
+              var javaSeed = (BigInt(seed.hi) << 32n) | BigInt(seed.lo >>> 0);
+            }
+            var value = runtime.nativeModelCall(model, 'func_188616_a', '(Lnet/minecraft/block/state/IBlockState;Lnet/minecraft/util/EnumFacing;J)Ljava/util/List;', [state, side, javaSeed === undefined ? seed : javaSeed]);
+            if (value && typeof value.$iterator === 'function') return value;
+            var list = ju_ArrayList__init_();
+            for (var quad of runtime.collectionItems(value)) {
+              if (!(quad instanceof nmcrbm_BakedQuad)) throw new Error('Model returned a non-native quad');
+              ju_ArrayList_add(list, quad);
+            }
+            return list;
+          } catch (error) { fail('baked model quads', error); return fallback.$getQuads(state, side, seed); }
+        },
+        $isAmbientOcclusion: forward('func_177555_b', '()Z', '$isAmbientOcclusion'),
+        $isGui3d: forward('func_177556_c', '()Z', '$isGui3d'),
+        $isBuiltInRenderer: forward('func_188618_c', '()Z', '$isBuiltInRenderer'),
+        $getParticleTexture: forward('func_177554_e', '()Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;', '$getParticleTexture'),
+        $getItemCameraTransforms: forward('func_177552_f', '()Lnet/minecraft/client/renderer/block/model/ItemCameraTransforms;', '$getItemCameraTransforms'),
+        $getOverrides: forward('func_188617_f', '()Lnet/minecraft/client/renderer/block/model/ItemOverrideList;', '$getOverrides')
+      };
+      adaptedModels.set(model, adapter);
+      return adapter;
+    }
+    C.wrap('nmcr_BlockModelShapes_getModelForState', function (original) {
+      return function (shapes, state) {
+        var baked = runtime.nativeBlockModel(state);
+        var vanilla = original.apply(this, arguments);
+        return baked && vanilla ? adaptModel(baked, vanilla) : vanilla;
+      };
+    });
+    function perspective(baked, type) {
+      if (!baked || !baked.$forgejsBakedModel || !type) return baked;
+      try {
+        var result = runtime.nativePerspective(baked.$forgejsBakedModel, type);
+        if (!result || !nmcrbm_ItemTransformVec3f_DEFAULT) return baked;
+        var selected = adaptModel(result.model, baked);
+        var transform = nmcrbm_ItemTransformVec3f_DEFAULT;
+        if (result.matrix) {
+          var matrix = new nlev_Matrix4f();
+          for (var row = 0; row < 4; row++) for (var col = 0; col < 4; col++) {
+            var name = 'm' + row + col;
+            var value = result.matrix[name] ?? result.matrix['$' + name];
+            if (!Number.isFinite(value)) throw new Error('Invalid perspective matrix: ' + name);
+            matrix['$' + name] = value;
+          }
+          transform = Object.create(transform);
+          transform.$forgejsPerspectiveMatrix = matrix;
+          if (nlev_Matrix4f_determinant(matrix) < 0) {
+            transform.$scale3 = Object.create(transform.$scale3);
+            transform.$scale3.$x1 = -1;
+          }
+        }
+        var camera = { $forgejsPerspective: transform };
+        var scoped = Object.create(selected);
+        scoped.$getItemCameraTransforms = function () { return camera; };
+        return scoped;
+      } catch (error) { fail('model perspective', error); return baked; }
+    }
+    C.wrap('nmcrbm_ItemCameraTransforms_getTransform', function (original) {
+      return function (camera) {
+        return camera && camera.$forgejsPerspective || original.apply(this, arguments);
+      };
+    });
+    C.wrap('nmcrbm_ItemCameraTransforms_applyTransformSide', function (original) {
+      return function (transform) {
+        if (transform && transform.$forgejsPerspectiveMatrix) return nleo_GlStateManager_multMatrix(transform.$forgejsPerspectiveMatrix);
+        return original.apply(this, arguments);
+      };
+    });
+    C.wrap('nmcr_RenderItem_renderItemModel', function (original) {
+      return function (renderer, stack, model, type) {
+        if (!$rt_resuming()) arguments[2] = perspective(model, type);
+        return original.apply(this, arguments);
+      };
+    });
+    C.wrap('nmcr_RenderItem_func_191962_a', function (original) {
+      return function (renderer, stack, x, y, model) {
+        if (!$rt_resuming()) arguments[4] = perspective(model, nmcrbm_ItemCameraTransforms$TransformType_GUI);
+        return original.apply(this, arguments);
+      };
+    });
+    C.wrap('nmcr_ItemModelMesher_getItemModel', function (original) {
+      return function (mesher, stack) {
+        if (!$rt_resuming() && stack && stack.$item0) {
+          var item = stack.$item0;
+          var model = runtime.nativeItemModel(item, item.$maxDamage > 0 ? 0 : stack.$itemDamage);
+          var manager = mesher.$modelManager2 || mesher.$modelManager;
+          var fallback = manager && manager.$defaultModel;
+          if (model && fallback) return adaptModel(model, fallback);
+        }
+        return original.apply(this, arguments);
+      };
+    });
+  };
+
+  C.fireTextureStitch = function (phase, atlas) {
+    if (typeof C.onTextureStitch === 'function') C.onTextureStitch(phase, atlas);
+  };
+  if (window.__forgejsNativeStartupGate === true) {
+    C.wrap('nmcrt_TextureMap_loadTextureAtlas', function (original) {
+      return function (atlas, resources) {
+        var result = original(atlas, resources);
+        if (!$rt_suspending()) C.fireTextureStitch('Post', atlas);
+        return result;
+      };
+    });
+  }
+
+  // Opt-in while validating the native startup continuation with original JARs.
+  if (window.__forgejsNativeStartupGate === true &&
+      typeof C.lookup('nmc_Minecraft_startGame') === 'function' &&
+      typeof C.lookup('nmc_Minecraft_refreshResources') === 'function') {
+    var startup = C.startup = { entered: false, released: false, resume: null };
+    startup.beforeResources = new Promise(function (resolve) { startup.resourcesReady = resolve; });
+    startup.finished = new Promise(function (resolve) { startup.finish = resolve; });
+    startup.release = function () {
+      if (startup.released) return;
+      startup.released = true;
+      if (startup.resume) { var resume = startup.resume; startup.resume = null; resume(); }
+    };
+    C.wrap('nmc_Minecraft_startGame', function (original) {
+      return function (game) {
+        if (!startup.entered) {
+          startup.entered = true;
+          var current = C.lookup('jl_Thread_currentThread');
+          if (typeof current === 'function') startup.clientThread = current();
+          setTimeout(startup.release, 30000);
+        }
+        try {
+          var result = original(game);
+          if (!$rt_suspending()) { startup.resourcesReady(false); startup.finish(true); }
+          return result;
+        } catch (error) {
+          startup.error = error;
+          startup.resourcesReady(false);
+          startup.finish(false);
+          throw error;
+        }
+      };
+    });
+    C.wrap('nmc_Minecraft_refreshResources', function (original) {
+      return function (game) {
+        var entering = !$rt_resuming();
+        if (!entering) {
+          var thread = $rt_nativeThread();
+          entering = thread.pop() === 1;
+          // At this checkpoint no native callee has started yet.
+          if (entering) thread.status = 0;
+        }
+        if (entering && startup.entered && !startup.released && game && game.$mcResourceManager && game.$defaultResourcePacks) {
+          $rt_suspend(function (resume) { startup.resume = resume; startup.resourcesReady(true); });
+          $rt_nativeThread().push(1);
+          return;
+        }
+        var result = original(game);
+        if ($rt_suspending()) $rt_nativeThread().push(0);
+        return result;
+      };
+    });
+  }
+
   /**
    * Wrap a *virtual* method, the way the client actually dispatches one.
    *
@@ -1859,6 +2837,272 @@
     return true;
   };
 
+  var modScreenActions = Object.create(null);
+  // Only enable actions backed by a host implementation. Arbitrary JAR GUI
+  // subclasses and live unloading are not supported by the client adapter.
+  C.registerModScreenActions = function (id, actions) {
+    if (typeof id !== 'string' || !id || !actions) throw new TypeError('Expected mod id and actions');
+    modScreenActions[id] = actions;
+    return function () { if (modScreenActions[id] === actions) delete modScreenActions[id]; };
+  };
+
+  function decodeModLogo(url, ready) {
+    if (typeof url !== 'string' || !/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(url)) return;
+    var img = new Image();
+    img.onload = function () {
+      try {
+        var scale = Math.min(1, 200 / img.naturalWidth, 65 / img.naturalHeight);
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.floor(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.floor(img.naturalHeight * scale));
+        var ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        ready({ width: canvas.width, height: canvas.height,
+          pixels: ctx.getImageData(0, 0, canvas.width, canvas.height).data });
+      } catch (e) { fail('decode mod logo', e); }
+    };
+    img.src = url;
+  }
+
+  /* Forge's GuiModList, hosted as a native GuiScreen. All rendering and
+   * widget input run from the client's own frame/input callbacks. */
+  function createModsScreen(parent) {
+    var port = window.ForgeJS.require('tools/forgejs/forge/gui/mod-list.js');
+    var entries = (window.__forgejsMods || []).map(function (mod, index) {
+      var reports = window.__forgejsRun && window.__forgejsRun.mods || [];
+      var report = reports.find(function (item) { return mod.mainClass && item.mainClass === mod.mainClass; }) || reports[index];
+      return Object.assign({}, mod, { state: report ? report.error ? 'Errored' : 'Loaded' : 'Not loaded' });
+    });
+    var model = new port.ModList(entries);
+    var screen = new nmcg_GuiScreen();
+    var widgets = {}, search = null, bounds = null, mouseX = 0, mouseY = 0, infoCount = 0;
+    var logo = null, logoRequest = null, texture = null;
+    var native = {};
+    ['nmcg_GuiScreen_drawDefaultBackground', 'nmcg_GuiScreen_drawScreen', 'nmcg_Gui_drawRect',
+      'nmcg_Gui_drawString', 'nmcg_Gui_drawCenteredString', 'nmcg_GuiTextField_drawTextBox',
+      'nmcg_GuiTextField_updateCursorCounter', 'nmcg_GuiTextField_setFocused', 'nmcg_GuiTextField_setText',
+      'nmcg_GuiTextField_mouseClicked', 'nmcg_GuiTextField_textboxKeyTyped', 'nmcg_GuiButton__init_',
+      'nmcg_GuiTextField__init_', 'ju_ArrayList_add',
+      'nmcrt_DynamicTexture__init_0', 'nmcrt_DynamicTexture_updateDynamicTexture',
+      'nmcrt_AbstractTexture_deleteGlTexture', 'nmcrt_AbstractTexture_getGlTextureId',
+      'nleo_GlStateManager_bindTexture', 'nleo_GlStateManager_color', 'nleo_GlStateManager_enableBlend',
+      'nmcg_Gui_drawModalRectWithCustomSizedTexture'].forEach(function (name) {
+      var fn = C.lookup(name);
+      if (typeof fn !== 'function') throw new Error('missing native mod screen member ' + name);
+      native[name] = fn;
+    });
+    var baseMouse = screen.$mouseClicked, baseInput = screen.$handleMouseInput;
+    function step(ops) {
+      var frame = $rt_resuming() ? $rt_nativeThread().pop() : { ops: ops(), index: 0 };
+      for (; frame.index < frame.ops.length; frame.index++) {
+        frame.ops[frame.index]();
+        if ($rt_suspending()) { $rt_nativeThread().push(frame); return; }
+      }
+    }
+    function operation(name, args) { return function () { return native[name].apply(null, args); }; }
+    function availableRows() { return Math.max(1, Math.floor((bounds.bottom - bounds.top) / port.ROW)); }
+    function clamp(value, max) { return Math.max(0, Math.min(value, Math.max(0, max))); }
+    function chooseButton(id) {
+      if (id === 6) screens.pending = { name: 'mod-list parent', instance: parent };
+      else if ((id === 20 || id === 21) && model.selected) {
+        var mod = model.selected, actions = modScreenActions[mod.id];
+        if (!actions) return;
+        try {
+          if (id === 20 && typeof actions.createConfigGui === 'function' &&
+              (!actions.hasConfigGui || actions.hasConfigGui())) {
+            screens.pending = { name: 'mod config', create: function () {
+              var config = actions.createConfigGui(screen);
+              if (!(config instanceof nmcg_GuiScreen)) throw new TypeError('Config factory must return an initialized native GuiScreen');
+              return config;
+            }, initialized: true };
+          } else if (id === 21 && mod.state !== 'Disabled' && mod.state !== 'Disabled on restart' &&
+                     typeof actions.disable === 'function' && actions.disable(mod) === true) {
+            mod.state = actions.restartRequired ? 'Disabled on restart' : 'Disabled';
+          }
+        } catch (e) { fail('mod screen action', e); }
+      }
+      else if (id >= 24 && id <= 26) {
+        model.refresh(model.filter, id - 24);
+        model.scroll = 0;
+      }
+    }
+    screen.$forgejsModList = model;
+    screen.$initGui = function () {
+      step(function () {
+        var preferred = model.all.reduce(function (w, mod) {
+          return Math.max(w, port.title(mod).length * 6 + 10, String(mod.version || '').length * 6 + 40);
+        }, 110);
+        bounds = port.layout(screen.$width7, screen.$height10, Math.min(preferred, 150, Math.max(70, (screen.$width7 / 2 | 0) - 10)));
+        widgets = {};
+        search = new nmcg_GuiTextField();
+        var ops = [];
+        bounds.buttons.forEach(function (args) {
+          var button = new nmcg_GuiButton();
+          widgets[args[0]] = button;
+          ops.push(operation('nmcg_GuiButton__init_', [button, args[0], args[1], args[2], args[3], 20, javaString(args[4])]));
+          ops.push(operation('ju_ArrayList_add', [screen.$buttonList, button]));
+        });
+        ops.push(operation('nmcg_GuiTextField__init_', [search, 0, screen.$fontRendererObj0].concat(bounds.search)));
+        ops.push(operation('nmcg_GuiTextField_setText', [search, javaString(model.filter)]));
+        ops.push(operation('nmcg_GuiTextField_setFocused', [search, 1]));
+        return ops;
+      });
+    };
+    screen.$actionPerformed = function (button) { if (button.$enabled1) chooseButton(button.$id1); };
+    screen.$mouseClicked = function (x, y, button) {
+      step(function () {
+        var ops = [];
+        if (button === 0 && x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom) {
+          model.select(model.scroll + Math.floor((y - bounds.top) / port.ROW));
+        }
+        ops.push(operation('nmcg_GuiTextField_mouseClicked', [search, x, y, button]));
+        var s = bounds.search;
+        if (button === 1 && x >= s[0] && x < s[0] + s[2] && y >= s[1] && y < s[1] + s[3]) {
+          ops.push(operation('nmcg_GuiTextField_setText', [search, javaString('')]));
+        }
+        if (typeof baseMouse === 'function') ops.push(function () { baseMouse.call(screen, x, y, button); });
+        return ops;
+      });
+    };
+    screen.$keyTyped = function (ch, key) {
+      if (key === 1) { chooseButton(6); return; }
+      return native.nmcg_GuiTextField_textboxKeyTyped(search, ch, key);
+    };
+    screen.$updateScreen = function () { return native.nmcg_GuiTextField_updateCursorCounter(search); };
+    screen.$handleMouseInput = function () {
+      if (!$rt_resuming()) {
+        var wheel = nle_Mouse_getEventDWheel();
+        if (wheel && mouseY >= bounds.top && mouseY < bounds.bottom) {
+          if (mouseX >= bounds.left && mouseX < bounds.right) model.scroll = clamp(model.scroll - wheel, model.rows.length - availableRows());
+          if (mouseX >= bounds.infoLeft && mouseX < bounds.infoRight) {
+            model.infoScroll = clamp(model.infoScroll - wheel * 3, infoCount - Math.floor((bounds.bottom - bounds.top - 12) / 10));
+          }
+        }
+      }
+      if (typeof baseInput === 'function') return baseInput.call(screen);
+    };
+    screen.$onGuiClosed = function () {
+      step(function () {
+        logo = logoRequest = null;
+        var old = texture;
+        texture = null;
+        return old ? [operation('nmcrt_AbstractTexture_deleteGlTexture', [old])] : [];
+      });
+    };
+    screen.$drawScreen = function (x, y, partialTicks) {
+      step(function () {
+        mouseX = x; mouseY = y;
+        model.refresh($rt_ustr(search.$text1));
+        model.scroll = clamp(model.scroll, model.rows.length - availableRows());
+        var ops = [operation('nmcg_GuiScreen_drawDefaultBackground', [screen])];
+        var b = bounds, font = screen.$fontRendererObj0;
+        function rect(l, t, r, d, color) { if (l < r && t < d) ops.push(operation('nmcg_Gui_drawRect', [l, t, r, d, color | 0])); }
+        function text(value, l, t, color, centered) {
+          ops.push(operation(centered ? 'nmcg_Gui_drawCenteredString' : 'nmcg_Gui_drawString', [screen, font, javaString(value), l, t, color]));
+        }
+        function shorten(value, count) { return value.length > count ? value.slice(0, Math.max(1, count - 3)) + '...' : value; }
+        function scrollbar(right, top, bottom, start, visible, total) {
+          if (total <= visible || bottom <= top) return;
+          var height = bottom - top, size = Math.min(height, Math.max(12, Math.floor(height * visible / total)));
+          var at = top + Math.floor((height - size) * start / (total - visible));
+          rect(right - 6, top, right, bottom, 0xff000000);
+          rect(right - 6, at, right, at + size, 0xff808080);
+          rect(right - 6, at, right - 1, at + size - 1, 0xffc0c0c0);
+        }
+        rect(b.left, b.top, b.right, b.bottom, 0x99000000);
+        var visible = availableRows(), count = Math.max(1, Math.floor((b.listWidth - 12) / 6));
+        model.rows.slice(model.scroll, model.scroll + visible).forEach(function (mod, i) {
+          var top = b.top + i * port.ROW;
+          if (top + 33 > b.bottom) return;
+          if (mod === model.selected) {
+            rect(b.left + 1, top, b.right - 7, top + 33, 0xff808080);
+            rect(b.left + 2, top + 1, b.right - 8, top + 32, 0xff000000);
+          }
+          text(shorten(port.title(mod), count), b.left + 3, top + 2, 0xffffff);
+          text(shorten(port.strip(mod.displayVersion || mod.version || ''), count), b.left + 3, top + 12, 0xcccccc);
+          var children = model.childNames(mod).length;
+          text(children ? children + ' child mods' : 'No child mods', b.left + 3, top + 22, 0xcccccc);
+        });
+        scrollbar(b.right, b.top, b.bottom, model.scroll, visible, model.rows.length);
+        if (model.selected) {
+          rect(b.infoLeft, b.top, b.infoRight, b.bottom, 0x99000000);
+          if (logoRequest !== model.selected) {
+            if (texture) ops.push(operation('nmcrt_AbstractTexture_deleteGlTexture', [texture]));
+            texture = logo = null;
+            var selected = logoRequest = model.selected;
+            decodeModLogo(selected.logo, function (decoded) { if (logoRequest === selected) logo = decoded; });
+          }
+          var logoHeight = 0;
+          if (logo) {
+            var maxWidth = Math.max(1, b.infoRight - b.infoLeft - 14);
+            var w = Math.min(maxWidth, logo.width), h = Math.max(1, Math.floor(logo.height * w / logo.width));
+            logoHeight = h + 5;
+            if (!texture) {
+              texture = new nmcrt_DynamicTexture();
+              var source = logo;
+              ops.push(operation('nmcrt_DynamicTexture__init_0', [texture, source.width, source.height]));
+              ops.push(function () {
+                var dest = texture.$dynamicTextureData.data, pixels = source.pixels;
+                for (var j = 0, k = 0; j < dest.length; j++, k += 4) {
+                  dest[j] = pixels[k + 3] << 24 | pixels[k] << 16 | pixels[k + 1] << 8 | pixels[k + 2];
+                }
+              });
+              ops.push(operation('nmcrt_DynamicTexture_updateDynamicTexture', [texture]));
+            }
+            if (!model.infoScroll && b.top + h + 6 <= b.bottom) {
+              var glId;
+              ops.push(function () { glId = native.nmcrt_AbstractTexture_getGlTextureId(texture); });
+              ops.push(function () { return native.nleo_GlStateManager_bindTexture(glId); });
+              ops.push(operation('nleo_GlStateManager_color', [1, 1, 1, 1]));
+              ops.push(operation('nleo_GlStateManager_enableBlend', []));
+              ops.push(operation('nmcg_Gui_drawModalRectWithCustomSizedTexture',
+                [Math.floor((b.infoLeft + b.infoRight - w) / 2), b.top + 6, 0, 0, w, h, w, h]));
+            } else logoHeight = 0;
+          }
+          var chars = Math.max(8, Math.floor((b.infoRight - b.infoLeft - 16) / 6));
+          var lines = [];
+          model.details().forEach(function (paragraph) {
+            port.strip(paragraph).split('\n').forEach(function (line) {
+              while (line.length > chars) {
+                var cut = line.lastIndexOf(' ', chars);
+                if (cut < 1) cut = chars;
+                lines.push(line.slice(0, cut));
+                line = line.slice(cut).trimStart();
+              }
+              lines.push(line);
+            });
+          });
+          var limit = Math.max(0, Math.floor((b.bottom - b.top - 12 - logoHeight) / 10));
+          infoCount = lines.length;
+          model.infoScroll = clamp(model.infoScroll, infoCount - limit);
+          lines.slice(model.infoScroll, model.infoScroll + limit).forEach(function (line, i) {
+            text(line, b.infoLeft + 5, b.top + 6 + logoHeight + i * 10, 0xd7edea);
+          });
+          scrollbar(b.infoRight, b.top, b.bottom, model.infoScroll, limit, infoCount);
+        }
+        widgets[20].$visible0 = widgets[21].$visible0 = model.selected ? 1 : 0;
+        var actions = model.selected && modScreenActions[model.selected.id];
+        widgets[20].$enabled1 = actions && typeof actions.createConfigGui === 'function' &&
+          (!actions.hasConfigGui || actions.hasConfigGui()) ? 1 : 0;
+        widgets[21].$enabled1 = actions && typeof actions.disable === 'function' &&
+          !/^Disabled/.test(model.selected.state) ? 1 : 0;
+        for (var id = 24; id <= 26; id++) widgets[id].$enabled1 = model.sort === id - 24 ? 0 : 1;
+        text('Mod List', b.titleX, 16, 0xffffff, true);
+        text('Search', Math.floor((b.left + b.right) / 2), b.bottom + 5, 0xffffff, true);
+        ops.push(operation('nmcg_GuiScreen_drawScreen', [screen, x, y, partialTicks]));
+        ops.push(operation('nmcg_GuiTextField_drawTextBox', [search]));
+        return ops;
+      });
+    };
+    return screen;
+  }
+
+  C.openModsScreen = function (parent) {
+    if (!window.ForgeJS || !screens || !parent) return false;
+    screens.pending = { name: 'GuiModList', create: function () { return createModsScreen(parent); } };
+    return true;
+  };
+
   function flushScreen() {
     var want = screens.pending;
     if (!want) return;
@@ -1870,14 +3114,15 @@
     var m = mc();
     if (!m) { screens.error = 'no client instance'; return; }
     try {
-      var inst = new want.cls();
-      var init = initOf(want.name);
+      var inst = want.instance || (want.create ? want.create() : new want.cls());
+      var init = want.cls ? initOf(want.name) : null;
       if (init) {
         var args = [inst];
         if (init.params >= 1) args.push(m.$currentScreen || null);
         if (init.params >= 2) args.push(m.$gameSettings);
         init.fn.apply(null, args);
       }
+      if (want.create && !want.initialized) nmcg_GuiScreen__init_(inst);
       /* the client's own path: closes the old screen, sizes the new one, calls initGui. The
        * original, not the wrapper: this call is deliberate and must not be turned into the
        * startup skip. */
@@ -3461,6 +4706,78 @@
 
   // Each VFS operation gets its own resumable TeaVM thread. Do not invoke these
   // methods from a render wrapper or chain two resumable calls in one runner.
+  var worldBackupButtons = new WeakMap(), worldRestoreButtons = new WeakMap(), worldBackups = new Set();
+  // The native Edit World screen has a free row between Export and Save.
+  if (typeof nmcg_GuiWorldEdit === 'function') {
+    var editWorld = nmcg_GuiWorldEdit.prototype;
+    var originalWorldEditInit = editWorld.$initGui;
+    var originalWorldEditAction = editWorld.$actionPerformed;
+    if (typeof originalWorldEditInit === 'function' && typeof originalWorldEditAction === 'function') {
+      editWorld.$initGui = function () {
+        var screen = this, result = originalWorldEditInit.apply(screen, arguments);
+        if (!$rt_suspending() && screen.$worldId) {
+          var folder = $rt_ustr(screen.$worldId), list = screen.$buttonList;
+          var left = (screen.$width7 / 2 | 0) - 100, y = (screen.$height10 / 4 | 0) + 84;
+          function add(id, x, label, buttons, enabled) {
+            var button = new nmcg_GuiButton();
+            return ctmFilesystemCall(function () {
+              return nmcg_GuiButton__init_(button, id, x, y, 98, 20, $rt_str(label));
+            }).then(function () {
+              if (mc()?.$currentScreen !== screen || screen.$buttonList !== list) return;
+              buttons.set(screen, button);
+              button.$enabled1 = enabled() ? 1 : 0;
+              return ctmFilesystemCall(function () { return nmcg_GuiScreen_addButton(screen, button); });
+            });
+          }
+          add(19341, left, 'Forge Backup', worldBackupButtons, function () { return !worldBackups.has(folder); })
+            .then(function () { return add(19342, left + 102, 'Restore Backup', worldRestoreButtons, function () { return !restoringForgeWorld; }); })
+            .catch(function (error) { console.warn('[forgejs] backup menu:', error); });
+        }
+        return result;
+      };
+      editWorld.$actionPerformed = function (button) {
+        if (!$rt_resuming() && button === worldBackupButtons.get(this)) {
+          if (!button.$enabled1) return;
+          var folder = $rt_ustr(this.$worldId);
+          if (worldBackups.has(folder)) return;
+          button.$enabled1 = 0;
+          C.backupForgeWorld(folder).then(function (archive) {
+            window.alert('World backup saved to ' + archive);
+          }, function (error) {
+            window.alert('World backup failed: ' + error.message);
+          }).finally(function () {
+            button.$enabled1 = 1;
+            var current = mc()?.$currentScreen;
+            if (current?.$worldId && $rt_ustr(current.$worldId) === folder) {
+              var currentButton = worldBackupButtons.get(current);
+              if (currentButton) currentButton.$enabled1 = 1;
+            }
+          });
+          return;
+        }
+        if (!$rt_resuming() && button === worldRestoreButtons.get(this)) {
+          if (!button.$enabled1 || restoringForgeWorld) return;
+          var archive = window.prompt('Backup ZIP filename in the saves folder');
+          if (!archive) return;
+          var target = window.prompt('New world folder name (existing worlds will not be overwritten)', $rt_ustr(this.$worldId) + ' restored');
+          if (!target) return;
+          button.$enabled1 = 0;
+          C.restoreForgeWorld(archive, target).then(function (restored) {
+            window.alert('World restored as ' + restored + '. Reopen Singleplayer to select it.');
+          }, function (error) {
+            window.alert('World restore failed: ' + error.message);
+          }).finally(function () {
+            button.$enabled1 = 1;
+            var current = worldRestoreButtons.get(mc()?.$currentScreen);
+            if (current) current.$enabled1 = 1;
+          });
+          return;
+        }
+        return originalWorldEditAction.apply(this, arguments);
+      };
+    }
+  }
+
   function ctmFilesystemCall(fn) {
     return new Promise(function (resolve, reject) {
       setTimeout(function () {
@@ -3473,6 +4790,162 @@
       }, 0);
     });
   }
+  // Read and write the same VFS used by Singleplayer's save picker. Never
+  // snapshot live chunks while the integrated server can still write them.
+  C.backupForgeWorld = function (folder) {
+    var game = mc(), root = game && game.$saveLoader && game.$saveLoader.$savesDirectory;
+    function idle() {
+      return game && !game.$world && typeof nles_SingleplayerServerController_statusState === 'number' &&
+        (nles_SingleplayerServerController_statusState === 0 || nles_SingleplayerServerController_statusState === -2);
+    }
+    if (!root || !root.$path0 || !idle() || !window.ForgeJS) return Promise.reject(new Error('Back up a stopped singleplayer world'));
+    if (typeof folder !== 'string' || !folder || /[\\/:\x00-\x1f]/.test(folder) || folder === '.' || folder === '..') {
+      return Promise.reject(new Error('Invalid world folder name'));
+    }
+    if (worldBackups.has(folder)) return Promise.reject(new Error('A backup for this world is already running'));
+    var base = $rt_ustr(root.$path0), size = 0, listings = new Map();
+    function file(path) {
+      var item = new nleiv_VFile2();
+      var parts = $rt_createArrayFromData(jl_Object, [root, $rt_str(path.slice(base.length + 1))]);
+      return ctmFilesystemCall(function () { return nleiv_VFile2__init_(item, parts); }).then(function () {
+        item.$myFilesystem = root.$myFilesystem;
+        item.$myFilesystemProvider = root.$myFilesystemProvider;
+        return item;
+      });
+    }
+    var zipper = new (window.ForgeJS.require('tools/forgejs/forge/world-backup.js').ZipperUtil)({
+      now: function () { return new Date(); },
+      savesDirectory: function () { return base; },
+      join: function (dir, name) { return dir + '/' + name; },
+      list: function (dir) {
+        if (listings.has(dir)) return listings.get(dir);
+        return file(dir).then(function (item) {
+          return ctmFilesystemCall(function () { return nleiv_VFile2_listFilenames(item, 1); });
+        }).then(function (list) {
+          var raw = list && list.$array1 && list.$array1.data, prefix = dir + '/';
+          var indexes = new Map();
+          for (var i = 0; raw && i < list.$size0; i++) {
+            var path = $rt_ustr(raw[i]);
+            if (path.indexOf(prefix) !== 0) continue;
+            var parts = path.slice(prefix.length).split('/'), parent = dir;
+            if (parts.some(function (part) { return !part || part === '.' || part === '..' || /[\\:\x00-\x1f]/.test(part); })) continue;
+            for (var n = 0; n < parts.length; n++) {
+              if (!indexes.has(parent)) indexes.set(parent, new Map());
+              indexes.get(parent).set(parts[n], { name: parts[n], directory: n + 1 < parts.length });
+              parent += '/' + parts[n];
+            }
+          }
+          if (!indexes.has(dir)) throw new Error('World folder not found: ' + folder);
+          if (dir === base + '/' + folder && indexes.get(dir).get('level.dat')?.directory !== false) {
+            throw new Error('No level.dat found in world folder: ' + folder);
+          }
+          indexes.forEach(function (children, parent) { listings.set(parent, Array.from(children.values())); });
+          return listings.get(dir);
+        });
+      },
+      read: function (path) {
+        if (!idle()) throw new Error('World state changed during backup');
+        return file(path).then(function (item) {
+          return ctmFilesystemCall(function () { return nleiv_VFile2_getAllBytes(item); });
+        }).then(function (bytes) {
+          if (!bytes || !bytes.data) throw new Error('Could not read ' + path);
+          size += bytes.data.length;
+          if (size > 128 * 1024 * 1024) throw new Error('World exceeds the 128 MiB browser backup limit');
+          return new Uint8Array(bytes.data);
+        });
+      },
+      write: function (path, bytes) {
+        if (!idle()) throw new Error('World state changed during backup');
+        return file(path).then(async function (item) {
+          if (await ctmFilesystemCall(function () { return nleiv_VFile2_exists(item); })) {
+            throw new Error('A backup with this timestamp already exists');
+          }
+          var data = $rt_createByteArrayFromData(new Int8Array(bytes));
+          await ctmFilesystemCall(function () {
+            if (!$rt_resuming() && !idle()) throw new Error('World state changed during backup');
+            return nleiv_VFile2_setAllBytes(item, data);
+          });
+          if (!(await ctmFilesystemCall(function () { return nleiv_VFile2_exists(item); }))) {
+            throw new Error('Backup archive could not be written');
+          }
+        });
+      }
+    });
+    worldBackups.add(folder);
+    return zipper.backupWorld(folder).finally(function () { worldBackups.delete(folder); });
+  };
+  // Restore to a new folder, never in place. Register it in the save picker
+  // only after every archived file has been written and the save is readable.
+  var restoringForgeWorld = false;
+  C.restoreForgeWorld = async function (archive, folder) {
+    var game = mc(), loader = game?.$saveLoader, root = loader?.$savesDirectory;
+    function idle() {
+      return root && !game.$world && (nles_SingleplayerServerController_statusState === 0 ||
+        nles_SingleplayerServerController_statusState === -2);
+    }
+    function valid(name) { return typeof name === 'string' && !!name && !/^[.]{1,2}$|[\\/:\x00-\x1f]/.test(name); }
+    if (!valid(archive) || !archive.toLowerCase().endsWith('.zip') || !valid(folder) || folder.toLowerCase().endsWith('.zip')) {
+      throw new Error('Specify a backup ZIP filename and a new world folder name');
+    }
+    if (!idle()) throw new Error('Stop the singleplayer world before restoring a backup');
+    if (restoringForgeWorld) throw new Error('Another world restore is already running');
+    restoringForgeWorld = true;
+    var written = [], indexAttempted = false;
+    function call(fn) {
+      return ctmFilesystemCall(function () {
+        if (!$rt_resuming() && !idle()) throw new Error('World state changed during restore');
+        return fn();
+      });
+    }
+    async function file(path) {
+      var item = new nleiv_VFile2();
+      var parts = $rt_createArrayFromData(jl_Object, [root, $rt_str(path)]);
+      await call(function () { return nleiv_VFile2__init_(item, parts); });
+      item.$myFilesystem = root.$myFilesystem;
+      item.$myFilesystemProvider = root.$myFilesystemProvider;
+      return item;
+    }
+    function text(value) { return value == null ? '' : $rt_ustr(value); }
+    try {
+      var source = await file(archive), dest = await file(folder);
+      var oldFiles = await call(function () { return nleiv_VFile2_listFilenames(dest, 1); });
+      if (oldFiles?.$size0 || await call(function () { return nleiv_VFile2_exists(dest); })) throw new Error('Restore destination already exists');
+      await call(function () { return nmws_SaveFormatOld_$callClinit(); });
+      var index = nmws_SaveFormatOld_worldsList;
+      var previous = text(await call(function () { return nleiv_VFile2_getAllChars(index); }));
+      if (previous.split(/\r?\n/).some(function (name) { return name.toLowerCase() === folder.toLowerCase(); })) {
+        throw new Error('Restore destination already exists in the world list');
+      }
+      var bytes = await call(function () { return nleiv_VFile2_getAllBytes(source); });
+      if (!bytes?.data) throw new Error('Backup archive not found');
+      var entries = window.ForgeJS.require('tools/forgejs/forge/world-backup.js').readWorldBackup(new Uint8Array(bytes.data.buffer, bytes.data.byteOffset, bytes.data.byteLength));
+      for (var entry of entries) {
+        var item = await file(folder + '/' + entry[0]);
+        if (await call(function () { return nleiv_VFile2_exists(item); })) throw new Error('Restore destination changed while writing');
+        var payload = $rt_createByteArrayFromData(new Int8Array(entry[1]));
+        written.push(item);
+        await call(function () { return nleiv_VFile2_setAllBytes(item, payload); });
+        if (!(await call(function () { return nleiv_VFile2_exists(item); }))) throw new Error('Could not write restored file: ' + entry[0]);
+      }
+      var name = $rt_str(folder);
+      if (!(await call(function () { return nmws_SaveFormatOld_getWorldInfo(loader, name); }))) throw new Error('Restored level.dat is not a readable world');
+      if (text(await call(function () { return nleiv_VFile2_getAllChars(index); })) !== previous) throw new Error('World list changed during restore');
+      var newIndex = $rt_str(previous.replace(/[\r\n]+$/, '') + (previous.trim() ? '\n' : '') + folder);
+      indexAttempted = true;
+      await call(function () { return nleiv_VFile2_setAllChars(index, newIndex); });
+      if (text(await call(function () { return nleiv_VFile2_getAllChars(index); })) !== $rt_ustr(newIndex)) throw new Error('Could not update the save picker');
+      return folder;
+    } catch (error) {
+      // After the index write has started, leave the complete save intact in
+      // case the index commit succeeded but its verification was interrupted.
+      if (!indexAttempted && idle()) {
+        for (var part of written) {
+          try { await call(function () { return nleiv_VFile2_delete(part); }); } catch (_) { /* best effort */ }
+        }
+      }
+      throw error;
+    } finally { restoringForgeWorld = false; }
+  };
   C.skyReleaseTextures = function (handles) {
     handles.reduce(function (chain, handle) {
       return chain.then(function () {

@@ -84,6 +84,30 @@ class Property {
   getComment() { return this.comment || ''; }
   setComment(text) { this.comment = text; return this; }
 
+  setValidValues(values) { this.validValues = values; return this; }
+  getValidValues() { return this.validValues ?? null; }
+  setLanguageKey(key) { this.languageKey = key; return this; }
+  getLanguageKey() { return this.languageKey ?? this.name; }
+  setShowInGui(show) { this.visibleInGui = !!show; return this; }
+  showInGui() { return this.visibleInGui !== false; }
+  hasChanged() { return this.changed; }
+  set(value) { this.setValue(value); }
+  setRequiresWorldRestart(value) { this.worldRestart = !!value; return this; }
+  setRequiresMcRestart(value) { this.mcRestart = this.worldRestart = !!value; return this; }
+  requiresWorldRestart() { return !!this.worldRestart; }
+  requiresMcRestart() { return !!this.mcRestart; }
+  setMinValue(value) { this.minValue = String(value); return this; }
+  setMaxValue(value) { this.maxValue = String(value); return this; }
+  getMinValue() { return this.minValue ?? null; }
+  getMaxValue() { return this.maxValue ?? null; }
+  setDefaultValue(value) { this.defaultValue = String(value); return this; }
+  setDefaultValues(values) { this.defaultValue = Array.from(values?.data ?? values, String); return this; }
+  setToDefault() { this.setValue(this.defaultValue); return this; }
+  isDefault() {
+    return this.isListValue ? Array.isArray(this.defaultValue) && this.value.length === this.defaultValue.length &&
+      this.value.every((value, index) => value === this.defaultValue[index]) : this.value === this.defaultValue;
+  }
+
   getString() { return this.isListValue ? this.value[0] : this.value; }
   getStringList() { return this.isListValue ? this.value.slice() : [this.value]; }
 
@@ -119,7 +143,7 @@ class Property {
   }
 
   setValue(next) {
-    const normalized = this.isListValue ? [].concat(next).map(String) : String(next);
+    const normalized = this.isListValue ? Array.from(next?.data || (Array.isArray(next) ? next : [next]), String) : String(next);
     const same = this.isListValue
       ? normalized.length === this.value.length && normalized.every((v, i) => v === this.value[i])
       : normalized === this.value;
@@ -157,6 +181,11 @@ class ConfigCategory {
     this.children = new Map();
   }
   getName() { return this.name; }
+  setLanguageKey(key) { this.languageKey = key; return this; }
+  getLanguageKey() { return this.languageKey == null ? this.name : this.languageKey; }
+  hasChanged() {
+    return !!this.changed || [...this.properties.values()].some(property => property.hasChanged());
+  }
   isChild() { return false; }
   get(key) {
     const want = String(key).toLowerCase();
@@ -166,6 +195,13 @@ class ConfigCategory {
   put(property) {
     this.properties.set(property.name.toLowerCase(), property);
     return property;
+  }
+  remove(key) {
+    if (typeof key !== 'string') return null;
+    const name = key.toLowerCase();
+    const previous = this.properties.get(name) || null;
+    if (this.properties.delete(name)) this.changed = true;
+    return previous;
   }
   getValues() {
     const out = {};
@@ -197,24 +233,31 @@ class Configuration {
     this.file = file;
     this.caseSensitive = !!options.caseSensitive;
     this.root = new ConfigCategory('');
+    this.definedConfigVersion = options.version ?? null;
+    this.loadedConfigVersion = null;
     this.loaded = false;
     this.hasChangedFlag = false;
   }
 
   getConfigFile() { return this.file; }
+  getDefinedConfigVersion() { return this.definedConfigVersion; }
+  getLoadedConfigVersion() { return this.loadedConfigVersion; }
   hasChanged() {
     if (this.hasChangedFlag) return true;
-    for (const p of this.allProperties()) if (p.changed) return true;
+    for (const category of this.allCategories()) {
+      if (category.hasChanged()) return true;
+    }
     return false;
   }
   getCategories() { return this.root.getChildren(); }
 
+  *allCategories(category = this.root) {
+    yield category;
+    for (const child of category.children.values()) yield* this.allCategories(child);
+  }
+
   *allProperties() {
-    const walk = function* (cat) {
-      for (const p of cat.properties.values()) yield p;
-      for (const child of cat.children.values()) yield* walk(child);
-    };
-    yield* walk(this.root);
+    for (const category of this.allCategories()) yield* category.properties.values();
   }
 
   categoryNamed(name, create, comment) {
@@ -227,14 +270,42 @@ class Configuration {
     return cat || null;
   }
 
+  hasCategory(name) { return this.categoryNamed(name, false) != null; }
+
   getCategory(name) {
     return this.categoryNamed(name, true);
+  }
+
+  removeCategory(category) {
+    function remove(parent) {
+      for (const [name, child] of parent.children) {
+        if (child === category) return parent.children.delete(name);
+        if (remove(child)) return true;
+      }
+      return false;
+    }
+    if (category && remove(this.root)) this.hasChangedFlag = true;
+  }
+
+  setCategoryLanguageKey(name, key) {
+    this.getCategory(name).setLanguageKey(key);
+    return this;
+  }
+
+  setCategoryComment(name, comment) {
+    const category = this.getCategory(name);
+    if (category.comment !== comment) {
+      category.setComment(comment);
+      this.hasChangedFlag = true;
+    }
+    return this;
   }
 
   /* ---------- parsing ---------- */
 
   load() {
     if (!this.file || !this.file.exists()) {
+      this.loadedConfigVersion = this.definedConfigVersion;
       this.loaded = true;
       return this;
     }
@@ -245,12 +316,15 @@ class Configuration {
   }
 
   parse(text) {
+    this.loadedConfigVersion = text === '' ? this.definedConfigVersion : null;
     const lines = String(text).split(/\r?\n/);
     let stack = [this.root];
     let comment = [];
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
       if (!line) { comment = []; continue; }
+      const version = line.match(/^~CONFIG_VERSION:\s*(.*)$/);
+      if (version) { this.loadedConfigVersion = version[1]; comment = []; continue; }
       if (line[0] === '#') {
         comment.push(line.replace(/^#\s?/, ''));
         continue;
@@ -339,6 +413,7 @@ class Configuration {
 
   serialize() {
     const out = ['# Configuration file', ''];
+    if (this.definedConfigVersion != null) out.push('~CONFIG_VERSION: ' + this.definedConfigVersion, '');
     for (const cat of this.root.children.values()) {
       out.push(...cat.toLines(0));
       out.push('');
@@ -352,7 +427,10 @@ class Configuration {
       if (typeof this.file.createNewFile === 'function' && !this.file.exists()) this.file.createNewFile();
       this.file.write(text);
     }
-    for (const p of this.allProperties()) p.changed = false;
+    for (const category of this.allCategories()) {
+      category.changed = false;
+      for (const property of category.properties.values()) property.changed = false;
+    }
     this.hasChangedFlag = false;
     return text;
   }
