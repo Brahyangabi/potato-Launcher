@@ -1115,6 +1115,7 @@ function createRuntime(opts = {}) {
     const view = readOnlyCollections.get(value);
     if (view && ['java.lang.Object', 'java.lang.Iterable', 'java.util.Collection', view.type].includes(name)) return true;
     if (isAbstractCollectionType(abstractCollections.get(value), name)) return true;
+    if (name === 'net.minecraftforge.common.IRarity' && !value.$jar) return classOf(value).$class === 'net.minecraft.item.EnumRarity';
     if (name === 'net.minecraftforge.registries.IForgeRegistryEntry' && nativeRegistryFor(value)) return true;
     if (name === BREWING_RECIPE && brewing.isRecipe(value)) return true;
     if (brewing.classes[name]) return value instanceof brewing.classes[name];
@@ -1521,6 +1522,48 @@ function createRuntime(opts = {}) {
 
     if (owner === BREWING_REGISTRY && spec.kind === 'invokestatic' && own(brewing.methods, spec.name)) {
       return brewing.methods[spec.name](...args);
+    }
+
+    const rarityType = 'net.minecraftforge.common.IRarity';
+    const vanillaRarity = 'net.minecraft.item.EnumRarity';
+    if (receiver && (owner === rarityType || owner === vanillaRarity) && classOf(receiver).$class === vanillaRarity) {
+      if (spec.name === 'getColor' && spec.desc === '()Lnet/minecraft/util/text/TextFormatting;') return receiver.$rarityColor;
+      if (spec.name === 'getName' && spec.desc === '()Ljava/lang/String;') return receiver.$rarityName;
+    }
+    if (receiver && spec.name === 'getForgeRarity') {
+      if (owner === 'net.minecraft.item.Item' && spec.desc === '(Lnet/minecraft/item/ItemStack;)Lnet/minecraftforge/common/IRarity;') {
+        return collectionCall(receiver, owner, 'func_77613_e', '(Lnet/minecraft/item/ItemStack;)Lnet/minecraft/item/EnumRarity;', args);
+      }
+      if (owner === oreStackOwner && spec.desc === '()Lnet/minecraftforge/common/IRarity;') {
+        const item = stackCall(receiver, 'func_77973_b', '()Lnet/minecraft/item/Item;');
+        return collectionCall(item, 'net.minecraft.item.Item', 'getForgeRarity',
+          '(Lnet/minecraft/item/ItemStack;)Lnet/minecraftforge/common/IRarity;', [receiver]);
+      }
+    }
+    if (receiver && owner === oreStackOwner && client.translate(spec.name) === 'isItemEnchantable' && spec.desc === '()Z') {
+      if (stackCall(receiver, 'func_190926_b', '()Z')) return false;
+      const item = stackCall(receiver, 'func_77973_b', '()Lnet/minecraft/item/Item;');
+      return !!collectionCall(item, 'net.minecraft.item.Item', 'func_77616_k', '(Lnet/minecraft/item/ItemStack;)Z', [receiver]) &&
+        !stackCall(receiver, 'func_77948_v', '()Z');
+    }
+    if (receiver && owner === 'net.minecraft.item.Item' && client.translate(spec.name) === 'isEnchantable' &&
+        spec.desc === '(Lnet/minecraft/item/ItemStack;)Z') {
+      const native = client.call(owner, spec.name, args, receiver, spec.desc);
+      if (native.called) return native.value;
+      if (classOf(receiver).$class === 'net.minecraft.item.ItemBook') return stackCall(args[0], 'func_190916_E', '()I') === 1;
+      return collectionCall(receiver, owner, 'func_77639_j', '()I') === 1 &&
+        !!collectionCall(receiver, owner, 'func_77645_m', '()Z');
+    }
+    if (owner === 'net.minecraft.block.BlockShulkerBox' && spec.kind === 'invokestatic') {
+      const method = client.translate(spec.name);
+      if ((method === 'getColoredItemStack' || spec.name === 'func_190953_b') && spec.desc === '(Lnet/minecraft/item/EnumDyeColor;)Lnet/minecraft/item/ItemStack;') {
+        const block = collectionCall(undefined, owner, 'func_190952_a', '(Lnet/minecraft/item/EnumDyeColor;)Lnet/minecraft/block/Block;', args);
+        return makeOreStack(block, 'Lnet/minecraft/block/Block;');
+      }
+      if ((method === 'getColorFromItem' || spec.name === 'func_190955_b') && spec.desc === '(Lnet/minecraft/item/Item;)Lnet/minecraft/item/EnumDyeColor;') {
+        const block = collectionCall(undefined, 'net.minecraft.block.Block', 'func_149634_a', '(Lnet/minecraft/item/Item;)Lnet/minecraft/block/Block;', args);
+        return collectionCall(undefined, owner, 'func_190954_c', '(Lnet/minecraft/block/Block;)Lnet/minecraft/item/EnumDyeColor;', [block]);
+      }
     }
 
     if (owner === 'net.minecraftforge.oredict.DyeUtils' && spec.kind === 'invokestatic') {
@@ -1936,6 +1979,22 @@ function createRuntime(opts = {}) {
       if (found) return found;
       throw new JavaThrowable('java.lang.IllegalArgumentException',
         'no enum constant ' + className + '.' + wanted);
+    }
+
+    if (owner === 'com.google.common.collect.Maps' && spec.kind === 'invokestatic') {
+      const factories = { newHashMap: 'HashMap', newLinkedHashMap: 'LinkedHashMap',
+        newIdentityHashMap: 'IdentityHashMap', newConcurrentMap: 'concurrent.ConcurrentHashMap' };
+      const sized = { newHashMapWithExpectedSize: 'HashMap', newLinkedHashMapWithExpectedSize: 'LinkedHashMap' };
+      const type = factories[spec.name] || sized[spec.name];
+      const ctorDesc = sized[spec.name] && spec.desc.startsWith('(I)') ? '(I)V' :
+        factories[spec.name] && spec.desc.startsWith('()') ? '()V' :
+        ['newHashMap', 'newLinkedHashMap'].includes(spec.name) && spec.desc.startsWith('(Ljava/util/Map;)') ? '(Ljava/util/Map;)V' : null;
+      if (type && ctorDesc) {
+        const javaType = 'java.util.' + type;
+        const holder = newObject(javaType);
+        construct(holder, javaType, ctorDesc, args);
+        return holder.$instance;
+      }
     }
 
     /* Guava's collection factories: `Sets.newHashSet(...)` is how a Forge mod

@@ -952,8 +952,8 @@ The native atlas Pre callback runs and JEI enters its starter in load-complete,
 where it gets through timing, mod aliases and progress tracking. It traverses
 the native creative tabs and vanilla item/block registries, builds firework
 variants, and registers item, fluid and enchantment ingredients. The next
-blocker is the missing native `BlockShulkerBox.getColoredItemStack` helper after
-shield-decoration recipe generation and entry into shulker-box recoloring. Mod resource
+blocker is the missing `Collections.singletonMap` implementation after
+shield decoration, shulker-box recoloring, and entry into enchantment recipe generation. Mod resource
 packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.
@@ -1044,11 +1044,14 @@ and registry types, with one-time naming for unregistered entries; this does
 not enable registry writes. Native enum constants work as EnumMap keys.
 DyeUtils provides ore-based color, metadata, and dye-damage lookups; its
 Optional values support basic reads and consumer callbacks, not the full JDK API.
+Shulker box color helpers use the native block mappings; the item rarity bridge
+exposes vanilla rarity through Forge’s `IRarity`. Guava map factories reuse
+the existing Java map shims rather than adding full Guava or concurrent semantics.
 
-The December 2026 footprint estimate is about **6.5%** (45 of 695 upstream
+The December 2026 footprint estimate is about **6.6%** (46 of 695 upstream
 Forge 1.12.x Java source files with a partial or complete runtime counterpart).
 This is a source-file footprint, not method coverage or mod compatibility.
-The inventory starts with 38 fully qualified top-level Forge names matched in
+The inventory starts with 39 fully qualified top-level Forge names matched in
 runtime/bridge source, excludes the referenced-only `IFluidHandlerItem`, and
 adds `Fluid`, `FluidStack` and six brewing types whose names are assembled from
 prefixes. Minecraft patches and non-Forge library shims are not counted.

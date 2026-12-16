@@ -31,6 +31,25 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
     owner, name, desc, args: args || [], receiver, kind: kind || (receiver !== undefined ? 'invokevirtual' : 'invokestatic')
 });
 
+{
+    const maps = 'com.google.common.collect.Maps';
+    const original = call(maps, 'newLinkedHashMap', '()Ljava/util/LinkedHashMap;');
+    original.put('second', 2);
+    original.put('first', 1);
+    const copied = call(maps, 'newLinkedHashMap', '(Ljava/util/Map;)Ljava/util/LinkedHashMap;', [original]);
+    original.remove('first');
+    check('Guava linked map copy is independent and preserves iteration order',
+        JSON.stringify([...copied.map]) === JSON.stringify([['second', 2], ['first', 1]]) && original.size() === 1);
+    require('node:assert/strict').throws(() => call(maps, 'newHashMapWithExpectedSize', '(I)Ljava/util/HashMap;', [-1]),
+        { $throwable: 'java.lang.IllegalArgumentException' });
+    const color = {};
+    const rarity = { $javaClass: 'net.minecraft.item.EnumRarity', $rarityColor: color, $rarityName: 'Rare' };
+    const type = 'net.minecraftforge.common.IRarity';
+    check('vanilla rarity constants expose their Forge interface without replacing identity', runtime.isInstance(rarity, type) &&
+        !runtime.isInstance({}, type) && call(type, 'getColor', '()Lnet/minecraft/util/text/TextFormatting;', [], rarity) === color &&
+        call(type, 'getName', '()Ljava/lang/String;', [], rarity) === 'Rare');
+}
+
 const decode = text => call('java.lang.Integer', 'decode', '(Ljava/lang/String;)Ljava/lang/Integer;', [text]);
 check('Integer.decode understands signed hexadecimal and octal', decode('-0x80000000') === -2147483648 && decode('+017') === 15);
 for (const bad of ['09', '0x80000000', '12\n']) {
