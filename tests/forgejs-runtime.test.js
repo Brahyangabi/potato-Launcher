@@ -80,6 +80,29 @@ check('ASM discovery indexes class, field and method annotation metadata', asm.g
     asm.getAll('fixture.Plugin').iterator().next().getAnnotationInfo().get('id') === 'example' && asm.getAll('missing').isEmpty());
 
 const EnumMap = runtime.jdkClasses['java.util.EnumMap'];
+const nativeEnum = [{}, {}];
+const nativeEnumRuntime = createRuntime();
+nativeEnumRuntime.useNativeEnumValues(type => type === 'fixture.NativePriority' ? nativeEnum : null);
+const nativeEnumHolder = nativeEnumRuntime.newObject('java.util.EnumMap');
+nativeEnumRuntime.construct(nativeEnumHolder, 'java.util.EnumMap', '(Ljava/lang/Class;)V', [{ $class: 'fixture.NativePriority' }]);
+const nativeEnumMap = nativeEnumHolder.$instance;
+nativeEnumMap.put(nativeEnum[1], 'second');
+nativeEnumMap.put(nativeEnum[0], 'first');
+check('native EnumMap orders opaque enum constants by their native universe',
+    [...nativeEnumMap.map.keys()][0] === nativeEnum[0] && nativeEnumMap.get(nativeEnum[1]) === 'second');
+require('node:assert/strict').throws(() => nativeEnumMap.put({}, 0), /ClassCastException/);
+{
+    const dye = 'net.minecraftforge.oredict.DyeUtils';
+    const empty = { func_190926_b: () => true };
+    const lookup = (name, result) => call(dye, name, '(Lnet/minecraft/item/ItemStack;)' + result, [empty]);
+    const meta = lookup('metaFromStack', 'Ljava/util/OptionalInt;');
+    check('empty stacks produce neither metadata nor dye damage', !lookup('isDye', 'Z') &&
+        lookup('rawDyeDamageFromStack', 'I') === -1 && call('java.util.OptionalInt', 'orElse', '(I)I', [99], meta) === 99);
+    let consumed = false;
+    const color = lookup('colorFromStack', 'Ljava/util/Optional;');
+    call('java.util.Optional', 'ifPresent', '(Ljava/util/function/Consumer;)V', [{ accept: () => { consumed = true; } }], color);
+    check('absent dye colors do not invoke consumers', !consumed);
+}
 const enumMap = new EnumMap({ $class: 'fixture.Priority' });
 const low = { $jar: 'fixture.Priority', $ordinal: 0 };
 const high = { $jar: 'fixture.Priority', $ordinal: 1 };
@@ -848,6 +871,18 @@ check('and it is still a java exception, so a report can tell it apart',
     check('registry enumeration observes current state and previous collection snapshots stay unchanged',
         before.isEmpty() && view.getValuesCollection().get(0) === item && view.getKeys().contains(key) &&
         entry.getKey() === key && entry.getValue() === item);
+    const unregistered = { $javaClass: owner };
+    const entryOwner = 'net.minecraftforge.registries.IForgeRegistryEntry';
+    const location = 'Lnet/minecraft/util/ResourceLocation;';
+    const entryCall = (name, desc, args = []) => registryRuntime.invoke({ kind: 'invokeinterface',
+        owner: entryOwner, name, desc, receiver: unregistered, args });
+    const setName = '(Ljava/lang/String;Ljava/lang/String;)Lnet/minecraftforge/registries/IForgeRegistryEntry;';
+    check('native entries can be named once without inserting them into the registry',
+        registryRuntime.isInstance(unregistered, entryOwner) && entryCall('getRegistryName', '()' + location) === null &&
+        entryCall('setRegistryName', setName, ['test', 'new']) === unregistered &&
+        String(entryCall('getRegistryName', '()' + location)) === 'test:new' &&
+        entryCall('getRegistryType', '()Ljava/lang/Class;').$class === owner && !view.containsValue(unregistered));
+    assert.throws(() => entryCall('setRegistryName', setName, ['test', 'different']), { $throwable: 'java.lang.IllegalStateException' });
     assert.throws(() => view.register(item), { $throwable: 'java.lang.UnsupportedOperationException' });
     assert.throws(() => entry.setValue({}), { $throwable: 'java.lang.UnsupportedOperationException' });
 }

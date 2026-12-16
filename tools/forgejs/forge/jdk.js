@@ -74,14 +74,14 @@ class JavaMap {
 }
 
 class JavaEnumMap extends JavaMap {
-  constructor(type) { super(); this.enumType = type.$class; }
-  valid(key) { return key != null && String(key.$jar).replace(/\//g, '.') === this.enumType; }
+  constructor(type, universe = null) { super(); this.enumType = type.$class; this.universe = universe; }
+  valid(key) { return this.universe ? this.universe.includes(key) : key != null && String(key.$jar).replace(/\//g, '.') === this.enumType; }
   put(key, value) {
     if (key == null) throw new Error('java.lang.NullPointerException');
     if (!this.valid(key)) throw new Error('java.lang.ClassCastException');
     const existed = this.map.has(key);
     const previous = super.put(key, value);
-    if (!existed) this.map = new Map([...this.map].sort(([a], [b]) => a.$ordinal - b.$ordinal));
+    if (!existed) this.map = new Map([...this.map].sort(([a], [b]) => this.universe ? this.universe.indexOf(a) - this.universe.indexOf(b) : a.$ordinal - b.$ordinal));
     return previous;
   }
 }

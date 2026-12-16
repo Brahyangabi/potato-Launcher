@@ -409,11 +409,39 @@
      * Nothing is guessed: a class with no constructor of that arity is a named miss.
      */
     var numericArrays = { '[Z': 'Boolean', '[B': 'Byte', '[C': 'Char', '[S': 'Short',
-      '[I': 'Int', '[F': 'Float', '[D': 'Double' };
+      '[I': 'Int', '[J': 'Long', '[F': 'Float', '[D': 'Double' };
     function toNativeArgument(type, value) {
       if (type === 'Ljava/lang/String;' && typeof value === 'string') {
         var box = bridge.lookup('$rt_str');
         if (typeof box === 'function') return box(value);
+      }
+      if (type === 'Ljava/lang/Object;' && value != null && typeof value !== 'object' && typeof value !== 'function') {
+        if (typeof value === 'string') return toNativeArgument('Ljava/lang/String;', value);
+        var boxer = typeof value === 'boolean' ? 'jl_Boolean_valueOf' : typeof value === 'bigint' ? 'jl_Long_valueOf' :
+          (value | 0) === value ? 'jl_Integer_valueOf' : 'jl_Double_valueOf';
+        var convert = bridge.lookup(boxer);
+        if (typeof convert === 'function') return convert(value);
+      }
+      if (/^\[+L/.test(type) && Array.isArray(value)) {
+        var actual = /^\[+L/.test(value.$javaClass || '') ? value.$javaClass.replace(/\./g, '/') : type;
+        var component = actual.slice(1);
+        var wrapRef = bridge.lookup('$rt_createArrayFromData');
+        var arrayClass = bridge.lookup('$rt_arraycls');
+        function classForArrayComponent(desc) {
+          if (desc.startsWith('[')) {
+            var inner = classForArrayComponent(desc.slice(1));
+            return inner && typeof arrayClass === 'function' ? arrayClass(inner) : null;
+          }
+          var java = desc.slice(1, -1).replace(/\//g, '.');
+          var nativeName = javaToJs[java];
+          return nativeName ? bridge.lookup(nativeName) : null;
+        }
+        var ctor = classForArrayComponent(component);
+        if (ctor && typeof wrapRef === 'function') {
+          var data = value.map(function (item) { return toNativeArgument(component, item); });
+          if (data.every(function (item, i) { return item === value[i]; })) data = value;
+          return wrapRef(ctor, data);
+        }
       }
       if (numericArrays[type] && (Array.isArray(value) || ArrayBuffer.isView(value))) {
         var wrap = bridge.lookup('$rt_create' + numericArrays[type] + 'ArrayFromData');
@@ -430,6 +458,25 @@
     lookup.instantiate = function (owner, desc, args) {
       var js = javaToJs[owner];
       if (!js) return { ok: false, why: 'this build has no class ' + owner };
+      if (owner === 'net.minecraft.util.ResourceLocation') {
+        var locationFactory = desc === '(Ljava/lang/String;Ljava/lang/String;)V' ? '__init_4' :
+          desc === '(Ljava/lang/String;)V' ? '__init_3' : null;
+        var makeLocation = locationFactory && bridge.lookup(js + locationFactory);
+        return typeof makeLocation === 'function' ? { ok: true, value: makeLocation.apply(null,
+          (args || []).map(function (value) { return toNativeArgument('Ljava/lang/String;', value); })) }
+          : { ok: false, why: 'no native ResourceLocation constructor for ' + desc };
+      }
+      if (owner === 'net.minecraft.item.crafting.ShapelessRecipes' &&
+          desc === '(Ljava/lang/String;Lnet/minecraft/item/ItemStack;Lnet/minecraft/util/NonNullList;)V') {
+        var Recipe = bridge.lookup(js);
+        if (typeof Recipe !== 'function') return { ok: false, why: 'no native ShapelessRecipes class' };
+        // The compiler inlined the constructor into the JSON recipe factory.
+        var recipe = new Recipe();
+        recipe.$field_194138_c = toNativeArgument('Ljava/lang/String;', args[0]);
+        recipe.$recipeOutput0 = args[1];
+        recipe.$recipeItems0 = args[2];
+        return { ok: true, value: recipe };
+      }
       if (owner === 'net.minecraft.item.ItemStack') {
         // Block, Item and NBT overloads share arities, but not native factories.
         var stackFactories = {
@@ -796,7 +843,7 @@
         var native = resolve(owner, member, spelled, descriptor);
         var locationType = 'Lnet/minecraft/util/ResourceLocation;';
         if (typeof native !== 'function' || !descriptor ||
-            (!descriptor.includes('Ljava/lang/String;') && !descriptor.includes(locationType) && !/\[[ZBCSIFD]/.test(descriptor))) return native;
+            (!descriptor.includes('Ljava/lang/String;') && !descriptor.includes(locationType) && !/\[[LZBCSIJFD]/.test(descriptor))) return native;
         var box = bridge.lookup('$rt_str'), unbox = bridge.lookup('$rt_ustr'), NativeString = bridge.lookup('jl_String');
         if (typeof box !== 'function' || typeof unbox !== 'function') return native;
         var types = descriptor.slice(1, descriptor.indexOf(')')).match(/\[*(?:L[^;]+;|[BCDFIJSZ])/g) || [];

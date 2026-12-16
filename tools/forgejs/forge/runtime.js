@@ -426,6 +426,7 @@ function createRuntime(opts = {}) {
   const collectionMutators = new Set(['add', 'addAll', 'remove', 'removeAll', 'removeIf', 'retainAll', 'clear', 'set', 'replaceAll', 'sort']);
   const abstractCollections = new WeakMap();
   const nativeRegistries = new Map();
+  const assignedRegistryNames = new WeakMap();
   const loadedMods = new Set((opts.loadedMods || []).map(m => String(m).toLowerCase()));
   const modContainers = new Map();
   const modInstances = new WeakMap();
@@ -977,14 +978,18 @@ function createRuntime(opts = {}) {
       if (owner === 'java.awt.Color' && !['(I)V', '(IZ)V', '(III)V', '(IIII)V'].includes(desc)) {
         throw miss(owner, '<init>', desc, 'constructor');
       }
+      const Ctor = JDK_COLLECTIONS.CLASSES[owner];
       if (owner === 'java.util.EnumMap') {
         if (desc !== '(Ljava/lang/Class;)V') throw miss(owner, '<init>', desc, 'constructor');
         if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
-        const model = jarModule && jarModule.classes.get(args[0].$class);
-        if (!model || !(model.access & 0x4000)) throw new JavaThrowable('java.lang.ClassCastException', 'EnumMap key class is not a JAR enum');
-      }
-      const Ctor = JDK_COLLECTIONS.CLASSES[owner];
-      if ((Ctor === JDK_COLLECTIONS.JavaList || Ctor === JDK_COLLECTIONS.JavaSet) && desc === '(Ljava/util/Collection;)V') {
+        const type = args[0].$class;
+        const model = jarModule && jarModule.classes.get(type);
+        const universe = ENUMS[type] ? Object.values(ENUMS[type]) : nativeEnumValues?.(type);
+        if (!(model && (model.access & 0x4000)) && !universe) {
+          throw new JavaThrowable('java.lang.ClassCastException', 'EnumMap key class is not a supported enum');
+        }
+        built = new Ctor(args[0], universe || null);
+      } else if ((Ctor === JDK_COLLECTIONS.JavaList || Ctor === JDK_COLLECTIONS.JavaSet) && desc === '(Ljava/util/Collection;)V') {
         built = new Ctor([...collectionItems(args[0])]);
       } else if (Ctor === JDK_COLLECTIONS.JavaMap && desc === '(Ljava/util/Map;)V') {
         if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
@@ -1110,6 +1115,7 @@ function createRuntime(opts = {}) {
     const view = readOnlyCollections.get(value);
     if (view && ['java.lang.Object', 'java.lang.Iterable', 'java.util.Collection', view.type].includes(name)) return true;
     if (isAbstractCollectionType(abstractCollections.get(value), name)) return true;
+    if (name === 'net.minecraftforge.registries.IForgeRegistryEntry' && nativeRegistryFor(value)) return true;
     if (name === BREWING_RECIPE && brewing.isRecipe(value)) return true;
     if (brewing.classes[name]) return value instanceof brewing.classes[name];
     if (value instanceof INT_MAPS.IntMap && [value.$javaClass,
@@ -1193,6 +1199,13 @@ function createRuntime(opts = {}) {
       }
     }
     return !!value;
+  }
+
+  function nativeRegistryFor(value) {
+    if (!value || (typeof value !== 'object' && typeof value !== 'function')) return null;
+    const name = classOf(value).$class;
+    for (const [type, registry] of nativeRegistries) if (type === name || classAssignable(type, name)) return registry;
+    return null;
   }
 
   function classAssignable(target, source) {
@@ -1481,6 +1494,25 @@ function createRuntime(opts = {}) {
       }
     }
 
+    if (spec.kind !== 'invokestatic' && receiver && ['getRegistryName', 'setRegistryName', 'getRegistryType'].includes(spec.name)) {
+      const registry = nativeRegistryFor(receiver);
+      if (registry) {
+        const location = 'Lnet/minecraft/util/ResourceLocation;';
+        const entry = 'Lnet/minecraftforge/registries/IForgeRegistryEntry;';
+        const getName = () => registry.getKey(receiver) ?? assignedRegistryNames.get(receiver) ?? null;
+        if (spec.name === 'getRegistryName' && spec.desc === '()' + location) return getName();
+        if (spec.name === 'getRegistryType' && spec.desc === '()Ljava/lang/Class;') return classToken(registry.getRegistrySuperType().$class);
+        if (spec.name === 'setRegistryName' && ['(' + location + ')' + entry, '(Ljava/lang/String;)' + entry,
+            '(Ljava/lang/String;Ljava/lang/String;)' + entry].includes(spec.desc)) {
+          if (args.some(arg => arg == null)) throw new JavaThrowable('java.lang.NullPointerException');
+          if (getName() != null) throw new JavaThrowable('java.lang.IllegalStateException', 'Registry name is already set');
+          const name = typeof args[0] === 'string' ? new MINECRAFT.ResourceLocation(...args) : args[0];
+          assignedRegistryNames.set(receiver, name);
+          return receiver;
+        }
+      }
+    }
+
     if (owner === 'net.minecraftforge.fml.common.registry.GameRegistry' && spec.kind === 'invokestatic' &&
         spec.name === 'findRegistry' && spec.desc === '(Ljava/lang/Class;)Lnet/minecraftforge/registries/IForgeRegistry;') {
       if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
@@ -1489,6 +1521,46 @@ function createRuntime(opts = {}) {
 
     if (owner === BREWING_REGISTRY && spec.kind === 'invokestatic' && own(brewing.methods, spec.name)) {
       return brewing.methods[spec.name](...args);
+    }
+
+    if (owner === 'net.minecraftforge.oredict.DyeUtils' && spec.kind === 'invokestatic') {
+      const colors = ['White', 'Orange', 'Magenta', 'LightBlue', 'Yellow', 'Lime', 'Pink', 'Gray',
+        'LightGray', 'Cyan', 'Purple', 'Blue', 'Brown', 'Green', 'Red', 'Black'];
+      const stack = args[0];
+      let meta = -1;
+      if (!stackCall(stack, 'func_190926_b', '()Z')) {
+        for (const id of ores.getOreIDs(stack)) {
+          const name = ores.getOreName(id);
+          if (!name.startsWith('dye')) continue;
+          meta = colors.indexOf(name.slice(3));
+          if (meta !== -1) break;
+        }
+      }
+      const damage = meta < 0 ? -1 : 15 - meta;
+      const optional = (type, value) => ({ $javaClass: 'java.util.' + type, $optionalValue: value });
+      switch (spec.name) {
+        case 'isDye': return meta >= 0;
+        case 'rawMetaFromStack': return meta;
+        case 'rawDyeDamageFromStack': return damage;
+        case 'metaFromStack': return optional('OptionalInt', meta < 0 ? null : meta);
+        case 'dyeDamageFromStack': return optional('OptionalInt', damage < 0 ? null : damage);
+        case 'colorFromStack': return optional('Optional', meta < 0 ? null : invoke({ kind: 'invokestatic',
+          owner: 'net.minecraft.item.EnumDyeColor', name: 'byMetadata', desc: '(I)Lnet/minecraft/item/EnumDyeColor;', args: [meta] }));
+      }
+    }
+    if ((owner === 'java.util.Optional' || owner === 'java.util.OptionalInt') && receiver?.$javaClass === owner) {
+      const value = receiver.$optionalValue;
+      if (spec.name === 'isPresent') return value != null;
+      if (spec.name === 'ifPresent') {
+        if (value != null) collectionCall(args[0], 'java.util.function.' + (owner.endsWith('Int') ? 'IntConsumer' : 'Consumer'),
+          'accept', owner.endsWith('Int') ? '(I)V' : '(Ljava/lang/Object;)V', [value]);
+        return;
+      }
+      if (spec.name === 'orElse') return value ?? args[0];
+      if (spec.name === (owner === 'java.util.Optional' ? 'get' : 'getAsInt')) {
+        if (value == null) throw new JavaThrowable('java.util.NoSuchElementException', 'No value present');
+        return value;
+      }
     }
 
     if (owner === ORE_OWNER && spec.kind === 'invokestatic' && own(ores, spec.name)) {
