@@ -1100,6 +1100,50 @@ check('and it is still a java exception, so a report can tell it apart',
         api.getSmeltingExperience(furnace, { item: 'other' }) === 0);
 }
 
+{
+    const assert = require('node:assert/strict');
+    const prefix = 'it.unimi.dsi.fastutil.ints.Int2';
+    for (const [kind, desc, initial, stored] of [
+        ['Boolean', 'Z', false, true], ['Int', 'I', 0, 17], ['Long', 'J', 0n, 9007199254740993n],
+        ['Object', 'Ljava/lang/Object;', null, 'value']
+    ]) {
+        const owner = prefix + kind + 'ArrayMap';
+        const holder = runtime.newObject(owner);
+        runtime.construct(holder, owner, '([I[' + desc + ')V', [{ data: [3] }, { data: [stored] }]);
+        const map = holder.$instance;
+        const invoke = (name, signature, ...args) => call(prefix + kind + 'Map', name, signature, args, map);
+        check(kind + ' int map constructor and primitive reads preserve typed values', runtime.isInstance(map, prefix + kind + 'Map') &&
+            invoke('get', '(I)' + desc, 3) === stored && invoke('get', '(I)' + desc, 4) === initial);
+        invoke('defaultReturnValue', '(' + desc + ')V', stored);
+        check(kind + ' default values are distinct from missing boxed mappings', invoke('get', '(I)' + desc, 4) === stored &&
+            !invoke('containsKey', '(I)Z', 4) && call('java.util.Map', 'get', '(Ljava/lang/Object;)Ljava/lang/Object;', [4], map) === null &&
+            invoke('put', '(I' + desc + ')' + desc, 4, initial) === stored && invoke('containsKey', '(I)Z', 4));
+        const copy = call(owner, 'clone', '()L' + owner.replace(/\./g, '/') + ';', [], map);
+        check(kind + ' primitive maps clone independently and remove typed values', invoke('remove', '(I)' + desc, 4) === initial &&
+            !map.containsKey(4) && copy.containsKey(4));
+    }
+    const { createOreDictionary } = require('../tools/forgejs/forge/ore-dictionary');
+    const notices = [];
+    const ore = createOreDictionary({ describe: stack => stack, copy: stack => ({ ...stack }), fromValue: value => value,
+        items: value => value, onRegister: (name, stack) => notices.push([name, stack]) });
+    const wood = { item: 'wood', key: 10, meta: 32767, damage: 32767, empty: false };
+    const birch = { ...wood, meta: 2, damage: 2 };
+    const oak = { ...wood, meta: 0, damage: 0 };
+    const cached = ore.getOres('logWood');
+    ore.registerOre('logWood', wood, '');
+    ore.registerOre('logWood', { ...wood }, '');
+    ore.registerOre('logBirch', birch, '');
+    check('ore registration deduplicates and updates pre-existing read-only lists with copies', cached.size() === 1 &&
+        cached.get(0) !== wood && notices.length === 2 && !ore.doesOreNameExist('missing') && ore.getOres('missing', false).isEmpty());
+    check('ore IDs include wildcard and exact damage memberships without allocating new names',
+        [...ore.getOreIDs(birch)].map(ore.getOreName).join(',') === 'logWood,logBirch' &&
+        [...ore.getOreIDs(oak)].map(ore.getOreName).join(',') === 'logWood' && ore.getOreName(-1) === 'Unknown' && ore.getOreNames().length === 2);
+    check('ore matching applies a wildcard only on the target in non-strict mode', ore.itemMatches(wood, birch, false) &&
+        !ore.itemMatches(wood, birch, true) && !ore.itemMatches(birch, wood, false) && ore.containsMatch(false, [birch], [wood]));
+    assert.throws(() => cached.add(birch), /UnsupportedOperationException/);
+    assert.throws(() => ore.getOreIDs({ ...wood, empty: true }), { $throwable: 'java.lang.IllegalArgumentException' });
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

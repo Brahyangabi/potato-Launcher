@@ -21,6 +21,8 @@ const { TYPES: IMC_TYPES, createRuntimeMailbox } = require('./inter-mod-comms');
 const { BASES: ABSTRACT_COLLECTIONS, abstractMethod, isAbstractCollectionType } = require('./abstract-collections');
 const { createRegistryView } = require('./registry-view');
 const { createCollectionDefaults } = require('./collection-defaults');
+const { createOreDictionary, OWNER: ORE_OWNER, WILDCARD: ORE_WILDCARD } = require('./ore-dictionary');
+const INT_MAPS = require('./int-maps');
 const { createFurnaceRecipes } = require('./furnace-recipes');
 const { createPairs } = require('./pairs');
 const { createIngredients } = require('./ingredients');
@@ -358,6 +360,39 @@ function createRuntime(opts = {}) {
   const progress = createProgressManager(() => typeof performance === 'object' ? performance.now() : Date.now(),
     message => { if (typeof log.debug === 'function') log.debug(message); });
   const collectionDefaults = createCollectionDefaults(collectionCall, collectionItems, value => readOnlyCollections.has(value));
+  const oreStackOwner = 'net.minecraft.item.ItemStack';
+  const stackCall = (stack, name, desc) => collectionCall(stack, oreStackOwner, name, desc);
+  const makeOreStack = (value, type, meta) => {
+    const made = client.construct(oreStackOwner, '(' + type + (meta === undefined ? '' : 'II') + ')V',
+      meta === undefined ? [value] : [value, 1, meta]);
+    if (!made.ok) throw miss(oreStackOwner, '<init>', type, 'ore ItemStack constructor');
+    return made.value;
+  };
+  const ores = createOreDictionary({
+    vanilla: (kind, field, meta) => {
+      if (!client.canConstruct()) return null;
+      const type = kind === 'B' ? 'Lnet/minecraft/block/Block;' : 'Lnet/minecraft/item/Item;';
+      const owner = kind === 'B' ? 'net.minecraft.init.Blocks' : 'net.minecraft.init.Items';
+      if (!clientClassesInitialized.has(owner)) { client.initClass(owner); clientClassesInitialized.add(owner); }
+      const found = client.call(owner, field, [], undefined, '');
+      return found.called && found.value != null ? makeOreStack(found.value, type, meta) : null;
+    },
+    describe: stack => {
+      const empty = !!stackCall(stack, 'func_190926_b', '()Z');
+      const item = stackCall(stack, 'func_77973_b', '()Lnet/minecraft/item/Item;');
+      const key = item == null ? null : collectionCall(item, 'net.minecraft.item.Item', 'getRegistryName', '()Lnet/minecraft/util/ResourceLocation;');
+      const registryID = key == null ? null : collectionCall(undefined, 'net.minecraft.item.Item', 'func_150891_b', '(Lnet/minecraft/item/Item;)I', [item]);
+      const damage = stackCall(stack, 'func_77952_i', '()I');
+      return { empty, item, key: registryID, damage, meta: stackCall(stack, 'func_77960_j', '()I') };
+    },
+    copy: stack => stackCall(stack, 'func_77946_l', '()Lnet/minecraft/item/ItemStack;'),
+    fromValue: (value, desc) => desc.includes('Lnet/minecraft/item/ItemStack;') ? value :
+      makeOreStack(value, desc.includes('Lnet/minecraft/block/Block;') ? 'Lnet/minecraft/block/Block;' : 'Lnet/minecraft/item/Item;'),
+    items: value => Array.isArray(value?.data ?? value) ? (value.data ?? value) : collectionItems(value),
+    onRegister: (name, ore) => bus.postFromClient(makeEvent(ORE_OWNER + '$OreRegisterEvent', {
+      getName: () => name, getOre: () => ore
+    }))
+  });
   const pairs = createPairs(collectionCall, value => !!value.$jar && classAssignable('java.util.Map$Entry', value.$jar));
   const fluids = createFluids({
     block: name => getStatic('net.minecraft.init.Blocks', name, 'Lnet/minecraft/block/Block;'),
@@ -490,7 +525,7 @@ function createRuntime(opts = {}) {
   const javaLang = createJavaLang({
     hasClass: name => {
       if (/^java\./.test(name)) return true;
-      if (CLASSES[name] || pairs.classes[name] || name === pairs.PREFIX + 'Pair' || fluids.classes[name] || fluids.fields[name] || ENUMS[name] || JDK_COLLECTIONS.CLASSES[name]
+      if (CLASSES[name] || INT_MAPS.owns(name) || pairs.classes[name] || name === pairs.PREFIX + 'Pair' || fluids.classes[name] || fluids.fields[name] || ENUMS[name] || JDK_COLLECTIONS.CLASSES[name]
         || JDK_COLLECTIONS.STATICS[name] || MINECRAFT.CLASSES[name] || MINECRAFT.STATICS[name]) return true;
       /* Forge surface this port answers itself. `Class.forName("cpw.mods.fml.client
        * .registry.ClientRegistry")` and `ClassLoader.getResource` are how a mod asks
@@ -767,7 +802,7 @@ function createRuntime(opts = {}) {
     if (owner === 'java.lang.Object') return {};
     /* a String built in bytecode: `new String(char[])` is how a jar assembles text */
     if (owner === 'java.lang.String') return { $new: owner };
-    if (JDK_COLLECTIONS.CLASSES[owner]) return { $new: owner };
+    if (JDK_COLLECTIONS.CLASSES[owner] || INT_MAPS.owns(owner)) return { $new: owner };
     if (MINECRAFT.CLASSES[owner]) return { $new: owner };
     if (owner === 'net.minecraftforge.fml.common.eventhandler.EventBus') return { $new: owner };
     /* A class of the live client. The object has to be the client's own — a mod's
@@ -804,7 +839,7 @@ function createRuntime(opts = {}) {
   }
 
   function collectionCall(receiver, owner, name, desc, args = []) {
-    const spec = { kind: 'invokeinterface', receiver, owner, name, desc, args };
+    const spec = { kind: receiver === undefined ? 'invokestatic' : 'invokeinterface', receiver, owner, name, desc, args };
     return jarModule ? jarModule.invokeFromHost(spec) : invoke(spec);
   }
 
@@ -905,6 +940,10 @@ function createRuntime(opts = {}) {
     }
     else if (VECMATH.CLASSES[owner]) built = new VECMATH.CLASSES[owner](...args);
     else if (owner === 'net.minecraftforge.common.config.Configuration') built = makeConfiguration(desc, args);
+    else if (INT_MAPS.owns(owner)) {
+      built = INT_MAPS.create(owner, desc, args, collectionItems, collectionCall);
+      if (!built) throw miss(owner, '<init>', desc, 'constructor');
+    }
     else if (pairs.classes[owner]) built = pairs.make(owner, args);
     else if (CLASSES[owner] || fluids.classes[owner]) {
       const Ctor = CLASSES[owner] || fluids.classes[owner];
@@ -1047,6 +1086,8 @@ function createRuntime(opts = {}) {
     const view = readOnlyCollections.get(value);
     if (view && ['java.lang.Object', 'java.lang.Iterable', 'java.util.Collection', view.type].includes(name)) return true;
     if (isAbstractCollectionType(abstractCollections.get(value), name)) return true;
+    if (value instanceof INT_MAPS.IntMap && [value.$javaClass,
+      INT_MAPS.PREFIX + 'Int2' + value.valueKind + 'Map', INT_MAPS.PREFIX + 'Int2' + value.valueKind + 'Function'].includes(name)) return true;
     if (value instanceof pairs.Pair && [pairs.PREFIX + 'Pair', value.$javaClass, 'java.util.Map$Entry', 'java.lang.Comparable', 'java.io.Serializable'].includes(name)) return true;
     if (fluids.classes[name] && value instanceof fluids.classes[name]) return true;
 
@@ -1403,6 +1444,10 @@ function createRuntime(opts = {}) {
       return nativeRegistries.get(reflection.className(args[0])) ?? null;
     }
 
+    if (owner === ORE_OWNER && spec.kind === 'invokestatic' && own(ores, spec.name)) {
+      return spec.name === 'registerOre' ? ores.registerOre(args[0], args[1], spec.desc) : ores[spec.name](...args);
+    }
+
     if (spec.kind === 'invokestatic' && spec.name === 'of' &&
         (pairs.classes[owner] || owner === pairs.PREFIX + 'Pair') &&
         spec.desc === '(Ljava/lang/Object;Ljava/lang/Object;)L' + owner.replace(/\./g, '/') + ';') {
@@ -1475,6 +1520,10 @@ function createRuntime(opts = {}) {
       }
     }
 
+    if (spec.kind !== 'invokestatic') {
+      const primitiveMapMethod = INT_MAPS.invoke(receiver, spec.name, spec.desc, args);
+      if (primitiveMapMethod) return primitiveMapMethod();
+    }
     const defaultCollectionMethod = collectionDefaults({ ...spec, owner, receiver, args });
     if (defaultCollectionMethod) return defaultCollectionMethod();
 
@@ -1905,6 +1954,7 @@ function createRuntime(opts = {}) {
   };
 
   function getStatic(owner, name, desc) {
+    if (owner === ORE_OWNER && name === 'WILDCARD_VALUE') return ORE_WILDCARD;
     if (own(fluids.fields[owner], name) !== undefined) return fluids.fields[owner][name];
     if (name === 'TYPE' && PRIMITIVE_TYPES[owner]) return javaLang.token(PRIMITIVE_TYPES[owner]);
     if (owner === 'net.minecraftforge.common.MinecraftForge' && name === 'EVENT_BUS') return bus;
