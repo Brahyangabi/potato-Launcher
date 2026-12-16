@@ -16,6 +16,12 @@
  */
 module.exports = new Map([
   ['net.minecraft.client.Minecraft#fontRenderer', 'fontRendererObj'],
+  ['net.minecraft.world.biome.Biome#decorator', 'theBiomeDecorator'],
+  ['net.minecraft.util.math.ChunkPos#x', 'chunkXPos'],
+  ['net.minecraft.util.math.ChunkPos#z', 'chunkZPos'],
+  ['net.minecraft.util.math.Vec3d#x', 'xCoord'],
+  ['net.minecraft.util.math.Vec3d#y', 'yCoord'],
+  ['net.minecraft.util.math.Vec3d#z', 'zCoord'],
   ['net.minecraft.enchantment.EnchantmentData#enchantment', 'enchantmentobj'],
   ['net.minecraft.enchantment.Enchantment#type', 'type3'],
   ['net.minecraft.enchantment.Enchantment#name', 'name15'],

@@ -18,7 +18,19 @@ vm.runInContext(read('script.js'), context);
 const sources = Object.fromEntries(['runtime', 'boot', 'forge', 'epilogue'].map(name =>
   [name, read('tools/forgejs/page/' + name + '.js')]));
 sources.jarMeta = read('tools/forgejs/jar-meta.js');
-sources.mods = { list: [{ id: modId, name: modId, jar, mainClass }] };
+const zip = require('../../mod2efi/lib/zip');
+const files = zip.readAll(fs.readFileSync(path.join(root, jar)));
+let metadata = {};
+try {
+  const data = JSON.parse(Buffer.from(files.get('mcmod.info')).toString('utf8'));
+  metadata = (Array.isArray(data) ? data : data.modList || []).find(mod => mod.modid === modId) || {};
+} catch { /* JARs without usable metadata still boot. */ }
+const logoName = typeof metadata.logoFile === 'string' ? metadata.logoFile.replace(/^\/+/, '') : '';
+const logoBytes = files.get(logoName);
+if (logoBytes && logoBytes.length <= 65536 && /\.(png|jpe?g)$/i.test(logoName)) {
+  metadata.logo = 'data:image/' + (/\.png$/i.test(logoName) ? 'png' : 'jpeg') + ';base64,' + Buffer.from(logoBytes).toString('base64');
+}
+sources.mods = { list: [Object.assign({ name: modId }, metadata, { id: modId, jar, mainClass })] };
 sources.startupGate = true;
 let page = context.injectForgeJsIntoHtml(read('game/1.12.2/index.html'), '1.12.2-forgejs', sources);
 if (!page.includes('window.__forgejsNativeStartupGate=true;')) throw new Error('Native startup marker was not injected');

@@ -19,6 +19,11 @@
   'use strict';
 
   var cfg = window.__forgejsConfig || {};
+  function startupProperties() {
+    var answer = cfg.startupQueryResult;
+    return typeof answer === 'string' && /^(confirm|cancel)$/i.test(answer)
+      ? { 'fml.queryResult': answer } : {};
+  }
   var run = window.__forgejsRun = {
     stage: 'start',
     ok: false,
@@ -673,6 +678,24 @@
     /* every other static is found in the client itself, when it has it */
     var bridge = w.forgejsClient || null;
     if (bridge && typeof bridge.lookup === 'function') {
+      if (!serverSide) ['getX', 'getY', 'getEventX', 'getEventY', 'getEventDX', 'getEventDY',
+        'getEventDWheel', 'getEventButton', 'getEventButtonState', 'getEventNanoseconds'].forEach(function (name) {
+        mount('org.lwjgl.input.Mouse', name, bridge.lookup('nle_Mouse_' + name), 'native client sample');
+      });
+      var randomClass = bridge.lookup('nle_EaglercraftRandom');
+      if (typeof randomClass === 'function') {
+        ['nextInt', 'nextFloat', 'nextDouble', 'nextBoolean', 'nextGaussian', 'nextLong'].forEach(function (name) {
+          var native = bridge.lookup('nle_EaglercraftRandom_' + name);
+          var unbounded = name === 'nextInt' ? bridge.lookup('nle_EaglercraftRandom_nextInt0') : null;
+          if (typeof native === 'function') mount('java.util.Random', name, function (receiver, bound) {
+            if (!(receiver instanceof randomClass)) throw new Error('ForgeJS: unsupported Random receiver');
+            if (unbounded && bound === undefined) return unbounded(receiver);
+            var value = name === 'nextInt' ? native(receiver, bound) : native(receiver);
+            if (name === 'nextLong' && value && typeof value === 'object') return (BigInt(value.hi) << 32n) | BigInt(value.lo >>> 0);
+            return value;
+          }, 'native world-generation random');
+        });
+      }
       bridge.onTextureStitch = function (phase, atlas) {
         var name = 'net.minecraftforge.client.event.TextureStitchEvent$' + phase;
         runtime.bus.postFromClient(runtime.makeEvent(name, { getMap: function () { return atlas; } }));
@@ -683,22 +706,32 @@
       var registerReloadListener = bridge.lookup('nmcr_SimpleReloadableResourceManager_registerReloadListener');
       var NativeReloadManager = bridge.lookup('nmcr_SimpleReloadableResourceManager');
       if (typeof registerReloadListener === 'function' && typeof NativeReloadManager === 'function') {
+        function addReloadListener(manager, listener) {
+          if (!(manager instanceof NativeReloadManager)) throw new Error('ForgeJS: unsupported reload manager');
+          if (listener && typeof listener.$onResourceManagerReload === 'function') return registerReloadListener(manager, listener);
+          if (listener == null) throw new Error('ForgeJS: invalid resource reload listener');
+          return registerReloadListener(manager, {
+            $onResourceManagerReload: function (resources) { return runtime.nativeResourceListener(listener, resources); }
+          });
+        }
+        if (!serverSide) bridge.addForgeModelLoader = function (listener) {
+          var game = clientInstance(), manager = game && game.$mcResourceManager;
+          if (!(manager instanceof NativeReloadManager)) return false;
+          addReloadListener(manager, listener);
+          return true;
+        };
         ['IReloadableResourceManager', 'SimpleReloadableResourceManager'].forEach(function (name) {
-          mount('net.minecraft.client.resources.' + name, 'registerReloadListener', function (manager, listener) {
-            if (!(manager instanceof NativeReloadManager)) throw new Error('ForgeJS: unsupported reload manager');
-            if (listener && typeof listener.$onResourceManagerReload === 'function') return registerReloadListener(manager, listener);
-            var jar = window.__forgejsJarModule;
-            if (!jar || listener == null) throw new Error('ForgeJS: invalid resource reload listener');
-            return registerReloadListener(manager, {
-              $onResourceManagerReload: function (resources) {
-                return jar.invokeFromHost({ kind: 'invokeinterface',
-                  owner: 'net.minecraft.client.resources.IResourceManagerReloadListener',
-                  name: typeof listener.func_110549_a === 'function' ? 'func_110549_a' : 'onResourceManagerReload',
-                  desc: '(Lnet/minecraft/client/resources/IResourceManager;)V', receiver: listener, args: [resources] });
-              }
-            });
-          }, 'native resource reload listener');
+          mount('net.minecraft.client.resources.' + name, 'registerReloadListener', addReloadListener, 'native resource reload listener');
         });
+      }
+      var nativeLocation = bridge.lookup('nmu_ResourceLocation');
+      var decodeLocationString = bridge.lookup('$rt_ustr');
+      if (typeof nativeLocation === 'function' && typeof decodeLocationString === 'function') {
+        mount('net.minecraft.util.ResourceLocation', 'getNamespace', function (location) {
+          if (!(location instanceof nativeLocation)) return location.getNamespace();
+          var domain = location.$resourceDomain;
+          return typeof domain === 'string' ? domain : decodeLocationString(domain);
+        }, 'native resource namespace field');
       }
       var resolve = staticLookup(bridge);
       clientLookup = resolve;
@@ -991,14 +1024,23 @@
     }
 
     var jarBytesList = null;
-    return Promise.all(jarUrls.map(function (url) {
+    var verifyJar = window.ForgeJS.require('tools/forgejs/forge/startup-services.js').verifyJarSha256;
+    run.jars = jarNames.map(function (name) { return { name: name }; });
+    return Promise.all(jarUrls.map(async function (url, i) {
       note('fetch', url);
-      return fetchBytes(url);
+      var bytes = await fetchBytes(url), report = run.jars[i];
+      report.bytes = bytes.length;
+      try {
+        report.integrity = await verifyJar(bytes, cfg.jars?.[i]?.sha256, {
+          required: cfg.requireJarSha256 === true, name: report.name
+        });
+      } catch (error) {
+        report.integrity = { status: 'rejected', error: error.message };
+        throw error;
+      }
+      return bytes;
     })).then(function (all) {
       jarBytesList = all;
-      run.jars = all.map(function (bytes, i) {
-        return { name: jarNames[i], bytes: bytes.length };
-      });
       note('jar', all.length + ' jar(s), ' + all.reduce(function (n, b) { return n + b.length; }, 0) + ' bytes');
       return fetchJson(cfg.srgUrl);
     }).then(function (srgJson) {
@@ -1392,14 +1434,50 @@
           owners.set(key, from);
         });
       });
+      var browserLaunch = window.ForgeJS.require('tools/forgejs/forge/browser-launch.js');
+      // Libraries are classpath inputs, not discovered mods. The compiler's
+      // startup bootstrap supplies verified, unpacked class entries here.
+      var classBackend = window.forgejsClient && window.forgejsClient.coremodClassDefinitions;
+      if (classBackend && classBackend.libraries) {
+        classBackend.libraries.forEach(function (bytes, entry) {
+          if (entry.endsWith('.class') && !files.has(entry)) files.set(entry, bytes);
+        });
+      }
+      function prepareLaunch(jar, side) {
+        try {
+          var prepared = browserLaunch.prepareLaunch(jar, maps.map(function (files, index) {
+            return { files: files, name: ((run.jars || [])[index] || {}).name || ('jar ' + (index + 1)) };
+          }), { side: side, backend: classBackend });
+          run.discoveredMods = prepared.mods;
+          if (prepared.diagnostics.length) {
+            run.launchDiagnostic = prepared.diagnostics;
+            note('launch', prepared.diagnostics.join('\n'));
+          }
+          if (prepared.plugins.length) run.coremods = { plugins: prepared.plugins.map(function (entry) { return entry.plugin; }),
+            installed: true, status: 'installed', transformers: prepared.transformers };
+        } catch (error) {
+          if (error.coremods) run.coremods = error.coremods;
+          if (typeof error.printStackTrace === 'function') {
+            var lines = [];
+            error.printStackTrace({ println: function (line) { lines.push(line); } });
+            run.launchDiagnostic = lines;
+            note('launch', lines.join('\n'));
+          }
+          throw error;
+        }
+      }
       run.fileOwners = owners;
       if (serverSide) {
         var bridge = window.forgejsClient;
         var server = runtimeModule.createRuntime({ srg: srg, side: 'SERVER',
+          forgeLightPipelineEnabled: cfg.forgeLightPipelineEnabled !== false,
+          systemProperties: startupProperties(),
           sendToPlayer: bridge.queuePlayerPayload });
         var serverJar = new bindModule.JarModule({ files: files, runtime: server });
-        server.useJar(serverJar);
+        server.useJar(serverJar, { deferDiscovery: true });
         mountClient(server);
+        prepareLaunch(serverJar, 'SERVER');
+        server.useJar(serverJar);
         runPhases(server, serverJar, fileModule);
         bridge.useSingleplayerRuntime(server);
         return run;
@@ -2020,6 +2098,17 @@
       run.gl = glSeam;
       var runtime = runtimeModule.createRuntime({
         srg: srg, loadedMods: [], textures: textures, gl: glSeam,
+        systemProperties: startupProperties(),
+        selectiveResourceReloadEnabled: cfg.selectiveResourceReloadEnabled === true,
+        forgeLightPipelineEnabled: cfg.forgeLightPipelineEnabled !== false,
+        queryStartupUser: function (text, confirm) {
+          if (confirm) return window.confirm(text);
+          window.alert(text);
+        },
+        registerModelReloadListener: function (listener) {
+          var bridge = window.forgejsClient;
+          return !!(bridge && bridge.addForgeModelLoader && bridge.addForgeModelLoader(listener));
+        },
         /* Everything the runtime wants to say lands in the report instead of the
          * console: a texture that is not in the client yet, and a mod's handler that
          * threw and was absorbed, are both things the panel has to be able to show. */
@@ -2071,7 +2160,7 @@
         }
       });
       var jar = new bindModule.JarModule({ files: files, runtime: runtime });
-      runtime.useJar(jar);
+      runtime.useJar(jar, { deferDiscovery: true });
       window.__forgejsJarModule = jar;
       window.__forgejsRuntime = runtime;
       watchOverlayNumbers(jar, run);
@@ -2081,8 +2170,27 @@
       function launch(beforeResources) {
         if (startup) run.preInitBeforeInitialAtlas = beforeResources;
         mountClient(runtime);
+        var bridge = window.forgejsClient;
+        if (bridge && bridge.installForgeModels) bridge.installForgeModels(runtime);
         var phases;
-        try { phases = runPhases(runtime, jar, fileModule, startup); }
+        try {
+          prepareLaunch(jar, 'CLIENT');
+          runtime.useJar(jar);
+          if (bridge && bridge.installClientCommands) {
+            run.clientCommandHook = bridge.installClientCommands(runtime);
+            run.clientCommandCompletionHook = bridge.clientCommandCompletionHook;
+          }
+          if (bridge && bridge.installForgeRenderContext) run.forgeRenderContext = bridge.installForgeRenderContext(runtime);
+          if (bridge && bridge.installForgeFlatLighting) {
+            var lightPipelineEnabled = function () {
+              return !!runtime.getStatic('net.minecraftforge.common.ForgeModContainer', 'forgeLightPipelineEnabled', 'Z');
+            };
+            run.forgeFlatLighting = bridge.installForgeFlatLighting(lightPipelineEnabled);
+            run.forgeSmoothLightmap = bridge.installForgeSmoothLightmap?.();
+            run.forgeLightPipelineEnabled = lightPipelineEnabled();
+          }
+          phases = runPhases(runtime, jar, fileModule, startup);
+        }
         finally { if (startup) startup.release(); }
         return Promise.resolve(phases).then(function () {
           applyMixins(runtime, jar, srg);
@@ -2737,16 +2845,20 @@
     /* Every mod the launch handed over, in the order the list has them — that is
      * what FML.loadMods does, and one mod's failure does not unload the rest. */
     var mods = (window.__forgejsMods || []).filter(function (m) { return !!m; });
-    if (!mods.length) {
-      mods = [{ name: window.__forgejsModClass || 'mod', mainClass: window.__forgejsModClass || null }];
+    if (!mods.length && run.discoveredMods && run.discoveredMods.length) {
+      mods = run.discoveredMods.map(function (mod) { return Object.assign({}, mod, { id: mod.modid }); });
     }
-    if (!mods[0].mainClass && window.__forgejsModClass) mods[0].mainClass = window.__forgejsModClass;
-    if (!mods[0].mainClass) {
+    if (!mods.length) {
+      if (!run.coremods?.installed) mods = [{ name: window.__forgejsModClass || 'mod', mainClass: window.__forgejsModClass || null }];
+    }
+    if (mods[0] && !mods[0].mainClass && window.__forgejsModClass) mods[0].mainClass = window.__forgejsModClass;
+    if (mods[0] && !mods[0].mainClass) {
       fail('mod', 'no @Mod class in the launch config');
       return run;
     }
     run.mods = [];
     var jobs = [];
+    runtime.postInjectedLifecycle('FMLConstructionEvent');
 
     for (var m = 0; m < mods.length; m++) {
       var mod = mods[m];
@@ -2793,21 +2905,40 @@
       }
 
       var file = storedFile(fileModule, mod.id || mod.name || 'mod');
-      jobs.push({ instance: instance, report: report, file: file, metadata: { modId: mod.id || cfg.instance } });
+      var annotation = jar.classes.get(modClass)?.annotations?.find(function (a) { return a.type === 'net.minecraftforge.fml.common.Mod'; });
+      var expected = annotation?.values?.certificateFingerprint;
+      var sourceName = run.fileOwners?.get(modClass.replace(/\./g, '/') + '.class') || mod.jar || mod.name || 'mod.jar';
+      var fingerprint = typeof expected === 'string' && expected ? { expected: expected, source: sourceName } : null;
+      if (fingerprint) {
+        report.fingerprint = { status: 'unverified', expected: expected, source: sourceName };
+        note('fingerprint', sourceName + ': expected ' + expected + '; no verified JAR signer available');
+      }
+      jobs.push({ instance: instance, report: report, file: file, fingerprint: fingerprint,
+        metadata: runtime.modMetadata(Object.assign({ modId: mod.id || cfg.instance }, mod)) });
     }
 
-    function runPhase(name, eventName, event) {
+    function runPhase(name, eventName, event, fallback, eligible) {
       jobs.forEach(function (job) {
         var report = job.report;
         var desc = '(Lnet/minecraftforge/fml/common/event/' + eventName + ';)V';
-        if (report.error) return;
-        if (!jar.declaresMethod(report.mainClass, name, desc)) {
-          report.missing = (report.missing || []).concat(name);
+        if (report.error || (eligible && !eligible(job))) return;
+        var model = jar.classes.get(report.mainClass);
+        var callbacks = Array.from(model.methods.values()).filter(function (method) {
+          return method.desc === desc && method.annotations.some(function (annotation) {
+            return annotation.type === 'net.minecraftforge.fml.common.Mod$EventHandler';
+          });
+        }).map(function (method) { return method.name; });
+        if (!callbacks.length && fallback !== false && jar.declaresMethod(report.mainClass, name, desc)) callbacks.push(name);
+        if (!callbacks.length) {
+          if (fallback !== false) report.missing = (report.missing || []).concat(name);
           return;
         }
         var before = jar.calls.length;
         try {
-          jar.invokeJar(report.mainClass, name, desc, [event(job)], job.instance);
+          var payload = event(job);
+          callbacks.forEach(function (callback) {
+            jar.invokeJar(report.mainClass, callback, desc, [payload], job.instance);
+          });
           note(name, report.mainClass + ': ' + jar.calls.length + ' calls so far');
         } catch (error) {
           report.error = name + ': ' + String(error && error.message || error);
@@ -2816,7 +2947,15 @@
         } finally { report.calls += jar.calls.length - before; }
       });
     }
+    if (serverSide) runtime.installServerLifecycle(function (name, server) {
+      runPhase(name, name, function () { return runtime.serverLifecycleEvent(name, server); }, false);
+    });
+    runPhase('fingerprintViolation', 'FMLFingerprintViolationEvent', function (job) {
+      return runtime.fingerprintViolationEvent(job.fingerprint.source, job.fingerprint.expected);
+    }, false, function (job) { return !!job.fingerprint; });
+    runtime.postInjectedLifecycle('FMLPreInitializationEvent');
     runPhase('preInit', 'FMLPreInitializationEvent', function (job) { return runtime.preInitEvent([job.file, job.metadata]); });
+    if (!serverSide) runtime.bus.postFromClient(runtime.makeEvent('net.minecraftforge.client.event.ModelRegistryEvent'));
     if (startup) {
       startup.release();
       return startup.finished.then(function (ready) {
@@ -2828,13 +2967,17 @@
     return finishPhases();
 
     function finishPhases() {
+      runtime.enterInit();
+      runtime.postInjectedLifecycle('FMLInitializationEvent');
       runPhase('init', 'FMLInitializationEvent', function (job) { return runtime.initEvent([job.metadata]); });
+      runtime.postInjectedLifecycle('FMLPostInitializationEvent');
       runPhase('postInit', 'FMLPostInitializationEvent', function (job) { return runtime.postInitEvent([job.metadata]); });
-      runPhase('loadComplete', 'FMLLoadCompleteEvent', function (job) { return runtime.postInitEvent([job.metadata]); });
+      runtime.postInjectedLifecycle('FMLLoadCompleteEvent');
+      runPhase('loadComplete', 'FMLLoadCompleteEvent', function (job) { return runtime.loadCompleteEvent([job.metadata]); });
       if (run.error) { run.unbound = runtime.unbound(); return run; }
       run.calls = jar.calls.length;
       run.unbound = runtime.unbound();
-      run.config = file.read().length + ' bytes of config';
+      run.config = (file ? file.read().length : 0) + ' bytes of config';
       note('phases', 'done: ' + jar.calls.length + ' interpreted calls, '
         + run.unbound.length + ' unbound');
 
@@ -4571,35 +4714,26 @@
   }
 
   /**
-   * Forge's client tick, at Forge's rate.
-   *
-   * `TickEvent.ClientTickEvent` is not decoration: a food mod steps the "food you
-   * are about to eat" flash in it, so with no ticks the overlay would draw the
-   * same alpha forever — a still frame of an animation that never ran. Forge posts
-   * it twenty times a second; a 50 ms timer is that same rate.
+   * Forge ticks follow the native game loop, including its pause and resume behavior.
    */
   function installTick(runtime) {
-    var name = 'net.minecraftforge.fml.common.gameevent.TickEvent$ClientTickEvent';
-    var phase = runtime.ENUMS['net.minecraftforge.fml.common.gameevent.TickEvent$Phase'];
     run.ticks = 0;
-    if (typeof window.setInterval !== 'function') {
-      run.tickNote = 'this page has no timer to tick on';
-      return null;
-    }
-    window.setInterval(function () {
-      if (!run.ok && !run.frames) return;         /* nothing has drawn yet: no game */
+    function tick(phase) {
       try {
-        runtime.bus.postFromClient(runtime.makeEvent(name, { phase: phase && phase.END }));
-        run.ticks++;
+        runtime.nativeTick(phase);
+        if (phase === 'END') run.ticks++;
       } catch (error) {
         if (error && error.nullReceiver) return;
-        run.tickError = (error && error.message) ? error.message : String(error);
-        if (!run.tickNote) {
-          note('tick', 'the client tick handler stopped: ' + run.tickError);
-          run.tickNote = true;
-        }
+        run.tickError = error && error.message ? error.message : String(error);
+        if (!run.tickNote) { note('tick', run.tickError); run.tickNote = true; }
       }
-    }, 50);
+    }
+    var bridge = window.forgejsClient;
+    if (bridge && bridge.installForgeLifecycle && bridge.installForgeLifecycle(runtime, tick)) {
+      run.nativeTicks = true;
+    } else {
+      run.tickNote = 'native client tick unavailable';
+    }
   }
 
   /**

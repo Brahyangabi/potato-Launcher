@@ -28,6 +28,13 @@
 
 /** the supertypes a `catch` in a jar may name, for exception matching */
 const PARENTS = {
+  'java.util.EmptyStackException': 'java.lang.RuntimeException',
+  'net.minecraftforge.fml.common.EnhancedRuntimeException': 'java.lang.RuntimeException',
+  'net.minecraftforge.fml.common.LoaderException': 'net.minecraftforge.fml.common.EnhancedRuntimeException',
+  'net.minecraftforge.fml.common.LoaderExceptionModCrash': 'net.minecraftforge.fml.common.LoaderException',
+  'net.minecraftforge.fml.common.network.FMLNetworkException': 'java.lang.RuntimeException',
+  'net.minecraftforge.fml.common.versioning.InvalidVersionSpecificationException': 'java.lang.Exception',
+  'net.minecraftforge.fml.common.versioning.DependencyParser$DependencyParserException': 'net.minecraftforge.fml.common.LoaderException',
   'java.lang.ClassNotFoundException': 'java.lang.ReflectiveOperationException',
   'java.lang.NoSuchMethodException': 'java.lang.ReflectiveOperationException',
   'java.lang.NoSuchFieldException': 'java.lang.ReflectiveOperationException',
@@ -36,8 +43,10 @@ const PARENTS = {
   'java.lang.reflect.InvocationTargetException': 'java.lang.ReflectiveOperationException',
   'java.lang.ReflectiveOperationException': 'java.lang.Exception',
   'java.lang.RuntimeException': 'java.lang.Exception',
+  'java.util.regex.PatternSyntaxException': 'java.lang.IllegalArgumentException',
   'java.lang.IllegalArgumentException': 'java.lang.RuntimeException',
   'java.lang.IllegalStateException': 'java.lang.RuntimeException',
+  'javax.vecmath.SingularMatrixException': 'java.lang.RuntimeException',
   'java.lang.NullPointerException': 'java.lang.RuntimeException',
   'java.lang.Exception': 'java.lang.Throwable',
   'java.lang.Error': 'java.lang.Throwable'

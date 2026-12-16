@@ -62,6 +62,7 @@ class JarModule {
     this.interpreted = 0;
     this.calls = [];
     this.depth = 0;
+    this.frames = [];
     this.maxDepth = spec.maxDepth || 64;
     this.statics = new Map();          /* dottedClass -> Map(nameDesc -> value) */
     this.initialized = new Set();      /* classes whose <clinit> has run */
@@ -287,6 +288,7 @@ class JarModule {
         + ' — a mod calling itself in a loop is a mod bug, not a loader one');
     }
     this.depth++;
+    this.frames.push({ className: found.cls.name, methodName: name, pc: 0, lines: found.method.lines });
     try {
       this.interpretedMount = found.cls.name;
       this.calls.push(found.cls.name + '.' + name + desc);
@@ -311,8 +313,17 @@ class JarModule {
         host: this.host()
       }));
     } finally {
+      this.frames.pop();
       this.depth--;
     }
+  }
+
+  getTraceFrames() {
+    return this.frames.slice().reverse().map(({ className, methodName, pc, lines = [] }) => {
+      let start = -1, lineNumber = -1;
+      for (const line of lines) if (line.pc <= pc && line.pc >= start) { start = line.pc; lineNumber = line.line; }
+      return { className, methodName, lineNumber };
+    });
   }
 
   /**
@@ -391,6 +402,32 @@ class JarModule {
     return unwrap(this.runtime.invoke(spec));
   }
 
+  useNativeFieldLayout(layoutFor) {
+    if (this.nativeFieldLayout) throw new Error('Native field layout already installed');
+    this.nativeFieldLayout = layoutFor;
+    this.nativeAddedFields = new WeakMap();
+    this.nativeReceiverTypes = new WeakMap();
+  }
+
+  bindNativeReceiver(receiver, owner) {
+    if (!receiver || typeof receiver !== 'object') return;
+    const previous = this.nativeReceiverTypes.get(receiver);
+    if (!previous || this.classes.chain(owner).some(cls => cls.name === previous)) {
+      this.nativeReceiverTypes.set(receiver, owner);
+    }
+  }
+
+  nativeAddedField(obj, name, desc, owner) {
+    if (!obj || typeof obj !== 'object' || !this.nativeFieldLayout) return null;
+    const type = dotted(owner);
+    const layout = this.nativeFieldLayout(type);
+    if (!layout || layout.has(name + ':' + desc)) return null;
+    if (!this.classes.get(type)?.fields.some(field => field.name === name && field.desc === desc && !(field.access & 8))) return null;
+    let fields = this.nativeAddedFields.get(obj);
+    if (!fields) this.nativeAddedFields.set(obj, fields = new Map());
+    return { fields, key: type + ':' + name + ':' + desc };
+  }
+
   host() {
     const self = this;
     return {
@@ -413,16 +450,25 @@ class JarModule {
       getField(receiver, name, desc, owner) {
         const obj = unwrap(receiver);
         if (obj && obj.$fields && obj.$fields.has(name)) return coerce(unwrap(obj.$fields.get(name)), desc);
+        const added = self.nativeAddedField(obj, name, desc, owner);
+        if (added) return coerce(added.fields.has(added.key) ? added.fields.get(added.key) : defaultOf(desc), desc);
         if (self.runtime && self.runtime.getField) return coerce(unwrap(self.runtime.getField(obj, name, desc, owner)), desc);
         return coerce(obj ? obj[name] : undefined, desc);
       },
       putField(receiver, name, desc, value, owner) {
         const obj = unwrap(receiver);
-        if (obj && obj.$fields) { obj.$fields.set(name, unwrap(value)); return; }
+        if (obj && obj.$fields) {
+          if (dotted(owner) === 'net.minecraftforge.common.ticket.SimpleTicket' && name === 'isValid' && desc === 'Z') { obj.valid = !!unwrap(value); return; }
+          obj.$fields.set(name, unwrap(value)); return;
+        }
+        const added = self.nativeAddedField(obj, name, desc, owner);
+        if (added) { added.fields.set(added.key, unwrap(value)); return; }
         if (self.runtime && self.runtime.putField) { self.runtime.putField(obj, name, desc, unwrap(value), owner); return; }
         if (obj) obj[name] = unwrap(value);
       },
       invoke(spec) {
+        const frame = self.frames[self.frames.length - 1];
+        if (frame && spec.pc !== undefined) frame.pc = spec.pc;
         return self.invokeFromHost(spec);
       },
       newObject(owner) {
@@ -463,8 +509,9 @@ class JarModule {
 
     if (spec.kind === 'invokevirtual' || spec.kind === 'invokeinterface') {
       if (receiver == null && this.classes.has(owner)) throw new JavaThrowable('java.lang.NullPointerException');
-      if (receiver && receiver.$jar && this.findMethod(receiver.$jar, spec.name, spec.desc)) {
-        return this.invokeJar(receiver.$jar, spec.name, spec.desc, args, receiver);
+      const receiverType = receiver?.$jar || (receiver && this.nativeReceiverTypes?.get(receiver));
+      if (receiverType && this.findMethod(receiverType, spec.name, spec.desc)) {
+        return this.invokeJar(receiverType, spec.name, spec.desc, args, receiver);
       }
     }
 
@@ -507,7 +554,13 @@ class JarModule {
             + h.eventType + ', which this runtime has no event class for');
           return;
         }
-        const fn = event => this.invokeJar(obj.$jar, h.name, h.desc, [event], obj);
+        const fn = event => {
+          if (h.genericEventType && typeof event.getGenericType === 'function') {
+            const actual = event.getGenericType();
+            if ((actual?.$class ?? actual?.getName?.()) !== h.genericEventType) return;
+          }
+          return this.invokeJar(obj.$jar, h.name, h.desc, [event], obj);
+        };
         fn.$subscribeEvent = {
           eventType,
           priority: eventType.__priority || undefined,

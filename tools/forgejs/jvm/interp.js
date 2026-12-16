@@ -235,6 +235,12 @@ function run(spec) {
 
   /* the supertypes a `catch` in a jar actually names */
   const THROWABLE_PARENTS = {
+    'net.minecraftforge.fml.common.EnhancedRuntimeException': 'java.lang.RuntimeException',
+    'net.minecraftforge.fml.common.LoaderException': 'net.minecraftforge.fml.common.EnhancedRuntimeException',
+    'net.minecraftforge.fml.common.LoaderExceptionModCrash': 'net.minecraftforge.fml.common.LoaderException',
+    'net.minecraftforge.fml.common.network.FMLNetworkException': 'java.lang.RuntimeException',
+    'net.minecraftforge.fml.common.versioning.InvalidVersionSpecificationException': 'java.lang.Exception',
+    'net.minecraftforge.fml.common.versioning.DependencyParser$DependencyParserException': 'net.minecraftforge.fml.common.LoaderException',
     'java.lang.ClassNotFoundException': 'java.lang.ReflectiveOperationException',
     'java.lang.NoSuchMethodException': 'java.lang.ReflectiveOperationException',
     'java.lang.NoSuchFieldException': 'java.lang.ReflectiveOperationException',
@@ -253,7 +259,7 @@ function run(spec) {
 
   const isCaughtBy = (type, catchType) => {
     const wanted = String(catchType).replace(/\//g, '.');
-    let current = String(type);
+    let current = String(type).replace(/\//g, '.');
     for (let guard = 0; current && guard < 16; guard++) {
       if (current === wanted) return true;
       if (wanted === 'java.lang.Throwable') return true;
@@ -449,6 +455,7 @@ function run(spec) {
               owner: insn.ref.owner,
               name: insn.ref.name,
               desc: insn.ref.desc,
+              pc: insn.pc,
               args,
               receiver
             });

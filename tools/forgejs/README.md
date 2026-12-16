@@ -92,10 +92,24 @@ controls, not by checking a log message or a modification to the button label.
 
 ## Current Forge coverage
 
-**253 of 695 upstream Forge 1.12.x Java source files (36.4%)** have a partial or
+**522 of 695 upstream Forge 1.12.x Java source files (75.1%)** have a partial or
 complete ForgeJS counterpart. This is a breadth measure, not a measure of
-complete method coverage or working mods. The next source milestone is
-**278/695 (40.0%)**. Porting work is paused.
+complete method coverage or working mods. The 50% milestone adds custom
+registries, model loading and baking interfaces, config controls and adapters,
+and world-generation helpers. The 55% milestone adds entity registration and
+renderer factories, biome and dungeon tables, versioned data fixes, animation
+state transitions, fluid-host and inventory adapters, selector dispatch,
+dependency graphs, timing samples, and byte-array GDiff support. The 60%
+milestone adds hosted FML handshake transitions and packet codecs, Forge
+binary patch records and application, server commands and chunk generation
+workers, Maven-style mod lists and repositories, and console formatting. The
+65% milestone adds class-file and cached annotation discovery, chunk I/O
+coordination, Forge blockstate variants and composite models, runtime network
+message handlers, and terminal command I/O. The 70% milestone adds classic
+and finite fluid simulation, config editing, animation rendering adapters, OBJ
+and Blitz3D loading, and item and fluid mesh generation. The 75% milestone adds
+hosted launch sequencing, class transformers, mod container and API resolution,
+client lighting and render services, startup prompts, and ZIP world backups.
 
 The port runs original JAR bytecode through client lifecycle phases and provides
 native Mods screen interaction, configuration, event dispatch, registry reads,
@@ -108,8 +122,98 @@ checks of ForgeJS features, not a list of supported mods.
 ForgeJS supports selected Mixin method-edge injections (`HEAD`, `RETURN`, and
 `TAIL`). Arbitrary ASM transforms and bytecode rewriting such as `@Redirect`
 and `@Overwrite` are outside that mechanism. Custom Skies and connected
-textures are supported resource-pack formats; shader packs and the full Forge
-network handshake are outside the current scope.
+textures are supported resource-pack formats. Shader packs are not supported,
+and the hosted Forge handshake is not wired to the browser's network transport.
+
+### Coremod startup groundwork
+
+The startup loader now recognizes `FMLCorePlugin` declarations per JAR, reads
+loading-plugin annotations, and has an interpreter-backed pipeline for chaining
+`IClassTransformer` calls before a class definition is installed. Tests cover
+real plugin discovery and transformer declaration, plus class-definition
+ordering, exclusions and failure handling, and ordinary interpreter dispatch
+through a lazily defined transformed class. To diagnose an original plugin's
+startup dependencies, run:
+
+```sh
+node tools/forgejs/tools/probe-coremod.js <mod.jar> [library.jar ...]
+```
+
+By default this command runs plugin startup only. Add
+`--transform <raw-name> <mapped-name> <input.class> <output.class>` to run the
+transformer chain on a single class file without starting the game.
+
+With ASM 6.0 (`asm`, `asm-tree`, `asm-analysis`, `asm-commons`, `asm-util`)
+JARs in a directory, run the stock FoamFix regression:
+
+```sh
+FORGEJS_ASM_DIR=/path/to/asm-jars node --test tests/forgejs-coremods.test.js
+```
+
+The test uses a synthetic class with Forge's `BlockStateContainer.createState`
+signature. It verifies that FoamFix adds `foamfix_mapper`, splices `createState`,
+and runs the new body through an ordinary interpreter call. A second fixture
+passes a non-null block across a dispatch slot, creates `FoamyBlockState`, and
+verifies that two state creations reuse the same `PropertyValueMapper`.
+
+To compare the same dispatch fixture with and without the stock JAR in Chromium,
+build and open this standalone page (a successful run sets `window.result`
+with the two outcomes):
+
+```sh
+node tests/fixtures/build-coremod-browser.js /path/to/asm-jars /tmp/coremod-fixture.html
+```
+
+This is a browser fixture, not an in-game test.
+
+`jvm/native-coremods.js` supplies a dispatch adapter for compiler builds that
+preserve method boundaries: those builds must provide original class bytes and
+slot metadata, and route normal compiled calls through `dispatch`. Unchanged
+classes keep the compiled implementation; transformed calls keep the native
+receiver, with transformer-added instance fields stored per object. The test
+suite exercises the adapter with a fixture slot. The shipped TeaVM client has
+neither those generated slots nor matching transformable Minecraft definitions. Startup reports that missing backend explicitly instead of
+running a coremod as if it were a plain mod. This is groundwork, not verified
+in-game transformation support, and it does not change the milestone inventory.
+
+### Native integration checkpoint
+
+Lifecycle wiring does not change the file inventory. The compiled client
+now posts client tick START and END from its own game loop, not a webpage
+timer. The integrated server posts its own tick phases, runs world workers on
+server ticks, and clears pending workers when it stops. The two logical sides
+keep separate event buses. World transitions and server saves emit world
+events, and native chunk load/unload emits chunk events; server chunk unload
+also updates active farmland water tickets.
+
+Resource managers call registered JAR listeners from their native listener
+list. Selective listeners receive the active Forge predicate through that
+callback. For explicit `ModelLoader.setCustomModelResourceLocation` item and
+metadata registrations, native atlas reload collects loader and dependency
+textures before stitching, then bakes against the stitched atlas. The native
+item mesher selects the resulting model. Models that cannot be loaded or baked
+leave vanilla rendering in place. `setCustomStateMapper` also routes explicit
+block-state mappings backed by custom loaders through texture stitching and
+baking with the block vertex format. Native block-model lookup selects the
+baked result by state. Held and GUI item rendering honor a custom baked
+model’s `handlePerspective` result, including a replacement model and an
+optional matrix. This does not implement every built-in Forge loader or replace
+all special renderers.
+
+In the integrated server, biome decoration posts pre/post events and consults
+Forge decisions for supported feature categories: flowers, grass, cactus,
+reeds, lily pads, dead bushes and pumpkins. Standard ore generation posts its
+own pre/post events and skips denied ore groups; sapling growth also honors
+`DENY`. The overworld generator exposes initialization events for its map and
+structure generators; replacements must be compatible with the concrete
+compiled generator type. Nether and End generation also expose compatible map
+and noise-generator replacement before their first chunk. Overworld and flat
+population, Nether population, and End population emit scoped pre/post events.
+Supported gates include lakes, dungeons, animals, ice/snow, Nether fire,
+glowstone, lava, magma and quartz, and End islands and gateways. Population
+pre-events bracket entry to the native call and do not promise Forge’s exact
+RNG checkpoint. Valid water tickets keep server farmland hydrated on its
+native update path; untracked blocks still use vanilla hydration.
 
 ## How a JAR runs
 
@@ -226,11 +330,82 @@ and all-or-nothing templates have different transfer rules and support
 consumable and swap-empty variants. Energy storage implements capacity and
 transfer limits, also with simulation.
 
-These APIs support **explicit** handlers. They do not automatically attach
-capabilities to arbitrary native items, entities, blocks or tiles. The event
-that carries capability providers is distinct from capability attachment in
-the game. In particular, having item fluid handlers does not make stock
-Minecraft stacks advertise the fluid capability.
+The capability manager registers a
+capability by its interface type and supplies its factory and NBT storage hooks.
+It scans JAR annotations for static capability fields and callbacks, and injects
+registered capabilities at those sites. A dispatcher queries explicit providers
+in order (parent first) and serializes those that implement the NBT contract.
+Native world and chunk load and integrated-server entity hooks gather providers
+via `AttachCapabilitiesEvent`. Supported native hosts without a lifecycle hook
+gather them on the first capability query. Providers are scoped to each runtime
+and object instance. Typed JAR subscribers with a concrete class argument are
+filtered by the event’s declared generic type. Native `ForgeCaps` persistence,
+stack copy propagation, and item-supplied default providers are not wired. Stock
+stacks do not gain a fluid capability just because the item fluid handler exists.
+
+### Model states, transforms and block properties
+
+Model states can look up named or wrapped parts, apply a default state, compose
+transforms, and scope a state to the indexed children of a multi-model state.
+The transformation counterpart covers matrix and component construction,
+composition, inversion, and transforming vectors. General decomposition of
+arbitrary matrices and the full set of rendering conversions are separate
+paths. Joint clips provide identity or delegate sampling to a model clip; they
+are usable without installing a full animation state machine.
+
+Baked model wrappers forward calls to an existing model. That is distinct
+from registering model loaders or wiring into native model baking. Unlisted
+float properties support range and predicate validation, and a property adapter
+exposes a listed property's name, type and allowed values through the unlisted
+contract. Registry delegates keep a type and a name while allowing their
+referent to change. They are not a native registry remapping pipeline.
+
+### Crafting, config elements, and explicit world services
+
+The crafting API registers condition, ingredient, and recipe factories separately.
+A JSON context resolves mod-local names and ingredient constants. Compound
+ingredients aggregate alternatives; ore ingredients read live ore registrations;
+NBT ingredients compare item identity, damage, and the item's shared tag without
+comparing stack count. Shaped ore recipes check offsets and mirroring, and
+shapeless recipes use an assignment matcher so an overlapping ingredient does
+not consume the only input another ingredient can use. The factory API does not
+by itself scan the client's recipe assets or install native recipes.
+
+Config elements expose categories, visibility, typed property lists and defaults.
+Dummy elements provide configurable entries without needing a backing file.
+These are the models that a config screen can consume, not a new screen renderer.
+Vertex consumers can forward metadata, transform positions and normals, and
+assemble four vertices into a quad. They are explicit rendering APIs, not a
+replacement for native model loading or tessellation.
+
+Selective reload supplies resource predicates to compatible reload listeners.
+Ticket managers support validation, invalidation and master/secondary chunk
+membership. Explicit farmland queries are scoped to their server world. Worker
+callbacks can yield until the next tick; tick and unload calls are explicit,
+not new hooks installed on the stock server. Fluid blocks can be wrapped as
+handlers with simulated placement or drainage. The username cache uses the
+virtual game directory and exposes a read-only snapshot.
+
+### Custom registries, model loading, and configuration controls
+
+`RegistryBuilder` creates an explicit Forge registry with a type, name, ID range,
+and optional default entry. Registry stages support key and type lookup,
+callbacks, and snapshots. Namespaced wrappers expose these registries through
+Minecraft's registry method shapes. Registration and missing-mapping event
+payloads carry the registry's generic type; missing mappings support per-mod
+filtering and validated remap targets. These are explicit registries and event
+contracts, not a native save migration or a replacement for the client's
+vanilla registries.
+
+Custom model loaders can opt in to locations, cache returned models, and
+contribute dependency and texture lists to registered item models. The registry can detect competing
+loaders and alias cycles. Perspective wrappers and baked item models expose
+camera transforms and GUI-specific quads. The vertex helpers pack and unpack
+attributes and write completed quads to a buffer. These paths do not replace the compiled client's entire asset pipeline.
+
+Forge config controls provide button text fitting, checkbox toggling, Unicode
+labels, slider callbacks, and tiled button backgrounds. Field wrappers and
+type adapters connect reflected config fields to backing properties. The world helpers post to the appropriate Forge bus; supported native generation sites are listed in the integration checkpoint above.
 
 ### Permissions and animation
 
@@ -279,6 +454,11 @@ ForgeJS on Realms servers.
 | `eventbus.js`, `forge/gameplay-events.js` | Event bus and payload contracts. |
 | `forge/items.js`, `forge/fluids.js`, `forge/fluid-handlers.js`, `forge/energy.js` | Storage and inventory API counterparts. |
 | `forge/permissions.js`, `forge/animation-values.js`, `forge/recipe-matcher.js` | Contexts and permissions, animation values, recipe assignment. |
+| `forge/model-state.js`, `forge/capabilities.js`, `forge/property-api.js` | Model state and transforms, capability registration and dispatch, properties and registry delegates. |
+| `forge/crafting-api.js`, `forge/config-elements.js` | Factory dispatch, ingredients, ore recipes and config entry models. |
+| `forge/world-tickets.js`, `forge/selective-reload.js`, `forge/vertex-pipeline.js` | Explicit world tickets and workers, selective reload, and vertex consumers. |
+| `forge/custom-registries.js`, `forge/model-loaders.js` | Explicit custom registries, stage snapshots, model loading and perspective contracts. |
+| `forge/config-reflection.js`, `forge/config-widgets.js`, `forge/forge-helpers.js` | Config field adapters and controls; terrain and item-stack helpers. |
 | `forge/packs.js`, `forge/textures.js`, `forge/customsky.js`, `forge/ctm.js` | Resource and rendering paths. |
 | `forge/network.js`, `page/forge.js` | Network APIs and their startup/client integration. |
 | `forge/gui/mod-list.js`, `page/epilogue.js` | Native Mods screen and compiled-client hooks. |
@@ -298,7 +478,7 @@ Run from the repository root:
 
 ```sh
 npm run test:forgejs
-node --test tests/forgejs-{runtime,jvm,page,instance,loader-api,mod-list,storage-permissions,next-batch}.test.js
+node --test tests/forgejs-{runtime,jvm,page,instance,loader-api,mod-list,storage-permissions,next-batch,model-capabilities,ticket-reload-crafting,custom-registries,50-api,55-api}.test.js
 node tools/forgejs/tools/build-page-bundle.js
 git diff --check
 ```
@@ -368,11 +548,166 @@ numerator by themselves.
 | 174 | Sound, gameplay, capability, UI and terrain events; fluid and energy APIs. |
 | 209 | FML lifecycle payloads, version utilities, loader metadata/helpers and errors. |
 | 244 | Permission/context types, item handlers and wrappers, fluid tanks and properties. |
-| **253** | Five fluid handler counterparts, three animation counterparts and `RecipeMatcher`. |
+| 253 | Five fluid handler counterparts, three animation counterparts and `RecipeMatcher`. |
+| 278 | Fifteen model/state and joint-clip counterparts, five capability counterparts, three property counterparts and two registry delegates. |
+| 313 | 35 additional crafting, ticket, reload, vertex, config, fluid and utility counterparts. |
+| 348 | 35 additional registry, model, config, terrain, event and data counterparts. |
+| 384 | 36 world-data, entity, rendering, animation, inventory, selector, timing, graph and GDiff counterparts. |
+| 418 | 34 handshake, binary patch, command, repository and terminal counterparts. |
+| 453 | 35 discovery, chunk I/O, blockstate/model, runtime channel and terminal counterparts. |
+| 487 | 34 fluid block, config screen, animation, geometry and mesh counterparts. |
+| **522** | 35 launch, transformation, rendering, mod-container, startup and backup counterparts. |
 
-The last nine source counterparts are `IFluidHandlerItem`,
-`FluidHandlerConcatenate`, `FluidHandlerFluidMap`, `FluidHandlerItemStack`,
-`FluidHandlerItemStackSimple`, `common.animation.Event`, `ITimeValue`,
-`TimeValues` and `RecipeMatcher`. The regex bridge was developed alongside them
-but is not a Forge source counterpart. The source count is unchanged by this
-documentation rewrite.
+The [75% inventory](milestones/75-percent.txt) records 35 additions after 70%.
+`launchLifecycle` and `classTransformers` cover hosted launch sequencing and
+classfile access, side and optional API transforms. `blockLighting` and
+`clientRender` cover light sampling, ambient occlusion, cloud draw planning,
+render caches and client commands. `modContainers` resolves API packages and
+dependencies and exposes hosted class-loader and container adapters.
+`startupServices` provides queries, diagnostics, tracing and certificate
+fingerprints. `worldBackup` emits a standard stored ZIP, in memory, through
+the host filesystem adapter. It does not support ZIP64.
+
+### 75% wiring status
+
+- Browser client and worker startup now use JAR discovery and the launch
+  handler. The definition pipeline applies side and optional API transforms,
+  manifest access rules, and binary patches when the backend supplies them.
+  Discovery reads class bytes without defining them. Duplicate IDs fail startup; Minecraft
+  version mismatches appear as warnings to preserve existing 1.12-targeted
+  browser instances.
+- When a coremod-capable backend is supplied, the pipeline also invokes the
+  original plugin-declared access transformers and constructs declared mod
+  containers. The stock FoamFix browser fixture exercises that path. The
+  shipped TeaVM build still lacks the original class definitions and preserved
+  `createState` dispatch needed for normal gameplay. It still rejects a
+  coremod launch rather than silently running it without transforms.
+- Native chat dispatch runs registered client commands before sending text.
+  Native world-pass and block-layer calls scope the renderer context exposed by
+  `MinecraftForgeClient`, and the player FOV path posts `FOVUpdateEvent`.
+  The client merges Forge command candidates into the native tab-completion
+  response when vanilla sends a request. Local matches can also complete without
+  sending a request.
+  Dimension providers can replace native sky, cloud, and weather rendering via
+  `IRenderHandler`, with vanilla fallback when no handler is registered. The
+  Forge light pipeline is on by default. Set
+  `__forgejsConfig.forgeLightPipelineEnabled = false` before launch to use
+  vanilla lighting, or change the corresponding `ForgeModContainer` field
+  from a mod. The native hooks replace flat and smooth lightmaps and supply
+  smooth ambient-occlusion multipliers. Vanilla still handles geometry, tint,
+  and the final color writes.
+  Face batches reuse the last block’s light samples within each chunk rebuild.
+  Chromium verified both paths on terrain streamed by the integrated server
+  and meshed by the ordinary client render loop. The verification did not call
+  the block dispatcher directly or inject client chunks.
+- Full client chunk packets post `ChunkEvent.Load` after native decoding, not
+  when the empty chunk is allocated. Partial updates do not post load events.
+  Replaced or removed chunks and chunks discarded on world exit post unload
+  once per loaded chunk.
+- `forgejsClient.backupForgeWorld(folder)` writes a ZIP next to a stopped
+  singleplayer world's save through the same VFS as the save picker. The backup
+  runs in memory (128 MiB input limit), and is available from Edit World.
+  It requires `level.dat`, rejects overlapping backups of the same save, and
+  checks that the new archive exists in the VFS before reporting success.
+  **Restore Backup** in Edit World restores a ForgeJS ZIP from that directory
+  into a new save, without overwriting an existing world. The API is
+  `forgejsClient.restoreForgeWorld(zipFilename, newFolder)`. The restore checks
+  archive paths and CRCs before writing, verifies `level.dat` with the native
+  save loader, then adds the save to the world list. Reopen Singleplayer to
+  refresh the picker.
+- Injected containers with an accepted `registerBus` receive FML lifecycle
+  events on their own Guava-style channels. The integrated server emits startup
+  and shutdown callbacks. `Starting` runs after world and player-save setup,
+  before the server marks itself running; `Started` follows successful startup.
+- Interpreted `StartupQuery` uses browser dialogs on the client. The worker
+  needs an explicit `__forgejsConfig.startupQueryResult` (`confirm` or `cancel`)
+  for confirmations. Launch output from
+  interpreted Java `System.out` and `System.err` carries interpreter call-site
+  context when available.
+- A launch can pin the exact JAR bytes: set `sha256` on a trusted launch JAR
+  entry and optionally set `requireJarSha256: true` to reject unpinned JARs.
+  Pins are checked before archive parsing on both client and worker. A mod
+  declaring `@Mod(certificateFingerprint=...)` gets a fingerprint violation
+  event before pre-init when ForgeJS cannot establish a matching signer.
+  SHA-256 byte pins are not Java signer certificates. Java signed-JAR trust
+  verification and the desktop LaunchWrapper tweaker chain remain incomplete.
+
+The [70% inventory](milestones/70-percent.txt) records the additions in six
+hosted services. `fluidBlocks` handles displacement, finite quanta transfer,
+classic source recovery and container dispensing. `configScreens` provides
+validation, default/undo, selection, array editing and restart notifications.
+`animationRender` samples animation time and passes poses to item, entity and
+tile rendering adapters. `geometryModels` reads OBJ materials and BB3D chunks,
+and samples BB3D joint keys. `itemMesh` generates and pipes quads;
+`specialModels` builds item, bucket, fluid and missing-model geometry and
+provides delegate-based item model lookup. This is hosted coverage: the new
+flows do not yet replace the native renderer, config screens or world fluids.
+The BB3D path parses mesh and bone data but does not perform full in-game
+skinning, and the hosted fluid mesh is not a native fluid-render hookup.
+
+The [65% inventory](milestones/65-percent.txt) records the new hosted paths.
+`forge/mod-discovery.js` discovers entrypoints in stock AppleSkin, FoamFix and
+JEI JARs and reads cached FML annotation values. `forge/chunk-io.js` coalesces
+reads and separates data loading from main-thread chunk publication.
+`forge/blockstate-models.js` handles Forge marker-v1 properties, overrides,
+weighted submodels, smart variant hooks and layered quads. Runtime dimension,
+fluid and GUI packets and mod-version checking live in
+`forge/runtime-network.js`; `forge/server-console.js` supplies hosted prompt,
+completion and command handling. The tests use injected hosts: this does not
+switch the live loader, renderer, chunk store, multiplayer transport or console
+to the new paths.
+
+The [60% inventory](milestones/60-percent.txt) lists the new files. The hosted
+implementations are exposed under `createRuntime().hostedServices`:
+
+| Source family | Implementation | Verified behavior |
+| --- | --- | --- |
+| FML handshake and completion | `forge/handshake.js` | Packet widths and discriminators, channel registration, client/server state exchange, local login, registry and mod rejection. |
+| Class patcher | `forge/class-patches.js` | Read/write `.binpatch` records, Adler-32 checks, side selection, ordered GDiff application, cache isolation. |
+| Server commands | `forge/server-commands.js` | Command/alias dispatch, permission-filtered help, dimension and TPS queries, generation spiral and save backpressure, entity listing and transfer requests. |
+| FML libraries | `forge/library-repository.js` | Artifact paths and versions, linked snapshots, repository lookups, parent/child list flattening. |
+| Terminal formatters | `forge/terminal-format.js` | Section-sign formatting, warning/error highlighting, and logger-name pattern selection. |
+
+These are hosted services, not native integration: handshake tests use an
+in-memory transport, the patch manager takes **unpacked** Forge patch entries,
+commands take an injected server adapter, and repositories take an injected file
+store. The hosted patch manager does not load `binpatches.pack.lzma` or retrofit
+coremod dispatch into the shipped TeaVM client. No multiplayer login, automatic
+library installation, or native `/forge` command registration is claimed.
+
+The [55% inventory](milestones/55-percent.txt) lists only newly counted upstream
+files. These are working hosted paths, not a claim that all methods or vanilla
+call sites are wired. The biome and entity registries do not replace vanilla
+registries; the data fixer is callable but is not installed in the save pipeline.
+Renderer factories, selectors, animation state machines and profiling have no
+new automatic game hooks in this batch. GDiff supports in-memory patches, not
+Forge’s desktop class patch manager or every file/stream overload.
+
+The next integration checkpoint is 75% coverage; after the 100% file milestone,
+the remaining method and native-integration gaps still need separate verification.
+
+The [50% inventory](milestones/50-percent.txt) lists the 35 additions. It
+includes four previously uncounted crafting and advancement contracts.
+Additional work in a previously counted file, such as the JSON type adapters,
+does not increment the count.
+
+
+The [45% inventory](milestones/45-percent.txt) lists the 35 new upstream files
+one per line. The count is conservative: it excludes additional factory and
+advancement-predicate work, marker-only contracts, and the native
+`ResourceLocation` namespace binding.
+
+The 40% batch adds these distinct upstream counterparts:
+
+- **Model and joint contracts (15):** `HiddenModelPart`, `IModelPart`,
+  `IModelState`, `ITransformation`, `Models`, `TRSRTransformation`,
+  `MapModelState`, `ModelStateComposition`, `MultiModelState`,
+  `SimpleModelState`, `BakedModelWrapper`, `IClip`, `IJoint`, `IJointClip`, and
+  `JointClips`.
+- **Capabilities (5):** `Capability`, `CapabilityManager`,
+  `CapabilityDispatcher`, `ICapabilitySerializable`, and `CapabilityInject`.
+- **Properties (3):** `IUnlistedProperty`, `Properties`, and `PropertyFloat`.
+- **Registry delegates (2):** `IRegistryDelegate` and `RegistryDelegate`.
+
+Matrix and Optional runtime support, nested classes, and integration with
+existing provider interfaces are not counted as additional Forge files.

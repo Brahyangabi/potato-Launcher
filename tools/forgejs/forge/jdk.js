@@ -10,6 +10,8 @@
  * whose receiver has a JS method of that name is just called.
  */
 
+const { JavaThrowable } = require('./java-lang');
+
 class JavaIterator {
   constructor(items, sink) {
     this.items = items;
@@ -186,6 +188,38 @@ class JavaEnumSet extends JavaSet {
 }
 
 function immutableMutation() { throw new Error('java.lang.UnsupportedOperationException'); }
+
+class TObjectIntHashMap extends JavaMap {
+  constructor(capacity = 10, loadFactor = 0.5, noEntryValue = 0) {
+    super();
+    if (capacity < 0 || !(loadFactor > 0 && loadFactor < 1)) throw new JavaThrowable('java.lang.IllegalArgumentException');
+    this.noEntry = noEntryValue | 0;
+  }
+  getNoEntryValue() { return this.noEntry; }
+  get(key) { return this.containsKey(key) ? super.get(key) : this.noEntry; }
+  put(key, value) { const old = this.get(key); super.put(key, value | 0); return old; }
+  putIfAbsent(key, value) { return this.containsKey(key) ? this.get(key) : this.put(key, value); }
+  remove(key) { const old = this.get(key); super.remove(key); return old; }
+  adjustValue(key, amount) {
+    if (!this.containsKey(key)) return false;
+    this.put(key, this.get(key) + amount);
+    return true;
+  }
+  increment(key) { return this.adjustValue(key, 1); }
+  adjustOrPutValue(key, amount, value) {
+    const next = this.containsKey(key) ? (this.get(key) + amount) | 0 : value | 0;
+    this.put(key, next);
+    return next;
+  }
+}
+
+class JavaStack extends JavaList {
+  push(value) { this.items.push(value); return value; }
+  empty() { return this.items.length === 0; }
+  peek() { if (this.empty()) throw new JavaThrowable('java.util.EmptyStackException'); return this.items[this.items.length - 1]; }
+  pop() { const value = this.peek(); this.items.pop(); return value; }
+  search(value) { const index = this.items.findLastIndex(item => sameMapKey(value, item)); return index < 0 ? -1 : this.items.length - index; }
+}
 
 class ImmutableSetView extends JavaSet {
   add() { return immutableMutation(); }
@@ -817,6 +851,8 @@ const CLASSES = {
   'java.util.TreeMap': JavaMap,
   'java.util.concurrent.ConcurrentHashMap': JavaMap,
   'java.util.ArrayList': JavaList,
+  'java.util.Stack': JavaStack,
+  'gnu.trove.map.hash.TObjectIntHashMap': TObjectIntHashMap,
   'java.util.List': JavaList,
   'java.util.LinkedList': JavaList,
   'java.util.HashSet': JavaSet,

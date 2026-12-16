@@ -1,0 +1,99 @@
+'use strict';
+// Named constants from MinecraftForge 1.12.x common/util/Constants.java.
+const table = {
+  "NBT": {
+    "TAG_END": 0,
+    "TAG_BYTE": 1,
+    "TAG_SHORT": 2,
+    "TAG_INT": 3,
+    "TAG_LONG": 4,
+    "TAG_FLOAT": 5,
+    "TAG_DOUBLE": 6,
+    "TAG_BYTE_ARRAY": 7,
+    "TAG_STRING": 8,
+    "TAG_LIST": 9,
+    "TAG_COMPOUND": 10,
+    "TAG_INT_ARRAY": 11,
+    "TAG_LONG_ARRAY": 12,
+    "TAG_ANY_NUMERIC": 99
+  },
+  "WorldEvents": {
+    "DISPENSER_DISPENSE_SOUND": 1000,
+    "DISPENSER_FAIL_SOUND": 1001,
+    "DISPENSER_LAUNCH_SOUND": 1002,
+    "ENDEREYE_LAUNCH_SOUND": 1003,
+    "FIREWORK_SHOOT_SOUND": 1004,
+    "IRON_DOOR_OPEN_SOUND": 1005,
+    "WOODEN_DOOR_OPEN_SOUND": 1006,
+    "WOODEN_TRAPDOOR_OPEN_SOUND": 1007,
+    "FENCE_GATE_OPEN_SOUND": 1008,
+    "FIRE_EXTINGUISH_SOUND": 1009,
+    "PLAY_RECORD_SOUND": 1010,
+    "IRON_DOOR_CLOSE_SOUND": 1011,
+    "WOODEN_DOOR_CLOSE_SOUND": 1012,
+    "WOODEN_TRAPDOOR_CLOSE_SOUND": 1013,
+    "FENCE_GATE_CLOSE_SOUND": 1014,
+    "GHAST_WARN_SOUND": 1015,
+    "GHAST_SHOOT_SOUND": 1016,
+    "ENDERDRAGON_SHOOT_SOUND": 1017,
+    "BLAZE_SHOOT_SOUND": 1018,
+    "ZOMBIE_ATTACK_DOOR_WOOD_SOUND": 1019,
+    "ZOMBIE_ATTACK_DOOR_IRON_SOUND": 1020,
+    "ZOMBIE_BREAK_DOOR_WOOD_SOUND": 1021,
+    "WITHER_BREAK_BLOCK_SOUND": 1022,
+    "WITHER_BREAK_BLOCK": 1023,
+    "WITHER_SHOOT_SOUND": 1024,
+    "BAT_TAKEOFF_SOUND": 1025,
+    "ZOMBIE_INFECT_SOUND": 1026,
+    "ZOMBIE_VILLAGER_CONVERTED_SOUND": 1027,
+    "ANVIL_DESTROYED_SOUND": 1029,
+    "ANVIL_USE_SOUND": 1030,
+    "ANVIL_LAND_SOUND": 1031,
+    "PORTAL_TRAVEL_SOUND": 1032,
+    "CHORUS_FLOWER_GROW_SOUND": 1033,
+    "CHORUS_FLOWER_DEATH_SOUND": 1034,
+    "BREWING_STAND_BREW_SOUND": 1035,
+    "IRON_TRAPDOOR_CLOSE_SOUND": 1036,
+    "IRON_TRAPDOOR_OPEN_SOUND": 1037,
+    "DISPENSER_SMOKE": 2000,
+    "BREAK_BLOCK_EFFECTS": 2001,
+    "SPLASH_POTION_EFFECT": 2002,
+    "ENDER_EYE_SHATTER": 2003,
+    "MOB_SPAWNER_PARTICLES": 2004,
+    "BONEMEAL_PARTICLES": 2005,
+    "DRAGON_FIREBALL_HIT": 2006,
+    "LINGERING_POTION_EFFECT": 2007,
+    "GATEWAY_SPAWN_EFFECTS": 3000,
+    "ENDERMAN_GROWL_SOUND": 3001
+  },
+  "BlockFlags": {
+    "NOTIFY_NEIGHBORS": 1,
+    "SEND_TO_CLIENTS": 2,
+    "NO_RERENDER": 4,
+    "RERENDER_MAIN_THREAD": 8,
+    "NO_OBSERVERS": 16,
+    "DEFAULT": 3,
+    "DEFAULT_AND_RERENDER": 11
+  },
+  "AiMutexBits": {
+    "MOVE": 1,
+    "LOOK": 2,
+    "JUMP": 4
+  },
+  "EntityFlags": {
+    "BURNING": 0,
+    "SNEAKING": 1,
+    "SPRINTING": 3,
+    "INVISIBLE": 5,
+    "GLOWING": 6,
+    "ELYTRA_FLYING": 7
+  },
+  "AttributeModifierOperation": {
+    "ADD": 0,
+    "ADD_MULTIPLE": 1,
+    "MULTIPLY": 2
+  }
+};
+const owner='net.minecraftforge.common.util.Constants';
+const fields=Object.fromEntries(Object.entries(table).map(([name,values])=>[owner+'$'+name,Object.freeze(values)]));
+module.exports={fields,types:[owner]};

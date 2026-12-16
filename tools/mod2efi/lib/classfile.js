@@ -380,6 +380,7 @@ function parse(buf, opts) {
     const attrs = u2();
     const annotations = [];
     let annotationDefault;
+    let signature;
     let code = null;
     for (let i = 0; i < attrs; i++) {
       const attrName = str(u2());
@@ -405,10 +406,25 @@ function parse(buf, opts) {
             catchType: catchType === 0 ? null : className(catchType)
           });
         }
+        if (opts?.lineNumbers) {
+          const nested = u2();
+          for (let a = 0; a < nested; a++) {
+            const attribute = str(u2()), size = u4(), end = at + size;
+            if (attribute === 'LineNumberTable') {
+              const lines = u2();
+              for (let line = 0; line < lines; line++) {
+                (code.lines ??= []).push({ pc: u2(), line: u2() });
+              }
+            }
+            at = end;
+          }
+        }
         at = stop;
       } else if (attrName === 'RuntimeVisibleAnnotations' || (invisible && attrName === 'RuntimeInvisibleAnnotations')) {
         readAnnotations().forEach(a => annotations.push(a));
         at = stop;
+      } else if (attrName === 'Signature' && len === 2) {
+        signature = str(u2());
       } else if (attrName === 'AnnotationDefault') {
         /* an annotation's element can have a default, and java answers the default
          * when the instance does not name the element: a mod testing
@@ -420,7 +436,7 @@ function parse(buf, opts) {
         at = stop;
       }
     }
-    return { access, name, desc, annotations, code, isMethod, annotationDefault };
+    return { access, name, desc, annotations, code, isMethod, annotationDefault, signature };
   }
 
   const access = u2();
@@ -442,6 +458,7 @@ function parse(buf, opts) {
   }
 
   const classAnnotations = [];
+  let classSignature = null;
   const bootstrapMethods = [];
   const classAttrs = u2();
   for (let i = 0; i < classAttrs; i++) {
@@ -450,6 +467,8 @@ function parse(buf, opts) {
     const stop = at + len;
     if (attrName === 'RuntimeVisibleAnnotations' || (invisible && attrName === 'RuntimeInvisibleAnnotations')) {
       readAnnotations().forEach(a => classAnnotations.push(a));
+    } else if (attrName === 'Signature') {
+      classSignature = str(u2());
     } else if (attrName === 'BootstrapMethods') {
       /* `invokedynamic` names a bootstrap by index into this table, and a lambda is
        * what that builds: the method to call is the table's argument, not the call
@@ -528,10 +547,12 @@ function parse(buf, opts) {
     methods: methods.map(m => ({
       name: m.name, desc: m.desc, access: m.access,
       annotations: m.annotations,
+      signature: m.signature,
       hasCode: !!m.code,
       handlers: (m.code && m.code.handlers) || [],
       /* kept so a decode problem can be reported with the actual bytes */
       codeOffset: m.code ? m.code.offset : 0,
+      lines: m.code?.lines,
       codeLength: m.code ? m.code.length : 0,
       insns: m.insns,
       /* an annotation element's `default`: java answers it when an instance of the
@@ -539,6 +560,7 @@ function parse(buf, opts) {
       annotationDefault: m.annotationDefault
     })),
     annotations: classAnnotations,
+    signature: classSignature,
     bootstraps,
     strings: [...stringPool],
     refs: {

@@ -611,7 +611,8 @@ group('the real epilogue, run against a real-shaped pause menu, adds the button'
       /* make it look thread-style, the way the real one does */
       sb.nmc_Minecraft_getMinecraft.toString = function () { return 'function (){ $rt_resuming() }'; };
     }
-    sb.forgejsUI = { openMods: function () { sb.__opened = (sb.__opened || 0) + 1; return true; } };
+    sb.ForgeJS = {};
+    sb.forgejsUI = { openMods: function () { throw new Error("Mods must not use the DOM overlay"); } };
     sb.window = sb;
     vm.createContext(sb);
     let threw = null;
@@ -649,7 +650,7 @@ group('the real epilogue, run against a real-shaped pause menu, adds the button'
   check('the click handler was put where the client looks for it', st.handler === '$actionPerformed');
   sc.$actionPerformed(mine);
   check('clicking it is recorded', st.clicks === 1);
-  check('the click opens the mods menu', run.sb.__opened === 1, String(run.sb.__opened));
+  check('the click queues the native Mods screen', st.menuOpen && run.sb.forgejsClient.screens.pending?.name === 'GuiModList');
   check('and the button keeps its name', label(mine) === 'Mods');
   check('the client did not also handle that click', sc.calls.indexOf(4244) < 0);
   check('other buttons still reach the client', (sc.$actionPerformed(arr[0]), sc.calls.indexOf(arr[0].$id1) === 0));

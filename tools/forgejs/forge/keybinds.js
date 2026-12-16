@@ -183,6 +183,7 @@ function createKeyBindings(opts = {}) {
 
   return {
     KeyBinding, contexts, modifiers,
+    getActiveModifier: () => Object.values(modifiers).find(modifier => modifier !== modifiers.NONE && modifier.isActive()) ?? modifiers.NONE,
     KEY_BINDING,
     REGISTRIES,
     register,

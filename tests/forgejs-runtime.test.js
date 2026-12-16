@@ -219,6 +219,292 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
     check('entity updates can be allowed without an event-result contract', !canUpdate.getCanUpdate() && !canUpdate.hasResult());
     canUpdate.setCanUpdate(true);
     assert.equal(canUpdate.getCanUpdate(), true);
+    const pp = 'net.minecraftforge.event.entity.player.', pe = pp + 'PlayerEvent';
+    const pl = 'Lnet/minecraft/entity/player/EntityPlayer;', itemStack = 'Lnet/minecraft/item/ItemStack;';
+    const hand = 'Lnet/minecraft/util/EnumHand;', entityRef = 'Lnet/minecraft/entity/Entity;';
+    const bow = {}, usedHand = {}, arrowAction = {};
+    const loose = make(pp + 'ArrowLooseEvent', pl + itemStack + w + 'IZ', player, bow, world, 12, true);
+    const nock = make(pp + 'ArrowNockEvent', pl + itemStack + hand + w + 'Z', player, bow, usedHand, world, false);
+    assert.equal(nock.getAction(), null);
+    nock.setAction(arrowAction);
+    loose.setCharge(4);
+    const events = new EventBus(), seen = [];
+    const sub = { onPlayer(e) { seen.push(e.getEntityPlayer()); if (e.isCancelable()) e.setCanceled(true); } };
+    SubscribeEvent(sub, 'onPlayer', local.eventType(pe));
+    events.register(sub);
+    check('bow events preserve mutable charge and action and dispatch to PlayerEvent with Forge cancellation',
+        events.post(loose) && !events.post(nock) && seen.length === 2 && seen.every(e => e === player) &&
+        loose.getCharge() === 4 && loose.hasAmmo() && nock.getHand() === usedHand && nock.getAction() === arrowAction &&
+        local.isInstance(loose, livingPrefix + 'LivingEvent'));
+    const speed = make(pe + '$BreakSpeed', pl + stateType + 'F' + posType, player, state, 3, pos);
+    speed.setNewSpeed(1.1);
+    const visibility = make(pe + '$Visibility', pl, player);
+    visibility.modifyVisibility(0.5); visibility.modifyVisibility(0.25);
+    const directory = new local.files.File('/players');
+    const load = make(pe + '$LoadFromFile', pl + 'Ljava/io/File;Ljava/lang/String;', player, directory, 'uuid');
+    check('nested player events retain original speed, multiply visibility, and derive the player file path',
+        speed.getOriginalSpeed() === 3 && speed.getNewSpeed() === Math.fround(1.1) && speed.getPos() === pos &&
+        visibility.getVisibilityModifier() === 0.125 && load.getPlayerFile('dat').getPath() === '/players/uuid.dat');
+    const tooltip = make(pp + 'ItemTooltipEvent', itemStack + pl + list + 'Lnet/minecraft/client/util/ITooltipFlag;', bow, null, original, state);
+    const opened = make(pp + 'PlayerContainerEvent$Open', pl + 'Lnet/minecraft/inventory/Container;', player, data);
+    const hit = make(pp + 'AttackEntityEvent', pl + entityRef, player, entity);
+    const pickup = make(pp + 'PlayerPickupXpEvent', pl + 'Lnet/minecraft/entity/item/EntityXPOrb;', player, entity);
+    const spawn = make(pp + 'PlayerSetSpawnEvent', pl + posType + 'Z', player, null, true);
+    const destroyed = make(pp + 'PlayerDestroyItemEvent', pl + itemStack + hand, player, bow, null);
+    const advancement = make(pp + 'AdvancementEvent', pl + 'Lnet/minecraft/advancements/Advancement;', player, data);
+    const fall = make(pp + 'PlayerFlyableFallEvent', pl + 'FF', player, 4, 1);
+    fall.setMultiplier(0.5); fall.setDistance(3);
+    check('player payloads cover nullable tooltip and spawn fields, containers, attacks, XP, destruction, advancements and flight',
+        tooltip.getEntityPlayer() === null && tooltip.getToolTip() === original && tooltip.getFlags() === state &&
+        opened.getContainer() === data && local.isInstance(opened, pp + 'PlayerContainerEvent') && hit.isCancelable() && hit.getTarget() === entity &&
+        pickup.isCancelable() && pickup.getOrb() === entity && spawn.isCancelable() && spawn.isForced() && spawn.getNewSpawn() === null &&
+        destroyed.getHand() === null && destroyed.getOriginal() === bow && advancement.getAdvancement() === data &&
+        !fall.isCancelable() && fall.getDistance() === 3 && fall.getMultiplier() === 0.5);
+
+    const ep = 'net.minecraftforge.event.entity.';
+    const eventBatch = {
+        '': 'EntityJoinWorldEvent EntityMobGriefingEvent EntityMountEvent EntityStruckByLightningEvent EntityTravelToDimensionEvent PlaySoundAtEntityEvent ProjectileImpactEvent ThrowableImpactEvent',
+        'item.': 'ItemEvent ItemExpireEvent ItemTossEvent',
+        'minecart.': 'MinecartEvent MinecartCollisionEvent MinecartInteractEvent MinecartUpdateEvent',
+        'living.': 'AnimalTameEvent EnderTeleportEvent LivingDestroyBlockEvent LivingDropsEvent LivingEntityUseItemEvent LivingEquipmentChangeEvent LivingExperienceDropEvent LivingFallEvent LivingHurtEvent LivingKnockBackEvent LivingPackSizeEvent LivingSetAttackTargetEvent LootingLevelEvent PotionColorCalculationEvent ZombieEvent'
+    };
+    const names = Object.entries(eventBatch).flatMap(([prefix, names]) => names.split(' ').map(name => ep + prefix + name));
+    names.push('net.minecraftforge.event.CommandEvent', 'net.minecraftforge.event.enchanting.EnchantmentLevelSetEvent');
+    const { specs } = require('../tools/forgejs/forge/gameplay-events');
+    assert.equal(new Set(names).size, 32);
+    let constructions = 0;
+    for (const name of names) {
+        for (const key of Object.keys(specs).filter(key => key === name || key.startsWith(name + '$'))) {
+            for (const desc of Object.keys(specs[key].constructors)) {
+                const params = desc.slice(1, -2);
+                const args = (params.match(/\[*L[^;]+;|\[*[IDFZ]/g) || []).map(type => type === 'Z' ? false : type.length === 1 ? 0 : {});
+                const event = make(key, params, ...args);
+                assert.ok(local.isInstance(event, key));
+                assert.ok(local.isInstance(event, specs[key].parent));
+                assert.equal(event.isCancelable(), !!specs[key].cancelable);
+                assert.equal(event.hasResult(), !!specs[key].hasResult);
+                constructions++;
+            }
+        }
+    }
+    check('32 new top-level gameplay event types and their nested constructors resolve through the runtime', constructions === 40);
+    const grip = make(ep + 'EntityMobGriefingEvent', entityRef, entity);
+    const deny = local.getStatic(base + '$Result', 'DENY', '');
+    grip.setResult(deny);
+    const knock = make(livingPrefix + 'LivingKnockBackEvent', living + entityRef + 'FDD', entity, player, 4, 0.5, 0.25);
+    knock.setAttacker(null); knock.setStrength(2); knock.setRatioX(-1); knock.setCanceled(true);
+    check('mob griefing retains a typed result and knockback preserves originals across mutation', grip.getResult() === deny &&
+        !grip.isCancelable() && knock.isCanceled() && knock.getOriginalAttacker() === player && knock.getAttacker() === null &&
+        knock.getOriginalStrength() === 4 && knock.getStrength() === 2 && knock.getOriginalRatioX() === 0.5 && knock.getRatioX() === -1);
+    const use = livingPrefix + 'LivingEntityUseItemEvent';
+    const finish = make(use + '$Finish', living + itemStack + 'I' + itemStack, entity, bow, 20, original);
+    const tick = make(use + '$Tick', living + itemStack + 'I', entity, bow, 20);
+    tick.setDuration(19); finish.setResultStack(data);
+    const cartType = 'Lnet/minecraft/entity/item/EntityMinecart;';
+    const cartPlayer = { func_184586_b: hand => hand === usedHand ? bow : null };
+    const interaction = make(ep + 'minecart.MinecartInteractEvent', cartType + pl + hand, entity, cartPlayer, usedHand);
+    check('item-use variants preserve duration and finish result; minecart interaction resolves the held stack',
+        tick.isCancelable() && tick.getDuration() === 19 && finish.getDuration() === 20 && !finish.isCancelable() &&
+        finish.getResultStack() === data && finish.getItem() === bow && interaction.getMinecart() === entity && interaction.getItem() === bow);
+    const cast = make(ep + 'ProjectileImpactEvent$Arrow', 'Lnet/minecraft/entity/projectile/EntityArrow;Lnet/minecraft/util/math/RayTraceResult;', entity, pos);
+    const command = make('net.minecraftforge.event.CommandEvent', 'Lnet/minecraft/command/ICommand;Lnet/minecraft/command/ICommandSender;[Ljava/lang/String;', data, player, ['x']);
+    command.setParameters(['y']); command.setException(cause);
+    const level = make('net.minecraftforge.event.enchanting.EnchantmentLevelSetEvent', w + posType + 'II' + itemStack + 'I', world, pos, 0, 15, bow, 30);
+    level.setLevel(28);
+    check('projectile nesting, command replacement and enchanting level changes preserve their separate contracts',
+        cast.isCancelable() && cast.getArrow() === entity && cast.getRayTraceResult() === pos && command.isCancelable() &&
+        command.getSender() === player && command.getParameters()[0] === 'y' && command.getException() === cause &&
+        !level.isCancelable() && level.getOriginalLevel() === 30 && level.getLevel() === 28);
+
+    const cp = 'net.minecraftforge.client.event.', terrain = 'net.minecraftforge.event.terraingen.';
+    const brewing = 'net.minecraftforge.event.brewing.';
+    const batch20 = [
+        [cp, 'ClientChatEvent ClientChatReceivedEvent ColorHandlerEvent DrawBlockHighlightEvent FOVUpdateEvent GuiOpenEvent InputUpdateEvent ModelBakeEvent PlayerSPPushOutOfBlocksEvent RenderBlockOverlayEvent RenderHandEvent RenderItemInFrameEvent RenderLivingEvent RenderPlayerEvent RenderSpecificHandEvent RenderWorldLastEvent'],
+        ['net.minecraftforge.event.', 'ServerChatEvent'],
+        [pp, 'AnvilRepairEvent BonemealEvent CriticalHitEvent EntityItemPickupEvent FillBucketEvent PlayerSleepInBedEvent PlayerWakeUpEvent SleepingLocationCheckEvent SleepingTimeCheckEvent UseHoeEvent'],
+        [brewing, 'PlayerBrewedPotionEvent PotionBrewEvent'],
+        [terrain, 'BiomeEvent ChunkGeneratorEvent InitMapGenEvent SaplingGrowTreeEvent OreGenEvent']
+    ].flatMap(([prefix, group]) => group.split(' ').map(name => prefix + name));
+    assert.equal(new Set(batch20).size, 34);
+    assert.equal(batch20.filter(name => names.includes(name)).length, 0);
+    const fixtureClient = { canConstruct: () => true, construct: (owner, desc, args) => ({ ok: true, value: { owner, desc, args } }),
+        call: (owner, name, args, receiver) => ({ called: typeof receiver?.[name] === 'function', value: receiver?.[name]?.(...args), name }) };
+    const milestone = createRuntime({ client: fixtureClient });
+    const make20 = (name, params, ...args) => {
+        const holder = milestone.newObject(name);
+        milestone.construct(holder, name, '(' + params + ')V', args);
+        return holder.$instance;
+    };
+    let count20 = 0;
+    for (const name of [...batch20, cp + 'TextureStitchEvent']) {
+        for (const key of Object.keys(specs).filter(key => key === name || key.startsWith(name + '$'))) {
+            for (const desc of Object.keys(specs[key].constructors)) {
+                const params = desc.slice(1, -2);
+                const args = (params.match(/\[*L[^;]+;|\[*[IDFZ]/g) || []).map(type => type === 'Z' ? false :
+                    type.length === 1 ? 0 : { func_176223_P: () => state, func_82335_i: () => bow, func_146103_bH: () => ({ getName: () => 'Player' }) });
+                const event = make20(key, params, ...args);
+                assert.ok(milestone.isInstance(event, key));
+                assert.ok(milestone.isInstance(event, specs[key].parent));
+                assert.equal(event.isCancelable(), !!specs[key].cancelable);
+                assert.equal(event.hasResult(), !!specs[key].hasResult);
+                count20++;
+            }
+        }
+    }
+    check('34 new source files and all nested constructors resolve at the 20% milestone', count20 === 69, String(count20));
+    const chat = make20(cp + 'ClientChatEvent', 'Ljava/lang/String;', 'first');
+    chat.setMessage(null);
+    const frame = make20(cp + 'RenderItemInFrameEvent', 'Lnet/minecraft/entity/item/EntityItemFrame;Lnet/minecraft/client/renderer/entity/RenderItemFrame;',
+        { func_82335_i: () => bow }, data);
+    const overlay = cp + 'RenderBlockOverlayEvent', overlayType = 'Lnet/minecraftforge/client/event/RenderBlockOverlayEvent$OverlayType;';
+    const blockOverlay = milestone.getStatic(overlay + '$OverlayType', 'BLOCK', overlayType);
+    const converted = make20(overlay, pl + 'F' + overlayType + 'Lnet/minecraft/block/Block;III', player, 1, blockOverlay, { func_176223_P: () => state }, 1, 2, 3);
+    check('chat keeps its original message and rendering captures displayed item and legacy block state/position',
+        chat.isCancelable() && chat.getOriginalMessage() === 'first' && chat.getMessage() === '' && frame.getItem() === bow &&
+        converted.getBlockForOverlay() === state && converted.getBlockPos().args.join(',') === '1,2,3' && converted.getOverlayType() === blockOverlay);
+    const sleep = make20(pp + 'PlayerSleepInBedEvent', pl + posType, player, pos);
+    const sleepResultType = 'Lnet/minecraft/entity/player/EntityPlayer$SleepResult;';
+    const call20 = (owner, name, desc, receiver, ...args) => milestone.invoke({ kind: 'invokevirtual', owner, name, desc, receiver, args });
+    const resultDesc = 'Lnet/minecraftforge/fml/common/eventhandler/Event$Result;';
+    call20(pp + 'PlayerSleepInBedEvent', 'setResult', '(' + sleepResultType + ')V', sleep, state);
+    call20(base, 'setResult', '(' + resultDesc + ')V', sleep, deny);
+    const armor = make20(cp + 'RenderPlayerEvent$SetArmorModel', pl + 'Lnet/minecraft/client/renderer/entity/RenderPlayer;IF' + itemStack, player, data, 3, 0.5, bow);
+    assert.equal(armor.getResultValue(), -1);
+    call20(cp + 'RenderPlayerEvent$SetArmorModel', 'setResult', '(I)V', armor, 2);
+    call20(base, 'setResult', '(' + resultDesc + ')V', armor, deny);
+    check('overloaded setResult methods do not overwrite the base Event result', sleep.getResultStatus() === state && armor.getResultValue() === 2 &&
+        call20(base, 'getResult', '()' + resultDesc, sleep) === deny && call20(base, 'getResult', '()' + resultDesc, armor) === deny);
+    const brewStacks = new listType([bow]);
+    const brew = make20(brewing + 'PotionBrewEvent$Pre', 'Lnet/minecraft/util/NonNullList;', brewStacks);
+    milestone.putStatic('net.minecraft.item.ItemStack', 'field_190927_a', itemStack, data);
+    brew.setItem(1, data); brew.setItem(0, state);
+    const color = make20(terrain + 'BiomeEvent$GetGrassColor', 'Lnet/minecraft/world/biome/Biome;I', data, 0x123456);
+    color.setNewColor(0x112233);
+    const sapling = make20(terrain + 'SaplingGrowTreeEvent', w + 'Ljava/util/Random;' + posType, world, data, pos);
+    check('brewing mutates the backing list, terrain preserves original color, and sapling uses a world event result',
+        brew.getLength() === 1 && brew.isCancelable() && brew.getItem(-1) === data && brewStacks.get(0) === state &&
+        color.getOriginalColor() === 0x123456 && color.getNewColor() === 0x112233 && sapling.hasResult() && sapling.getWorld() === world);
+
+    const batch25 = [
+        [cp + 'sound.', 'SoundEvent PlaySoundEvent PlaySoundSourceEvent PlayStreamingSourceEvent SoundLoadEvent SoundSetupEvent'],
+        ['net.minecraftforge.event.', 'AnvilUpdateEvent DifficultyChangeEvent GameRuleChangeEvent LootTableLoadEvent furnace.FurnaceFuelBurnTimeEvent village.MerchantTradeOffersEvent village.VillageSiegeEvent AttachCapabilitiesEvent'],
+        [terrain, 'DecorateBiomeEvent PopulateChunkEvent WorldTypeEvent InitNoiseGensEvent'],
+        [cp, 'EntityViewRenderEvent GuiContainerEvent GuiScreenEvent MouseEvent ScreenshotEvent'],
+        [livingPrefix, 'BabyEntitySpawnEvent LivingSpawnEvent PotionEvent'],
+        [pp, 'PlayerInteractEvent ItemFishedEvent'],
+        ['net.minecraftforge.fml.common.', 'gameevent.InputEvent eventhandler.GenericEvent'],
+        ['net.minecraftforge.fluids.', 'FluidEvent']
+    ].flatMap(([prefix, group]) => group.split(' ').map(name => prefix + name));
+    const supporting25 = ['net.minecraftforge.energy.EnergyStorage', 'net.minecraftforge.energy.IEnergyStorage',
+        'net.minecraftforge.fluids.FluidActionResult', 'net.minecraftforge.fluids.FluidTankInfo'];
+    assert.equal(new Set([...batch25, ...supporting25]).size, 35);
+    assert.ok(batch25.every(name => !names.includes(name) && !batch20.includes(name)));
+    const fakeAddr = { func_110623_a: () => 'sample' };
+    const fake25 = {
+        func_147650_b: () => fakeAddr, func_180331_a: () => pos,
+        func_188419_a: () => data, func_70660_b: () => null, func_190619_l: () => player, func_191993_do: () => null,
+        func_130014_f_: () => world, func_184586_b: () => bow,
+        getFluid: () => state, getCapacity: () => 500, clone: () => ({ cloned: true }),
+        field_70170_p: world, field_70165_t: 1.4, field_70163_u: 2.5, field_70161_v: 3.5, field_146297_k: null
+    };
+    fake25.field_146297_k = { field_71443_c: 800, field_71440_d: 600 };
+    const dummySnapshot = { getEventX: 17, getEventY: 9, getEventDX: -2, getEventDY: 3, getEventDWheel: 1, getEventButton: 0,
+        getEventButtonState: true, getEventNanoseconds: 42n, getX: 200, getY: 150 };
+    const port25 = createRuntime({ client: {
+        ...fixtureClient,
+        translate: name => name,
+        call(owner, name, args, receiver) {
+            if (owner === 'org.lwjgl.input.Mouse' && name in dummySnapshot) return { called: true, value: dummySnapshot[name], name };
+            if (owner === 'net.minecraft.util.NonNullList' && name === 'func_191196_a') return { called: true, value: new listType(), name };
+            return fixtureClient.call(owner, name, args, receiver);
+        },
+        construct(owner, desc, args) {
+            if (owner === 'net.minecraft.client.gui.ScaledResolution') return { ok: true, value: { func_78326_a: () => 400, func_78328_b: () => 300 } };
+            return fixtureClient.construct(owner, desc, args);
+        }
+    } });
+    port25.putStatic('net.minecraft.item.ItemStack', 'field_190927_a', itemStack, data);
+    const enumHand = { name: 'MAIN_HAND' }, pass = { name: 'PASS' };
+    port25.putStatic('net.minecraft.util.EnumHand', 'MAIN_HAND', hand, enumHand);
+    port25.putStatic('net.minecraft.util.EnumActionResult', 'PASS', 'Lnet/minecraft/util/EnumActionResult;', pass);
+    const make25 = (name, params, ...args) => {
+        const holder = port25.newObject(name);
+        port25.construct(holder, name, '(' + params + ')V', args);
+        return holder.$instance;
+    };
+    let count25 = 0;
+    for (const name of batch25) {
+        for (const key of Object.keys(specs).filter(key => key === name || key.startsWith(name + '$'))) {
+            for (const desc of Object.keys(specs[key].constructors)) {
+                const params = desc.slice(1, -2);
+                const args = (params.match(/\[*L[^;]+;|\[*[IDFZJ]/g) || []).map(type => {
+                    if (type === 'Z') return false;
+                    if (type === 'J') return 0n;
+                    if (type.length === 1) return 0;
+                    if (type.startsWith('[')) return [];
+                    if (type === list) return new listType();
+                    return fake25;
+                });
+                const event = make25(key, params, ...args);
+                assert.ok(port25.isInstance(event, key), key);
+                assert.ok(port25.isInstance(event, specs[key].parent), specs[key].parent);
+                if (!specs[key].valueType) {
+                    assert.equal(event.isCancelable(), !!specs[key].cancelable, key);
+                    assert.equal(event.hasResult(), !!specs[key].hasResult, key);
+                }
+                count25++;
+            }
+        }
+    }
+    check('25% event API batch: all top-level and nested constructor signatures resolve', count25 === 95, String(count25));
+    const energyName = supporting25[0];
+    const energy = make25(energyName, 'IIII', 100, 25, 12, 90);
+    const readonly = make25(energyName, 'III', 100, 0, 1);
+    assert.equal(energy.receiveEnergy(25, true), 10);
+    assert.equal(energy.getEnergyStored(), 90);
+    assert.equal(energy.receiveEnergy(25, false), 10);
+    assert.equal(energy.extractEnergy(99, false), 12);
+    check('energy storage implements the interface, transfer limits, simulation and clamping',
+        port25.isInstance(energy, supporting25[1]) && energy.getEnergyStored() === 88 &&
+        readonly.receiveEnergy(10, false) === 0 && make25(energyName, 'IIII', 10, 5, 5, 99).getEnergyStored() === 10);
+    const fluidResult = make25(supporting25[2], itemStack, bow);
+    const failure = port25.getStatic(supporting25[2], 'FAILURE', 'Lnet/minecraftforge/fluids/FluidActionResult;');
+    const info = make25(supporting25[3], 'Lnet/minecraftforge/fluids/IFluidTank;', fake25);
+    check('fluid result keeps the native empty stack on failure and tank info snapshots its inputs',
+        fluidResult.isSuccess() && fluidResult.getResult() === bow && !failure.isSuccess() && failure.getResult() === data && info.fluid === state && info.capacity === 500);
+    const fluidEventName = 'net.minecraftforge.fluids.FluidEvent';
+    const splash = make25(fluidEventName + '$FluidSpilledEvent', 'Lnet/minecraftforge/fluids/FluidStack;' + w + posType, state, world, pos);
+    let fired = null;
+    const watcher = { fluid(event) { fired = event; } };
+    SubscribeEvent(watcher, 'fluid', port25.eventType(fluidEventName));
+    port25.bus.register(watcher);
+    port25.invoke({ kind: 'invokestatic', owner: fluidEventName, name: 'fireEvent', desc: '(Lnet/minecraftforge/fluids/FluidEvent;)V', args: [splash] });
+    check('the fluid event shortcut posts to listeners of the base event', fired === splash && fired.getFluid() === state);
+    const fuel = make25('net.minecraftforge.event.furnace.FurnaceFuelBurnTimeEvent', itemStack + 'I', bow, 15);
+    fuel.setBurnTime(0);
+    const sound = make25(cp + 'sound.PlaySoundEvent', 'Lnet/minecraft/client/audio/SoundManager;Lnet/minecraft/client/audio/ISound;', data, fake25);
+    sound.setResultSound(null);
+    const background = make25(cp + 'GuiScreenEvent$BackgroundDrawnEvent', 'Lnet/minecraft/client/gui/GuiScreen;', fake25);
+    const mouse = make25(cp + 'MouseEvent', '');
+    check('fuel override cancels vanilla, sound replacement preserves the original, and GUI input snapshots coordinates',
+        fuel.isCanceled() && fuel.getBurnTime() === 0 && sound.getSound() === fake25 && sound.getName() === 'sample' && sound.getResultSound() === null &&
+        background.getMouseX() === 100 && background.getMouseY() === 224 && mouse.getDx() === -2 && mouse.getNanoseconds() === 42n);
+    const clicks = make25(pp + 'PlayerInteractEvent$RightClickBlock', pl + hand + posType + 'Lnet/minecraft/util/EnumFacing;Lnet/minecraft/util/math/Vec3d;', fake25, enumHand, pos, null, state);
+    clicks.setCanceled(true);
+    const fish = make25(pp + 'ItemFishedEvent', list + 'ILnet/minecraft/entity/projectile/EntityFishHook;', new listType([bow]), 4, fake25);
+    assert.throws(() => fish.damageRodBy(-1), { $throwable: 'java.lang.IllegalArgumentException' });
+    const attach = make25('net.minecraftforge.event.AttachCapabilitiesEvent', 'Ljava/lang/Class;Ljava/lang/Object;', data, state);
+    const mapCall = (name, desc, ...args) => port25.invoke({ kind: 'invokeinterface', owner: 'java.util.Map', receiver: attach.getCapabilities(), name, desc, args });
+    const capKey = make25('net.minecraft.util.ResourceLocation', 'Ljava/lang/String;', 'example:cap');
+    const equivalent = make25('net.minecraft.util.ResourceLocation', 'Ljava/lang/String;', 'example:cap');
+    attach.addCapability(capKey, bow);
+    assert.throws(() => attach.addCapability(equivalent, state), { $throwable: 'java.lang.IllegalStateException' });
+    assert.throws(() => mapCall('put', '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;', data, state), { $throwable: 'java.lang.UnsupportedOperationException' });
+    check('block interaction cancellation sets both typed results; fishing copies drops; capability view is live and read-only',
+        clicks.isCanceled() && clicks.getUseBlock() === deny && clicks.getUseItem() === deny && clicks.getCancellationResult() === pass &&
+        fish.getEntityPlayer() === player && fish.getDrops().get(0) === bow && mapCall('get', '(Ljava/lang/Object;)Ljava/lang/Object;', equivalent) === bow &&
+        attach.getGenericType() === data && port25.isInstance(attach, 'net.minecraftforge.fml.common.eventhandler.IGenericEvent'));
+
 }
 
 const decode = text => call('java.lang.Integer', 'decode', '(Ljava/lang/String;)Ljava/lang/Integer;', [text]);

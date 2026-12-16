@@ -92,6 +92,21 @@ class Property {
   showInGui() { return this.visibleInGui !== false; }
   hasChanged() { return this.changed; }
   set(value) { this.setValue(value); }
+  setRequiresWorldRestart(value) { this.worldRestart = !!value; return this; }
+  setRequiresMcRestart(value) { this.mcRestart = this.worldRestart = !!value; return this; }
+  requiresWorldRestart() { return !!this.worldRestart; }
+  requiresMcRestart() { return !!this.mcRestart; }
+  setMinValue(value) { this.minValue = String(value); return this; }
+  setMaxValue(value) { this.maxValue = String(value); return this; }
+  getMinValue() { return this.minValue ?? null; }
+  getMaxValue() { return this.maxValue ?? null; }
+  setDefaultValue(value) { this.defaultValue = String(value); return this; }
+  setDefaultValues(values) { this.defaultValue = Array.from(values?.data ?? values, String); return this; }
+  setToDefault() { this.setValue(this.defaultValue); return this; }
+  isDefault() {
+    return this.isListValue ? Array.isArray(this.defaultValue) && this.value.length === this.defaultValue.length &&
+      this.value.every((value, index) => value === this.defaultValue[index]) : this.value === this.defaultValue;
+  }
 
   getString() { return this.isListValue ? this.value[0] : this.value; }
   getStringList() { return this.isListValue ? this.value.slice() : [this.value]; }

@@ -106,7 +106,9 @@ function globals(overrides) {
 
 function decodeClient() {
     const html = fs.readFileSync(PAGE, 'utf8');
-    const decoder = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
+    const decoder = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g), m => m[1])
+        .find(script => script.includes('function eaglerDecode('));
+    if (!decoder) throw new Error('the page has no inline Eagler decoder');
     const at = html.indexOf('id="eagler-js-0"');
     const from = html.indexOf('>', at) + 1;
     const payload = html.slice(from, html.indexOf('</script>', from));
@@ -202,6 +204,22 @@ try {
      * part of `Minecraft.<init>` and nothing else. */
     const rig = '\n;window.__rig = { setMinecraft: function (m) {'
         + ' nmc_Minecraft_theMinecraft = m; return true; },'
+        + ' tick: function (done) { $rt_startThread(function () { nmc_Minecraft_runTick({}); }, done); },'
+        + ' loadFixtureWorld: function (mc, world, done) { $rt_startThread(function () { nmc_Minecraft_loadWorld0(mc, world, null); }, done); },'
+        + ' fillClientChunk: function (chunk, full, done) { $rt_startThread(function () { nmwc_Chunk_fillChunk(chunk, null, 1, full); }, done); },'
+        + ' unloadClientChunk: function (chunk, done) { $rt_startThread(function () { nmwc_Chunk.prototype.$onChunkUnload.call(chunk); }, done); },'
+        + ' bindFixtureTexture: function (location) { return nmcrt_TextureManager_bindTexture(null, location); },'
+        + ' reloadFixtureModels: function (manager, done) { $rt_startThread(function () { nmcrbm_ModelManager_onResourceManagerReload({}, manager); }, done); },'
+        + ' modelFixture: function (item, metadata, state, done) {'
+        + ' var old = nmc_Minecraft_theMinecraft, atlas = { names: [] }, fallback = {}, manager = { $texMap: atlas, $defaultModel: fallback };'
+        + ' nmc_Minecraft_theMinecraft = { $textureMapBlocks: atlas }; window.__fixtureQuad = new nmcrbm_BakedQuad(); '
+        + ' $rt_startThread(function () { nmcrbm_ModelManager.prototype.$onResourceManagerReload.call(manager, {});'
+        + ' var model = nmcr_ItemModelMesher_getItemModel({ $modelManager2: manager }, { $item0: item, $itemDamage: metadata });'
+        + ' var quads = model.$getQuads(null, null, Long_ZERO);'
+        + ' var blockModel = nmcr_BlockModelShapes_getModelForState({ $modelManager0: manager }, state);'
+        + ' nmcr_RenderItem_renderItemModel({}, {}, model, { name: "GUI" }, false);'
+        + ' return { model: model, block: blockModel, quad: quads.$array1.data[0], names: atlas.names, transform: window.__testTransform, selected: window.__testPerspectiveModel };'
+        + ' }, function (result) { nmc_Minecraft_theMinecraft = old; done(result); }); },'
         + ' setKeyDown: function (fn) { nlei_PlatformInput_keyboardIsKeyDown = fn; return true; },'
         + ' workerBlob: function (text, suffix) { return nlesi_ClientPlatformSingleplayer_loadIntegratedServerSourceInline$js_body$_5({ text: text }, suffix); },'
         + ' handleWire: function (mc, wire) {'
@@ -223,9 +241,41 @@ try {
         + ' return nmn_PacketBuffer_readerIndex(packet.$data13); } };\n';
     const localGateRig = '\n;nlesi_ClientPlatformSingleplayer_startIntegratedServer = function (forced) {'
         + ' window.__localStarted = forced; };\n';
+    // Keep the compiled call sites and thread stack, but replace the vanilla
+    // bodies that require graphics, disk or a connected world in this VM.
+    const lifecycleRig = `
+        nmc_Minecraft_runTick = function () {
+            if ($rt_resuming()) { $rt_nativeThread().status = 0; return; }
+            $rt_suspend(function (resume) { setTimeout(resume, 0); });
+        };
+        nmc_Minecraft_loadWorld0 = function (mc, world) { mc.$theWorld = world; };
+        nmwc_Chunk_fillChunk = function (chunk) {
+            if ($rt_resuming()) { $rt_nativeThread().status = 0; chunk.decoded = true; return; }
+            $rt_suspend(function (resume) { setTimeout(resume, 0); });
+        };
+        nmwc_Chunk_onChunkUnload = function () {};
+
+        nmcrt_TextureManager_bindTexture = function (_, location) { return location.$cachedPointerType; };
+        nmcrbm_ModelManager_onResourceManagerReload = function (manager, resources) {
+            if (manager.$texMap) nmcrt_TextureMap_loadTextureAtlas(manager.$texMap, resources);
+        };
+        nmcrt_TextureMap_loadTextureAtlas = function () {};
+        nmcrt_TextureMap_registerSprite = function (atlas, loc) { atlas.names.push($rt_ustr(loc.$toString())); };
+        nmcrt_TextureMap_getAtlasSprite = function (atlas, name) { return $rt_ustr(name); };
+        nmcr_ItemModelMesher_getItemModel = function (mesher) { return mesher.$modelManager2.$defaultModel; };
+        nmcr_BlockModelShapes_getModelForState = function (shapes) { return shapes.$modelManager0.$defaultModel; };
+        nmcrbm_ItemTransformVec3f_DEFAULT = { $scale3: { $x1: 1, $y1: 1, $z1: 1 } };
+        nmcr_RenderItem_renderItemModel = function (_, stack, model, type) {
+            var transform = nmcrbm_ItemCameraTransforms_getTransform(model.$getItemCameraTransforms(), type);
+            nmcrbm_ItemCameraTransforms_applyTransformSide(transform, false);
+            window.__testPerspectiveModel = model.$isGui3d();
+        };
+        nlev_Matrix4f_determinant = function () { return 1; };
+        nleo_GlStateManager_multMatrix = function (matrix) { window.__testTransform = matrix.$m03; };
+    `;
     const localStart = '\n;window.__rig.startLocal = function (done) {'
         + ' $rt_startThread(function () { nlesi_ClientPlatformSingleplayer_startIntegratedServer(1); }, done); };\n';
-    vm.runInContext(client.slice(0, at) + localGateRig + epilogue + rig + localStart + client.slice(at), sb, { timeout: 180000 });
+    vm.runInContext(client.slice(0, at) + localGateRig + lifecycleRig + epilogue + rig + localStart + client.slice(at), sb, { timeout: 180000 });
     vm.runInContext(jarMeta, sb, { timeout: 60000 });
     vm.runInContext(runtime, sb, { timeout: 60000 });
     vm.runInContext(starter, sb, { timeout: 60000 });
@@ -504,6 +554,81 @@ const waitFor = async (predicate, ms) => {
             { phase: liveRuntime.ENUMS['net.minecraftforge.fml.common.gameevent.TickEvent$Phase'].END }));
     } catch (error) { tickError = String(error && error.message || error); }
     check('the client tick the page posts runs the handler without an error', tickError === null, String(tickError));
+
+    try {
+        const phases = [], worlds = [], priority = sb.ForgeJS.require('tools/forgejs/eventbus.js').EventPriority.NORMAL;
+        const watch = (name, receive) => liveRuntime.bus.registerOne(liveRuntime.eventType(name), {}, receive, { priority });
+        watch('net.minecraftforge.fml.common.gameevent.TickEvent$ClientTickEvent', event => phases.push(event.phase.name));
+        for (const phase of ['Load', 'Unload']) watch('net.minecraftforge.event.world.WorldEvent$' + phase,
+            event => worlds.push([phase, event.getWorld()]));
+        const startTicks = R.ticks;
+        await new Promise(resolve => sb.__rig.tick(resolve));
+        check('compiled tick wrapper posts once per phase across native suspension',
+            R.nativeTicks && R.ticks === startTicks + 1 && phases.join(',') === 'START,END', JSON.stringify(phases));
+        const world = {}, mc = { $theWorld: null };
+        await new Promise(resolve => sb.__rig.loadFixtureWorld(mc, world, resolve));
+        await new Promise(resolve => sb.__rig.loadFixtureWorld(mc, world, resolve));
+        await new Promise(resolve => sb.__rig.loadFixtureWorld(mc, null, resolve));
+        check('compiled client world transitions emit load and unload without duplicates',
+            worlds.length === 2 && worlds[0][0] === 'Load' && worlds[1][0] === 'Unload' && worlds.every(pair => pair[1] === world));
+        const remote = { $isRemote: true }, chunkEvents = [];
+        const first = { $worldObj2: remote, $xPosition: 2, $zPosition: -3 };
+        const replacement = { ...first }, retained = { ...first, $xPosition: 4 };
+        for (const phase of ['Load', 'Unload']) watch('net.minecraftforge.event.world.ChunkEvent$' + phase, event => {
+            if (event.getWorld() === remote) chunkEvents.push([phase, event.getChunk(), !!event.getChunk().decoded]);
+        });
+        watch('net.minecraftforge.event.world.WorldEvent$Unload', event => {
+            if (event.getWorld() === remote) chunkEvents.push(['world unload']);
+        });
+        await new Promise(resolve => sb.__rig.loadFixtureWorld(mc, remote, resolve));
+        await new Promise(resolve => sb.__rig.fillClientChunk(first, 0, resolve));
+        check('partial client chunk packets do not post load', chunkEvents.length === 0);
+        for (const chunk of [first, first, replacement, retained]) {
+            chunk.decoded = false;
+            await new Promise(resolve => sb.__rig.fillClientChunk(chunk, 1, resolve));
+        }
+        await new Promise(resolve => sb.__rig.unloadClientChunk(first, resolve));
+        await new Promise(resolve => sb.__rig.unloadClientChunk(replacement, resolve));
+        await new Promise(resolve => sb.__rig.loadFixtureWorld(mc, null, resolve));
+        check('streamed chunks load after decoding and unload once on replacement, removal or world exit',
+            chunkEvents.map(event => event[0]).join(',') === 'Load,Unload,Load,Load,Unload,Unload,world unload' &&
+            chunkEvents.slice(0, 6).every(event => event[2]) &&
+            chunkEvents[0]?.[1] === first && chunkEvents[1]?.[1] === first && chunkEvents[2]?.[1] === replacement &&
+            chunkEvents[4]?.[1] === replacement && chunkEvents[5]?.[1] === retained, JSON.stringify(chunkEvents));
+        check('compiled texture bind discards only cached misses',
+            sb.__rig.bindFixtureTexture({ $cachedPointerType: 1, $cachedPointer: null }) === 0 &&
+            sb.__rig.bindFixtureTexture({ $cachedPointerType: 1, $cachedPointer: {} }) === 1);
+        const reload = liveRuntime.nativeModelReload, manager = {};
+        let reloaded;
+        liveRuntime.nativeModelReload = resources => { reloaded = resources; reload(resources); };
+        try { await new Promise(resolve => sb.__rig.reloadFixtureModels(manager, resolve)); }
+        finally { liveRuntime.nativeModelReload = reload; }
+        check('compiled model reload hook passes the native resource manager', reloaded === manager);
+        const modelItem = { $maxDamage: 0 }, modelBlock = {}, blockState = {}, calls = [];
+        const matrix = {};
+        for (let row = 0; row < 4; row++) for (let col = 0; col < 4; col++) matrix['m'+row+col] = row === col ? 1 : 0;
+        matrix.m03 = 0.25;
+        const resourceLocation = text => ({ getPath: () => text.split(':')[1], getNamespace: () => text.split(':')[0], toString: () => text });
+        const model = { $javaClass: 'net.minecraftforge.client.model.IModel',
+            getTextures: () => new (sb.ForgeJS.require('tools/forgejs/forge/jdk.js').JavaList)([resourceLocation('fixture:items/model')]),
+            bake: (state, format, texture) => { calls.push(texture.apply(resourceLocation('fixture:items/model'))); return { func_177556_c: () => true,
+                handlePerspective: () => ({ getLeft: () => ({ func_177556_c: () => false }), getRight: () => matrix }),
+                func_188616_a: () => new (sb.ForgeJS.require('tools/forgejs/forge/jdk.js').JavaList)([sb.__fixtureQuad]) }; } };
+        const staticCall = (owner, name, desc, args) => liveRuntime.invoke({ owner, name, desc, args, kind: 'invokestatic' });
+        staticCall('net.minecraftforge.client.model.ModelLoaderRegistry', 'registerLoader', '(Lnet/minecraftforge/client/model/ICustomModelLoader;)V',
+            [{ accepts: loc => loc.toString() === 'fixture:models/item', loadModel: () => model, onResourceManagerReload() {} }]);
+        staticCall('net.minecraftforge.client.model.ModelLoader', 'setCustomModelResourceLocation', '(Lnet/minecraft/item/Item;ILnet/minecraft/client/renderer/block/model/ModelResourceLocation;)V',
+            [modelItem, 2, resourceLocation('fixture:item')]);
+        staticCall('net.minecraftforge.client.model.ModelLoader', 'setCustomStateMapper', '(Lnet/minecraft/block/Block;Lnet/minecraft/client/renderer/block/statemap/IStateMapper;)V',
+            [modelBlock, {func_178130_a: () => new (sb.ForgeJS.require('tools/forgejs/forge/jdk.js').JavaMap)([[blockState,resourceLocation('fixture:item')]])}]);
+        const rendered = await new Promise(resolve => sb.__rig.modelFixture(modelItem, 2, blockState, resolve));
+        check('native atlas and item mesher hand custom model textures and baked result to the renderer',
+            rendered.model.$isGui3d() && rendered.quad === sb.__fixtureQuad && JSON.stringify(rendered.names) === '["fixture:items/model"]' && calls.join(',') === 'fixture:items/model,fixture:items/model', JSON.stringify(calls));
+        check('native block-state lookup selects the baked state-mapper model', rendered.block.$isGui3d());
+        check('native render path applies the perspective matrix and renders the selected replacement', rendered.transform === 0.25 && rendered.selected === false);
+    } catch (error) {
+        check('the compiled lifecycle fixture completes', false, String(error && error.stack || error));
+    }
 
     check('the starter ran', !!R.stage, JSON.stringify(Object.keys(R)));
     check('it read the jar from the launcher', fetched.some(u => /\.jar$/.test(u)), fetched.join(' '));
@@ -807,8 +932,117 @@ const waitFor = async (predicate, ms) => {
             }
             vm.runInContext(assets[name], worker);
         });
+        const serverLifecycleRig = `
+            nms_MinecraftServer_tick = function () {
+                if ($rt_resuming()) { $rt_nativeThread().status = 0; return; }
+                $rt_suspend(function (resume) { setTimeout(resume, 0); });
+            };
+            nms_MinecraftServer_setUserMessage = function () {};
+            nless_EaglerMinecraftServer_startServer = function (server) {
+                server.$worldServers = { data: [server.fixtureWorld] };
+                server.$playerList = { $playerNBTManagerObj: {} };
+                nms_MinecraftServer_setUserMessage(server, null);
+                nms_MinecraftServer_setUserMessage(server, null);
+                server.$serverRunning = 1;
+                return 1;
+            };
+            nms_MinecraftServer_stopServer = function (server) { server.$worldServers = null; };
+            nmw_WorldServer_saveAllChunks = function () {};
+            nmwc_Chunk_onChunkLoad = function () {};
+            nmwc_Chunk_onChunkUnload = function () {};
+            nmwb_BiomeDecorator_genStandardOre1 = function () { self.oreRan = (self.oreRan || 0) + 1; };
+            nmwb_BiomeDecorator_generateOres = function (decorator, world, rand) {
+                nmwb_BiomeDecorator_genStandardOre1(decorator, world, rand, 1, decorator.$ironGen);
+                nmwb_BiomeDecorator_genStandardOre1(decorator, world, rand, 1, decorator.$coalGen);
+            };
+            nmb_BlockSapling_generateTree = function () { self.treeRan = true; };
+            nmwg_ChunkGeneratorOverworld__init_ = function (target) { target.$caveGenerator = new nmwg_MapGenCaves(); };
+            nmwb_BiomeDecorator_genDecorations = function (decorator, biome, world, rand) {
+                nmwgf_WorldGenFlowers_generate({}, world, rand, decorator.$chunkPos);
+                nmwgf_WorldGenFlowers_generate({}, world, rand, decorator.$chunkPos);
+                nmwgf_WorldGenCactus_generate({}, world, rand, decorator.$chunkPos);
+            };
+            nmwgf_WorldGenFlowers_generate = function () { self.flowersRan = true; };
+            nmwgf_WorldGenCactus_generate = function () { self.cactusRan = true; };
+            nmwg_ChunkGeneratorHell_populate = function (generator) {
+                if ($rt_resuming()) $rt_nativeThread().status = 0;
+                else {
+                    nmwgf_WorldGenFire_generate({}, generator.$world13, generator.$rand10, {});
+                    $rt_suspend(function (resume) { setTimeout(resume, 0); });
+                    return;
+                }
+                nmwgf_WorldGenGlowStone1_generate({}, generator.$world13, generator.$rand10, {});
+            };
+            nmwg_ChunkGeneratorEnd_populate = function (generator) {
+                nmwgf_WorldGenEndIsland_generate({}, generator.$worldObj12, generator.$rand8, {});
+            };
+            nmwg_ChunkGeneratorOverworld_populate = function (generator, x, z) {
+                nmwgs_MapGenStructure_generateStructure(new nmwgs_MapGenVillage(), generator.$worldObj15, generator.$rand9, {});
+                nmwgf_WorldGenDungeons_generate({}, generator.$worldObj15, generator.$rand9, {});
+            };
+            nmwgs_MapGenStructure_generateStructure = function () { return 1; };
+            nmwgf_WorldGenFire_generate = function () { self.netherFire = true; };
+            nmwgf_WorldGenGlowStone1_generate = function () { self.netherGlowstone = true; };
+            nmwgf_WorldGenEndIsland_generate = function () { self.endIsland = true; };
+            nmwgf_WorldGenDungeons_generate = function () { self.overworldDungeon = true; };
+            nmb_BlockFarmland_updateTick = function () { self.vanillaFarmland = (self.vanillaFarmland || 0) + 1; };
+            var vanillaWithProperty = nmbs_BlockStateContainer$StateImplementation_withProperty;
+            nmbs_BlockStateContainer$StateImplementation_withProperty = function (state, prop, moisture) {
+                return state.forgejsFarmlandFixture ? { moisture: moisture.$value } : vanillaWithProperty.apply(null, arguments);
+            };
+        `;
         const workerRig = `
             self._startGate = function (fn) { nlessit_WorkerMain_setOnMessage$js_body$_3(fn); };
+            self._serverLifecycle = function (world, chunk, done) {
+                var server = { fixtureWorld: world };
+                nless_EaglerMinecraftServer_startServer(server);
+                nmwc_Chunk_onChunkLoad(chunk);
+                $rt_startThread(function () { nms_MinecraftServer_tick(server); }, function (result) {
+                    nmw_WorldServer_saveAllChunks(world);
+                    nmwc_Chunk.prototype.$onChunkUnload.call(chunk);
+                    nms_MinecraftServer_stopServer(server);
+                    done(result);
+                });
+            };
+            self._terrain = function (world, done) {
+                var pos = { $x0: 16, $z0: -16 }, rand = {}, decorator = { $chunkPos: pos, $ironGen: {}, $coalGen: {} };
+                nmwb_BiomeDecorator.prototype.$generateOres.call(decorator, world, rand);
+                nmb_BlockSapling_generateTree({}, world, pos, {}, rand);
+                var gen = {};
+                self.newCaves = new nmwg_MapGenCaves();
+                nmwg_ChunkGeneratorOverworld__init_(gen, world);
+                self.cavesReplaced = gen.$caveGenerator === self.newCaves;
+                $rt_startThread(function () { nmwb_BiomeDecorator.prototype.$genDecorations.call(decorator, {}, world, rand); }, done);
+            };
+            self._populate = function (world, done) {
+                var noise = new nmwg_NoiseGeneratorOctaves(), next = self._replacementNoise = new nmwg_NoiseGeneratorOctaves();
+                var nether = { $world13: world, $rand10: {}, dimension: 'nether', $lperlinNoise10: noise,
+                    $lperlinNoise20: noise, $perlinNoise10: noise, $slowsandGravelNoiseGen: noise,
+                    $netherrackExculsivityNoiseGen: noise, $scaleNoise0: noise, $depthNoise0: noise };
+                var end = { $worldObj12: world, $rand8: {}, dimension: 'end' };
+                var overworld = { $worldObj15: world, $rand9: {}, dimension: 'overworld' };
+                $rt_startThread(function () { nmwg_ChunkGeneratorHell.prototype.$populate.call(nether, -2, 3); }, function () {
+                    $rt_startThread(function () { nmwg_ChunkGeneratorEnd.prototype.$populate.call(end, -2, 3); }, function () {
+                        $rt_startThread(function () {
+                            nmwg_ChunkGeneratorOverworld.prototype.$populate.call(overworld, -2, 3);
+                            return nether.$lperlinNoise10 === next;
+                        }, done);
+                    });
+                });
+            };
+            self._testFarmland = function (done) {
+                jl_Integer__clinit_();
+                var pos = nmum_BlockPos__init_0(16, 64, 1), calls = 0;
+                var world = { $isRemote: 0, $setBlockState: function (p, s, flags) {
+                    if ($rt_resuming()) { $rt_nativeThread().status = 0; }
+                    else { $rt_suspend(function (resume) { setTimeout(resume, 0); }); return; }
+                    if (p === pos && s.moisture === 7 && flags === 2) calls++;
+                } };
+                var primordial = self.__nativeWaterProbe;
+                self.server.nativeFarmlandWater = function (w, p) { return primordial && w === world && p === pos; };
+                $rt_startThread(function () { nmb_BlockFarmland.prototype.$updateTick0.call({}, world, pos, { forgejsFarmlandFixture: true }, {}); },
+                    function () { done(calls); });
+            };
             self._update = function (exhaustion, done) {
                 jl_Integer__clinit_();
                 jl_Float__clinit_();
@@ -850,7 +1084,7 @@ const waitFor = async (predicate, ms) => {
                 $rt_startThread(function () { nme_EntityLivingBase_onUpdate(player); }, done);
             };
         `;
-        const source = client.slice(0, at) + '\n' + epilogue + workerRig + '\n' + client.slice(at);
+        const source = client.slice(0, at) + '\n' + serverLifecycleRig + epilogue + workerRig + '\n' + client.slice(at);
         const blob = sb.__rig.workerBlob(source, '\n');
         vm.runInContext(await blob.text(), worker, { timeout: 60000 });
         let readyAtStart = false;
@@ -860,6 +1094,74 @@ const waitFor = async (predicate, ms) => {
         await Promise.resolve();
         check('the worker blob loads the JAR before native startup continues', readyAtStart && worker.__forgejsRun.ok,
             JSON.stringify({ errors, log: worker.__forgejsRun && worker.__forgejsRun.log }));
+        const serverEvents = [], world = { $isRemote: 0 }, chunk = { $worldObj2: world, $xPosition: 1, $zPosition: -1 };
+        const watchServer = (name, receive) => worker.server.bus.registerOne(worker.server.eventType(name), {}, receive,
+            { priority: worker.ForgeJS.require('tools/forgejs/eventbus.js').EventPriority.NORMAL });
+        for (const phase of ['Load', 'Save', 'Unload']) watchServer('net.minecraftforge.event.world.WorldEvent$' + phase,
+            event => { if (event.getWorld() === world) serverEvents.push('world:' + phase); });
+        for (const phase of ['Load', 'Unload']) watchServer('net.minecraftforge.event.world.ChunkEvent$' + phase,
+            event => { if (event.getWorld() === world && event.getChunk() === chunk) serverEvents.push('chunk:' + phase); });
+        watchServer('net.minecraftforge.fml.common.gameevent.TickEvent$ServerTickEvent', event => serverEvents.push(event.phase.name));
+        const lifecycleEvents = [];
+        worker.server.installServerLifecycle((name, server) => lifecycleEvents.push([name, server.fixtureWorld === world, !!server.$serverRunning]));
+        await new Promise(resolve => worker._serverLifecycle(world, chunk, resolve));
+        check('native worker delivers FML server startup and shutdown phases in order',
+            lifecycleEvents.map(([name, sameWorld]) => sameWorld ? name : 'wrong server').join(',') ===
+            'FMLServerAboutToStartEvent,FMLServerStartingEvent,FMLServerStartedEvent,FMLServerStoppingEvent,FMLServerStoppedEvent' &&
+            lifecycleEvents[1]?.[2] === false && lifecycleEvents[2]?.[2] === true,
+            JSON.stringify(lifecycleEvents));
+        check('integrated-worker hooks preserve world, chunk and tick order across suspension',
+            serverEvents.join(',') === 'world:Load,chunk:Load,START,END,world:Save,chunk:Unload,world:Unload', JSON.stringify(serverEvents));
+        const generation = [], priority = worker.ForgeJS.require('tools/forgejs/eventbus.js').EventPriority.NORMAL;
+        const oreBus = worker.server.getStatic('net.minecraftforge.common.MinecraftForge', 'ORE_GEN_BUS', 'Lnet/minecraftforge/fml/common/eventhandler/EventBus;');
+        for (const phase of ['Pre','GenerateMinable','Post']) oreBus.registerOne(
+            worker.server.eventType('net.minecraftforge.event.terraingen.OreGenEvent$' + phase), {}, event => {
+                generation.push(phase === 'GenerateMinable' ? event.getType().$enumName : phase);
+                if (phase === 'GenerateMinable' && event.getType().$enumName === 'IRON') event.setResult('DENY');
+            }, { priority });
+        worker.server.terrainBus.registerOne(worker.server.eventType('net.minecraftforge.event.terraingen.SaplingGrowTreeEvent'), {},
+            event => event.setResult('DENY'), { priority });
+        const decoration = [];
+        for (const phase of ['Pre','Decorate','Post']) worker.server.terrainBus.registerOne(
+            worker.server.eventType('net.minecraftforge.event.terraingen.DecorateBiomeEvent$' + phase), {}, event => {
+                decoration.push(phase === 'Decorate' ? event.getType().$enumName : phase);
+                if (phase === 'Decorate' && event.getType().$enumName === 'FLOWERS') event.setResult('DENY');
+            }, { priority });
+        worker.server.terrainBus.registerOne(worker.server.eventType('net.minecraftforge.event.terraingen.InitMapGenEvent'), {},
+            event => { if (event.getType().$enumName === 'CAVE') event.setNewGen(worker.newCaves); }, { priority });
+        await new Promise(resolve => worker._terrain(world, resolve));
+        check('native decoration scopes denial and accepts compatible replacement map generators',
+            decoration.join(',') === 'Pre,FLOWERS,CACTUS,Post' && !worker.flowersRan && worker.cactusRan && worker.cavesReplaced,
+            JSON.stringify(decoration));
+        check('native ore and sapling sites honor denial without suppressing allowed ore',
+            generation.join(',') === 'Pre,IRON,COAL,Post' && worker.oreRan === 1 && !worker.treeRan, JSON.stringify(generation));
+        const population = [];
+        worker.server.terrainBus.registerOne(worker.server.eventType('net.minecraftforge.event.terraingen.InitNoiseGensEvent'), {}, event => {
+            event.getNewValues().setLPerlin1(worker._replacementNoise);
+        }, { priority });
+        for (const phase of ['Pre','Populate','Post']) worker.server.terrainBus.registerOne(
+            worker.server.eventType('net.minecraftforge.event.terraingen.PopulateChunkEvent$' + phase), {}, event => {
+                const type = phase === 'Populate' ? event.getType().$enumName : phase;
+                population.push([event.getGen().dimension, type, event.getChunkX(), event.getChunkZ(), event.isHasVillageGenerated()]);
+                if (type === 'FIRE' || type === 'CUSTOM') event.setResult('DENY');
+            }, { priority });
+        const replacedNoise = await new Promise(resolve => worker._populate(world, resolve));
+        check('native Nether, End and Overworld population call Forge decisions with scoped coordinates and village results',
+            JSON.stringify(population) === JSON.stringify([
+                ['nether','Pre',-2,3,false],['nether','FIRE',-2,3,false],['nether','GLOWSTONE',-2,3,false],['nether','Post',-2,3,false],
+                ['end','Pre',-2,3,false],['end','CUSTOM',-2,3,false],['end','Post',-2,3,false],
+                ['overworld','Pre',-2,3,false],['overworld','DUNGEON',-2,3,true],['overworld','Post',-2,3,true]
+            ]) && !worker.netherFire && worker.netherGlowstone && !worker.endIsland && worker.overworldDungeon, JSON.stringify(population));
+        check('native Nether generation accepts the noise context replacement', replacedNoise === true, JSON.stringify(errors));
+        const nativeWater = worker.server.nativeFarmlandWater;
+        try {
+            worker.__nativeWaterProbe = true;
+            const hydrated = await new Promise(resolve => worker._testFarmland(resolve));
+            worker.__nativeWaterProbe = false;
+            const vanilla = await new Promise(resolve => worker._testFarmland(resolve));
+            check('native farmland hydrates once across suspension and delegates unticketed blocks',
+                hydrated === 1 && vanilla === 0 && worker.vanillaFarmland === 1);
+        } finally { worker.server.nativeFarmlandWater = nativeWater; }
         const updateType = worker.server.eventType('net.minecraftforge.event.entity.living.LivingEvent$LivingUpdateEvent');
         // Stop vanilla beyond the Forge seam: the fixture has no loaded world.
         worker.server.bus.registerOne(updateType, {}, event => { worker.seenUpdate = (worker.seenUpdate || 0) + 1; event.setCanceled(true); }, { priority: worker.ForgeJS.require('tools/forgejs/eventbus.js').EventPriority.LOWEST });
