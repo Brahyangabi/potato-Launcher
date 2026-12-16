@@ -585,6 +585,33 @@
     /* every other static is found in the client itself, when it has it */
     var bridge = w.forgejsClient || null;
     if (bridge && typeof bridge.lookup === 'function') {
+      bridge.onTextureStitch = function (phase, atlas) {
+        var name = 'net.minecraftforge.client.event.TextureStitchEvent$' + phase;
+        runtime.bus.postFromClient(runtime.makeEvent(name, { getMap: function () { return atlas; } }));
+        run.textureStitchHooks = true;
+        var stitches = run.textureStitches || (run.textureStitches = { Pre: 0, Post: 0 });
+        stitches[phase]++;
+      };
+      var registerReloadListener = bridge.lookup('nmcr_SimpleReloadableResourceManager_registerReloadListener');
+      var NativeReloadManager = bridge.lookup('nmcr_SimpleReloadableResourceManager');
+      if (typeof registerReloadListener === 'function' && typeof NativeReloadManager === 'function') {
+        ['IReloadableResourceManager', 'SimpleReloadableResourceManager'].forEach(function (name) {
+          mount('net.minecraft.client.resources.' + name, 'registerReloadListener', function (manager, listener) {
+            if (!(manager instanceof NativeReloadManager)) throw new Error('ForgeJS: unsupported reload manager');
+            if (listener && typeof listener.$onResourceManagerReload === 'function') return registerReloadListener(manager, listener);
+            var jar = window.__forgejsJarModule;
+            if (!jar || listener == null) throw new Error('ForgeJS: invalid resource reload listener');
+            return registerReloadListener(manager, {
+              $onResourceManagerReload: function (resources) {
+                return jar.invokeFromHost({ kind: 'invokeinterface',
+                  owner: 'net.minecraft.client.resources.IResourceManagerReloadListener',
+                  name: typeof listener.func_110549_a === 'function' ? 'func_110549_a' : 'onResourceManagerReload',
+                  desc: '(Lnet/minecraft/client/resources/IResourceManager;)V', receiver: listener, args: [resources] });
+              }
+            });
+          }, 'native resource reload listener');
+        });
+      }
       var resolve = staticLookup(bridge);
       clientLookup = resolve;
       /* kept where a report or a test can ask it the same questions the loader
@@ -595,7 +622,9 @@
             descriptor === '(Ljava/lang/Runnable;)Lcom/google/common/util/concurrent/ListenableFuture;' &&
             typeof bridge.scheduleRunnable === 'function') return bridge.scheduleRunnable;
         var native = resolve(owner, member, spelled, descriptor);
-        if (typeof native !== 'function' || !descriptor || !descriptor.includes('Ljava/lang/String;')) return native;
+        var locationType = 'Lnet/minecraft/util/ResourceLocation;';
+        if (typeof native !== 'function' || !descriptor ||
+            (!descriptor.includes('Ljava/lang/String;') && !descriptor.includes(locationType))) return native;
         var box = bridge.lookup('$rt_str'), unbox = bridge.lookup('$rt_ustr'), NativeString = bridge.lookup('jl_String');
         if (typeof box !== 'function' || typeof unbox !== 'function') return native;
         var types = descriptor.slice(1, descriptor.indexOf(')')).match(/\[*(?:L[^;]+;|[BCDFIJSZ])/g) || [];
@@ -605,6 +634,11 @@
           types.forEach(function (type, index) {
             var at = first + index;
             if (type === 'Ljava/lang/String;' && typeof args[at] === 'string') args[at] = box(args[at]);
+            if (type === locationType && args[at] instanceof runtime.minecraftClasses['net.minecraft.util.ResourceLocation']) {
+              var makeLocation = bridge.lookup('nmu_ResourceLocation__init_3');
+              if (typeof makeLocation !== 'function') throw new Error('ForgeJS: missing native ResourceLocation constructor');
+              args[at] = makeLocation(box(args[at].toString()));
+            }
           });
           var value = native.apply(null, args);
           return descriptor.endsWith(')Ljava/lang/String;') && typeof NativeString === 'function' && value instanceof NativeString
@@ -1774,6 +1808,7 @@
           else slot.other += 1;
         },
         /* LWJGL's keyboard, answered by the client's own input state */
+        guiOpen: function () { var game = clientInstance(); return !!(game && game.$currentScreen); },
         keyDown: function (key) {
           var b = window.forgejsClient;
           return b && typeof b.keyDown === 'function' ? b.keyDown(key) : null;
@@ -2497,6 +2532,7 @@
           }
         }
         jar.injectSidedProxies(modClass, serverSide ? 'SERVER' : 'CLIENT');
+        runtime.registerMod(mod.id, mod.name, instance, mod.version);
       } catch (error) {
         /* "does not ship it" and "could not read it" are different bugs */
         var problems = jar.classes && jar.classes.problems ? jar.classes.problems : [];

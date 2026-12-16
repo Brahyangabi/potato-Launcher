@@ -14,6 +14,8 @@
 
 const { Configuration, ConfigCategory, Property } = require('./config');
 const { NetworkRegistry, SimpleNetworkWrapper, FMLEventChannel } = require('./network');
+const { createAsmDataTable } = require('./asm-data');
+const { TYPES: IMC_TYPES, createRuntimeMailbox } = require('./inter-mod-comms');
 const JDK_COLLECTIONS = require('./jdk');
 const MINECRAFT = require('./minecraft');
 const { createReflection } = require('./reflect');
@@ -322,6 +324,13 @@ function createRuntime(opts = {}) {
   const glc = opts.gl || null;
   const bus = opts.bus || new EventBus();
   const loadedMods = new Set((opts.loadedMods || []).map(m => String(m).toLowerCase()));
+  const modContainers = new Map();
+  const modInstances = new WeakMap();
+  function findMod(mod) {
+    if (typeof mod === 'string') return modContainers.get(mod);
+    return mod && modInstances.get(mod);
+  }
+  const imc = createRuntimeMailbox(findMod, messages => new JDK_COLLECTIONS.ImmutableListView(messages));
   const statics = new Map();                 /* owner.name -> value */
   const eventClasses = new Map();
   const unbound = new Map();                 /* 'owner.name(desc)' -> count */
@@ -386,6 +395,7 @@ function createRuntime(opts = {}) {
 
   const keybinds = createKeyBindings({
     keyDown: keys ? key => keys(key) : null,
+    guiOpen: opts.guiOpen,
     note: typeof opts.note === 'function' ? opts.note : null
   });
 
@@ -772,7 +782,13 @@ function createRuntime(opts = {}) {
       const cause = args.find(a => a && (a instanceof JavaThrowable || a.$throwable));
       if (cause) built.$cause = cause;
     }
-    else if (owner === KEY_BINDING) built = new keybinds.KeyBinding(args[0], args[1], args[2]);
+    else if (owner === KEY_BINDING) {
+      const contextual = desc.includes('Lnet/minecraftforge/client/settings/IKeyConflictContext;');
+      const modified = desc.includes('Lnet/minecraftforge/client/settings/KeyModifier;');
+      const code = contextual ? (modified ? 3 : 2) : 1;
+      built = new keybinds.KeyBinding(args[0], args[code], args[code + 1],
+        contextual ? args[1] : undefined, modified ? args[2] : undefined);
+    }
     else if (VECMATH.CLASSES[owner]) built = new VECMATH.CLASSES[owner](...args);
     else if (owner === 'net.minecraftforge.common.config.Configuration') built = makeConfiguration(desc, args);
     else if (CLASSES[owner]) {
@@ -805,6 +821,7 @@ function createRuntime(opts = {}) {
 
   /* ---------- the FML lifecycle events ---------- */
 
+  let asmDataTable;
   function preInitEvent(args) {
     const file = args[0] || null;
     const mod = args[1] || null;
@@ -813,6 +830,7 @@ function createRuntime(opts = {}) {
       modMetadata: mod,
       side: physicalSide,
       getSuggestedConfigurationFile() { return this.suggestedConfig; },
+      getAsmData() { return asmDataTable || (asmDataTable = createAsmDataTable(jarModule?.classes)); },
       getModConfigurationDirectory() { return this.suggestedConfig?.getParentFile?.() || new files.File('config'); },
       getModMetadata() { return this.modMetadata; },
       getSide() { return this.side; },
@@ -970,6 +988,42 @@ function createRuntime(opts = {}) {
       }
     }
     return !!value;
+  }
+
+  function classAssignable(target, source) {
+    if (!target || !source) return false;
+    if (target === source) return true;
+    const primitive = /^(?:boolean|byte|char|short|int|long|float|double|void)$/;
+    if (primitive.test(target) || primitive.test(source)) return false;
+    if (target === 'java.lang.Object') return true;
+    if (source.startsWith('[')) {
+      if (target === 'java.lang.Cloneable' || target === 'java.io.Serializable') return true;
+      if (!target.startsWith('[')) return false;
+      const component = name => name.slice(1).replace(/^L(.*);$/, '$1');
+      const from = component(source), to = component(target);
+      if (/^[ZBCSIJFD]$/.test(source.slice(1)) || /^[ZBCSIJFD]$/.test(target.slice(1))) return false;
+      return classAssignable(to, from);
+    }
+    const visited = new Set();
+    const nativeTarget = classResolver && classResolver(target);
+    function walk(name) {
+      if (!name || visited.has(name)) return false;
+      if (name === target) return true;
+      visited.add(name);
+      const cls = jarModule && jarModule.classes.get(name);
+      if (cls) return cls.interfaces.some(walk) || walk(cls.superName);
+      const ctor = classResolver && classResolver(name);
+      if (!ctor || !nativeTarget) return false;
+      const seen = new Set();
+      function walkNative(type) {
+        if (!type || seen.has(type)) return false;
+        if (type === nativeTarget) return true;
+        seen.add(type);
+        return (type.$meta?.supertypes || []).some(walkNative) || !!(type.prototype instanceof nativeTarget);
+      }
+      return walkNative(ctor);
+    }
+    return walk(source);
   }
 
   const subscriberShims = new WeakMap();
@@ -1130,6 +1184,16 @@ function createRuntime(opts = {}) {
       if (found) return jarModule.invokeJar(receiver.$jar, spec.name, spec.desc, args, receiver);
     }
 
+    if (owner === 'java.lang.Class' && receiver?.$class && spec.kind !== 'invokestatic' &&
+        (spec.name === 'asSubclass' && spec.desc === '(Ljava/lang/Class;)Ljava/lang/Class;' ||
+         spec.name === 'isAssignableFrom' && spec.desc === '(Ljava/lang/Class;)Z')) {
+      if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+      const self = receiver.$class.replace(/\//g, '.'), other = args[0].$class?.replace(/\//g, '.');
+      if (spec.name === 'isAssignableFrom') return classAssignable(self, other);
+      if (!classAssignable(other, self)) throw new JavaThrowable('java.lang.ClassCastException', self);
+      return receiver;
+    }
+
     /* Reflection over the jar's own classes, before the client's `java.lang.Class`
      * answers: a config class walking its own `getDeclaredFields()` is asking about
      * metadata only the class file has. */
@@ -1143,6 +1207,36 @@ function createRuntime(opts = {}) {
     if (javaLang.owns(owner)) {
       const answer = javaLang.invoke(spec);
       if (answer && answer.handled) return answer.value;
+    }
+
+    if (owner === 'net.minecraftforge.fml.common.event.FMLInterModComms' && spec.kind === 'invokestatic') {
+      if (spec.name === 'sendRuntimeMessage') {
+        const prefix = '(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;';
+        const type = spec.desc.slice(prefix.length, -2);
+        if (spec.desc === prefix + type + ')V' && Object.hasOwn(IMC_TYPES, type)) return imc.send(...args, type);
+      }
+      if (spec.name === 'fetchRuntimeMessages' && spec.desc === '(Ljava/lang/Object;)Lcom/google/common/collect/ImmutableList;') {
+        return imc.fetch(args[0]);
+      }
+    }
+
+    if (owner === 'com.google.common.base.Preconditions' && spec.kind === 'invokestatic' &&
+        spec.name === 'checkNotNull' && ['(Ljava/lang/Object;)Ljava/lang/Object;',
+          '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;'].includes(spec.desc)) {
+      if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException', args.length > 1 ? String(args[1]) : undefined);
+      return args[0];
+    }
+
+    if (owner === 'com.google.common.collect.ImmutableList' && spec.kind === 'invokestatic' && spec.name === 'of' &&
+        /^\((Ljava\/lang\/Object;)*(\[Ljava\/lang\/Object;)?\)Lcom\/google\/common\/collect\/ImmutableList;$/.test(spec.desc)) {
+      let values = args;
+      if (spec.desc.includes('[Ljava/lang/Object;)')) {
+        const tail = args[args.length - 1];
+        if (tail == null) throw new JavaThrowable('java.lang.NullPointerException');
+        values = args.slice(0, -1).concat(Array.from(tail.data || tail));
+      }
+      if (values.some(value => value == null)) throw new JavaThrowable('java.lang.NullPointerException');
+      return new JDK_COLLECTIONS.ImmutableListView(values);
     }
 
     if (owner === 'java.util.Collections' && spec.kind === 'invokestatic' && spec.name === 'addAll' &&
@@ -1460,7 +1554,8 @@ function createRuntime(opts = {}) {
     getConfigDir: () => new files.File('config'),
     isModLoaded: id => loadedMods.has(String(id).toLowerCase()),
     activeModContainer: () => null,
-    getModList: () => ({})
+    getModList: () => new JDK_COLLECTIONS.ImmutableListView([...modContainers.values()]),
+    getIndexedModList: () => new JDK_COLLECTIONS.ImmutableJavaMap([...modContainers])
   };
 
   const fmlStub = {
@@ -1483,6 +1578,8 @@ function createRuntime(opts = {}) {
     if (name === 'TYPE' && PRIMITIVE_TYPES[owner]) return javaLang.token(PRIMITIVE_TYPES[owner]);
     if (owner === 'net.minecraftforge.common.MinecraftForge' && name === 'EVENT_BUS') return bus;
     if (owner === 'net.minecraftforge.common.MinecraftForge' && name === 'TERRAIN_GEN_BUS') return terrainBus;
+    if (owner === 'net.minecraftforge.client.settings.KeyConflictContext' && Object.hasOwn(keybinds.contexts, name)) return keybinds.contexts[name];
+    if (owner === 'net.minecraftforge.client.settings.KeyModifier' && Object.hasOwn(keybinds.modifiers, name)) return keybinds.modifiers[name];
     if (owner === 'net.minecraftforge.fml.relauncher.Side' && (name === 'CLIENT' || name === 'SERVER')) return SIDE[name];
     /* the game directory: `Launch.minecraftHome` is a File in launchwrapper, and a
      * mod takes its config path from it */
@@ -1604,6 +1701,15 @@ function createRuntime(opts = {}) {
         if (reply != null) throw new Error('network: client replies are not supported');
       });
     },
+    registerMod(id, name, instance, version = '') {
+      if (!id || !instance) return;
+      const container = Object.freeze({ getModId: () => id, getName: () => name || id,
+        getVersion: () => version, getMod: () => instance });
+      modContainers.set(id, container);
+      modInstances.set(instance, container);
+      modInstances.set(container, container);
+      loadedMods.add(id.toLowerCase());
+    },
     registry,
     eventType,
     makeEvent,
@@ -1640,7 +1746,7 @@ function createRuntime(opts = {}) {
     /** see `isInstanceOf`: the port's answer to `instanceof` */
     isInstance: (value, className) => isInstanceOf(value, className),
     /** let the binder answer for jar objects (the bus needs it) */
-    useJar(jar) { jarModule = jar; return jarModule; },
+    useJar(jar) { jarModule = jar; asmDataTable = null; return jarModule; },
     /** let the client answer `instanceof` for its own objects */
     useNativeEnumValues(resolver) { nativeEnumValues = resolver; },
     useClassResolver(resolver) {

@@ -52,6 +52,33 @@ catch (e) { check('immutable entries reject updates', /UnsupportedOperationExcep
 try { builder.put('a', 4).build(); check('immutable map rejects duplicate keys', false); }
 catch (e) { check('immutable map rejects duplicate keys', /IllegalArgumentException/.test(e.message)); }
 
+const imcOwner = 'net.minecraftforge.fml.common.event.FMLInterModComms';
+const imcSender = {}, imcTarget = {}, imcStranger = {};
+runtime.registerMod('fixture-sender', 'Fixture Sender', imcSender);
+runtime.registerMod('fixture-target', 'Fixture Target', imcTarget);
+const sendImc = (sender, target, key, value) => call(imcOwner, 'sendRuntimeMessage',
+    '(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V', [sender, target, key, value]);
+const fetchImc = target => call(imcOwner, 'fetchRuntimeMessages',
+    '(Ljava/lang/Object;)Lcom/google/common/collect/ImmutableList;', [target]);
+sendImc(imcStranger, 'fixture-target', 'invalid', 'unknown sender');
+sendImc(imcSender, 'missing', 'discard', 'unknown recipient');
+sendImc('fixture-sender', 'fixture-target', 'first', 'message');
+sendImc(imcSender, 'fixture-target', 'second', 'next');
+const messages = fetchImc(imcTarget);
+check('runtime IMC queues only known mods and drains recipients in order', messages.size() === 2 &&
+    messages.get(0).key === 'first' && messages.get(0).getSender() === 'fixture-sender' &&
+    messages.get(0).getStringValue() === 'message' && messages.get(1).key === 'second' && fetchImc(imcTarget).isEmpty());
+try { messages.get(0).getNBTValue(); check('IMC typed getters reject mismatched payloads', false); }
+catch (e) { check('IMC typed getters reject mismatched payloads', e.$throwable === 'java.lang.ClassCastException'); }
+const { createAsmDataTable } = require('../tools/forgejs/forge/asm-data');
+const annotation = { type: 'fixture.Plugin', values: { id: 'example' } };
+const fixtureModel = { name: 'fixture.Example', annotations: [annotation], fields: [{ name: 'field', annotations: [annotation] }],
+    methods: new Map([['run()V', { name: 'run', desc: '()V', annotations: [annotation] }]]), interfaces: [] };
+const asm = createAsmDataTable({ entries: () => ['fixture/Example.class'], get: () => fixtureModel });
+check('ASM discovery indexes class, field and method annotation metadata', asm.getAll('fixture.Plugin').toArray()
+    .map(entry => entry.getObjectName()).join(',') === 'fixture.Example,field,run()V' &&
+    asm.getAll('fixture.Plugin').iterator().next().getAnnotationInfo().get('id') === 'example' && asm.getAll('missing').isEmpty());
+
 const EnumMap = runtime.jdkClasses['java.util.EnumMap'];
 const enumMap = new EnumMap({ $class: 'fixture.Priority' });
 const low = { $jar: 'fixture.Priority', $ordinal: 0 };

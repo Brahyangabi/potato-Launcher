@@ -464,8 +464,10 @@ class JarModule {
       if (found) {
         return this.invokeJar(owner, spec.name, spec.desc, args, spec.kind === 'invokestatic' ? undefined : receiver);
       }
-      /* the jar does not declare it: inherited from a class outside the jar */
-      return this.invokeRuntime(Object.assign({}, spec, { args, receiver }));
+      /* Resolve inherited calls against the first parent outside the JAR. */
+      const chain = this.classes.chain(owner);
+      const parent = chain[chain.length - 1]?.superName;
+      return this.invokeRuntime(Object.assign({}, spec, { owner: parent || owner, args, receiver }));
     }
 
     return this.invokeRuntime(Object.assign({}, spec, { args, receiver }));

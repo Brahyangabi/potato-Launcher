@@ -43,6 +43,22 @@ function createKeyBindings(opts = {}) {
   const byId = new Set();
   const state = { asked: 0, unknown: 0, noted: false };
 
+  const contexts = {};
+  for (const [ordinal, name] of ['UNIVERSAL', 'GUI', 'IN_GAME'].entries()) {
+    contexts[name] = Object.freeze({ name, ordinal, $enum: 'KeyConflictContext', toString: () => name,
+      isActive: () => name === 'UNIVERSAL' || (typeof opts.guiOpen === 'function' && !!opts.guiOpen()) === (name === 'GUI'),
+      conflicts: other => name === 'UNIVERSAL' || other === contexts[name] });
+  }
+  const modifiers = {};
+  const modifierKeys = { CONTROL: [29, 157], SHIFT: [42, 54], ALT: [56, 184], NONE: [] };
+  for (const [ordinal, [name, codes]] of Object.entries(modifierKeys).entries()) {
+    modifiers[name] = Object.freeze({ name, ordinal, $enum: 'KeyModifier', toString: () => name,
+      matches: key => codes.includes(key),
+      isActive: context => name === 'NONE'
+        ? (!context || context.conflicts(contexts.IN_GAME) || !Object.keys(modifierKeys).some(key => key !== 'NONE' && modifiers[key].isActive()))
+        : codes.some(key => isDown(key) === true) });
+  }
+
   /**
    * `KeyBinding` as 1.12.2 has it.
    *
@@ -52,13 +68,16 @@ function createKeyBindings(opts = {}) {
    * translation every other call does.
    */
   class KeyBinding {
-    constructor(description, keyCode, category) {
+    constructor(description, keyCode, category, context = contexts.UNIVERSAL, modifier = modifiers.NONE) {
       this.keyDescription = String(description === undefined || description === null ? '' : description);
       this.keyCode = Number(keyCode) | 0;
       this.keyCategory = String(category === undefined || category === null ? DEFAULT_CATEGORY : category);
       this.pressed = false;
       this.pressTime = 0;
       this.timesPressed = 0;
+      this.keyConflictContext = context;
+      this.keyModifier = this.keyModifierDefault = modifier;
+      this.keyCodeDefault = this.keyCode;
       this.$javaClass = KEY_BINDING;
     }
 
@@ -79,7 +98,15 @@ function createKeyBindings(opts = {}) {
       return true;
     }
 
-    isKeyDown() { return this.pressed; }
+    isActiveAndMatches(code) { return code !== 0 && code === this.keyCode && this.isActive(); }
+    isActive() { return this.keyConflictContext.isActive() && this.keyModifier.isActive(this.keyConflictContext); }
+    isKeyDown() { return this.pressed && (!this.isActive || this.isActive()); }
+    getKeyConflictContext() { return this.keyConflictContext; }
+    setKeyConflictContext(context) { this.keyConflictContext = context; }
+    getKeyModifier() { return this.keyModifier; }
+    getKeyModifierDefault() { return this.keyModifierDefault; }
+    getKeyCodeDefault() { return this.keyCodeDefault; }
+    setKeyModifierAndCode(modifier, code) { this.keyModifier = modifier; this.setKeyCode(code); }
     getKeyCode() { return this.keyCode; }
     setKeyCode(code) { this.keyCode = Number(code) | 0; }
     getKeyDescription() { return this.keyDescription; }
@@ -147,7 +174,7 @@ function createKeyBindings(opts = {}) {
    */
   function tick() {
     for (const binding of bindings) {
-      const down = isDown(binding.keyCode);
+      const down = binding.keyCode !== 0 && (!binding.isActive || binding.isActive()) && isDown(binding.keyCode);
       binding.setKeyBindState ? binding.setKeyBindState(binding.keyCode, !!down)
         : KeyBinding.prototype.setKeyBindState.call(binding, binding.keyCode, !!down);
     }
@@ -155,7 +182,7 @@ function createKeyBindings(opts = {}) {
   }
 
   return {
-    KeyBinding,
+    KeyBinding, contexts, modifiers,
     KEY_BINDING,
     REGISTRIES,
     register,

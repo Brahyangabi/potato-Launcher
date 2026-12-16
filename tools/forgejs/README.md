@@ -946,7 +946,10 @@ resource refresh for pre-init and resumes the TeaVM continuation before init.
 Chromium confirmed the gate and native startup completion; on this checkpoint
 The original JEI JAR now reaches the selected client proxy, registers its
 event channel, and gets through config synchronization, including version
-markers, color rules, and native enum values. Pre-init currently stops at
-`FMLInterModComms.sendRuntimeMessage`. The event-channel port covers
+markers, color rules, and native enum values. Runtime IMC and ASM annotation
+discovery let it finish pre-init, and contextual keybinds let it finish init.
+The native atlas Pre callback runs and JEI enters its starter in load-complete,
+where it currently stops at Guava `Stopwatch.createUnstarted()`. Mod resource
+packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.
