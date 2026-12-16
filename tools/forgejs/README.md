@@ -950,8 +950,9 @@ markers, color rules, and native enum values. Runtime IMC and ASM annotation
 discovery let it finish pre-init, and contextual keybinds let it finish init.
 The native atlas Pre callback runs and JEI enters its starter in load-complete,
 where it gets through timing, mod aliases and progress tracking. It traverses
-the native creative tabs and starts enumerating the vanilla registries. The
-current blocker is a null item while JEI formats an item-stack diagnostic. Mod resource
+the native creative tabs and vanilla item/block registries, builds firework
+variants, and registers item ingredients. The next blocker is the Forge fluid
+registry during fluid ingredient collection. Mod resource
 packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.

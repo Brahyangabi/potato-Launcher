@@ -713,6 +713,24 @@ check('and it is still a java exception, so a report can tell it apart',
         call('net.minecraft.item.ItemStack', 'getCapability', query + 'Ljava/lang/Object;', [fluidItem, null], stack) === null);
 }
 
+{
+    const source = { data: new Int32Array([7, -3]) };
+    const padded = call('java.util.Arrays', 'copyOf', '([II)[I', [source, 3]);
+    const trimmed = call('java.util.Arrays', 'copyOf', '([II)[I', [source, 1]);
+    padded[0] = 12;
+    check('Arrays.copyOf int[] preserves input and supports padding and truncation',
+        source.data[0] === 7 && padded.join(',') === '12,-3,0' && trimmed.join(',') === '7');
+    const owner = 'com.google.common.collect.ArrayListMultimap';
+    const map = call(owner, 'create', '()Lcom/google/common/collect/ArrayListMultimap;');
+    const view = map.get('key');
+    check('ArrayListMultimap reads absent keys without adding entries', view.isEmpty() && !map.containsKey('key'));
+    view.add('a');
+    map.put('key', 'a');
+    check('ArrayListMultimap views are live and preserve duplicates', map.size() === 2 && view.size() === 2);
+    map.clear();
+    check('ArrayListMultimap clear also clears outstanding views', view.isEmpty() && map.isEmpty());
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

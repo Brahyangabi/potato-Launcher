@@ -257,6 +257,20 @@ class ImmutableMapBuilder {
   }
 }
 
+class ArrayListMultimap {
+  constructor() { this.groups = []; }
+  get(key) {
+    let group = this.groups.find(([other]) => sameMapKey(key, other));
+    if (!group) { group = [key, new JavaList()]; this.groups.push(group); }
+    return group[1];
+  }
+  put(key, value) { return this.get(key).add(value); }
+  containsKey(key) { return this.groups.some(([other, list]) => sameMapKey(key, other) && !list.isEmpty()); }
+  size() { return this.groups.reduce((total, [, list]) => total + list.size(), 0); }
+  isEmpty() { return this.size() === 0; }
+  clear() { for (const [, list] of this.groups) list.clear(); }
+}
+
 class ImmutableMultimap {
   constructor(groups, unique) {
     const View = unique ? ImmutableSetView : ImmutableListView;
@@ -853,6 +867,7 @@ const guavaItems = args => {
 };
 
 const GUAVA_STATIC_METHODS = {
+  'com.google.common.collect.ArrayListMultimap': { create: () => new ArrayListMultimap() },
   'com.google.common.collect.ImmutableMultimap': immutableMultimapFactories(false),
   'com.google.common.collect.ImmutableListMultimap': immutableMultimapFactories(false),
   'com.google.common.collect.ImmutableSetMultimap': immutableMultimapFactories(true),
