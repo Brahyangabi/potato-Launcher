@@ -31,6 +31,51 @@ def rule_commands(settings):
                    for rule in GAME_RULES if type(settings.get(rule)) is bool).encode('ascii')
 
 
+class PlayerActivity:
+    """Track Paper's login and logout records, not browser connection attempts."""
+    prefix = r'^\[\d{2}:\d{2}:\d{2}(?: INFO\]|\] \[Server thread/INFO\]): '
+    login = re.compile(prefix + r'([A-Za-z0-9_]{1,16})\[.*\] logged in with entity id \d+ at \(.*\)$')
+    logout = re.compile(prefix + r'([A-Za-z0-9_]{1,16}) left the game$')
+
+    def __init__(self, path):
+        self.path = path
+        self.players = set()
+        self.empty_since = None
+        self.offset = 0
+        self.file_id = None
+
+    def update(self, now):
+        try:
+            with self.path.open('rb') as log:
+                info = os.fstat(log.fileno())
+                file_id = (info.st_dev, info.st_ino)
+                if self.file_id is not None and (file_id != self.file_id or info.st_size < self.offset):
+                    # Don't guess that everyone left if the log was replaced.
+                    self.offset = 0
+                    self.empty_since = None
+                self.file_id = file_id
+                log.seek(self.offset)
+                for raw in log:
+                    if not raw.endswith(b'\n'):
+                        break  # Paper hasn't finished writing this line yet.
+                    self.offset += len(raw)
+                    line = raw.decode('utf-8', errors='replace').rstrip('\r\n')
+                    joined = self.login.fullmatch(line)
+                    left = self.logout.fullmatch(line)
+                    if joined:
+                        self.players.add(joined[1].lower())
+                        self.empty_since = None
+                    elif left and left[1].lower() in self.players:
+                        self.players.remove(left[1].lower())
+                        if not self.players:
+                            self.empty_since = now
+        except FileNotFoundError:
+            self.empty_since = None
+
+    def due(self, now, delay=45):
+        return not self.players and self.empty_since is not None and now - self.empty_since >= delay
+
+
 class Wake(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200 if self.path == '/realms-wake' else 404)
@@ -91,6 +136,7 @@ def run(root=Path('/data')):
     archive = root / '.managed-save.tar.gz'
     ready = stopped_cleanly = False
     generation = None
+    activity = None
     while True:
         if process is None and idle is None:
             idle = HTTPServer(('0.0.0.0', port), Wake)
@@ -107,6 +153,7 @@ def run(root=Path('/data')):
                 realm = task['realm']
                 ready = stopped_cleanly = False
                 generation = None
+                activity = PlayerActivity(root / 'logs/latest.log')
                 try:
                     if task['checkpoint']:
                         req = urllib.request.Request(storage(realm, task['checkpoint'], read=True), headers=headers)
@@ -155,6 +202,11 @@ def run(root=Path('/data')):
             elif state == 'ready' and (process is None or process.poll() is not None):
                 finish_process()
                 rpc('failed')
+            elif state == 'ready' and activity is not None:
+                now = time.monotonic()
+                activity.update(now)
+                if activity.due(now) and rpc('empty')['state'] == 'saving':
+                    print('Realm empty for 45 seconds; saving and stopping.', flush=True)
             elif state == 'saving':
                 stage = 'Paper shutdown'
                 try:
