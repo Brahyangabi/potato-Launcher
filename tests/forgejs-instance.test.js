@@ -415,11 +415,20 @@ group('with no epilogue source the page is still loadable and says what is missi
 group('the splice function itself puts the epilogue inside the class scope', () => {
   const parts = 'AAA}))BB';
   const localDoc = { getElementById: id => (id === 'forgejs-epilogue' ? { textContent: EPILOGUE } : null) };
-  const fn = vm.runInNewContext('(' + FORGEJS_SPLICE_FN + ')', { document: localDoc });
+  const fn = vm.runInNewContext('(' + FORGEJS_SPLICE_FN + ')', { document: localDoc, window: {} });
   check('spliced before the last ))', fn('eagler-js-0', parts) === 'AAA\n' + EPILOGUE + '\n}))BB',
     JSON.stringify(fn('eagler-js-0', parts)));
   check('and the class closers survive', /\}\)\)BB$/.test(fn('eagler-js-0', parts)));
   check('untouched for other payloads', fn('eagler-blob-1', parts) === parts);
+  const gate = vm.runInNewContext('(' + FORGEJS_SPLICE_FN + ')', {
+    document: localDoc, window: { __forgejsNativeStartupGate: true }
+  });
+  const clear = 'ju_HashMap_clear($this.$mapRegisteredSprites);';
+  const gateParts = 'AAA' + clear + 'BBB' + clear + 'CCC}))';
+  check('opt-in gate installs both atlas callbacks without losing the epilogue',
+    (gate('eagler-js-0', gateParts).match(/fireTextureStitch\("Pre",\$this\)/g) || []).length === 2 &&
+    gate('eagler-js-0', gateParts).includes(EPILOGUE));
+  check('default splice does not install opt-in atlas callbacks', !fn('eagler-js-0', gateParts).includes('fireTextureStitch("Pre",$this)'));
   const noElement = vm.runInNewContext('(' + FORGEJS_SPLICE_FN + ')',
     { document: { getElementById: () => null } });
   check('untouched when the epilogue is absent', noElement('eagler-js-0', parts) === parts);

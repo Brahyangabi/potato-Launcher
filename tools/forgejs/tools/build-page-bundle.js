@@ -48,6 +48,7 @@ const ENTRIES = [
   'tools/forgejs/forge/progress.js',
   'tools/forgejs/forge/minecraft.js',
   'tools/forgejs/forge/client.js',
+  'tools/forgejs/forge/native-non-null-list.js',
   'tools/forgejs/forge/config.js',
   'tools/forgejs/forge/mixins.js',
   'tools/forgejs/forge/file.js',

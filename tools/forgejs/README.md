@@ -1,4 +1,4 @@
-# forgejs — running real Forge jars, dynamically, in the page
+# ForgeJS — a browser port of Minecraft Forge 1.12.2
 
 The goal, stated so it can be checked: **pick Forge jars in the launcher, and
 they run — the jar's own code, not a reimplementation of what the jar does.**
@@ -23,24 +23,41 @@ ported from Forge's own source. Anything unresolved is a **hard failure for that
 jar, with the symbol named**. Nothing is silently skipped, because a silently
 skipped symbol is how a port becomes a lie.
 
-The one genuine boundary: **coremods**. A jar whose `FMLCorePlugin` / mixin
-config patches Minecraft's own bytecode cannot be supported by binding — there
-is no bytecode to rewrite at the point we run. Those jars are detected and
-refused **by name**, before anything else happens.
+**Coremods and bytecode rewriting remain out of scope.** The loaded client is
+already compiled JavaScript. ForgeJS can apply supported Mixin wrappers at
+method boundaries, but cannot apply arbitrary ASM transformers or rewrite
+instructions in the middle of compiled client methods. Unsupported injection
+points are reported by name.
 
-## Status
+## Current status
+
+**60 of 695 upstream Forge 1.12.x source files (8.6%)** have a partial or
+complete runtime counterpart. This is a source-file footprint, not method or
+mod coverage. The port runs original JAR bytecode through its JVM interpreter;
+where an API belongs to Minecraft, it binds to the compiled client instead.
+
+- **AppleSkin:** the page harness verifies startup and HUD hooks. The compiled
+  client checks described below cover the singleplayer exhaustion/HUD path.
+- **JEI:** the original 4.24.0.1043 JAR reaches ingredient indexing in the opt-in
+  Chromium preview, but does not complete startup. Recipe browsing, world
+  entry with JEI enabled, and JEI custom resources are not verified.
+- **World and entity events:** the new event families can be constructed and
+  posted with superclass listeners, cancellation, and results where applicable.
+  Their native firing points and integrated-server behavior are separate work.
+
+### Milestones
 
 | # | milestone | state |
 |---|---|---|
 | 1 | jar → contract: parse every class in the page, list `@Mod`, phases, handlers, every Forge and Minecraft symbol, assets, coremod markers | **done** (30 checks, `test/run.js`) |
 | 1b | **visible proof inside the client**: the epilogue spliced into the classes' own scope installs a Forge-shaped Mods button in the pause menu | **done** — `page/epilogue.js`, verified against the real client by `npm run test:live-client` |
-| 2 | Forge core in JS: `EventBus` (priorities, cancelable, `receiveCanceled`), `Configuration`/`Property`, the Forge pause menu, `Loader` phases | **in progress** — `eventbus.js`, `forge/config.js`, `forge/gui/ingamemenu.js` and `loader.js` are ported and tested; what is left is the emitter and the binding |
+| 2 | Forge core in JS: `EventBus` (priorities, cancelable, `receiveCanceled`), `Configuration`/`Property`, the Forge pause menu, `Loader` phases | **in progress** — `eventbus.js`, `forge/config.js`, `forge/gui/ingamemenu.js` and `loader.js` are ported and tested; native event coverage remains partial |
 | 2b | symbol resolution against the live client: class table from the bundle, inheritance-aware member lookup, srg bridge, per-class report | **done** — `symbols/`; AppleSkin goes from 3.4% to 98.3% of its `net.minecraft` calls with no new game code |
-| 3 | binding layer: symbol → real client class or Forge implementation, hard fail otherwise; wired to `ModAPI.reflect` in the page | |
-| 4 | emitter: the jar's own bytecode → JS classes (a class loader, not a `mod.js` scaffold — this is the part `tools/mod2efi` does not do) | |
-| 5 | **AppleSkin runs**: 9 handlers, HUD overlay + tooltip, hunger read from the client's real `FoodStats` | |
-| 6 | content mods: `GameRegistry`/`ForgeRegistries` + the jar's own `assets/` models and textures into the client's model loader | |
-| 7 | site: choose jars in the launcher, see the contract, mount the loader | |
+| 3 | binding layer: symbol → real client class or a ported API | **in progress** — the page binds against the client symbol table and the runtime; unresolved or ambiguous members remain |
+| 4 | execute the JAR’s bytecode and link classes at runtime | **in progress** — `jvm/` interprets bytecode, class loading, and method dispatch; it is not a complete JVM |
+| 5 | **AppleSkin**: startup, HUD and tooltip, backed by native `FoodStats` | **verified for the paths described below** |
+| 6 | content mods: registry and asset loading | **partial** — native-backed registry reads, no general Forge registry writes or custom content pipeline |
+| 7 | launcher JAR selection and lifecycle | **available for supported paths**; JEI’s native startup gate is still preview-only |
 
 | 5b | **Mixin, without a bytecode rewriter**: a jar's `zume.mixins.json` /
 `3dskinlayers.mixins.json` read into targets, `@Inject` points and refmap names,
@@ -943,32 +960,34 @@ Run `node tools/forgejs/tools/build-jar-preview.js` and serve
 `out/forgejs-jar-preview` over HTTP. This standalone preview enables the opt-in
 native startup gate for the original JEI JAR. The gate pauses the first native
 resource refresh for pre-init and resumes the TeaVM continuation before init.
-Chromium confirmed the gate and native startup completion; on this checkpoint
-The original JEI JAR now reaches the selected client proxy, registers its
-event channel, and gets through config synchronization, including version
-markers, color rules, and native enum values. Runtime IMC and ASM annotation
-discovery let it finish pre-init, and contextual keybinds let it finish init.
-The native atlas Pre callback runs and JEI enters its starter in load-complete,
-where it gets through timing, mod aliases and progress tracking. It traverses
-the native creative tabs and vanilla item/block registries, builds firework
-variants, and registers item, fluid and enchantment ingredients. The next
-Chromium probe now passes shield decoration, shulker-box recoloring, enchantment
-recipe generation, hover-checker construction, and the immutable-table builder.
-The current load-complete blocker is an unbound `java.util.List.iterator()` call
-after 731,518 interpreted calls. The failing receiver is a native Guava
-`ComparatorOrdering`, not a list; adding a fake iterator would hide the actual
-receiver mismatch. Mod resource
-packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
-registration and inbound client events, not outbound Forge packet delivery. The regular
-launcher configuration does not enable the gate yet.
+In Chromium, the original JAR reaches pre-init and init, runs the native atlas
+callbacks, and enters load-complete. It enumerates vanilla item, fluid and
+enchantment ingredients and processes recipes through JEI's registry. The
+previous `List.iterator()` error was caused by `NonNullList.from` binding to a
+same-named Guava method outside the requested class. The bridge now selects
+`NonNullList` factories by descriptor and uses the native array-backed list
+for `from`, preserving its backing array rather than substituting a JS list.
 
-### Compatibility batches to revisit
+The current blocker is `java.util.regex.Pattern.compile(String)` during
+ingredient indexing, after **748,083 interpreted calls**. That is not a
+successful JEI launch. Mod resource packs and custom sprite loading are still
+unverified for this preview. The event channel supports registration and
+inbound client events, not outbound Forge packet delivery. The regular
+launcher does not enable the preview gate.
+
+To verify the related code outside Chromium, run `npm run test:forgejs` and
+`node tests/forgejs-page.test.js`. The page tests exercise all three
+`NonNullList` factory forms, check array aliasing and null/size errors, and
+ensure an unrelated `Ordering.from` cannot satisfy a missing list factory.
+
+### Ported batches and remaining gaps
 
 JEI is an integration check, not the definition of the API surface. The array
-batch now covers primitive `Arrays.copyOf`, `copyOfRange`, `fill` and `equals`,
-plus the erased object-array copy/fill overloads. The native bridge accepts
-non-long primitive arrays. This is not all of `Arrays`: typed object copies,
-object equality, long-array marshalling, sorting and search remain separate work.
+batch covers primitive `Arrays.copyOf`, `copyOfRange`, `fill` and `equals`,
+plus erased object-array copy/fill overloads. The native bridge marshals
+reference arrays and primitive arrays; long-array interop has not been exercised
+end to end here. This is not all of `Arrays`: typed object copies, object
+equality, sorting and search remain separate work.
 
 The fluid data batch covers isolated registry defaults and lookups, vanilla
 water/lava properties, custom fluid registration, and FluidStack copy, comparison
@@ -993,8 +1012,9 @@ iterators, and typed array allocation are still missing.
 
 The collection copy/view batch adds Java iterator-based copy constructors,
 Guava ImmutableMap copy and bulk builder operations, and read-only live
-collection/list/set wrappers. Unmodifiable maps and full list-iterator and
-spliterator support are still outside this batch.
+collection/list/set wrappers. A later batch added an unmodifiable map wrapper
+with live reads and snapshot traversal. Full list-iterator and spliterator
+coverage still remains.
 
 The JVM long batch preserves exact classfile literals, signed 64-bit arithmetic,
 wide locals, long field and array operations, and two-slot method arguments.
@@ -1064,7 +1084,7 @@ The Guava immutable table, list, and set batches and JVM/client thread work do
 not change the Forge source-file count. These ports cover builders and snapshots,
 ordered table queries, list traversal, and set deduplication; they are not full
 Guava implementations.
-The inventory starts with 40 fully qualified top-level Forge names matched in
+The pre-event inventory starts with 40 fully qualified top-level Forge names matched in
 runtime/bridge source, excludes the referenced-only `IFluidHandlerItem`, and
 adds `Fluid`, `FluidStack` and six brewing types whose names are assembled from
 prefixes. Minecraft patches and non-Forge library shims are not counted.

@@ -193,8 +193,10 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
     const allow = local.getStatic(base + '$Result', 'ALLOW', '');
     local.invoke({ kind: 'invokevirtual', owner: base, name: 'setResult', desc: '(Lnet/minecraftforge/fml/common/eventhandler/Event$Result;)V',
         receiver: crop, args: [allow] });
-    check('block event mutations retain original state and keep result separate from cancellation',
-        fluid.getOriginalState() === state && fluid.getNewState() === data && crop.hasResult() && !crop.isCancelable() && crop.getResult() === 'ALLOW');
+    const rebound = local.invoke({ kind: 'invokevirtual', owner: worldPrefix + 'BlockEvent$CropGrowEvent$Pre', name: 'getResult',
+        desc: '()Lnet/minecraftforge/fml/common/eventhandler/Event$Result;', receiver: crop });
+    check('block event mutations retain original state and keep a typed result when called on a subclass',
+        fluid.getOriginalState() === state && fluid.getNewState() === data && crop.hasResult() && !crop.isCancelable() && rebound === allow);
     const note = worldPrefix + 'NoteBlockEvent';
     const played = make(note + '$Play', blockArgs + 'II', world, pos, state, 14, -1);
     const high = local.getStatic(note + '$Octave', 'HIGH', '');

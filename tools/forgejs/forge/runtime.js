@@ -1312,9 +1312,13 @@ function createRuntime(opts = {}) {
         return gameplayEnum[args[0]];
       }
     }
-    if (owner === GAMEPLAY_EVENTS.ROOT && receiver instanceof Event) {
-      if (spec.name === 'getResult') return gameplayResults[receiver.getResult()];
-      if (spec.name === 'setResult') { receiver.setResult(args[0]?.$enumName ?? args[0]); return; }
+    if (receiver instanceof Event && spec.kind !== 'invokestatic') {
+      const result = 'Lnet/minecraftforge/fml/common/eventhandler/Event$Result;';
+      if (spec.name === 'getResult' && spec.desc === '()' + result) return gameplayResults[receiver.getResult()];
+      if (spec.name === 'setResult' && spec.desc === '(' + result + ')V') {
+        receiver.setResult(args[0]?.$enumName ?? args[0]);
+        return;
+      }
     }
 
     /* A mixin's handler runs with the *target object* as `this`, which is Mixin's

@@ -848,7 +848,12 @@
           return writeStack(stack, newCompound());
         }, 'native stack NBT serialization');
       }
+      var nonNullList = window.ForgeJS.require('tools/forgejs/forge/native-non-null-list.js');
       runtime.client.useStaticResolver(function (owner, member, spelled, descriptor) {
+        if (owner === nonNullList.OWNER && descriptor && descriptor.endsWith(')Lnet/minecraft/util/NonNullList;')) {
+          // Don't let the cross-class name fallback pick a Guava `from` overload.
+          return nonNullList.resolveNonNullListFactory(bridge.lookup, resolve.toNativeArgument, spelled || member, descriptor);
+        }
         if (owner === 'net.minecraft.client.Minecraft' && ['isCallingFromMinecraftThread', 'func_152345_ab'].includes(member) && descriptor === '()Z') {
           var currentThread = bridge.lookup('jl_Thread_currentThread');
           if (bridge.startup && typeof currentThread === 'function') return function () {
