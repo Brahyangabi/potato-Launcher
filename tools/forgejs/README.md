@@ -949,7 +949,8 @@ event channel, and gets through config synchronization, including version
 markers, color rules, and native enum values. Runtime IMC and ASM annotation
 discovery let it finish pre-init, and contextual keybinds let it finish init.
 The native atlas Pre callback runs and JEI enters its starter in load-complete,
-where it currently stops at Guava `Stopwatch.createUnstarted()`. Mod resource
+where it gets through timing, mod aliases and progress tracking, then stops on
+a null creative tab while collecting vanilla ingredients. Mod resource
 packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.

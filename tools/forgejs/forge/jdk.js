@@ -257,6 +257,44 @@ class ImmutableMapBuilder {
   }
 }
 
+class ImmutableMultimap {
+  constructor(groups, unique) {
+    const View = unique ? ImmutableSetView : ImmutableListView;
+    this.empty = new View([]);
+    this.groups = new ImmutableJavaMap(groups.map(([key, values]) => [key, new View(values)]));
+    this.count = groups.reduce((total, [, values]) => total + values.length, 0);
+  }
+  get(key) { return this.groups.get(key) || this.empty; }
+  containsKey(key) { return this.groups.containsKey(key); }
+  asMap() { return this.groups; }
+  keySet() { return this.groups.keySet(); }
+  size() { return this.count; }
+  isEmpty() { return this.count === 0; }
+}
+
+class ImmutableMultimapBuilder {
+  constructor(unique) { this.unique = unique; this.groups = []; }
+  put(key, value) {
+    if (key == null || value == null) throw new Error('java.lang.NullPointerException: ImmutableMultimap entry');
+    let group = this.groups.find(([other]) => sameMapKey(key, other));
+    if (!group) { group = [key, []]; this.groups.push(group); }
+    if (!this.unique || !group[1].some(other => sameMapKey(value, other))) group[1].push(value);
+    return this;
+  }
+  build() { return new ImmutableMultimap(this.groups, this.unique); }
+}
+
+function immutableMultimapFactories(unique) {
+  return {
+    builder: () => new ImmutableMultimapBuilder(unique),
+    of: (...pairs) => {
+      const builder = new ImmutableMultimapBuilder(unique);
+      for (let i = 0; i < pairs.length; i += 2) builder.put(pairs[i], pairs[i + 1]);
+      return builder.build();
+    }
+  };
+}
+
 /* `new DecimalFormat("#.##")` is how mods pretty-print numbers; `StringBuilder`
  * is how they build strings. Both are plain JS underneath. */
 class JavaDecimalFormat {
@@ -602,6 +640,7 @@ const CLASSES = {
   'java.util.concurrent.atomic.AtomicBoolean': JavaAtomic,
   'java.util.concurrent.atomic.AtomicReference': JavaAtomic,
   'java.util.HashMap': JavaMap,
+  'java.util.IdentityHashMap': JavaMap, // JS Map compares object keys by identity.
   'java.util.EnumMap': JavaEnumMap,
   'java.util.Map': JavaMap,
   'java.util.LinkedHashMap': JavaMap,
@@ -814,6 +853,9 @@ const guavaItems = args => {
 };
 
 const GUAVA_STATIC_METHODS = {
+  'com.google.common.collect.ImmutableMultimap': immutableMultimapFactories(false),
+  'com.google.common.collect.ImmutableListMultimap': immutableMultimapFactories(false),
+  'com.google.common.collect.ImmutableSetMultimap': immutableMultimapFactories(true),
   'com.google.common.collect.ImmutableMap': {
     builder: () => new ImmutableMapBuilder(),
     of: (...entries) => {

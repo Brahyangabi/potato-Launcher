@@ -14,6 +14,8 @@
 
 const { Configuration, ConfigCategory, Property } = require('./config');
 const { NetworkRegistry, SimpleNetworkWrapper, FMLEventChannel } = require('./network');
+const { OWNER: PROGRESS_OWNER, BAR: PROGRESS_BAR, createProgressManager } = require('./progress');
+const { Stopwatch, TIME_UNIT } = require('./stopwatch');
 const { createAsmDataTable } = require('./asm-data');
 const { TYPES: IMC_TYPES, createRuntimeMailbox } = require('./inter-mod-comms');
 const JDK_COLLECTIONS = require('./jdk');
@@ -83,6 +85,7 @@ const makeEnum = (typeName, names) => {
 };
 
 const ENUMS = {
+  'java.util.concurrent.TimeUnit': TIME_UNIT,
   'net.minecraftforge.fml.relauncher.Side': SIDE,
   'net.minecraftforge.fml.common.gameevent.TickEvent$Phase': makeEnum('Phase', ['START', 'END']),
   'net.minecraftforge.fml.common.gameevent.TickEvent$Type': makeEnum('Type', ['WORLD', 'PLAYER', 'CLIENT', 'SERVER', 'RENDER']),
@@ -323,6 +326,8 @@ function createRuntime(opts = {}) {
    * passes the seam in, and this runtime never reaches for the client itself. */
   const glc = opts.gl || null;
   const bus = opts.bus || new EventBus();
+  const progress = createProgressManager(() => typeof performance === 'object' ? performance.now() : Date.now(),
+    message => { if (typeof log.debug === 'function') log.debug(message); });
   const loadedMods = new Set((opts.loadedMods || []).map(m => String(m).toLowerCase()));
   const modContainers = new Map();
   const modInstances = new WeakMap();
@@ -1220,11 +1225,50 @@ function createRuntime(opts = {}) {
       }
     }
 
+    if (owner === PROGRESS_OWNER && spec.kind === 'invokestatic') {
+      if (spec.name === 'push' && ['(Ljava/lang/String;I)' + PROGRESS_BAR,
+          '(Ljava/lang/String;IZ)' + PROGRESS_BAR].includes(spec.desc)) return progress.push(...args);
+      if (spec.name === 'pop' && spec.desc === '(' + PROGRESS_BAR + ')V') return progress.pop(args[0]);
+      if (spec.name === 'barIterator' && spec.desc === '()Ljava/util/Iterator;') return progress.barIterator();
+    }
+
+    if (owner === 'com.google.common.base.Stopwatch' && spec.kind === 'invokestatic' &&
+        ['createStarted', 'createUnstarted'].includes(spec.name) && spec.desc === '()Lcom/google/common/base/Stopwatch;') {
+      const watch = new Stopwatch();
+      return spec.name === 'createStarted' ? watch.start() : watch;
+    }
+
+    if (owner === 'com.google.common.base.Preconditions' && spec.kind === 'invokestatic' &&
+        ['checkState', 'checkArgument'].includes(spec.name) && ['(Z)V', '(ZLjava/lang/Object;)V'].includes(spec.desc)) {
+      if (!args[0]) throw new JavaThrowable(spec.name === 'checkState' ? 'java.lang.IllegalStateException' :
+        'java.lang.IllegalArgumentException', args.length > 1 ? String(args[1]) : undefined);
+      return;
+    }
+
     if (owner === 'com.google.common.base.Preconditions' && spec.kind === 'invokestatic' &&
         spec.name === 'checkNotNull' && ['(Ljava/lang/Object;)Ljava/lang/Object;',
           '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;'].includes(spec.desc)) {
       if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException', args.length > 1 ? String(args[1]) : undefined);
       return args[0];
+    }
+
+    if (receiver && spec.kind !== 'invokestatic' && spec.name === 'putAll' &&
+        /^com\.google\.common\.collect\.Immutable(?:Set|List)?Multimap\$Builder$/.test(owner) &&
+        spec.desc.endsWith(')L' + owner.replace(/\./g, '/') + ';')) {
+      const values = args[1];
+      if (spec.desc.startsWith('(Ljava/lang/Object;Ljava/lang/Iterable;)')) {
+        if (values == null) throw new JavaThrowable('java.lang.NullPointerException');
+        const iterator = invoke({ kind: 'invokeinterface', owner: 'java.lang.Iterable', name: 'iterator',
+          desc: '()Ljava/util/Iterator;', receiver: values });
+        const step = (name, desc) => invoke({ kind: 'invokeinterface', owner: 'java.util.Iterator', name, desc, receiver: iterator });
+        while (step('hasNext', '()Z')) receiver.put(args[0], step('next', '()Ljava/lang/Object;'));
+        return receiver;
+      }
+      if (spec.desc.startsWith('(Ljava/lang/Object;[Ljava/lang/Object;)')) {
+        if (values == null) throw new JavaThrowable('java.lang.NullPointerException');
+        for (const value of values.data || values) receiver.put(args[0], value);
+        return receiver;
+      }
     }
 
     if (owner === 'com.google.common.collect.ImmutableList' && spec.kind === 'invokestatic' && spec.name === 'of' &&

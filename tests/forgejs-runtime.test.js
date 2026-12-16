@@ -664,6 +664,44 @@ check('a thrown java object is reported by type and text',
 check('and it is still a java exception, so a report can tell it apart',
     /^java exception/.test(refusal.message), refusal.message);
 
+{
+    const assert = require('node:assert/strict');
+    const { Stopwatch, TIME_UNIT } = require('../tools/forgejs/forge/stopwatch');
+    let now = 0;
+    const watch = new Stopwatch(() => now).start();
+    now = 1500000;
+    watch.stop();
+    now = 8000000;
+    assert.throws(() => watch.stop(), { $throwable: 'java.lang.IllegalStateException' });
+    check('Stopwatch truncates units and excludes stopped time', watch.elapsed(TIME_UNIT.MILLISECONDS) === 1 &&
+        watch.elapsed(TIME_UNIT.MICROSECONDS) === 1500 && watch.reset().elapsed(TIME_UNIT.NANOSECONDS) === 0);
+
+    for (const [type, count] of [['ImmutableSetMultimap', 1], ['ImmutableListMultimap', 2]]) {
+        const owner = 'com.google.common.collect.' + type;
+        const desc = 'L' + owner.replace(/\./g, '/') + ';';
+        const builderDesc = desc.slice(0, -1) + '$Builder;';
+        const builder = call(owner, 'builder', '()' + builderDesc);
+        const values = call('com.google.common.collect.ImmutableList', 'of',
+            '(Ljava/lang/Object;Ljava/lang/Object;)Lcom/google/common/collect/ImmutableList;', ['alias', 'alias']);
+        call(owner + '$Builder', 'putAll', '(Ljava/lang/Object;Ljava/lang/Iterable;)' + builderDesc, ['mod', values], builder);
+        const snapshot = call(owner + '$Builder', 'build', '()' + desc, [], builder);
+        builder.put('mod', 'later');
+        check(type + ' bulk builder preserves its collection semantics and snapshots', snapshot.size() === count &&
+            snapshot.get('mod').size() === count && snapshot.get('missing').isEmpty());
+    }
+
+    const { OWNER, BAR } = require('../tools/forgejs/forge/progress');
+    const bar = call(OWNER, 'push', '(Ljava/lang/String;I)' + BAR, ['Loading', 1]);
+    const active = () => call(OWNER, 'barIterator', '()Ljava/util/Iterator;');
+    const pop = () => call(OWNER, 'pop', '(' + BAR + ')V', [bar]);
+    assert.throws(pop, { $throwable: 'java.lang.IllegalStateException' });
+    check('Forge progress retains an unfinished bar', active().next() === bar && bar.getStep() === 0);
+    call(OWNER + '$ProgressBar', 'step', '(Ljava/lang/String;)V', ['Indexing'], bar);
+    assert.throws(() => bar.step('Overflow'), { $throwable: 'java.lang.IllegalStateException' });
+    pop();
+    check('Forge progress tracks the message and removes completed bars', bar.getMessage() === 'Indexing' && !active().hasNext());
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));
