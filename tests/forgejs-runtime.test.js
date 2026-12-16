@@ -777,6 +777,51 @@ check('and it is still a java exception, so a report can tell it apart',
     assert.throws(() => unique.entries().iterator().remove(), /UnsupportedOperationException/);
 }
 
+{
+    const { createFluids } = require('../tools/forgejs/forge/fluids');
+    const makeNBT = (data = {}) => ({ data });
+    const fluidRuntime = createFluids({
+        block: name => ({ name }), translate: key => `localized:${key}`, rarity: () => 'common',
+        nbt: (tag, method, desc, args = []) => {
+            const [key, value] = args;
+            if (method === 'copy') return makeNBT(structuredClone(tag.data));
+            if (method === 'equals') return require('node:util').isDeepStrictEqual(tag.data, key.data);
+            if (method === 'hasKey') return Object.hasOwn(tag.data, key) && (value !== 8 || typeof tag.data[key] === 'string');
+            if (method.startsWith('set')) { tag.data[key] = value; return; }
+            return tag.data[key];
+        }
+    });
+    const base = 'net.minecraftforge.fluids.';
+    const registry = fluidRuntime.methods[base + 'FluidRegistry'];
+    const { WATER, LAVA } = fluidRuntime.fields[base + 'FluidRegistry'];
+    check('vanilla fluids retain native block links, properties, and translation keys', WATER.getBlock().name === 'WATER' &&
+        LAVA.getTemperature() === 1300 && LAVA.getLuminosity() === 15 && WATER.getLocalizedName() === 'localized:tile.water.name');
+    const view = registry.getRegisteredFluids();
+    const Fluid = fluidRuntime.classes[base + 'Fluid'];
+    const custom = new Fluid('TestOil').setDensity(-10).setGaseous(true);
+    const alternate = new Fluid('testoil');
+    check('registry is live, first registration wins, and alternate stacks resolve to the default',
+        registry.registerFluid(custom) && !registry.registerFluid(alternate) && registry.isFluidRegistered(alternate) &&
+        !registry.isFluidDefault(alternate) && view.get('testoil') === custom && custom.isLighterThanAir() && custom.isGaseous());
+    const Stack = fluidRuntime.classes[base + 'FluidStack'];
+    const tag = makeNBT({ quality: 2 });
+    const stack = new Stack(alternate, 750, tag);
+    const encoded = stack.writeToNBT(makeNBT());
+    tag.data.quality = 0;
+    const load = fluidRuntime.methods[base + 'FluidStack'].loadFluidStackFromNBT;
+    const restored = load(encoded);
+    check('fluid stacks copy tags and round-trip fluid identity, amount, and tag data', restored.isFluidStackIdentical(stack) &&
+        restored.getFluid() === custom && restored.tag.data.quality === 2 && restored.copy().tag !== restored.tag);
+    check('fluid stack containment compares amounts while equality ignores them', stack.containsFluid(new Stack(stack, 500)) &&
+        stack.equals(new Stack(stack, 900)) && !stack.containsFluid(new Stack(stack, 900)));
+    check('fluid decoding rejects unknown fluid names and invalid name tags',
+        load(makeNBT({ FluidName: 'missing' })) === null && load(makeNBT({ FluidName: 42 })) === null);
+    check('fluid registrations are isolated per runtime', createRuntime().invoke({ kind: 'invokestatic',
+        owner: base + 'FluidRegistry', name: 'getFluid', desc: '(Ljava/lang/String;)Lnet/minecraftforge/fluids/Fluid;',
+        args: ['testoil'] }) == null);
+    require('node:assert/strict').throws(() => view.clear(), /UnsupportedOperationException/);
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

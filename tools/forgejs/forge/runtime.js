@@ -18,6 +18,7 @@ const { OWNER: PROGRESS_OWNER, BAR: PROGRESS_BAR, createProgressManager } = requ
 const { Stopwatch, TIME_UNIT } = require('./stopwatch');
 const { createAsmDataTable } = require('./asm-data');
 const { TYPES: IMC_TYPES, createRuntimeMailbox } = require('./inter-mod-comms');
+const { createFluids } = require('./fluids');
 const { arrayMethod } = require('./arrays');
 const JDK_COLLECTIONS = require('./jdk');
 const MINECRAFT = require('./minecraft');
@@ -335,6 +336,14 @@ function createRuntime(opts = {}) {
   const bus = opts.bus || new EventBus();
   const progress = createProgressManager(() => typeof performance === 'object' ? performance.now() : Date.now(),
     message => { if (typeof log.debug === 'function') log.debug(message); });
+  const fluids = createFluids({
+    block: name => getStatic('net.minecraft.init.Blocks', name, 'Lnet/minecraft/block/Block;'),
+    rarity: () => getStatic('net.minecraft.item.EnumRarity', 'COMMON', 'Lnet/minecraft/item/EnumRarity;'),
+    translate: key => invoke({ kind: 'invokestatic', owner: 'net.minecraft.util.text.translation.I18n',
+      name: 'translateToLocal', desc: '(Ljava/lang/String;)Ljava/lang/String;', args: [key] }),
+    nbt: (receiver, name, desc, args = []) => invoke({ kind: 'invokevirtual',
+      owner: 'net.minecraft.nbt.NBTTagCompound', receiver, name, desc, args })
+  });
   const loadedMods = new Set((opts.loadedMods || []).map(m => String(m).toLowerCase()));
   const modContainers = new Map();
   const modInstances = new WeakMap();
@@ -429,7 +438,7 @@ function createRuntime(opts = {}) {
   const javaLang = createJavaLang({
     hasClass: name => {
       if (/^java\./.test(name)) return true;
-      if (CLASSES[name] || ENUMS[name] || JDK_COLLECTIONS.CLASSES[name]
+      if (CLASSES[name] || fluids.classes[name] || fluids.fields[name] || ENUMS[name] || JDK_COLLECTIONS.CLASSES[name]
         || JDK_COLLECTIONS.STATICS[name] || MINECRAFT.CLASSES[name] || MINECRAFT.STATICS[name]) return true;
       /* Forge surface this port answers itself. `Class.forName("cpw.mods.fml.client
        * .registry.ClientRegistry")` and `ClassLoader.getResource` are how a mod asks
@@ -695,7 +704,7 @@ function createRuntime(opts = {}) {
   /* ---------- allocation ---------- */
 
   function newObject(owner) {
-    if (CLASSES[owner]) return { $new: owner };
+    if (CLASSES[owner] || fluids.classes[owner]) return { $new: owner };
     if (owner === FML_PRE_INIT || owner === FML_INIT || owner === FML_POST_INIT) return { $new: owner };
     if (owner === 'java.io.File' || files.IO[owner]) return { $new: owner };
     if (owner === 'java.lang.Thread') return { $new: owner };
@@ -773,6 +782,10 @@ function createRuntime(opts = {}) {
       attachSuperclass(holder, makeConfiguration(desc, args));
       return undefined;
     }
+    if (holder && holder.$jar && fluids.classes[owner]) {
+      attachSuperclass(holder, new fluids.classes[owner](...args));
+      return undefined;
+    }
     if (!holder || holder.$new === undefined) {
       throw new Error('runtime: construct asked to fill something that is not a new-object holder (' + owner + ')');
     }
@@ -803,8 +816,8 @@ function createRuntime(opts = {}) {
     }
     else if (VECMATH.CLASSES[owner]) built = new VECMATH.CLASSES[owner](...args);
     else if (owner === 'net.minecraftforge.common.config.Configuration') built = makeConfiguration(desc, args);
-    else if (CLASSES[owner]) {
-      const Ctor = CLASSES[owner];
+    else if (CLASSES[owner] || fluids.classes[owner]) {
+      const Ctor = CLASSES[owner] || fluids.classes[owner];
       built = new Ctor(...args);
     }
     else if (JDK_COLLECTIONS.CLASSES[owner]) {
@@ -929,6 +942,8 @@ function createRuntime(opts = {}) {
     const cls = eventClasses.get(name);
     if (cls) return value instanceof cls;
     if (value === null || value === undefined) return false;
+
+    if (fluids.classes[name] && value instanceof fluids.classes[name]) return true;
 
     /* a mixin's `implements`: the target object is that interface, because the
      * mixin added its methods to it */
@@ -1230,6 +1245,10 @@ function createRuntime(opts = {}) {
       if (spec.name === 'fetchRuntimeMessages' && spec.desc === '(Ljava/lang/Object;)Lcom/google/common/collect/ImmutableList;') {
         return imc.fetch(args[0]);
       }
+    }
+
+    if (spec.kind === 'invokestatic' && own(fluids.methods[owner], spec.name)) {
+      return fluids.methods[owner][spec.name](...args);
     }
 
     // The stock client has no Forge capability dispatcher on its ItemStacks.
@@ -1667,6 +1686,7 @@ function createRuntime(opts = {}) {
   };
 
   function getStatic(owner, name, desc) {
+    if (own(fluids.fields[owner], name) !== undefined) return fluids.fields[owner][name];
     if (name === 'TYPE' && PRIMITIVE_TYPES[owner]) return javaLang.token(PRIMITIVE_TYPES[owner]);
     if (owner === 'net.minecraftforge.common.MinecraftForge' && name === 'EVENT_BUS') return bus;
     if (owner === 'net.minecraftforge.common.MinecraftForge' && name === 'TERRAIN_GEN_BUS') return terrainBus;

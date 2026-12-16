@@ -951,8 +951,8 @@ discovery let it finish pre-init, and contextual keybinds let it finish init.
 The native atlas Pre callback runs and JEI enters its starter in load-complete,
 where it gets through timing, mod aliases and progress tracking. It traverses
 the native creative tabs and vanilla item/block registries, builds firework
-variants, and registers item ingredients. The next blocker is the Forge fluid
-registry during fluid ingredient collection. Mod resource
+variants, and registers item and fluid ingredients. The next blocker is
+`ForgeRegistries.ENCHANTMENTS` during vanilla enchantment enumeration. Mod resource
 packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.
@@ -964,6 +964,11 @@ batch now covers primitive `Arrays.copyOf`, `copyOfRange`, `fill` and `equals`,
 plus the erased object-array copy/fill overloads. The native bridge accepts
 non-long primitive arrays. This is not all of `Arrays`: typed object copies,
 object equality, long-array marshalling, sorting and search remain separate work.
+
+The fluid data batch covers isolated registry defaults and lookups, vanilla
+water/lava properties, custom fluid registration, and FluidStack copy, comparison
+and NBT persistence. Registration events, Forge world remapping, Forge universal
+buckets, vanilla bucket adapters and capability providers are not implemented.
 
 Earlier startup bridges are still partial. The item/block registry adapters
 provide enumeration and native reverse lookup, not the Forge registration,
