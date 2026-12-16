@@ -952,7 +952,7 @@ The native atlas Pre callback runs and JEI enters its starter in load-complete,
 where it gets through timing, mod aliases and progress tracking. It traverses
 the native creative tabs and vanilla item/block registries, builds firework
 variants, and registers item, fluid and enchantment ingredients. The next
-blocker is a JAR-defined list calling the concrete `ArrayList` superclass constructor during recipe indexing. Mod resource
+blocker is the missing fastutil `Int2BooleanArrayMap` during fuel recipe indexing. Mod resource
 packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.
@@ -1017,3 +1017,9 @@ batch covers mutable and immutable pairs and their Map.Entry methods.
 The Java 8 collection defaults batch adds filtering, traversal, replacement and
 comparator sorting, plus Map compute, merge, conditional updates and traversal.
 Concurrent map atomicity and iterator fail-fast behavior are not modeled.
+
+Constructor method references now allocate through the interpreter, and JAR
+subclasses of the supported concrete collections retain Java state and their
+virtual method shims. The furnace batch exposes the native smelting map, follows
+Forge's conflicting input rule, and resolves experience through item overrides
+and native recipe data.

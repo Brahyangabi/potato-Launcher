@@ -29,6 +29,7 @@ const ENTRIES = [
   'tools/forgejs/forge/arrays.js',
   'tools/forgejs/forge/collection-defaults.js',
   'tools/forgejs/forge/ingredients.js',
+  'tools/forgejs/forge/furnace-recipes.js',
   'tools/forgejs/forge/pairs.js',
   'tools/forgejs/forge/preconditions.js',
   'tools/forgejs/forge/abstract-collections.js',

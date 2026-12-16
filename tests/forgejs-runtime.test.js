@@ -1064,6 +1064,42 @@ check('and it is still a java exception, so a report can tell it apart',
         m('remove', '(' + O + O + ')Z', 'null', 4) && map.isEmpty());
 }
 
+{
+    const { JarModule } = require('../tools/forgejs/jvm/bind');
+    const local = createRuntime();
+    const jar = new JarModule({ runtime: local });
+    const make = (name, desc, captured) => jar.lambdaOf({ name: 'get', desc: '()Ljava/util/function/Supplier;',
+        bootstrap: { args: [null, { kind: 8, owner: name, name: '<init>', desc }] } }, captured);
+    const listFactory = make('java.util.ArrayList', '(I)V', [4]);
+    const first = listFactory.get(), second = listFactory.get();
+    first.add('first');
+    check('constructor references allocate a new object for each call and keep captured arguments',
+        first !== second && first.get(0) === 'first' && second.isEmpty() &&
+        make('java.lang.StringBuilder', '(Ljava/lang/String;)V', ['captured']).get().toString() === 'captured');
+    for (const [owner, type] of [['java.util.ArrayList', 'java.util.List'], ['java.util.LinkedHashSet', 'java.util.Set'], ['java.util.HashMap', 'java.util.Map']]) {
+        const holder = Object.assign(Object.create({ $overridden() { return 'JAR'; } }), { $jar: 'example.Collection', $fields: new Map([['field', 3]]) });
+        local.construct(holder, owner, '()V', []);
+        check('runtime collection superclass keeps JAR identity and shims: ' + owner,
+            local.isInstance(holder, type) && holder.$overridden() === 'JAR' && holder.$fields.get('field') === 3 && holder.isEmpty());
+    }
+
+    const { createFurnaceRecipes } = require('../tools/forgejs/forge/furnace-recipes');
+    const furnace = { recipes: new Map(), xp: new Map() };
+    const matches = (_furnace, a, b) => a.item === b.item && (b.damage === 32767 || a.damage === b.damage);
+    const api = createFurnaceRecipes({ smelting: f => f.recipes, experience: f => f.xp,
+        result: (f, input) => [...f.recipes].find(([key]) => matches(f, input, key))?.[1], empty: value => value == null,
+        add: (f, input, output, xp) => { f.recipes.set(input, output); f.xp.set(output, xp); },
+        itemExperience: output => output.experience ?? -1, matches, entries: map => map, unwrapExperience: value => value });
+    const iron = { item: 'iron', damage: 0 };
+    api.addSmeltingRecipe(furnace, { item: 'ore', damage: 32767 }, iron, 0.7);
+    api.addSmeltingRecipe(furnace, { item: 'ore', damage: 2 }, { item: 'wrong' }, 1.0);
+    check('furnace map is live and registration keeps the first wildcard match',
+        api.getSmeltingList(furnace) === furnace.recipes && furnace.recipes.size === 1 && [...furnace.recipes.values()][0] === iron);
+    check('furnace experience observes item overrides then registered values and zero fallback',
+        api.getSmeltingExperience(furnace, iron) === 0.7 && api.getSmeltingExperience(furnace, { ...iron, experience: 2 }) === 2 &&
+        api.getSmeltingExperience(furnace, { item: 'other' }) === 0);
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

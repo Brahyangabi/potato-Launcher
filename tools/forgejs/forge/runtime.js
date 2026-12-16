@@ -21,6 +21,7 @@ const { TYPES: IMC_TYPES, createRuntimeMailbox } = require('./inter-mod-comms');
 const { BASES: ABSTRACT_COLLECTIONS, abstractMethod, isAbstractCollectionType } = require('./abstract-collections');
 const { createRegistryView } = require('./registry-view');
 const { createCollectionDefaults } = require('./collection-defaults');
+const { createFurnaceRecipes } = require('./furnace-recipes');
 const { createPairs } = require('./pairs');
 const { createIngredients } = require('./ingredients');
 const { precondition } = require('./preconditions');
@@ -786,7 +787,11 @@ function createRuntime(opts = {}) {
   }
 
   function attachSuperclass(holder, parent) {
-    Object.setPrototypeOf(holder, Object.getPrototypeOf(parent));
+    const ownPrototype = Object.getPrototypeOf(holder);
+    // Keep the JAR's TeaVM-facing virtual shims while inheriting runtime storage and methods.
+    const prototype = Object.create(Object.getPrototypeOf(parent));
+    if (ownPrototype) Object.defineProperties(prototype, Object.getOwnPropertyDescriptors(ownPrototype));
+    Object.setPrototypeOf(holder, prototype);
     Object.defineProperties(holder, Object.getOwnPropertyDescriptors(parent));
   }
 
@@ -814,6 +819,10 @@ function createRuntime(opts = {}) {
   function mapPair(entry) {
     if (entry == null) throw new JavaThrowable('java.lang.NullPointerException');
     return ['getKey', 'getValue'].map(name => collectionCall(entry, 'java.util.Map$Entry', name, '()Ljava/lang/Object;'));
+  }
+
+  function concreteCollection(owner) {
+    return /^java\.util\.(?:ArrayList|LinkedList|HashSet|LinkedHashSet|HashMap|LinkedHashMap|IdentityHashMap|EnumMap|concurrent\.ConcurrentHashMap)$/.test(owner);
   }
 
   function construct(holder, owner, desc, args) {
@@ -859,6 +868,12 @@ function createRuntime(opts = {}) {
     if (holder && holder.$jar && fluids.classes[owner]) {
       attachSuperclass(holder, new fluids.classes[owner](...args));
       return undefined;
+    }
+    if (holder && holder.$jar && concreteCollection(owner)) {
+      const parent = { $new: owner };
+      construct(parent, owner, desc, args);
+      attachSuperclass(holder, parent.$instance);
+      return;
     }
     if (!holder || holder.$new === undefined) {
       throw new Error('runtime: construct asked to fill something that is not a new-object holder (' + owner + ')');
@@ -1047,6 +1062,12 @@ function createRuntime(opts = {}) {
       }
     }
 
+    if (value.$jar && concreteCollection(value.$javaClass)) {
+      const shape = value instanceof JavaList ? ['java.util.List', 'java.util.AbstractList', 'java.util.Collection', 'java.lang.Iterable'] :
+        value instanceof JDK_COLLECTIONS.JavaSet ? ['java.util.Set', 'java.util.AbstractSet', 'java.util.Collection', 'java.lang.Iterable'] :
+        ['java.util.Map', 'java.util.AbstractMap'];
+      if ([value.$javaClass, 'java.lang.Object', ...shape].includes(name)) return true;
+    }
     if (jarModule && value.$jar) {
       let model = jarModule.classes.get(String(value.$jar).replace(/\//g, '.'));
       let guard = 0;
@@ -1976,6 +1997,7 @@ function createRuntime(opts = {}) {
         'Lnet/minecraftforge/registries/IForgeRegistry;', view);
       return view;
     },
+    createFurnaceRecipes,
     createIngredients: access => createIngredients(access),
     collectionItems,
     classToken,

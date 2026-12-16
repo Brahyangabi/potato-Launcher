@@ -363,6 +363,12 @@ class JarModule {
     };
     target[String(indy.name)] = (...passed) => {
       const list = closed.concat(passed);
+      if (impl.kind === 8) { // REF_newInvokeSpecial: a constructor reference allocates first
+        const instance = this.host().newObject(impl.owner);
+        this.invokeFromHost({ owner: impl.owner, name: '<init>', desc: impl.desc, args: list,
+          receiver: instance, kind: 'invokespecial' });
+        return unwrap(instance);
+      }
       if (kind === 'invokestatic') {
         return unwrap(this.invokeFromHost({ owner: impl.owner, name: impl.name, desc: impl.desc, args: list, kind }));
       }

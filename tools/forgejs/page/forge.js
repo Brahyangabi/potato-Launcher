@@ -693,6 +693,37 @@
           return [tab];
         }, 'native item creative tab');
       }
+      var furnaceOwner = 'net.minecraft.item.crafting.FurnaceRecipes';
+      var furnaceResult = bridge.lookup('nmic_FurnaceRecipes_getSmeltingResult');
+      var furnaceAdd = bridge.lookup('nmic_FurnaceRecipes_addSmeltingRecipe');
+      var furnaceMatches = bridge.lookup('nmic_FurnaceRecipes_compareItemStacks');
+      var stackEmpty = bridge.lookup('nmi_ItemStack_func_190926_b');
+      var stackItem = bridge.lookup('nmi_ItemStack_getItem');
+      var floatValue = bridge.lookup('jl_Float_floatValue');
+      var mapEntries = bridge.lookup('ju_HashMap_entrySet');
+      if ([furnaceResult, furnaceAdd, furnaceMatches, stackEmpty, stackItem, floatValue, mapEntries]
+          .every(function (fn) { return typeof fn === 'function'; })) {
+        var itemType = 'net.minecraft.item.Item';
+        if (!resolve(itemType, 'getSmeltingExperience', 'getSmeltingExperience', '(Lnet/minecraft/item/ItemStack;)F')) {
+          mount(itemType, 'getSmeltingExperience', function () { return -1; }, 'Forge default XP override sentinel');
+        }
+        var furnaceRecipes = runtime.createFurnaceRecipes({
+          smelting: function (furnace) { return furnace.$smeltingList; },
+          experience: function (furnace) { return furnace.$experienceList; },
+          result: furnaceResult, empty: stackEmpty, add: furnaceAdd, matches: furnaceMatches,
+          itemExperience: function (stack) {
+            return runtime.invoke({ kind: 'invokevirtual', owner: itemType, name: 'getSmeltingExperience',
+              desc: '(Lnet/minecraft/item/ItemStack;)F', receiver: stackItem(stack), args: [stack] });
+          },
+          entries: function* (map) {
+            for (var entry of runtime.collectionItems(mapEntries(map))) yield [entry.$getKey(), entry.$getValue()];
+          },
+          unwrapExperience: floatValue
+        });
+        mount(furnaceOwner, 'getSmeltingList', furnaceRecipes.getSmeltingList, 'native furnace map');
+        mount(furnaceOwner, 'getSmeltingExperience', furnaceRecipes.getSmeltingExperience, 'Forge furnace XP');
+        mount(furnaceOwner, 'addSmeltingRecipe', furnaceRecipes.addSmeltingRecipe, 'Forge furnace conflict check');
+      }
       var ingredientOwner = 'net.minecraft.item.crafting.Ingredient';
       var ingredientRaw = bridge.lookup('nmic_Ingredient_func_193365_a');
       var ingredientCreate = bridge.lookup('nmic_Ingredient__init_0');
