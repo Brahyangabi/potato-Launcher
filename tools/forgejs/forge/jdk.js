@@ -77,7 +77,10 @@ class JavaList {
     this.items = Array.isArray(items) ? items.slice() : (items ? [...items] : []);
   }
   add(value) { this.items.push(value); return true; }
-  addAt(index, value) { this.items.splice(index, 0, value); }
+  addAt(index, value) {
+    if (index < 0 || index > this.items.length) throw new Error('java.lang.IndexOutOfBoundsException');
+    this.items.splice(index, 0, value);
+  }
   get(index) { return index >= 0 && index < this.items.length ? this.items[index] : null; }
   set(index, value) {
     if (index < 0 || index >= this.items.length) throw new Error('java.lang.IndexOutOfBoundsException');
@@ -85,7 +88,10 @@ class JavaList {
     this.items[index] = value;
     return previous;
   }
-  removeAt(index) { return this.items.splice(index, 1)[0]; }
+  removeAt(index) {
+    if (index < 0 || index >= this.items.length) throw new Error('java.lang.IndexOutOfBoundsException');
+    return this.items.splice(index, 1)[0];
+  }
   remove(value) {
     const at = this.items.indexOf(value);
     if (at < 0) return false;

@@ -926,3 +926,13 @@ Chromium smoke test, moving and jumping in a real singleplayer world increased
 server exhaustion from zero and the client HUD grew an 11-pixel underlay.
 These hooks are not a full Forge server lifecycle or network stack: client-to-server messages, broadcasts, mod handshakes, and
 Realms servers are not added by this feature.
+
+### Shared Java collection compatibility
+
+Indexed `List.add` and `List.remove` dispatch by JVM descriptor rather than
+falling through to the element overload. Object arrays (including TeaVM
+backing arrays) and collections support sequential, single-use streams with
+lazy map/filter/sort, short-circuit matching, `findFirst`, and the `toList`
+collector. Callbacks dispatch through the same JVM interface path as other
+mod calls. This is not the full Java streams API (for example, primitive
+streams and arbitrary collectors are not covered).

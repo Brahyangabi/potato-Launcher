@@ -1100,8 +1100,23 @@ function createRuntime(opts = {}) {
       if (answer && answer.handled) return answer.value;
     }
 
-    if (owner === 'java.util.Arrays' && spec.name === 'stream') {
-      return javaLang.streamOf(args[0]);
+    if (owner === 'java.util.Arrays' && spec.kind === 'invokestatic' && spec.name === 'stream' &&
+        spec.desc === '([Ljava/lang/Object;)Ljava/util/stream/Stream;') return javaLang.streamOf(args[0]);
+    if (owner === 'java.util.stream.Collectors' && spec.kind === 'invokestatic' && spec.name === 'toList' &&
+        spec.desc === '()Ljava/util/stream/Collector;') return { $collect: items => new JavaList([...items]) };
+    if (receiver != null && spec.kind !== 'invokestatic' &&
+        ['java.util.Collection', 'java.util.List', 'java.util.Set', 'java.util.ArrayList'].includes(owner) &&
+        spec.name === 'stream' && spec.desc === '()Ljava/util/stream/Stream;') {
+      return javaLang.streamOf(function* () {
+        const iterator = invoke({ kind: 'invokeinterface', owner: 'java.util.Collection', name: 'iterator',
+          desc: '()Ljava/util/Iterator;', receiver });
+        const step = (name, desc) => invoke({ kind: 'invokeinterface', owner: 'java.util.Iterator', name, desc, receiver: iterator });
+        while (step('hasNext', '()Z')) yield step('next', '()Ljava/lang/Object;');
+      });
+    }
+    if (receiver instanceof JavaList && spec.kind !== 'invokestatic') {
+      if (spec.name === 'add' && spec.desc === '(ILjava/lang/Object;)V') return receiver.addAt(...args);
+      if (spec.name === 'remove' && spec.desc === '(I)Ljava/lang/Object;') return receiver.removeAt(args[0]);
     }
 
     /* Forge's keybind registry, in every spelling a 1.12.2-era jar may have been

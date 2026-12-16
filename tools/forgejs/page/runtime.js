@@ -6364,45 +6364,85 @@
       return { handled: false };
     }
 
-    /* ---------- Arrays.stream(...).anyMatch(predicate) ---------- */
-
-    /**
-     * The one `java.util.stream` shape that shows up in a probe: walk an array with a
-     * predicate and answer whether any element matches.
-     *
-     * The predicate is the jar's own lambda, so it is called through the ordinary
-     * seam, which is what makes `invokeinterface Predicate.test` land on jar code.
-     */
     function streamOf(values) {
-      const items = Array.isArray(values) ? values.slice() : (values && values.items ? values.items.slice() : []);
-      const api = {
-        $stream: items,
-        anyMatch: predicate => {
-          if (!call) return false;
-          for (const item of items) {
-            const answer = call({
-              kind: 'invokeinterface', owner: 'java.util.function.Predicate', name: 'test',
-              desc: '(Ljava/lang/Object;)Z', args: [item], receiver: predicate
-            });
-            if (answer) return true;
-          }
-          return false;
-        },
-        allMatch: predicate => {
-          if (!call) return true;
-          for (const item of items) {
-            if (!call({
-              kind: 'invokeinterface', owner: 'java.util.function.Predicate', name: 'test',
-              desc: '(Ljava/lang/Object;)Z', args: [item], receiver: predicate
-            })) return false;
-          }
-          return true;
-        },
-        count: () => items.length,
-        findAny: () => ({ $optional: items.length ? items[0] : null, isPresent: () => items.length > 0, get: () => items[0] }),
-        toArray: () => items.slice()
+      const source = typeof values === 'function' ? values : () => {
+        const items = values?.data || values?.items || values;
+        return items[Symbol.iterator]();
       };
-      return api;
+      const callback = (owner, name, desc, receiver, args) => call({
+        kind: 'invokeinterface', owner, name, desc, receiver, args
+      });
+      const fn = (type, name, result, receiver, item) => callback('java.util.function.' + type,
+        name, '(Ljava/lang/Object;)' + result, receiver, [item]);
+      const test = (predicate, value) => fn('Predicate', 'test', 'Z', predicate, value);
+      const notNull = value => {
+        if (value == null) throw new JavaThrowable('java.lang.NullPointerException');
+        return value;
+      };
+      function stage(iterate) {
+        let consumed = false;
+        function take() {
+          if (consumed) throw new JavaThrowable('java.lang.IllegalStateException', 'stream has already been operated upon or closed');
+          consumed = true;
+          return iterate;
+        }
+        return {
+          filter(predicate) {
+            notNull(predicate);
+            const upstream = take();
+            return stage(function* () { for (const value of upstream()) if (test(predicate, value)) yield value; });
+          },
+          map(mapper) {
+            notNull(mapper);
+            const upstream = take();
+            return stage(function* () {
+              for (const value of upstream()) yield fn('Function', 'apply', 'Ljava/lang/Object;', mapper, value);
+            });
+          },
+          sorted(...args) {
+            const comparator = args.length ? notNull(args[0]) : null;
+            const upstream = take();
+            return stage(function* () {
+              const items = Array.from(upstream());
+              items.sort((a, b) => comparator ? callback('java.util.Comparator', 'compare',
+                '(Ljava/lang/Object;Ljava/lang/Object;)I', comparator, [a, b]) : callback('java.lang.Comparable',
+                'compareTo', '(Ljava/lang/Object;)I', a, [b]));
+              yield* items;
+            });
+          },
+          anyMatch(predicate) {
+            notNull(predicate);
+            for (const value of take()()) if (test(predicate, value)) return true;
+            return false;
+          },
+          noneMatch(predicate) { return !this.anyMatch(predicate); },
+          allMatch(predicate) {
+            notNull(predicate);
+            for (const value of take()()) if (!test(predicate, value)) return false;
+            return true;
+          },
+          findFirst() {
+            for (const value of take()()) {
+              notNull(value);
+              return { $optional: value, isPresent: () => true, get: () => value,
+                ifPresent: consumer => fn('Consumer', 'accept', 'V', notNull(consumer), value) };
+            }
+            return { $optional: null, isPresent: () => false, ifPresent() {}, get() {
+              throw new JavaThrowable('java.util.NoSuchElementException', 'No value present');
+            } };
+          },
+          findAny() { return this.findFirst(); },
+          count() { let count = 0; for (const _ of take()()) count++; return count; },
+          toArray() { return Array.from(take()()); },
+          collect(collector) {
+            notNull(collector);
+            if (typeof collector.$collect !== 'function') throw new JavaThrowable('java.lang.UnsupportedOperationException', 'collector not implemented');
+            return collector.$collect(take()());
+          }
+        };
+      }
+      if (values == null) throw new JavaThrowable('java.lang.NullPointerException');
+      return stage(source);
     }
 
     return {
@@ -6504,7 +6544,10 @@
       this.items = Array.isArray(items) ? items.slice() : (items ? [...items] : []);
     }
     add(value) { this.items.push(value); return true; }
-    addAt(index, value) { this.items.splice(index, 0, value); }
+    addAt(index, value) {
+      if (index < 0 || index > this.items.length) throw new Error('java.lang.IndexOutOfBoundsException');
+      this.items.splice(index, 0, value);
+    }
     get(index) { return index >= 0 && index < this.items.length ? this.items[index] : null; }
     set(index, value) {
       if (index < 0 || index >= this.items.length) throw new Error('java.lang.IndexOutOfBoundsException');
@@ -6512,7 +6555,10 @@
       this.items[index] = value;
       return previous;
     }
-    removeAt(index) { return this.items.splice(index, 1)[0]; }
+    removeAt(index) {
+      if (index < 0 || index >= this.items.length) throw new Error('java.lang.IndexOutOfBoundsException');
+      return this.items.splice(index, 1)[0];
+    }
     remove(value) {
       const at = this.items.indexOf(value);
       if (at < 0) return false;
@@ -10691,8 +10737,23 @@
         if (answer && answer.handled) return answer.value;
       }
 
-      if (owner === 'java.util.Arrays' && spec.name === 'stream') {
-        return javaLang.streamOf(args[0]);
+      if (owner === 'java.util.Arrays' && spec.kind === 'invokestatic' && spec.name === 'stream' &&
+          spec.desc === '([Ljava/lang/Object;)Ljava/util/stream/Stream;') return javaLang.streamOf(args[0]);
+      if (owner === 'java.util.stream.Collectors' && spec.kind === 'invokestatic' && spec.name === 'toList' &&
+          spec.desc === '()Ljava/util/stream/Collector;') return { $collect: items => new JavaList([...items]) };
+      if (receiver != null && spec.kind !== 'invokestatic' &&
+          ['java.util.Collection', 'java.util.List', 'java.util.Set', 'java.util.ArrayList'].includes(owner) &&
+          spec.name === 'stream' && spec.desc === '()Ljava/util/stream/Stream;') {
+        return javaLang.streamOf(function* () {
+          const iterator = invoke({ kind: 'invokeinterface', owner: 'java.util.Collection', name: 'iterator',
+            desc: '()Ljava/util/Iterator;', receiver });
+          const step = (name, desc) => invoke({ kind: 'invokeinterface', owner: 'java.util.Iterator', name, desc, receiver: iterator });
+          while (step('hasNext', '()Z')) yield step('next', '()Ljava/lang/Object;');
+        });
+      }
+      if (receiver instanceof JavaList && spec.kind !== 'invokestatic') {
+        if (spec.name === 'add' && spec.desc === '(ILjava/lang/Object;)V') return receiver.addAt(...args);
+        if (spec.name === 'remove' && spec.desc === '(I)Ljava/lang/Object;') return receiver.removeAt(args[0]);
       }
 
       /* Forge's keybind registry, in every spelling a 1.12.2-era jar may have been
