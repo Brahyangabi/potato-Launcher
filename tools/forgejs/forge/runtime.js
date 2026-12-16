@@ -13,7 +13,7 @@
  */
 
 const { Configuration, ConfigCategory, Property } = require('./config');
-const { NetworkRegistry, SimpleNetworkWrapper } = require('./network');
+const { NetworkRegistry, SimpleNetworkWrapper, FMLEventChannel } = require('./network');
 const JDK_COLLECTIONS = require('./jdk');
 const MINECRAFT = require('./minecraft');
 const { createReflection } = require('./reflect');
@@ -393,7 +393,7 @@ function createRuntime(opts = {}) {
    * `opts.hasClass` adds the page's answer for the client's compiled classes. */
   const readFieldOf = (obj, name, owner) => {
     if (obj === undefined || obj === null) return undefined;
-    if (obj.$fields) return obj.$fields.get(name);
+    if (obj.$fields && obj.$fields.has(name)) return obj.$fields.get(name);
     if (Object.prototype.hasOwnProperty.call(obj, name)) return obj[name];
     if (/^net\.minecraft\./.test(String(owner || ''))) {
       const attempt = client.field(owner, obj, name);
@@ -702,6 +702,15 @@ function createRuntime(opts = {}) {
     throw error;
   }
 
+  function attachSuperclass(holder, parent) {
+    Object.setPrototypeOf(holder, Object.getPrototypeOf(parent));
+    Object.defineProperties(holder, Object.getOwnPropertyDescriptors(parent));
+  }
+
+  function makeConfiguration(desc, args) {
+    return new Configuration(args[0], { caseSensitive: desc.endsWith('Z)V') && !!args[args.length - 1] });
+  }
+
   function construct(holder, owner, desc, args) {
     if (holder && holder.$client) {
       const made = client.construct(owner, desc, args);
@@ -727,6 +736,16 @@ function createRuntime(opts = {}) {
     /* every class's chain ends at one of these, and none of them stores anything */
     if (owner === 'java.lang.Object' || owner === 'java.lang.Record'
       || owner === 'java.lang.Number') return undefined;
+    if (holder && holder.$jar && /^net\.minecraft\./.test(owner)) {
+      const made = client.construct(owner, desc, args);
+      if (!made || !made.ok) throw miss(owner, '<init>', desc, 'client superclass constructor');
+      attachSuperclass(holder, made.value);
+      return undefined;
+    }
+    if (holder && holder.$jar && owner === 'net.minecraftforge.common.config.Configuration') {
+      attachSuperclass(holder, makeConfiguration(desc, args));
+      return undefined;
+    }
     if (!holder || holder.$new === undefined) {
       throw new Error('runtime: construct asked to fill something that is not a new-object holder (' + owner + ')');
     }
@@ -750,6 +769,7 @@ function createRuntime(opts = {}) {
     }
     else if (owner === KEY_BINDING) built = new keybinds.KeyBinding(args[0], args[1], args[2]);
     else if (VECMATH.CLASSES[owner]) built = new VECMATH.CLASSES[owner](...args);
+    else if (owner === 'net.minecraftforge.common.config.Configuration') built = makeConfiguration(desc, args);
     else if (CLASSES[owner]) {
       const Ctor = CLASSES[owner];
       built = new Ctor(...args);
@@ -785,6 +805,7 @@ function createRuntime(opts = {}) {
       modMetadata: mod,
       side: physicalSide,
       getSuggestedConfigurationFile() { return this.suggestedConfig; },
+      getModConfigurationDirectory() { return this.suggestedConfig?.getParentFile?.() || new files.File('config'); },
       getModMetadata() { return this.modMetadata; },
       getSide() { return this.side; },
       getModLogFile() { return null; },
@@ -943,6 +964,8 @@ function createRuntime(opts = {}) {
     return !!value;
   }
 
+  const subscriberShims = new WeakMap();
+
   function invoke(spec) {
     /* a class file spells a class with slashes; every table here is dotted, and a
      * jar's call reaching the runtime undotted used to miss tables it was in */
@@ -1068,25 +1091,33 @@ function createRuntime(opts = {}) {
      * mod passes itself, and the bus wants JS functions with annotations. */
     if (receiver instanceof EventBus) {
       if (spec.name === 'register' && args[0] && args[0].$jar) {
+        let shims = subscriberShims.get(receiver);
+        if (!shims) subscriberShims.set(receiver, shims = new WeakMap());
+        if (shims.has(args[0])) return;
         const shim = jarModule ? jarModule.handlersFor(args[0], eventType) : null;
         if (shim) {
           shim.$handlers.forEach(h => {
             const priority = (EventPriority && EventPriority[h.priority]) || EventPriority.NORMAL;
             shim[h.name].$subscribeEvent.priority = priority;
           });
+          shims.set(args[0], shim);
           return receiver.register(shim);
         }
         return receiver.register(args[0]);
       }
       if (spec.name === 'unregister' && args[0] && args[0].$jar) {
-        return receiver.unregister(args[0]);
+        const shims = subscriberShims.get(receiver);
+        const shim = shims && shims.get(args[0]);
+        if (shim) shims.delete(args[0]);
+        return receiver.unregister(shim || args[0]);
       }
     }
 
     /* a call on an object the jar allocated, named by an interface: the method is in
      * the object's class, not in the interface the call names. This is what makes a
      * jar's own lambda usable as a `java.util.function.Predicate`. */
-    if (jarModule && receiver && receiver.$jar && typeof jarModule.findMethod === 'function') {
+    if ((spec.kind === 'invokevirtual' || spec.kind === 'invokeinterface') &&
+        jarModule && receiver && receiver.$jar && typeof jarModule.findMethod === 'function') {
       const found = jarModule.findMethod(receiver.$jar, spec.name, spec.desc);
       if (found) return jarModule.invokeJar(receiver.$jar, spec.name, spec.desc, args, receiver);
     }
@@ -1390,6 +1421,7 @@ function createRuntime(opts = {}) {
   /* Minecraft.getMinecraft() is the most-used call in any mod; the client binds
    * it, so this runtime does not pretend to. Reported instead. */
   const loaderStub = {
+    getConfigDir: () => new files.File('config'),
     isModLoaded: id => loadedMods.has(String(id).toLowerCase()),
     activeModContainer: () => null,
     getModList: () => ({})
@@ -1511,7 +1543,9 @@ function createRuntime(opts = {}) {
     client,
     receiveClientPayload(channel, bytes, netHandler) {
       const registered = registry.getChannel(channel);
-      if (!registered || !jarModule) return false;
+      if (!registered) return false;
+      if (registered instanceof FMLEventChannel) return registered.receiveClient(bytes, netHandler, makeEvent);
+      if (!jarModule) return false;
       return registered.receive(bytes, SIDE.CLIENT, (registration, buffer) => {
         const create = type => {
           const name = reflection.className(type);
@@ -1548,7 +1582,7 @@ function createRuntime(opts = {}) {
      * `net.minecraft` is the client's, whose fields are `$mcpName`. */
     getField: (obj, name, desc, owner) => {
       if (obj === undefined || obj === null) return undefined;
-      if (obj.$fields) return obj.$fields.get(name);
+      if (obj.$fields && obj.$fields.has(name)) return obj.$fields.get(name);
       if (Object.prototype.hasOwnProperty.call(obj, name)) return obj[name];
       if (/^net\.minecraft\./.test(String(owner || ''))) {
         const attempt = client.field(owner, obj, name);

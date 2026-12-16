@@ -2,6 +2,21 @@
  * the bytes the registered IMessage reads or writes. A server-side runtime can
  * supply a targeted player transport; unsupported sends remain undelivered. */
 
+const { EventBus } = require('../eventbus');
+const CLIENT_PACKET_EVENT = 'net.minecraftforge.fml.common.network.FMLNetworkEvent$ClientCustomPacketEvent';
+
+class FMLEventChannel extends EventBus {
+  constructor(name) { super(); this.channelName = name; this.received = 0; }
+  receiveClient(payload, handler, makeEvent) {
+    if (!(payload instanceof Uint8Array) || payload.length > 1048576) return false;
+    const buffer = new PayloadByteBuf(payload);
+    const packet = { channel: () => this.channelName, payload: () => buffer };
+    this.post(makeEvent(CLIENT_PACKET_EVENT, { getPacket: () => packet, getHandler: () => handler }));
+    this.received++;
+    return true;
+  }
+}
+
 class PayloadByteBuf {
   constructor(bytes) {
     this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -131,7 +146,17 @@ class NetworkRegistry {
   newSimpleChannel(name) {
     const key = String(name || '');
     if (!this.channels.has(key)) this.channels.set(key, new SimpleNetworkWrapper(key, this.sendToPlayer));
-    return this.channels.get(key);
+    const channel = this.channels.get(key);
+    if (!(channel instanceof SimpleNetworkWrapper)) throw new Error('network: incompatible channel already registered');
+    return channel;
+  }
+
+  newEventDrivenChannel(name) {
+    const key = String(name || '');
+    if (!this.channels.has(key)) this.channels.set(key, new FMLEventChannel(key));
+    const channel = this.channels.get(key);
+    if (!(channel instanceof FMLEventChannel)) throw new Error('network: incompatible channel already registered');
+    return channel;
   }
 
   /** `NetworkRegistry.INSTANCE.hasChannel(name)` / `.getChannel(name)` */
@@ -139,4 +164,4 @@ class NetworkRegistry {
   getChannel(name) { return this.channels.get(String(name || '')) || null; }
 }
 
-module.exports = { SimpleNetworkWrapper, NetworkRegistry };
+module.exports = { SimpleNetworkWrapper, NetworkRegistry, FMLEventChannel };

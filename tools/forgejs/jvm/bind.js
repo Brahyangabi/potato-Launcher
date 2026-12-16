@@ -22,6 +22,7 @@
  */
 
 const interp = require('./interp');
+const { JavaThrowable } = require('../forge/java-lang');
 const { JarClasses, defaultOf, dotted } = require('./classes');
 
 const coerce = interp.coerce;
@@ -227,6 +228,30 @@ class JarModule {
     return null;
   }
 
+  injectSidedProxies(modClass, side) {
+    const model = this.classes.get(dotted(modClass));
+    if (!model) return;
+    for (const field of model.fields) {
+      const annotation = field.annotations.find(entry => entry.type === 'net.minecraftforge.fml.common.SidedProxy');
+      if (!annotation) continue;
+      if (!(field.access & 0x0008) || !/^L[^;]+;$/.test(field.desc)) {
+        throw new Error('bind: @SidedProxy requires a static reference field: ' + model.name + '.' + field.name);
+      }
+      const target = dotted(annotation.values[side === 'SERVER' ? 'serverSide' : 'clientSide']);
+      const fieldType = dotted(field.desc.slice(1, -1));
+      if (!this.classes.has(target) || (fieldType !== 'java.lang.Object' &&
+          ![...this.classes.chain(target)].some(cls => cls.name === fieldType || cls.interfaces.includes(fieldType)))) {
+        throw new Error('bind: incompatible @SidedProxy ' + target + ' for ' + model.name + '.' + field.name);
+      }
+      const ctor = this.classes.get(target).methods.get('<init>()V');
+      if (!ctor) throw new Error('bind: @SidedProxy requires a no-argument constructor: ' + target);
+      this.ensureInitialized(model.name);
+      const proxy = this.instanceOf(target);
+      this.invokeJar(target, '<init>', '()V', [], proxy);
+      this.staticsOf(model.name).set(field.name + field.desc, proxy);
+    }
+  }
+
   staticsOf(className) {
     const name = String(className);
     if (!this.statics.has(name)) this.statics.set(name, new Map());
@@ -377,7 +402,7 @@ class JarModule {
       },
       getField(receiver, name, desc, owner) {
         const obj = unwrap(receiver);
-        if (obj && obj.$fields) return coerce(unwrap(obj.$fields.get(name)), desc);
+        if (obj && obj.$fields && obj.$fields.has(name)) return coerce(unwrap(obj.$fields.get(name)), desc);
         if (self.runtime && self.runtime.getField) return coerce(unwrap(self.runtime.getField(obj, name, desc, owner)), desc);
         return coerce(obj ? obj[name] : undefined, desc);
       },
@@ -422,6 +447,13 @@ class JarModule {
       if (this.runtime && this.runtime.construct) {
         const built = this.runtime.construct(spec.receiver, owner, spec.desc, args);
         return built;
+      }
+    }
+
+    if (spec.kind === 'invokevirtual' || spec.kind === 'invokeinterface') {
+      if (receiver == null && this.classes.has(owner)) throw new JavaThrowable('java.lang.NullPointerException');
+      if (receiver && receiver.$jar && this.findMethod(receiver.$jar, spec.name, spec.desc)) {
+        return this.invokeJar(receiver.$jar, spec.name, spec.desc, args, receiver);
       }
     }
 

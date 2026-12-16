@@ -104,6 +104,21 @@ const channel = call('net.minecraftforge.fml.common.network.NetworkRegistry', 'n
 check('a channel is created', !!channel && channel.channelName === 'demo');
 check('and the same name gives the same channel',
     call('net.minecraftforge.fml.common.network.NetworkRegistry', 'newSimpleChannel', '(Ljava/lang/String;)V', ['demo'], runtime.registry) === channel);
+const eventChannel = call('net.minecraftforge.fml.common.network.NetworkRegistry', 'newEventDrivenChannel',
+    '(Ljava/lang/String;)Lnet/minecraftforge/fml/common/network/FMLEventChannel;', ['event-demo'], runtime.registry);
+const { SubscribeEvent } = require('../tools/forgejs/eventbus');
+const handler = {};
+let packetObservation;
+const listener = { packet(event) { packetObservation = [event.getHandler(), event.getPacket().channel(), event.getPacket().payload().readUnsignedByte()]; } };
+SubscribeEvent(listener, 'packet', runtime.eventType('net.minecraftforge.fml.common.network.FMLNetworkEvent$ClientCustomPacketEvent'));
+eventChannel.register(listener);
+check('event-driven client channel preserves raw packet data without a codec discriminator',
+    runtime.receiveClientPayload('event-demo', Uint8Array.of(237), handler) &&
+    packetObservation[0] === handler && packetObservation[1] === 'event-demo' && packetObservation[2] === 237);
+eventChannel.unregister(listener);
+packetObservation = undefined;
+runtime.receiveClientPayload('event-demo', Uint8Array.of(1), handler);
+check('event channel unregister removes the listener', packetObservation === undefined);
 channel.registerMessage('H', 'M', 1, runtime.SIDE.CLIENT);
 check('a message is registered on its discriminator', channel.discriminators.get(1).message === 'M');
 check('a duplicate discriminator is refused, as Forge does', (() => {

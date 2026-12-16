@@ -411,6 +411,19 @@
     lookup.instantiate = function (owner, desc, args) {
       var js = javaToJs[owner];
       if (!js) return { ok: false, why: 'this build has no class ' + owner };
+      var textureMapCtor = '(Ljava/lang/String;Lnet/minecraft/client/renderer/texture/ITextureMapPopulator;Z)V';
+      if (owner === 'net.minecraft.client.renderer.texture.TextureMap' && desc === textureMapCtor) {
+        if (args[1] != null) return { ok: false, why: 'native TextureMap does not support Forge populators' };
+        args = [args[0]];
+        desc = '(Ljava/lang/String;)V';
+      }
+      var box = bridge.lookup('$rt_str');
+      if (typeof box === 'function') {
+        var types = desc.slice(1, desc.indexOf(')')).match(/\[*(?:L[^;]+;|[BCDFIJSZ])/g) || [];
+        args = (args || []).map(function (arg, index) {
+          return types[index] === 'Ljava/lang/String;' && typeof arg === 'string' ? box(arg) : arg;
+        });
+      }
       var wanted = arity(desc);
       if (wanted < 0) wanted = (args || []).length;
       var factory = null;
@@ -581,7 +594,22 @@
         if (owner === 'net.minecraft.client.Minecraft' && member === 'addScheduledTask' &&
             descriptor === '(Ljava/lang/Runnable;)Lcom/google/common/util/concurrent/ListenableFuture;' &&
             typeof bridge.scheduleRunnable === 'function') return bridge.scheduleRunnable;
-        return resolve(owner, member, spelled, descriptor);
+        var native = resolve(owner, member, spelled, descriptor);
+        if (typeof native !== 'function' || !descriptor || !descriptor.includes('Ljava/lang/String;')) return native;
+        var box = bridge.lookup('$rt_str'), unbox = bridge.lookup('$rt_ustr'), NativeString = bridge.lookup('jl_String');
+        if (typeof box !== 'function' || typeof unbox !== 'function') return native;
+        var types = descriptor.slice(1, descriptor.indexOf(')')).match(/\[*(?:L[^;]+;|[BCDFIJSZ])/g) || [];
+        return function () {
+          var args = Array.prototype.slice.call(arguments);
+          var first = args.length - types.length;
+          types.forEach(function (type, index) {
+            var at = first + index;
+            if (type === 'Ljava/lang/String;' && typeof args[at] === 'string') args[at] = box(args[at]);
+          });
+          var value = native.apply(null, args);
+          return descriptor.endsWith(')Ljava/lang/String;') && typeof NativeString === 'function' && value instanceof NativeString
+            ? unbox(value) : value;
+        };
       });
       /* TeaVM inlined the FoodStats saturation setter into the native health
        * packet handler. Keep the original method callable by JAR bytecode. */
@@ -2459,6 +2487,7 @@
             note('constructor', modClass + ' <init> stopped: ' + report.constructorError);
           }
         }
+        jar.injectSidedProxies(modClass, serverSide ? 'SERVER' : 'CLIENT');
       } catch (error) {
         /* "does not ship it" and "could not read it" are different bugs */
         var problems = jar.classes && jar.classes.problems ? jar.classes.problems : [];

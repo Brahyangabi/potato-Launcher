@@ -157,6 +157,8 @@ class ConfigCategory {
     this.children = new Map();
   }
   getName() { return this.name; }
+  setLanguageKey(key) { this.languageKey = key; return this; }
+  getLanguageKey() { return this.languageKey == null ? this.name : this.languageKey; }
   isChild() { return false; }
   get(key) {
     const want = String(key).toLowerCase();
@@ -227,8 +229,35 @@ class Configuration {
     return cat || null;
   }
 
+  hasCategory(name) { return this.categoryNamed(name, false) != null; }
+
   getCategory(name) {
     return this.categoryNamed(name, true);
+  }
+
+  removeCategory(category) {
+    function remove(parent) {
+      for (const [name, child] of parent.children) {
+        if (child === category) return parent.children.delete(name);
+        if (remove(child)) return true;
+      }
+      return false;
+    }
+    if (category && remove(this.root)) this.hasChangedFlag = true;
+  }
+
+  setCategoryLanguageKey(name, key) {
+    this.getCategory(name).setLanguageKey(key);
+    return this;
+  }
+
+  setCategoryComment(name, comment) {
+    const category = this.getCategory(name);
+    if (category.comment !== comment) {
+      category.setComment(comment);
+      this.hasChangedFlag = true;
+    }
+    return this;
   }
 
   /* ---------- parsing ---------- */

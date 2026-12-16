@@ -2017,6 +2017,8 @@
       this.children = new Map();
     }
     getName() { return this.name; }
+    setLanguageKey(key) { this.languageKey = key; return this; }
+    getLanguageKey() { return this.languageKey == null ? this.name : this.languageKey; }
     isChild() { return false; }
     get(key) {
       const want = String(key).toLowerCase();
@@ -2087,8 +2089,35 @@
       return cat || null;
     }
 
+    hasCategory(name) { return this.categoryNamed(name, false) != null; }
+
     getCategory(name) {
       return this.categoryNamed(name, true);
+    }
+
+    removeCategory(category) {
+      function remove(parent) {
+        for (const [name, child] of parent.children) {
+          if (child === category) return parent.children.delete(name);
+          if (remove(child)) return true;
+        }
+        return false;
+      }
+      if (category && remove(this.root)) this.hasChangedFlag = true;
+    }
+
+    setCategoryLanguageKey(name, key) {
+      this.getCategory(name).setLanguageKey(key);
+      return this;
+    }
+
+    setCategoryComment(name, comment) {
+      const category = this.getCategory(name);
+      if (category.comment !== comment) {
+        category.setComment(comment);
+        this.hasChangedFlag = true;
+      }
+      return this;
     }
 
     /* ---------- parsing ---------- */
@@ -8473,10 +8502,25 @@
   });
 
   /* ---------- tools/forgejs/forge/network.js ---------- */
-  def("tools/forgejs/forge/network.js", {}, function (module, exports, require) {
+  def("tools/forgejs/forge/network.js", {"../eventbus":"tools/forgejs/eventbus.js"}, function (module, exports, require) {
   /* Forge 1.12.x SimpleIndexedCodec: a one-byte discriminator followed by
    * the bytes the registered IMessage reads or writes. A server-side runtime can
    * supply a targeted player transport; unsupported sends remain undelivered. */
+
+  const { EventBus } = require('../eventbus');
+  const CLIENT_PACKET_EVENT = 'net.minecraftforge.fml.common.network.FMLNetworkEvent$ClientCustomPacketEvent';
+
+  class FMLEventChannel extends EventBus {
+    constructor(name) { super(); this.channelName = name; this.received = 0; }
+    receiveClient(payload, handler, makeEvent) {
+      if (!(payload instanceof Uint8Array) || payload.length > 1048576) return false;
+      const buffer = new PayloadByteBuf(payload);
+      const packet = { channel: () => this.channelName, payload: () => buffer };
+      this.post(makeEvent(CLIENT_PACKET_EVENT, { getPacket: () => packet, getHandler: () => handler }));
+      this.received++;
+      return true;
+    }
+  }
 
   class PayloadByteBuf {
     constructor(bytes) {
@@ -8607,7 +8651,17 @@
     newSimpleChannel(name) {
       const key = String(name || '');
       if (!this.channels.has(key)) this.channels.set(key, new SimpleNetworkWrapper(key, this.sendToPlayer));
-      return this.channels.get(key);
+      const channel = this.channels.get(key);
+      if (!(channel instanceof SimpleNetworkWrapper)) throw new Error('network: incompatible channel already registered');
+      return channel;
+    }
+
+    newEventDrivenChannel(name) {
+      const key = String(name || '');
+      if (!this.channels.has(key)) this.channels.set(key, new FMLEventChannel(key));
+      const channel = this.channels.get(key);
+      if (!(channel instanceof FMLEventChannel)) throw new Error('network: incompatible channel already registered');
+      return channel;
     }
 
     /** `NetworkRegistry.INSTANCE.hasChannel(name)` / `.getChannel(name)` */
@@ -8615,7 +8669,7 @@
     getChannel(name) { return this.channels.get(String(name || '')) || null; }
   }
 
-  module.exports = { SimpleNetworkWrapper, NetworkRegistry };
+  module.exports = { SimpleNetworkWrapper, NetworkRegistry, FMLEventChannel };
 
   });
 
@@ -9664,7 +9718,7 @@
    */
 
   const { Configuration, ConfigCategory, Property } = require('./config');
-  const { NetworkRegistry, SimpleNetworkWrapper } = require('./network');
+  const { NetworkRegistry, SimpleNetworkWrapper, FMLEventChannel } = require('./network');
   const JDK_COLLECTIONS = require('./jdk');
   const MINECRAFT = require('./minecraft');
   const { createReflection } = require('./reflect');
@@ -10044,7 +10098,7 @@
      * `opts.hasClass` adds the page's answer for the client's compiled classes. */
     const readFieldOf = (obj, name, owner) => {
       if (obj === undefined || obj === null) return undefined;
-      if (obj.$fields) return obj.$fields.get(name);
+      if (obj.$fields && obj.$fields.has(name)) return obj.$fields.get(name);
       if (Object.prototype.hasOwnProperty.call(obj, name)) return obj[name];
       if (/^net\.minecraft\./.test(String(owner || ''))) {
         const attempt = client.field(owner, obj, name);
@@ -10353,6 +10407,15 @@
       throw error;
     }
 
+    function attachSuperclass(holder, parent) {
+      Object.setPrototypeOf(holder, Object.getPrototypeOf(parent));
+      Object.defineProperties(holder, Object.getOwnPropertyDescriptors(parent));
+    }
+
+    function makeConfiguration(desc, args) {
+      return new Configuration(args[0], { caseSensitive: desc.endsWith('Z)V') && !!args[args.length - 1] });
+    }
+
     function construct(holder, owner, desc, args) {
       if (holder && holder.$client) {
         const made = client.construct(owner, desc, args);
@@ -10378,6 +10441,16 @@
       /* every class's chain ends at one of these, and none of them stores anything */
       if (owner === 'java.lang.Object' || owner === 'java.lang.Record'
         || owner === 'java.lang.Number') return undefined;
+      if (holder && holder.$jar && /^net\.minecraft\./.test(owner)) {
+        const made = client.construct(owner, desc, args);
+        if (!made || !made.ok) throw miss(owner, '<init>', desc, 'client superclass constructor');
+        attachSuperclass(holder, made.value);
+        return undefined;
+      }
+      if (holder && holder.$jar && owner === 'net.minecraftforge.common.config.Configuration') {
+        attachSuperclass(holder, makeConfiguration(desc, args));
+        return undefined;
+      }
       if (!holder || holder.$new === undefined) {
         throw new Error('runtime: construct asked to fill something that is not a new-object holder (' + owner + ')');
       }
@@ -10401,6 +10474,7 @@
       }
       else if (owner === KEY_BINDING) built = new keybinds.KeyBinding(args[0], args[1], args[2]);
       else if (VECMATH.CLASSES[owner]) built = new VECMATH.CLASSES[owner](...args);
+      else if (owner === 'net.minecraftforge.common.config.Configuration') built = makeConfiguration(desc, args);
       else if (CLASSES[owner]) {
         const Ctor = CLASSES[owner];
         built = new Ctor(...args);
@@ -10436,6 +10510,7 @@
         modMetadata: mod,
         side: physicalSide,
         getSuggestedConfigurationFile() { return this.suggestedConfig; },
+        getModConfigurationDirectory() { return this.suggestedConfig?.getParentFile?.() || new files.File('config'); },
         getModMetadata() { return this.modMetadata; },
         getSide() { return this.side; },
         getModLogFile() { return null; },
@@ -10594,6 +10669,8 @@
       return !!value;
     }
 
+    const subscriberShims = new WeakMap();
+
     function invoke(spec) {
       /* a class file spells a class with slashes; every table here is dotted, and a
        * jar's call reaching the runtime undotted used to miss tables it was in */
@@ -10719,25 +10796,33 @@
        * mod passes itself, and the bus wants JS functions with annotations. */
       if (receiver instanceof EventBus) {
         if (spec.name === 'register' && args[0] && args[0].$jar) {
+          let shims = subscriberShims.get(receiver);
+          if (!shims) subscriberShims.set(receiver, shims = new WeakMap());
+          if (shims.has(args[0])) return;
           const shim = jarModule ? jarModule.handlersFor(args[0], eventType) : null;
           if (shim) {
             shim.$handlers.forEach(h => {
               const priority = (EventPriority && EventPriority[h.priority]) || EventPriority.NORMAL;
               shim[h.name].$subscribeEvent.priority = priority;
             });
+            shims.set(args[0], shim);
             return receiver.register(shim);
           }
           return receiver.register(args[0]);
         }
         if (spec.name === 'unregister' && args[0] && args[0].$jar) {
-          return receiver.unregister(args[0]);
+          const shims = subscriberShims.get(receiver);
+          const shim = shims && shims.get(args[0]);
+          if (shim) shims.delete(args[0]);
+          return receiver.unregister(shim || args[0]);
         }
       }
 
       /* a call on an object the jar allocated, named by an interface: the method is in
        * the object's class, not in the interface the call names. This is what makes a
        * jar's own lambda usable as a `java.util.function.Predicate`. */
-      if (jarModule && receiver && receiver.$jar && typeof jarModule.findMethod === 'function') {
+      if ((spec.kind === 'invokevirtual' || spec.kind === 'invokeinterface') &&
+          jarModule && receiver && receiver.$jar && typeof jarModule.findMethod === 'function') {
         const found = jarModule.findMethod(receiver.$jar, spec.name, spec.desc);
         if (found) return jarModule.invokeJar(receiver.$jar, spec.name, spec.desc, args, receiver);
       }
@@ -11041,6 +11126,7 @@
     /* Minecraft.getMinecraft() is the most-used call in any mod; the client binds
      * it, so this runtime does not pretend to. Reported instead. */
     const loaderStub = {
+      getConfigDir: () => new files.File('config'),
       isModLoaded: id => loadedMods.has(String(id).toLowerCase()),
       activeModContainer: () => null,
       getModList: () => ({})
@@ -11162,7 +11248,9 @@
       client,
       receiveClientPayload(channel, bytes, netHandler) {
         const registered = registry.getChannel(channel);
-        if (!registered || !jarModule) return false;
+        if (!registered) return false;
+        if (registered instanceof FMLEventChannel) return registered.receiveClient(bytes, netHandler, makeEvent);
+        if (!jarModule) return false;
         return registered.receive(bytes, SIDE.CLIENT, (registration, buffer) => {
           const create = type => {
             const name = reflection.className(type);
@@ -11199,7 +11287,7 @@
        * `net.minecraft` is the client's, whose fields are `$mcpName`. */
       getField: (obj, name, desc, owner) => {
         if (obj === undefined || obj === null) return undefined;
-        if (obj.$fields) return obj.$fields.get(name);
+        if (obj.$fields && obj.$fields.has(name)) return obj.$fields.get(name);
         if (Object.prototype.hasOwnProperty.call(obj, name)) return obj[name];
         if (/^net\.minecraft\./.test(String(owner || ''))) {
           const attempt = client.field(owner, obj, name);
@@ -11703,7 +11791,7 @@
   });
 
   /* ---------- tools/forgejs/jvm/bind.js ---------- */
-  def("tools/forgejs/jvm/bind.js", {"./interp":"tools/forgejs/jvm/interp.js","./classes":"tools/forgejs/jvm/classes.js"}, function (module, exports, require) {
+  def("tools/forgejs/jvm/bind.js", {"./interp":"tools/forgejs/jvm/interp.js","../forge/java-lang":"tools/forgejs/forge/java-lang.js","./classes":"tools/forgejs/jvm/classes.js"}, function (module, exports, require) {
   /* Binding a jar's classes to the interpreter and to the outside world.
    *
    * The interpreter (`interp.js`) is deliberately ignorant: it asks a `host` for
@@ -11728,6 +11816,7 @@
    */
 
   const interp = require('./interp');
+  const { JavaThrowable } = require('../forge/java-lang');
   const { JarClasses, defaultOf, dotted } = require('./classes');
 
   const coerce = interp.coerce;
@@ -11933,6 +12022,30 @@
       return null;
     }
 
+    injectSidedProxies(modClass, side) {
+      const model = this.classes.get(dotted(modClass));
+      if (!model) return;
+      for (const field of model.fields) {
+        const annotation = field.annotations.find(entry => entry.type === 'net.minecraftforge.fml.common.SidedProxy');
+        if (!annotation) continue;
+        if (!(field.access & 0x0008) || !/^L[^;]+;$/.test(field.desc)) {
+          throw new Error('bind: @SidedProxy requires a static reference field: ' + model.name + '.' + field.name);
+        }
+        const target = dotted(annotation.values[side === 'SERVER' ? 'serverSide' : 'clientSide']);
+        const fieldType = dotted(field.desc.slice(1, -1));
+        if (!this.classes.has(target) || (fieldType !== 'java.lang.Object' &&
+            ![...this.classes.chain(target)].some(cls => cls.name === fieldType || cls.interfaces.includes(fieldType)))) {
+          throw new Error('bind: incompatible @SidedProxy ' + target + ' for ' + model.name + '.' + field.name);
+        }
+        const ctor = this.classes.get(target).methods.get('<init>()V');
+        if (!ctor) throw new Error('bind: @SidedProxy requires a no-argument constructor: ' + target);
+        this.ensureInitialized(model.name);
+        const proxy = this.instanceOf(target);
+        this.invokeJar(target, '<init>', '()V', [], proxy);
+        this.staticsOf(model.name).set(field.name + field.desc, proxy);
+      }
+    }
+
     staticsOf(className) {
       const name = String(className);
       if (!this.statics.has(name)) this.statics.set(name, new Map());
@@ -12083,7 +12196,7 @@
         },
         getField(receiver, name, desc, owner) {
           const obj = unwrap(receiver);
-          if (obj && obj.$fields) return coerce(unwrap(obj.$fields.get(name)), desc);
+          if (obj && obj.$fields && obj.$fields.has(name)) return coerce(unwrap(obj.$fields.get(name)), desc);
           if (self.runtime && self.runtime.getField) return coerce(unwrap(self.runtime.getField(obj, name, desc, owner)), desc);
           return coerce(obj ? obj[name] : undefined, desc);
         },
@@ -12128,6 +12241,13 @@
         if (this.runtime && this.runtime.construct) {
           const built = this.runtime.construct(spec.receiver, owner, spec.desc, args);
           return built;
+        }
+      }
+
+      if (spec.kind === 'invokevirtual' || spec.kind === 'invokeinterface') {
+        if (receiver == null && this.classes.has(owner)) throw new JavaThrowable('java.lang.NullPointerException');
+        if (receiver && receiver.$jar && this.findMethod(receiver.$jar, spec.name, spec.desc)) {
+          return this.invokeJar(receiver.$jar, spec.name, spec.desc, args, receiver);
         }
       }
 
