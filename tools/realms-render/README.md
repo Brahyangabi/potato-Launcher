@@ -88,6 +88,14 @@ switching modes. Keep Realm management restricted to trusted operators.
    There are no Render visits or signed tickets during normal use.
 
 Verify A → B → A on the hosted service with a block and inventory marker in A.
+Managed workers log `Realm checkpoint committed: <generation>` only after storage
+and the checkpoint pointer are confirmed. Paper's `Saving worlds` log alone
+is not a cloud-save confirmation. A failed LoginSecurity snapshot no longer
+blocks saving the world: the worker logs a warning and saves terrain and player
+data without that optional database. Players may need to register again after
+restoring such a checkpoint. If cloud save is not confirmed, retry before
+restarting or redeploying the worker; do not assume the newest edits are durable.
+
 The last committed checkpoint is the recovery point after container loss or
 Render spin-down. The pilot does not save when the last player disconnects; save
 explicitly before leaving. Do not use this with untrusted players: launcher
