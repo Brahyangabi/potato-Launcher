@@ -50,6 +50,61 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
         call(type, 'getName', '()Ljava/lang/String;', [], rarity) === 'Rare');
 }
 
+{
+    const assert = require('node:assert/strict');
+    const mapDesc = 'Ljava/util/Map;', obj = 'Ljava/lang/Object;';
+    const collections = (name, desc, ...args) => call('java.util.Collections', name, desc, args);
+    const singleton = collections('singletonMap', '(' + obj.repeat(2) + ')' + mapDesc, null, null);
+    check('Collections.singletonMap supports a null key and null value without losing presence',
+        singleton.size() === 1 && singleton.containsKey(null) && singleton.get(null) === null);
+    assert.throws(() => singleton.entrySet().iterator().next().setValue('x'), /UnsupportedOperationException/);
+    assert.throws(() => collections('singletonList', '(' + obj + ')Ljava/util/List;', 'x').add('y'), /UnsupportedOperationException/);
+    assert.throws(() => collections('emptySet', '()Ljava/util/Set;').add('x'), /UnsupportedOperationException/);
+    const backing = new runtime.jdkClasses['java.util.HashMap']();
+    const view = collections('unmodifiableMap', '(' + mapDesc + ')' + mapDesc, backing);
+    const map = (name, desc, ...args) => call('java.util.Map', name, desc, args, view);
+    const keys = map('keySet', '()Ljava/util/Set;');
+    const entries = map('entrySet', '()Ljava/util/Set;');
+    backing.put('key', 5);
+    const cursor = call('java.util.Set', 'iterator', '()Ljava/util/Iterator;', [], entries);
+    const entry = cursor.next();
+    check('unmodifiable maps and previously acquired views observe backing writes', runtime.isInstance(view, 'java.util.Map') &&
+        map('get', '(' + obj + ')' + obj, 'key') === 5 && call('java.util.Set', 'size', '()I', [], keys) === 1 &&
+        entry.getKey() === 'key' && entry.getValue() === 5);
+    assert.throws(() => map('putIfAbsent', '(' + obj.repeat(2) + ')' + obj, 'other', 7), /UnsupportedOperationException/);
+    assert.throws(() => entry.setValue(7), /UnsupportedOperationException/);
+    assert.throws(() => cursor.remove(), /UnsupportedOperationException/);
+    const item = { func_77619_b: () => 9, canApplyAtEnchantingTable: undefined };
+    const stack = { func_77973_b: () => item };
+    const enchantment = { $type3: { func_77557_a: candidate => candidate === item } };
+    const stackDesc = 'Lnet/minecraft/item/ItemStack;';
+    check('Forge enchantment defaults delegate to vanilla enchantability and the enchantment type',
+        call('net.minecraft.item.Item', 'getItemEnchantability', '(' + stackDesc + ')I', [stack], item) === 9 &&
+        call('net.minecraft.item.Item', 'isBookEnchantable', '(' + stackDesc.repeat(2) + ')Z', [stack, {}], item) &&
+        call('net.minecraft.enchantment.Enchantment', 'canApplyAtEnchantingTable', '(' + stackDesc + ')Z', [stack], enchantment));
+}
+
+{
+    const { HoverChecker } = require('../tools/forgejs/forge/gui/hover-checker');
+    let now = 100;
+    const region = new HoverChecker([10, 20, 30, 40, 5], () => now);
+    const first = region.checkHover(30, 20);
+    now += 5;
+    const elapsed = region.checkHover(30, 20);
+    const disabled = region.checkHover(30, 20, false);
+    check('HoverChecker uses inclusive bounds, waits, and resets when hover is disabled',
+        !first && elapsed && !disabled && !region.checkHover(30, 20));
+    const button = { x: 0, y: 0, width: 4, height: 4, visible: true };
+    const checkButton = new HoverChecker([button, 0], () => now);
+    button.x = 10;
+    check('HoverChecker follows button movement and visibility', !checkButton.checkHover(0, 0) &&
+        checkButton.checkHover(10, 0) && !(button.visible = false) && !checkButton.checkHover(10, 0));
+    const owner = 'net.minecraftforge.fml.client.config.HoverChecker';
+    const child = { $jar: 'fixture.HoverChild', $fields: new Map() };
+    runtime.construct(child, owner, '(IIIII)V', [0, 4, 0, 4, 0]);
+    check('HoverChecker initializes its runtime state on JAR subclasses', child.checkHover(2, 2) && !child.checkHover(5, 2));
+}
+
 const decode = text => call('java.lang.Integer', 'decode', '(Ljava/lang/String;)Ljava/lang/Integer;', [text]);
 check('Integer.decode understands signed hexadecimal and octal', decode('-0x80000000') === -2147483648 && decode('+017') === 15);
 for (const bad of ['09', '0x80000000', '12\n']) {

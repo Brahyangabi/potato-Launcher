@@ -49,6 +49,9 @@ const { createClientBindings } = require('./client');
 const { EventBus, Event, EventPriority } = require('../eventbus');
 const { memoryFile } = require('./file');
 
+const { HoverChecker } = require('./gui/hover-checker');
+const HOVER_CHECKER = 'net.minecraftforge.fml.client.config.HoverChecker';
+
 const SIDE = {
   CLIENT: { name: 'CLIENT', ordinal: 0, isClient: () => true, isServer: () => false, toString: () => 'CLIENT' },
   SERVER: { name: 'SERVER', ordinal: 1, isClient: () => false, isServer: () => true, toString: () => 'SERVER' }
@@ -422,6 +425,9 @@ function createRuntime(opts = {}) {
       owner: 'net.minecraft.nbt.NBTTagCompound', receiver, name, desc, args })
   });
   const readOnlyCollections = new WeakMap();
+  const readOnlyMaps = new WeakMap();
+  const mapMutators = new Set(['put', 'putAll', 'remove', 'clear', 'putIfAbsent', 'replace', 'replaceAll',
+    'computeIfAbsent', 'computeIfPresent', 'compute', 'merge']);
   const collectionWrappers = { unmodifiableCollection: 'Collection', unmodifiableList: 'List', unmodifiableSet: 'Set' };
   const collectionMutators = new Set(['add', 'addAll', 'remove', 'removeAll', 'removeIf', 'retainAll', 'clear', 'set', 'replaceAll', 'sort']);
   const abstractCollections = new WeakMap();
@@ -811,7 +817,7 @@ function createRuntime(opts = {}) {
   /* ---------- allocation ---------- */
 
   function newObject(owner) {
-    if (CLASSES[owner] || fluids.classes[owner] || pairs.classes[owner] || brewing.classes[owner]) return { $new: owner };
+    if (owner === HOVER_CHECKER || CLASSES[owner] || fluids.classes[owner] || pairs.classes[owner] || brewing.classes[owner]) return { $new: owner };
     if (owner === FML_PRE_INIT || owner === FML_INIT || owner === FML_POST_INIT) return { $new: owner };
     if (owner === 'java.io.File' || files.IO[owner]) return { $new: owner };
     if (owner === 'java.lang.Thread') return { $new: owner };
@@ -928,7 +934,7 @@ function createRuntime(opts = {}) {
       attachSuperclass(holder, new fluids.classes[owner](...args));
       return undefined;
     }
-    if (holder && holder.$jar && concreteCollection(owner)) {
+    if (holder && holder.$jar && (concreteCollection(owner) || owner === HOVER_CHECKER)) {
       const parent = { $new: owner };
       construct(parent, owner, desc, args);
       attachSuperclass(holder, parent.$instance);
@@ -938,7 +944,12 @@ function createRuntime(opts = {}) {
       throw new Error('runtime: construct asked to fill something that is not a new-object holder (' + owner + ')');
     }
     let built;
-    if (owner === FML_PRE_INIT) built = preInitEvent(args);
+    if (owner === HOVER_CHECKER) {
+      if (!['(IIIII)V', '(Lnet/minecraft/client/gui/GuiButton;I)V'].includes(desc)) throw miss(owner, '<init>', desc, 'constructor');
+      built = new HoverChecker(args);
+      built.$javaClass = owner;
+    }
+    else if (owner === FML_PRE_INIT) built = preInitEvent(args);
     else if (owner === FML_INIT) built = initEvent(args);
     else if (owner === FML_POST_INIT) built = initEvent(args);
     else if (owner === 'java.io.File') built = args.length > 1 ? new files.File(args[0], args[1]) : new files.File(args[0] || '');
@@ -1112,6 +1123,7 @@ function createRuntime(opts = {}) {
     if (cls) return value instanceof cls;
     if (value === null || value === undefined) return false;
 
+    if (readOnlyMaps.has(value) && ['java.util.Map', 'java.lang.Object', 'java.io.Serializable'].includes(name)) return true;
     const view = readOnlyCollections.get(value);
     if (view && ['java.lang.Object', 'java.lang.Iterable', 'java.util.Collection', view.type].includes(name)) return true;
     if (isAbstractCollectionType(abstractCollections.get(value), name)) return true;
@@ -1540,6 +1552,27 @@ function createRuntime(opts = {}) {
           '(Lnet/minecraft/item/ItemStack;)Lnet/minecraftforge/common/IRarity;', [receiver]);
       }
     }
+    if (receiver && owner === 'net.minecraft.item.Item') {
+      const stackDesc = 'Lnet/minecraft/item/ItemStack;';
+      const enchantDesc = 'Lnet/minecraft/enchantment/Enchantment;';
+      if (spec.name === 'isBookEnchantable' && spec.desc === '(' + stackDesc.repeat(2) + ')Z') return true;
+      if (spec.name === 'getItemEnchantability' && spec.desc === '(' + stackDesc + ')I') {
+        return collectionCall(receiver, owner, 'func_77619_b', '()I');
+      }
+      if (spec.name === 'canApplyAtEnchantingTable' && spec.desc === '(' + stackDesc + enchantDesc + ')Z') {
+        const item = stackCall(args[0], 'func_77973_b', '()Lnet/minecraft/item/Item;');
+        return collectionCall(args[1].$type3, 'net.minecraft.enchantment.EnumEnchantmentType', 'func_77557_a',
+          '(Lnet/minecraft/item/Item;)Z', [item]);
+      }
+    }
+    if (receiver && owner === 'net.minecraft.enchantment.Enchantment') {
+      if (spec.name === 'isAllowedOnBooks' && spec.desc === '()Z') return true;
+      if (spec.name === 'canApplyAtEnchantingTable' && spec.desc === '(Lnet/minecraft/item/ItemStack;)Z') {
+        const item = stackCall(args[0], 'func_77973_b', '()Lnet/minecraft/item/Item;');
+        return collectionCall(item, 'net.minecraft.item.Item', 'canApplyAtEnchantingTable',
+          '(Lnet/minecraft/item/ItemStack;Lnet/minecraft/enchantment/Enchantment;)Z', [args[0], receiver]);
+      }
+    }
     if (receiver && owner === oreStackOwner && client.translate(spec.name) === 'isItemEnchantable' && spec.desc === '()Z') {
       if (stackCall(receiver, 'func_190926_b', '()Z')) return false;
       const item = stackCall(receiver, 'func_77973_b', '()Lnet/minecraft/item/Item;');
@@ -1645,6 +1678,34 @@ function createRuntime(opts = {}) {
       if (method) return method(...args);
     }
 
+    if (owner === 'java.util.Collections' && spec.kind === 'invokestatic' && spec.name === 'unmodifiableMap' &&
+        spec.desc === '(Ljava/util/Map;)Ljava/util/Map;') {
+      if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+      const wrapper = {};
+      readOnlyMaps.set(wrapper, args[0]);
+      return wrapper;
+    }
+    const mapSource = receiver && readOnlyMaps.get(receiver);
+    if (mapSource && spec.kind !== 'invokestatic') {
+      const reject = () => { throw new JavaThrowable('java.lang.UnsupportedOperationException'); };
+      if (mapMutators.has(spec.name)) return reject();
+      if (['keySet', 'values', 'entrySet'].includes(spec.name)) {
+        const project = () => {
+          const items = [...collectionItems(collectionCall(mapSource, 'java.util.Map', spec.name, spec.desc))];
+          if (spec.name === 'values') return new JDK_COLLECTIONS.ImmutableListView(items);
+          return new JDK_COLLECTIONS.ImmutableSetView(spec.name === 'keySet' ? items : items.map(entry => ({
+            getKey: () => collectionCall(entry, 'java.util.Map$Entry', 'getKey', '()Ljava/lang/Object;'),
+            getValue: () => collectionCall(entry, 'java.util.Map$Entry', 'getValue', '()Ljava/lang/Object;'),
+            setValue: reject
+          })));
+        };
+        const view = {};
+        readOnlyCollections.set(view, { project, type: spec.name === 'values' ? 'java.util.Collection' : 'java.util.Set' });
+        return view;
+      }
+      return collectionCall(mapSource, owner, spec.name, spec.desc, args);
+    }
+
     if (owner === 'java.util.Collections' && spec.kind === 'invokestatic' && own(collectionWrappers, spec.name)) {
       const type = 'java.util.' + collectionWrappers[spec.name];
       const typeDesc = 'L' + type.replace(/\./g, '/') + ';';
@@ -1659,8 +1720,9 @@ function createRuntime(opts = {}) {
     if (readOnly && spec.kind !== 'invokestatic') {
       const reject = () => { throw new JavaThrowable('java.lang.UnsupportedOperationException'); };
       if (collectionMutators.has(spec.name)) return reject();
+      const source = readOnly.project ? readOnly.project() : readOnly.source;
       if (spec.name === 'iterator' || spec.name === 'listIterator') {
-        const cursor = collectionCall(readOnly.source, owner, spec.name, spec.desc, args);
+        const cursor = collectionCall(source, owner, spec.name, spec.desc, args);
         const type = spec.name === 'iterator' ? 'java.util.Iterator' : 'java.util.ListIterator';
         const iterator = new JDK_COLLECTIONS.JavaIterator([]);
         iterator.hasNext = () => collectionCall(cursor, type, 'hasNext', '()Z');
@@ -1675,10 +1737,10 @@ function createRuntime(opts = {}) {
       }
       if (spec.name === 'subList' && spec.desc === '(II)Ljava/util/List;') {
         return invoke({ kind: 'invokestatic', owner: 'java.util.Collections', name: 'unmodifiableList',
-          desc: '(Ljava/util/List;)Ljava/util/List;', args: [collectionCall(readOnly.source, owner, spec.name, spec.desc, args)] });
+          desc: '(Ljava/util/List;)Ljava/util/List;', args: [collectionCall(source, owner, spec.name, spec.desc, args)] });
       }
       if (!['stream', 'parallelStream', 'spliterator', 'forEach'].includes(spec.name)) {
-        return collectionCall(readOnly.source, owner, spec.name, spec.desc, args);
+        return collectionCall(source, owner, spec.name, spec.desc, args);
       }
     }
 

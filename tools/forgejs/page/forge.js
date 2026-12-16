@@ -418,7 +418,7 @@
       if (type === 'Ljava/lang/Object;' && value != null && typeof value !== 'object' && typeof value !== 'function') {
         if (typeof value === 'string') return toNativeArgument('Ljava/lang/String;', value);
         var boxer = typeof value === 'boolean' ? 'jl_Boolean_valueOf' : typeof value === 'bigint' ? 'jl_Long_valueOf' :
-          (value | 0) === value ? 'jl_Integer_valueOf' : 'jl_Double_valueOf';
+          (value | 0) === value ? 'jl_Integer_valueOf0' : 'jl_Double_valueOf';
         var convert = bridge.lookup(boxer);
         if (typeof convert === 'function') return convert(value);
       }
@@ -453,6 +453,18 @@
       }
       return value;
     }
+    // Snapshot a runtime map for native APIs that consume but do not mutate it.
+    lookup.toNativeMapSnapshot = function (value) {
+      if (!value || !(value.map instanceof Map)) return value;
+      var make = bridge.lookup('ju_LinkedHashMap__init_');
+      var put = bridge.lookup('ju_LinkedHashMap_put');
+      if (typeof make !== 'function' || typeof put !== 'function') throw new Error('ForgeJS: missing native map snapshot support');
+      var target = make();
+      value.map.forEach(function (entry, key) {
+        put(target, toNativeArgument('Ljava/lang/Object;', key), toNativeArgument('Ljava/lang/Object;', entry));
+      });
+      return target;
+    };
     lookup.toNativeArgument = toNativeArgument;
 
     lookup.instantiate = function (owner, desc, args) {
@@ -841,6 +853,10 @@
             descriptor === '(Ljava/lang/Runnable;)Lcom/google/common/util/concurrent/ListenableFuture;' &&
             typeof bridge.scheduleRunnable === 'function') return bridge.scheduleRunnable;
         var native = resolve(owner, member, spelled, descriptor);
+        if (typeof native === 'function' && owner === 'net.minecraft.enchantment.EnchantmentHelper' &&
+            descriptor === '(Ljava/util/Map;Lnet/minecraft/item/ItemStack;)V') {
+          return function (map, stack) { return native(resolve.toNativeMapSnapshot(map), stack); };
+        }
         var locationType = 'Lnet/minecraft/util/ResourceLocation;';
         if (typeof native !== 'function' || !descriptor ||
             (!descriptor.includes('Ljava/lang/String;') && !descriptor.includes(locationType) && !/\[[LZBCSIJFD]/.test(descriptor))) return native;

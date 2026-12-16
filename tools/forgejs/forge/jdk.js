@@ -607,12 +607,12 @@ const STATICS = {
     toString: value => String(value)
   },
   'java.util.Collections': {
-    emptyList: () => new JavaList([]),
-    emptyMap: () => new JavaMap(),
-    emptySet: () => new JavaSet([]),
-    singletonList: value => new JavaList([value]),
-    unmodifiableList: list => list,
-    unmodifiableMap: map => map,
+    emptyList: () => new ImmutableListView([]),
+    emptyMap: () => new ImmutableJavaMap(),
+    emptySet: () => new ImmutableSetView([]),
+    singletonList: value => new ImmutableListView([value]),
+    singleton: value => new ImmutableSetView([value]),
+    singletonMap: (key, value) => new ImmutableJavaMap([[key, value]]),
     sort: list => { list.sort(); return undefined; }
   },
   'java.text.NumberFormat': {
