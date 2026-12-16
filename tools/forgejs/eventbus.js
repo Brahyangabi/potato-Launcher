@@ -297,7 +297,7 @@ class EventBus {
     try {
       for (; index < listeners.length; index++) listeners[index].invoke(event);
     } catch (throwable) {
-      this.handleException(this, event, listeners, index, throwable);
+      this.exceptionHandler.handleException(this, event, listeners, index, throwable);
       throw throwable;
     }
     return event.isCancelable() && event.isCanceled();

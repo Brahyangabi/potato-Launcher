@@ -90,9 +90,20 @@ opens the actual screen inside the compiled client and owns its widgets, input,
 textures and navigation. Test the menu by opening it and interacting with the
 controls, not by checking a log message or a modification to the button label.
 
+### Java text streams
+
+The interpreter supports Scanner text tokens and lines, including the
+`useDelimiter("\\A")` whole-stream pattern, UTF-8 `InputStream` input, and
+JAR resource streams. `URL.openStream()` only reads exact HTTPS entries from a
+host-supplied `createRuntime({ urlResources })` map of preloaded bytes. It does
+not perform synchronous browser network requests, and the default launcher
+does not supply remote resources this way. This supports the Scanner part of
+Emojiful 1.0.3's pre-init, not its live catalog download or renderer. JDK
+bindings do not count toward the Forge source-file audit.
+
 ## Current Forge coverage
 
-**626 of 695 upstream Forge 1.12.x Java source files (90.1%)** have a partial or
+**644 of 695 upstream Forge 1.12.x Java source files (92.7%)** have a partial or
 complete ForgeJS counterpart. This is a breadth measure, not a measure of
 complete method coverage or working mods. The 50% milestone adds custom
 registries, model loading and baking interfaces, config controls and adapters,
@@ -603,6 +614,37 @@ dependencies and exposes hosted class-loader and container adapters.
 `startupServices` provides queries, diagnostics, tracing and certificate
 fingerprints. `worldBackup` emits a standard stored ZIP, in memory, through
 the host filesystem adapter. It does not support ZIP64.
+
+### Progress toward 95%
+
+The [in-progress inventory](milestones/95-percent-progress.txt) adds eighteen
+counterparts since the 90% milestone. `createRuntime().createHostedGameData(host)` stages, freezes and
+restores the active hosted registries, refreshes delegates and supports ordered
+registry-event dispatch. Native registries and remote snapshot remapping are
+not changed. Hosted `GuiConfig` emits typed config change events through an
+optional host bus; a `DENY` result suppresses only the post-change event.
+`hostedServices.serverLifecycle.FMLServerHandler` sequences dedicated-server
+loader callbacks and handles startup confirmations through a cooperative
+command adapter; it is not installed into the browser's integrated server.
+`embeddedNetwork` adds a named hosted channel pipeline, indexed packet codecs,
+origin-scoped asynchronous replies, network events, and server-side multipart
+packet generation. `entitySpawn` applies registered entity spawn data through a
+host world-thread adapter. `libraryManager` selects artifacts and scans legacy
+candidates through host adapters, without downloading files. `languageAdapters`
+implements hosted Java factory and Scala singleton/proxy behavior. None of
+these adapters enables native desktop LaunchWrapper or makes an unsupported
+coremod load in the browser. The JAR launcher now discovers public static `@Mod.EventBusSubscriber`
+methods and registers them before pre-init, filtering by owning JAR, mod and
+physical side. The event bus calls a configured exception handler before
+rethrowing the listener failure. Hosted FML mod containers add metadata and
+language-adapter lifecycle dispatch; the hosted internal network handler and
+outbound handler add mod-list diagnostics, status metadata, explicit packet
+forwarding and embedded output routing. They do not replace the native gateway
+or its handshake state machine. The JAR launcher also discovers side- and owner-filtered `@SidedProxy` fields
+outside the main mod class, with Forge's conventional nested proxy fallback.
+Interpreted exit and security-manager replacement calls are trapped; this
+policy is not a desktop JVM security manager. The 95% target is 661 files and has not yet been
+reached.
 
 ### 90% additions
 

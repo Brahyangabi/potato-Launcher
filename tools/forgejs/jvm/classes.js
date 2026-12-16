@@ -93,6 +93,7 @@ class JarClasses {
   constructor(files) {
     this.files = files instanceof Map ? files : new Map(Object.entries(files || {}));
     this.loaded = new Map();
+    this.inspected = new Map();
     this.problems = [];
     this.classSource = null;
     this.localTransformer = null;
@@ -123,6 +124,23 @@ class JarClasses {
   entries() {
     return [...this.files.keys()].filter(n => n.endsWith('.class') && !n.startsWith('META-INF/'));
   }
+
+  // Discovery may inspect annotations from a different physical side without
+  // defining the class or invoking SideTransformer.
+  inspectClass(path) {
+    if (this.inspected.has(path)) return this.inspected.get(path);
+    const bytes = this.files.get(path);
+    if (!bytes) return null;
+    let metadata = null;
+    try {
+      const parsed = parse(compat(bytes), { annotations: true, invisibleAnnotations: true });
+      metadata = { name: parsed.name, annotations: parsed.annotations, fields: parsed.fields };
+    } catch (_) { /* Invalid classes are diagnosed on definition. */ }
+    this.inspected.set(path, metadata);
+    return metadata;
+  }
+
+  inspectAnnotations(path) { return this.inspectClass(path)?.annotations ?? []; }
 
   has(name) {
     const entry = dotted(name).replace(/\./g, '/') + '.class';

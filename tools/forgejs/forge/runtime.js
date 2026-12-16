@@ -41,6 +41,19 @@ const { createRegistrations } = require('./registrations');
 const { createGraphTimings } = require('./graph-timings');
 const { createGDiff } = require('./gdiff');
 const hostedServices = Object.freeze({
+  proxyInjector: require('./proxy-injector'),
+  fmlSecurityManager: require('./fml-security-manager'),
+  fmlModContainer: require('./fml-mod-container'),
+  fmlOutboundHandler: require('./fml-outbound-handler'),
+  automaticEventSubscriber: require('./automatic-event-subscriber'),
+  fmlNetworkHandler: require('./fml-network-handler'),
+  embeddedNetwork: require('./embedded-network'),
+  entitySpawn: require('./entity-spawn-handler'),
+  libraryManager: require('./library-manager'),
+  languageAdapters: require('./language-adapters'),
+  configChangedEvents: require('./config-changed-event'),
+  serverLifecycle: require('./server-lifecycle'),
+  gameData: require('./game-data'),
   launchLifecycle: require('./launch-lifecycle'),
   browserLaunch: require('./browser-launch'),
   modContainers: require('./mod-containers'),
@@ -111,6 +124,7 @@ const { createKeyBindings, KEY_BINDING } = require('./keybinds');
 /* LWJGL's vectors: geometry a mod builds itself, in LWJGL 2's own terms */
 const VECMATH = require('./vecmath');
 const { createJavaLang, JavaThrowable, PARENTS } = require('./java-lang');
+const { Scanner, byteStream } = require('./scanner');
 const { createFileSystem } = require('./files');
 const { createShims } = require('./shims');
 const { createClientBindings } = require('./client');
@@ -1110,7 +1124,7 @@ function createRuntime(opts = {}) {
     if (GAMEPLAY_EVENTS.specs[owner] || loaderApi.constructors[owner] || capabilityConstructors[owner] || owner === GAMEPLAY_EVENTS.ROOT) return { $new: owner };
     if (owner === HOVER_CHECKER || CLASSES[owner] || fluids.classes[owner] || pairs.classes[owner] || brewing.classes[owner]) return { $new: owner };
     if (owner === FML_PRE_INIT || owner === FML_INIT || owner === FML_POST_INIT) return { $new: owner };
-    if (owner === 'java.io.File' || files.IO[owner]) return { $new: owner };
+    if (owner === 'java.io.File' || owner === 'java.util.Scanner' || owner === 'java.io.ByteArrayInputStream' || owner === 'java.net.URL' || files.IO[owner]) return { $new: owner };
     if (owner === 'java.lang.Thread') return { $new: owner };
     if (BIGMATH.CLASSES[owner]) return { $new: owner };
     if (gsonModule().CLASSES[owner]) return { $new: owner };
@@ -1343,6 +1357,31 @@ function createRuntime(opts = {}) {
     else if (owner === FML_INIT) built = initEvent(args);
     else if (owner === FML_POST_INIT) built = initEvent(args);
     else if (owner === 'java.io.File') built = args.length > 1 ? new files.File(args[0], args[1]) : new files.File(args[0] || '');
+    else if (owner === 'java.util.Scanner') {
+      if (!/^\(L(?:java\/lang\/(?:String|Readable)|java\/io\/(?:InputStream|File));(?:Ljava\/lang\/String;)?\)V$/.test(desc)) throw miss(owner, '<init>', desc, 'constructor');
+      built = new Scanner(args[0], args[1], desc, file => {
+        if (!file?.isFile?.()) throw new JavaThrowable('java.io.FileNotFoundException', String(file));
+        return byteStream(Uint8Array.from(files.Files.readAllBytes(file.toPath())));
+      });
+    }
+    else if (owner === 'java.io.ByteArrayInputStream') {
+      if (desc !== '([B)V' && desc !== '([BII)V') throw miss(owner, '<init>', desc, 'constructor');
+      if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+      const bytes = Uint8Array.from(args[0].data ?? args[0]);
+      built = byteStream(desc === '([B)V' ? bytes : bytes.subarray(args[1], args[1] + args[2]));
+    }
+    else if (owner === 'java.net.URL' && desc === '(Ljava/lang/String;)V') {
+      let url;
+      try { url = new URL(String(args[0])); }
+      catch (_) { throw new JavaThrowable('java.net.MalformedURLException', String(args[0])); }
+      built = { $javaClass: owner, toString: () => url.href, toExternalForm: () => url.href, openStream() {
+        // A browser cannot do Java's synchronous URL fetch. Hosts may supply
+        // an exact preloaded resource; do not grant mods arbitrary network I/O.
+        const bytes = url.protocol === 'https:' && !url.username && !url.password ? opts.urlResources?.get(url.href) : null;
+        if (!(bytes instanceof Uint8Array)) throw new JavaThrowable('java.io.IOException', 'URL is not available to the hosted runtime: ' + url.origin);
+        return byteStream(bytes);
+      } };
+    }
     else if (files.IO[owner]) built = files.IO[owner](args);
     else if (owner === 'java.lang.String') built = buildString(desc, args);
     else if (owner === 'java.lang.Thread') built = makeThread(args[0], args[1]);
@@ -1712,12 +1751,31 @@ function createRuntime(opts = {}) {
 
   const subscriberShims = new WeakMap();
 
+  const exitGuard = new hostedServices.fmlSecurityManager.FMLSecurityManager();
+  const javaRuntime = Object.freeze({ $javaClass: 'java.lang.Runtime' });
   function invoke(spec) {
     /* a class file spells a class with slashes; every table here is dotted, and a
      * jar's call reaching the runtime undotted used to miss tables it was in */
     const owner = String(spec.owner).replace(/\//g, '.');
     let receiver = spec.receiver;
     const args = spec.args || [];
+
+    if (owner === 'java.lang.System' && spec.kind === 'invokestatic') {
+      if (spec.name === 'exit' && spec.desc === '(I)V') return exitGuard.checkPermission('exitVM.' + (args[0] | 0));
+      if (spec.name === 'setSecurityManager' && spec.desc === '(Ljava/lang/SecurityManager;)V') return exitGuard.checkPermission('setSecurityManager');
+    }
+    if (owner === 'java.lang.Runtime') {
+      if (spec.kind === 'invokestatic' && spec.name === 'getRuntime' && spec.desc === '()Ljava/lang/Runtime;') return javaRuntime;
+      if (receiver === javaRuntime && spec.desc === '(I)V' && (spec.name === 'exit' || spec.name === 'halt')) {
+        return exitGuard.checkPermission('exitVM.' + (args[0] | 0));
+      }
+    }
+    if (owner === 'net.minecraftforge.fml.common.asm.transformers.TerminalTransformer$ExitVisitor' && spec.kind === 'invokestatic') {
+      if (spec.name === 'systemExitCalled' && spec.desc === '(I)V') return exitGuard.checkPermission('exitVM.' + (args[0] | 0));
+      if ((spec.name === 'runtimeExitCalled' || spec.name === 'runtimeHaltCalled') && spec.desc === '(Ljava/lang/Runtime;I)V') {
+        return exitGuard.checkPermission('exitVM.' + (args[1] | 0));
+      }
+    }
 
     if (spec.kind === 'invokestatic' && owner === 'net.minecraftforge.fml.common.network.ByteBufUtils' &&
       ['varIntByteCount', 'readVarInt', 'writeVarInt', 'readVarShort', 'writeVarShort', 'readUTF8String', 'writeUTF8String'].includes(spec.name)) {
@@ -2062,6 +2120,16 @@ function createRuntime(opts = {}) {
 
     /* `java.lang.Class`, `java.lang.invoke`, `java.lang.reflect` and the one stream
      * shape a probe uses: the classes a jar can be told exist */
+    if ((owner === 'java.lang.Class' || owner === 'java.lang.ClassLoader') && spec.name === 'getResourceAsStream'
+        && spec.desc === '(Ljava/lang/String;)Ljava/io/InputStream;' && jarModule) {
+      if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+      const name = String(args[0]);
+      const binary = String(receiver?.$class ?? '');
+      const base = owner === 'java.lang.Class' && !name.startsWith('/') ? binary.slice(0, binary.lastIndexOf('.') + 1).replace(/\./g, '/') : '';
+      const key = base + (owner === 'java.lang.Class' ? name.replace(/^\//, '') : name);
+      const bytes = jarModule.classes.files?.get(key);
+      if (bytes instanceof Uint8Array) return byteStream(bytes);
+    }
     if (javaLang.owns(owner)) {
       const answer = javaLang.invoke(spec);
       if (answer && answer.handled) return canonicalClassResult(answer.value);
@@ -2963,6 +3031,10 @@ function createRuntime(opts = {}) {
     if (owner === 'net.minecraftforge.client.ClientCommandHandler' && name === 'instance' && physicalSide === SIDE.CLIENT) return commandSingleton;
     if (owner === 'java.lang.System' && desc === 'Ljava/io/PrintStream;' && Object.hasOwn(systemStreams, name)) return systemStreams[name];
     if (owner === 'com.google.common.base.Charsets' && desc === 'Ljava/nio/charset/Charset;') owner = 'java.nio.charset.StandardCharsets';
+    if (owner === 'java.nio.charset.StandardCharsets' && desc === 'Ljava/nio/charset/Charset;') {
+      const charset = { UTF_8: 'UTF-8', US_ASCII: 'US-ASCII', ISO_8859_1: 'ISO-8859-1', UTF_16: 'UTF-16', UTF_16BE: 'UTF-16BE', UTF_16LE: 'UTF-16LE' }[name];
+      if (charset) return { $javaClass: 'java.nio.charset.Charset', name: () => charset, toString: () => charset };
+    }
     if (owner === 'net.minecraft.launchwrapper.Launch' && name === 'blackboard' && desc === 'Ljava/util/Map;') return launchBlackboard;
     if (owner === 'net.minecraftforge.common.ForgeModContainer' && name === 'forgeLightPipelineEnabled' && desc === 'Z') {
       return statics.get(owner + '.' + name + desc) ?? opts.forgeLightPipelineEnabled !== false;
@@ -3084,6 +3156,7 @@ function createRuntime(opts = {}) {
 
   return {
     hostedServices,
+    createHostedGameData: host => new hostedServices.gameData.GameData(customRegistries.active, host),
     launchTransformerExclusions,
     bus,
     terrainBus,
