@@ -822,6 +822,36 @@ check('and it is still a java exception, so a report can tell it apart',
     require('node:assert/strict').throws(() => view.clear(), /UnsupportedOperationException/);
 }
 
+{
+    const assert = require('node:assert/strict');
+    const { JavaIterator } = require('../tools/forgejs/forge/jdk');
+    const registryRuntime = createRuntime();
+    const entries = new Map();
+    const owner = 'net.minecraft.item.Item';
+    const field = 'Lnet/minecraftforge/registries/IForgeRegistry;';
+    const view = registryRuntime.mountNativeRegistry('ITEMS', owner, {
+        iterate: () => new JavaIterator([...entries.values()]),
+        lookup: key => entries.get(key) ?? null,
+        keyOf: item => [...entries].find(([, value]) => value === item)?.[0] ?? null
+    });
+    const item = {}, key = 'test:item';
+    const before = view.getValues();
+    entries.set(key, item);
+    const found = registryRuntime.invoke({ kind: 'invokestatic', owner: 'net.minecraftforge.fml.common.registry.GameRegistry',
+        name: 'findRegistry', desc: '(Ljava/lang/Class;)' + field, args: [view.getRegistrySuperType()] });
+    check('registry fields and GameRegistry.findRegistry share one facade', found === view &&
+        registryRuntime.getStatic('net.minecraftforge.fml.common.registry.ForgeRegistries', 'ITEMS', field) === view);
+    check('registry supports bidirectional lookup without substituting a default', view.containsKey(key) &&
+        view.containsValue(item) && view.getValue(key) === item && view.getKey(item) === key &&
+        view.getValue('missing') === null && view.getKey({}) === null);
+    const entry = view.getEntries().iterator().next();
+    check('registry enumeration observes current state and previous collection snapshots stay unchanged',
+        before.isEmpty() && view.getValuesCollection().get(0) === item && view.getKeys().contains(key) &&
+        entry.getKey() === key && entry.getValue() === item);
+    assert.throws(() => view.register(item), { $throwable: 'java.lang.UnsupportedOperationException' });
+    assert.throws(() => entry.setValue({}), { $throwable: 'java.lang.UnsupportedOperationException' });
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

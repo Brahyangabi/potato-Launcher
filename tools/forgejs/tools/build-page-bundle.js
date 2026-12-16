@@ -28,6 +28,7 @@ const ENTRIES = [
   'tools/forgejs/forge/runtime.js',
   'tools/forgejs/forge/arrays.js',
   'tools/forgejs/forge/fluids.js',
+  'tools/forgejs/forge/registry-view.js',
   'tools/forgejs/forge/jdk.js',
   'tools/forgejs/forge/network.js',
   'tools/forgejs/forge/asm-data.js',

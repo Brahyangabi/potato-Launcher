@@ -647,13 +647,43 @@
        * asks: "where is this client method", and "does this class exist" */
       window.__forgejsLookup = resolve;
       var nativeRegistryName = bridge.lookup('nmur_RegistryNamespaced_getNameForObject');
-      if (typeof nativeRegistryName === 'function') {
-        [['net.minecraft.item.Item', 'nmi_Item_REGISTRY'],
-          ['net.minecraft.block.Block', 'nmb_Block_REGISTRY']].forEach(function (entry) {
-          mount(entry[0], 'getRegistryName', function (value) {
-            var registry = bridge.lookup(entry[1]);
-            return registry == null ? null : nativeRegistryName(registry, value);
-          }, 'native registry reverse lookup');
+      var registryIterator = bridge.lookup('nmur_RegistryNamespaced_iterator');
+      var registryContains = bridge.lookup('nmur_RegistryNamespaced_containsKey');
+      var registryGet = bridge.lookup('nmur_RegistryNamespaced_getObject');
+      var makeRegistryKey = bridge.lookup('nmu_ResourceLocation__init_3');
+      var boxRegistryKey = bridge.lookup('$rt_str');
+      if ([nativeRegistryName, registryIterator, registryContains, registryGet, makeRegistryKey, boxRegistryKey]
+          .every(function (fn) { return typeof fn === 'function'; })) {
+        [
+          ['BLOCKS', 'net.minecraft.block.Block', 'nmb_Block_REGISTRY'],
+          ['ITEMS', 'net.minecraft.item.Item', 'nmi_Item_REGISTRY'],
+          ['POTIONS', 'net.minecraft.potion.Potion', 'nmp_Potion_REGISTRY'],
+          ['BIOMES', 'net.minecraft.world.biome.Biome', 'nmwb_Biome_REGISTRY'],
+          ['SOUND_EVENTS', 'net.minecraft.util.SoundEvent', 'nmu_SoundEvent_REGISTRY'],
+          ['POTION_TYPES', 'net.minecraft.potion.PotionType', 'nmp_PotionType_REGISTRY'],
+          ['ENCHANTMENTS', 'net.minecraft.enchantment.Enchantment', 'nme_Enchantment_REGISTRY'],
+          ['RECIPES', 'net.minecraft.item.crafting.IRecipe', 'nmic_CraftingManager_field_193380_a']
+        ].forEach(function (entry) {
+          function registry() {
+            var native = bridge.lookup(entry[2]);
+            if (native == null) throw new Error('ForgeJS: native registry ' + entry[0] + ' is not initialized');
+            return native;
+          }
+          var view = runtime.mountNativeRegistry(entry[0], entry[1], {
+            iterate: function () {
+              var cursor = registryIterator(registry());
+              return { hasNext: function () { return cursor.$hasNext(); }, next: function () { return cursor.$next(); } };
+            },
+            lookup: function (key) {
+              if (key instanceof runtime.minecraftClasses['net.minecraft.util.ResourceLocation']) {
+                key = makeRegistryKey(boxRegistryKey(key.toString()));
+              }
+              var native = registry();
+              return registryContains(native, key) ? registryGet(native, key) : null;
+            },
+            keyOf: function (value) { return nativeRegistryName(registry(), value); }
+          });
+          mount(entry[1], 'getRegistryName', function (value) { return view.getKey(value); }, 'native registry reverse lookup');
         });
       }
       var itemTab = bridge.lookup('nmi_Item_getCreativeTab');
@@ -662,21 +692,6 @@
           var tab = typeof item.$getCreativeTab === 'function' ? item.$getCreativeTab() : itemTab(item);
           return [tab];
         }, 'native item creative tab');
-      }
-      var registryIterator = bridge.lookup('nmur_RegistryNamespaced_iterator');
-      if (typeof registryIterator === 'function') {
-        [['BLOCKS', 'nmb_Block_REGISTRY'], ['ITEMS', 'nmi_Item_REGISTRY']].forEach(function (entry) {
-          runtime.putStatic('net.minecraftforge.fml.common.registry.ForgeRegistries', entry[0],
-            'Lnet/minecraftforge/registries/IForgeRegistry;', {
-              iterator: function () {
-                var cursor = registryIterator(bridge.lookup(entry[1]));
-                return {
-                  hasNext: function () { return cursor.$hasNext(); },
-                  next: function () { return cursor.$next(); }
-                };
-              }
-            });
-        });
       }
       var tagCount = bridge.lookup('nmn_NBTTagList_tagCount');
       var tagAt = bridge.lookup('nmn_NBTTagList_get');

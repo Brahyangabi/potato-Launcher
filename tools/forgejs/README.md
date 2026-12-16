@@ -952,7 +952,8 @@ The native atlas Pre callback runs and JEI enters its starter in load-complete,
 where it gets through timing, mod aliases and progress tracking. It traverses
 the native creative tabs and vanilla item/block registries, builds firework
 variants, and registers item and fluid ingredients. The next blocker is
-`ForgeRegistries.ENCHANTMENTS` during vanilla enchantment enumeration. Mod resource
+a missing `java.util.AbstractSet` superclass constructor after vanilla enchantment
+enumeration begins. Mod resource
 packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.
@@ -970,9 +971,10 @@ water/lava properties, custom fluid registration, and FluidStack copy, compariso
 and NBT persistence. Registration events, Forge world remapping, Forge universal
 buckets, vanilla bucket adapters and capability providers are not implemented.
 
-Earlier startup bridges are still partial. The item/block registry adapters
-provide enumeration and native reverse lookup, not the Forge registration,
-lookup and lifecycle contract. The fluid item capability query reports absence
+Earlier startup bridges are still partial. Eight vanilla-backed Forge registry facades provide lookup, reverse lookup,
+iteration, snapshot collections and `GameRegistry.findRegistry`. Registry
+mutation, callbacks, synchronization, and Forge-only entity, profession and
+data serializer entries are not implemented. The fluid item capability query reports absence
 on stock stacks; it does not model providers or containers. The multimap batch covers bulk insertion, replacement/removal, immutable
 snapshots and inversion, plus mutable per-key lists and read-only live aggregate
 views. Full Guava support still needs writable aggregate views, `asMap` for

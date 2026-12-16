@@ -18,6 +18,7 @@ const { OWNER: PROGRESS_OWNER, BAR: PROGRESS_BAR, createProgressManager } = requ
 const { Stopwatch, TIME_UNIT } = require('./stopwatch');
 const { createAsmDataTable } = require('./asm-data');
 const { TYPES: IMC_TYPES, createRuntimeMailbox } = require('./inter-mod-comms');
+const { createRegistryView } = require('./registry-view');
 const { createFluids } = require('./fluids');
 const { arrayMethod } = require('./arrays');
 const JDK_COLLECTIONS = require('./jdk');
@@ -344,6 +345,7 @@ function createRuntime(opts = {}) {
     nbt: (receiver, name, desc, args = []) => invoke({ kind: 'invokevirtual',
       owner: 'net.minecraft.nbt.NBTTagCompound', receiver, name, desc, args })
   });
+  const nativeRegistries = new Map();
   const loadedMods = new Set((opts.loadedMods || []).map(m => String(m).toLowerCase()));
   const modContainers = new Map();
   const modInstances = new WeakMap();
@@ -1247,6 +1249,12 @@ function createRuntime(opts = {}) {
       }
     }
 
+    if (owner === 'net.minecraftforge.fml.common.registry.GameRegistry' && spec.kind === 'invokestatic' &&
+        spec.name === 'findRegistry' && spec.desc === '(Ljava/lang/Class;)Lnet/minecraftforge/registries/IForgeRegistry;') {
+      if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+      return nativeRegistries.get(reflection.className(args[0])) ?? null;
+    }
+
     if (spec.kind === 'invokestatic' && own(fluids.methods[owner], spec.name)) {
       return fluids.methods[owner][spec.name](...args);
     }
@@ -1771,6 +1779,13 @@ function createRuntime(opts = {}) {
   return {
     bus,
     terrainBus,
+    mountNativeRegistry(field, className, access) {
+      const view = createRegistryView({ ...access, type: () => javaLang.token(className) });
+      nativeRegistries.set(className, view);
+      putStatic('net.minecraftforge.fml.common.registry.ForgeRegistries', field,
+        'Lnet/minecraftforge/registries/IForgeRegistry;', view);
+      return view;
+    },
     loadedMods,
     SIDE,
     CLASSES,
