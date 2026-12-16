@@ -229,16 +229,18 @@ class JarModule {
     return null;
   }
 
-  injectSidedProxies(modClass, side) {
+  injectSidedProxies(modClass, side, selectedFields) {
     const model = this.classes.get(dotted(modClass));
     if (!model) return;
     for (const field of model.fields) {
+      if (selectedFields && !selectedFields.has(field.name + field.desc)) continue;
       const annotation = field.annotations.find(entry => entry.type === 'net.minecraftforge.fml.common.SidedProxy');
       if (!annotation) continue;
       if (!(field.access & 0x0008) || !/^L[^;]+;$/.test(field.desc)) {
         throw new Error('bind: @SidedProxy requires a static reference field: ' + model.name + '.' + field.name);
       }
-      const target = dotted(annotation.values[side === 'SERVER' ? 'serverSide' : 'clientSide']);
+      const target = dotted(annotation.values[side === 'SERVER' ? 'serverSide' : 'clientSide'])
+        || model.name + (side === 'SERVER' ? '$ServerProxy' : '$ClientProxy');
       const fieldType = dotted(field.desc.slice(1, -1));
       if (!this.classes.has(target) || (fieldType !== 'java.lang.Object' &&
           ![...this.classes.chain(target)].some(cls => cls.name === fieldType || cls.interfaces.includes(fieldType)))) {

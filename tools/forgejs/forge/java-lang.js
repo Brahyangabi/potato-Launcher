@@ -28,6 +28,13 @@
 
 /** the supertypes a `catch` in a jar may name, for exception matching */
 const PARENTS = {
+  'java.net.MalformedURLException': 'java.io.IOException',
+  'java.io.IOException': 'java.lang.Exception',
+  'java.io.FileNotFoundException': 'java.io.IOException',
+  'java.util.InputMismatchException': 'java.util.NoSuchElementException',
+  'java.util.NoSuchElementException': 'java.lang.RuntimeException',
+  'net.minecraftforge.fml.relauncher.FMLSecurityManager$ExitTrappedException': 'java.lang.SecurityException',
+  'java.lang.SecurityException': 'java.lang.RuntimeException',
   'java.util.EmptyStackException': 'java.lang.RuntimeException',
   'net.minecraftforge.fml.common.EnhancedRuntimeException': 'java.lang.RuntimeException',
   'net.minecraftforge.fml.common.LoaderException': 'net.minecraftforge.fml.common.EnhancedRuntimeException',

@@ -2863,6 +2863,12 @@
     }
     run.mods = [];
     var jobs = [];
+    var proxySide = serverSide ? 'SERVER' : 'CLIENT';
+    var proxyOwners = run.fileOwners && runtime.hostedServices.proxyInjector.planSidedProxies(jar.classes,
+      mods.filter(function (mod) { return mod.mainClass; }).map(function (mod) {
+        return { id: mod.id || mod.modid, mainClass: mod.mainClass,
+          source: run.fileOwners.get(mod.mainClass.replace(/\./g, '/') + '.class') };
+      }), function (path) { return run.fileOwners.get(path); }, proxySide, function (warning) { noteDetail('proxy', warning); });
     runtime.postInjectedLifecycle('FMLConstructionEvent');
 
     for (var m = 0; m < mods.length; m++) {
@@ -2894,7 +2900,9 @@
             note('constructor', modClass + ' <init> stopped: ' + report.constructorError);
           }
         }
-        jar.injectSidedProxies(modClass, serverSide ? 'SERVER' : 'CLIENT');
+        if (proxyOwners && run.fileOwners.has(modClass.replace(/\./g, '/') + '.class')) {
+          runtime.hostedServices.proxyInjector.injectSidedProxyPlan(jar, proxyOwners.get(modClass), proxySide);
+        } else jar.injectSidedProxies(modClass, proxySide);
         runtime.registerMod(mod.id, mod.name, instance, mod.version);
       } catch (error) {
         /* "does not ship it" and "could not read it" are different bugs */
@@ -2918,8 +2926,20 @@
         report.fingerprint = { status: 'unverified', expected: expected, source: sourceName };
         note('fingerprint', sourceName + ': expected ' + expected + '; no verified JAR signer available');
       }
-      jobs.push({ instance: instance, report: report, file: file, fingerprint: fingerprint,
+      jobs.push({ instance: instance, report: report, file: file, fingerprint: fingerprint, source: sourceName,
         metadata: runtime.modMetadata(Object.assign({ modId: mod.id || cfg.instance }, mod)) });
+    }
+
+    if (run.fileOwners) {
+      var subscribers = runtime.hostedServices.automaticEventSubscriber.injectAutomaticSubscribers(jar,
+        jobs.filter(function (job) { return job.report.id; }).map(function (job) {
+          return { id: job.report.id, mainClass: job.report.mainClass, source: job.source };
+        }), {
+          side: serverSide ? 'SERVER' : 'CLIENT', ownerOf: function (path) { return run.fileOwners.get(path); },
+          bus: runtime.bus, eventType: runtime.eventType,
+          warn: function (warning) { noteDetail('subscriber', warning); }
+        });
+      run.automaticSubscribers = Array.from(subscribers, function (entry) { return { modId: entry[0], count: entry[1].length }; });
     }
 
     function runPhase(name, eventName, event, fallback, eligible) {

@@ -1,4 +1,5 @@
 'use strict';
+const { fireConfigChanged } = require('./config-changed-event');
 const array=value=>Array.from(value?.data??value?.items??value??[]);
 const copy=value=>Array.isArray(value)?value.map(copy):value;
 const equal=(a,b)=>Object.is(a,b)||(Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((v,i)=>equal(v,b[i])));
@@ -50,8 +51,9 @@ class GuiConfig {
   done(){
     if(!this.entries.isChanged()){this.host.show(this.parent);return false;}
     const restart=this.entries.saveConfigElements();
-    const event={modId:this.modId,configId:this.configId,worldRunning:this.worldRunning,requiresMcRestart:restart};
-    if(this.host.onConfigChanging?.(event)!==false)this.host.onConfigChanged?.(event);
+    if (!(this.parent instanceof GuiConfig) || this.configId != null) {
+      fireConfigChanged(this.host,this.modId,this.configId,this.worldRunning,restart);
+    }
     this.host.show(restart?new GuiMessageDialog(this.parent,'fml.configgui.gameRestartTitle','fml.configgui.gameRestartRequired','gui.done',this.host):this.parent);
     return restart;
   }

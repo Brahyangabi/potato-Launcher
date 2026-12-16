@@ -16,7 +16,7 @@ function javaFiles(dir) {
 }
 const files = new Set(javaFiles(root));
 const counted = new Set();
-for (const name of fs.readdirSync(ledger).filter(name => /^\d+-percent\.txt$/.test(name)).sort((a, b) => parseInt(a) - parseInt(b))) {
+for (const name of fs.readdirSync(ledger).filter(name => /^\d+-percent(?:-progress)?\.txt$/.test(name)).sort((a, b) => parseInt(a) - parseInt(b))) {
   const paths = fs.readFileSync(path.join(ledger, name), 'utf8').trim().split(/\r?\n/);
   for (const entry of paths) {
     if (!files.has(entry)) throw new Error(`${name}: no upstream file ${entry}`);
