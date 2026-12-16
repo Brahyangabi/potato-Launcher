@@ -944,5 +944,6 @@ Run `node tools/forgejs/tools/build-jar-preview.js` and serve
 native startup gate for the original JEI JAR. The gate pauses the first native
 resource refresh for pre-init and resumes the TeaVM continuation before init.
 Chromium confirmed the gate and native startup completion; on this checkpoint
-JEI still stops in pre-init at the missing `EnumMap` constructor. The regular
+JEI gets past `EnumMap` construction and stops in pre-init at
+`NetworkRegistry.newEventDrivenChannel`. The regular
 launcher configuration does not enable the gate yet.

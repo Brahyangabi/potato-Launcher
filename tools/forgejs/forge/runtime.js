@@ -755,6 +755,12 @@ function createRuntime(opts = {}) {
       built = new Ctor(...args);
     }
     else if (JDK_COLLECTIONS.CLASSES[owner]) {
+      if (owner === 'java.util.EnumMap') {
+        if (desc !== '(Ljava/lang/Class;)V') throw miss(owner, '<init>', desc, 'constructor');
+        if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+        const model = jarModule && jarModule.classes.get(args[0].$class);
+        if (!model || !(model.access & 0x4000)) throw new JavaThrowable('java.lang.ClassCastException', 'EnumMap key class is not a JAR enum');
+      }
       built = new JDK_COLLECTIONS.CLASSES[owner](...args);
       /* the java class it was built as, so `getClass()` and a report can name it */
       if (!built.$javaClass) built.$javaClass = owner;

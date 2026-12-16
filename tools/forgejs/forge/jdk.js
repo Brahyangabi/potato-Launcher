@@ -72,6 +72,19 @@ class JavaMap {
   iterator() { return this.entrySet().iterator(); }
 }
 
+class JavaEnumMap extends JavaMap {
+  constructor(type) { super(); this.enumType = type.$class; }
+  valid(key) { return key != null && String(key.$jar).replace(/\//g, '.') === this.enumType; }
+  put(key, value) {
+    if (key == null) throw new Error('java.lang.NullPointerException');
+    if (!this.valid(key)) throw new Error('java.lang.ClassCastException');
+    const existed = this.map.has(key);
+    const previous = super.put(key, value);
+    if (!existed) this.map = new Map([...this.map].sort(([a], [b]) => a.$ordinal - b.$ordinal));
+    return previous;
+  }
+}
+
 class JavaList {
   constructor(items) {
     this.items = Array.isArray(items) ? items.slice() : (items ? [...items] : []);
@@ -473,6 +486,7 @@ const CLASSES = {
   'java.util.concurrent.atomic.AtomicBoolean': JavaAtomic,
   'java.util.concurrent.atomic.AtomicReference': JavaAtomic,
   'java.util.HashMap': JavaMap,
+  'java.util.EnumMap': JavaEnumMap,
   'java.util.Map': JavaMap,
   'java.util.LinkedHashMap': JavaMap,
   'java.util.TreeMap': JavaMap,

@@ -6539,6 +6539,19 @@
     iterator() { return this.entrySet().iterator(); }
   }
 
+  class JavaEnumMap extends JavaMap {
+    constructor(type) { super(); this.enumType = type.$class; }
+    valid(key) { return key != null && String(key.$jar).replace(/\//g, '.') === this.enumType; }
+    put(key, value) {
+      if (key == null) throw new Error('java.lang.NullPointerException');
+      if (!this.valid(key)) throw new Error('java.lang.ClassCastException');
+      const existed = this.map.has(key);
+      const previous = super.put(key, value);
+      if (!existed) this.map = new Map([...this.map].sort(([a], [b]) => a.$ordinal - b.$ordinal));
+      return previous;
+    }
+  }
+
   class JavaList {
     constructor(items) {
       this.items = Array.isArray(items) ? items.slice() : (items ? [...items] : []);
@@ -6940,6 +6953,7 @@
     'java.util.concurrent.atomic.AtomicBoolean': JavaAtomic,
     'java.util.concurrent.atomic.AtomicReference': JavaAtomic,
     'java.util.HashMap': JavaMap,
+    'java.util.EnumMap': JavaEnumMap,
     'java.util.Map': JavaMap,
     'java.util.LinkedHashMap': JavaMap,
     'java.util.TreeMap': JavaMap,
@@ -10392,6 +10406,12 @@
         built = new Ctor(...args);
       }
       else if (JDK_COLLECTIONS.CLASSES[owner]) {
+        if (owner === 'java.util.EnumMap') {
+          if (desc !== '(Ljava/lang/Class;)V') throw miss(owner, '<init>', desc, 'constructor');
+          if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+          const model = jarModule && jarModule.classes.get(args[0].$class);
+          if (!model || !(model.access & 0x4000)) throw new JavaThrowable('java.lang.ClassCastException', 'EnumMap key class is not a JAR enum');
+        }
         built = new JDK_COLLECTIONS.CLASSES[owner](...args);
         /* the java class it was built as, so `getClass()` and a report can name it */
         if (!built.$javaClass) built.$javaClass = owner;

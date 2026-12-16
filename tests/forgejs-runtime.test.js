@@ -31,6 +31,17 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
     owner, name, desc, args: args || [], receiver, kind: kind || (receiver !== undefined ? 'invokevirtual' : 'invokestatic')
 });
 
+const EnumMap = runtime.jdkClasses['java.util.EnumMap'];
+const enumMap = new EnumMap({ $class: 'fixture.Priority' });
+const low = { $jar: 'fixture.Priority', $ordinal: 0 };
+const high = { $jar: 'fixture.Priority', $ordinal: 1 };
+enumMap.put(high, 'high');
+enumMap.put(low, null);
+check('EnumMap keeps declaration order and permits null values',
+    enumMap.keySet().iterator().next() === low && enumMap.containsKey(low) && enumMap.get(low) === null);
+try { enumMap.put({ $jar: 'fixture.Other', $ordinal: 0 }, 'invalid'); check('EnumMap rejects a foreign enum', false); }
+catch (e) { check('EnumMap rejects a foreign enum', /ClassCastException/.test(e.message)); }
+
 /* ---------- collections: Java's contracts, not JS's conveniences ---------- */
 const map = new (runtime.jdkClasses['java.util.HashMap'])();
 check('Map.put answers the previous value', map.put('a', 1) === null && map.put('a', 2) === 1);
