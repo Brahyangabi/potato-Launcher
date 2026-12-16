@@ -31,6 +31,27 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
     owner, name, desc, args: args || [], receiver, kind: kind || (receiver !== undefined ? 'invokevirtual' : 'invokestatic')
 });
 
+const decode = text => call('java.lang.Integer', 'decode', '(Ljava/lang/String;)Ljava/lang/Integer;', [text]);
+check('Integer.decode understands signed hexadecimal and octal', decode('-0x80000000') === -2147483648 && decode('+017') === 15);
+for (const bad of ['09', '0x80000000', '12\n']) {
+    try { decode(bad); check('Integer.decode rejects ' + JSON.stringify(bad), false); }
+    catch (e) { check('Integer.decode rejects ' + JSON.stringify(bad), /NumberFormatException/.test(e.message)); }
+}
+const enumSet = call('java.util.EnumSet', 'noneOf', '(Ljava/lang/Class;)Ljava/util/EnumSet;',
+    [{ $class: 'net.minecraftforge.fml.relauncher.Side' }]);
+enumSet.add(runtime.SIDE.SERVER);
+enumSet.add(runtime.SIDE.CLIENT);
+check('EnumSet keeps declaration order regardless of insertion', enumSet.iterator().next() === runtime.SIDE.CLIENT);
+const immutableMapOwner = 'com.google.common.collect.ImmutableMap';
+const builder = call(immutableMapOwner, 'builder', '()Lcom/google/common/collect/ImmutableMap$Builder;');
+const builtMap = builder.put('a', 1).build();
+builder.put('b', 2);
+check('ImmutableMap builder snapshots the current entries', builtMap.get('a') === 1 && !builtMap.containsKey('b'));
+try { builtMap.entrySet().iterator().next().setValue(3); check('immutable entries reject updates', false); }
+catch (e) { check('immutable entries reject updates', /UnsupportedOperationException/.test(e.message)); }
+try { builder.put('a', 4).build(); check('immutable map rejects duplicate keys', false); }
+catch (e) { check('immutable map rejects duplicate keys', /IllegalArgumentException/.test(e.message)); }
+
 const EnumMap = runtime.jdkClasses['java.util.EnumMap'];
 const enumMap = new EnumMap({ $class: 'fixture.Priority' });
 const low = { $jar: 'fixture.Priority', $ordinal: 0 };

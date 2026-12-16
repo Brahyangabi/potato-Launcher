@@ -945,7 +945,8 @@ native startup gate for the original JEI JAR. The gate pauses the first native
 resource refresh for pre-init and resumes the TeaVM continuation before init.
 Chromium confirmed the gate and native startup completion; on this checkpoint
 The original JEI JAR now reaches the selected client proxy, registers its
-event channel, and enters configuration synchronization. Pre-init currently
-stops at `ConfigCategory.remove(Object)`. The event-channel port covers
+event channel, and gets through config synchronization, including version
+markers, color rules, and native enum values. Pre-init currently stops at
+`FMLInterModComms.sendRuntimeMessage`. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.

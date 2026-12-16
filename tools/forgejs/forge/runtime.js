@@ -81,7 +81,7 @@ const makeEnum = (typeName, names) => {
 };
 
 const ENUMS = {
-  'net.minecraftforge.fml.relauncher.Side': makeEnum('Side', ['CLIENT', 'SERVER', 'BUKKIT']),
+  'net.minecraftforge.fml.relauncher.Side': SIDE,
   'net.minecraftforge.fml.common.gameevent.TickEvent$Phase': makeEnum('Phase', ['START', 'END']),
   'net.minecraftforge.fml.common.gameevent.TickEvent$Type': makeEnum('Type', ['WORLD', 'PLAYER', 'CLIENT', 'SERVER', 'RENDER']),
   'net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType': makeEnum('ElementType', [
@@ -362,6 +362,7 @@ function createRuntime(opts = {}) {
     }
     return gson;
   };
+  let nativeEnumValues = null;
   let classResolver = null;               /* java class name -> the client's constructor */
   /* the client symbols: mounted by the page, empty in Node */
   const client = opts.client || createClientBindings({ srg: opts.srg });
@@ -708,7 +709,11 @@ function createRuntime(opts = {}) {
   }
 
   function makeConfiguration(desc, args) {
-    return new Configuration(args[0], { caseSensitive: desc.endsWith('Z)V') && !!args[args.length - 1] });
+    const config = new Configuration(args[0], {
+      version: desc.includes('Ljava/lang/String;') ? args[1] : null,
+      caseSensitive: desc.endsWith('Z)V') && !!args[args.length - 1]
+    });
+    return args[0] == null ? config : config.load();
   }
 
   function construct(holder, owner, desc, args) {
@@ -775,6 +780,9 @@ function createRuntime(opts = {}) {
       built = new Ctor(...args);
     }
     else if (JDK_COLLECTIONS.CLASSES[owner]) {
+      if (owner === 'java.awt.Color' && !['(I)V', '(IZ)V', '(III)V', '(IIII)V'].includes(desc)) {
+        throw miss(owner, '<init>', desc, 'constructor');
+      }
       if (owner === 'java.util.EnumMap') {
         if (desc !== '(Ljava/lang/Class;)V') throw miss(owner, '<init>', desc, 'constructor');
         if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
@@ -1135,6 +1143,34 @@ function createRuntime(opts = {}) {
     if (javaLang.owns(owner)) {
       const answer = javaLang.invoke(spec);
       if (answer && answer.handled) return answer.value;
+    }
+
+    if (owner === 'java.util.Collections' && spec.kind === 'invokestatic' && spec.name === 'addAll' &&
+        spec.desc === '(Ljava/util/Collection;[Ljava/lang/Object;)Z') {
+      const [target, array] = args;
+      if (target == null || array == null) throw new JavaThrowable('java.lang.NullPointerException');
+      let changed = false;
+      for (const value of array.data || array) {
+        changed = !!invoke({ kind: 'invokeinterface', owner: 'java.util.Collection', name: 'add',
+          desc: '(Ljava/lang/Object;)Z', receiver: target, args: [value] }) || changed;
+      }
+      return changed;
+    }
+
+    if (owner === 'java.util.EnumSet' && spec.kind === 'invokestatic' &&
+        ['allOf', 'noneOf'].includes(spec.name) && spec.desc === '(Ljava/lang/Class;)Ljava/util/EnumSet;') {
+      if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+      const type = args[0].$class;
+      const model = jarModule && jarModule.classes.get(type);
+      let universe;
+      if (model && (model.access & 0x4000)) {
+        const host = jarModule.host();
+        universe = model.fields.filter(field => (field.access & 0x4000) !== 0)
+          .map(field => host.getStatic(type, field.name, field.desc));
+      } else if (ENUMS[type]) universe = Object.values(ENUMS[type]);
+      else if (nativeEnumValues) universe = nativeEnumValues(type);
+      if (!universe) throw new JavaThrowable('java.lang.ClassCastException', 'EnumSet element class is not a supported enum');
+      return new JDK_COLLECTIONS.JavaEnumSet(universe, spec.name === 'allOf' ? universe : []);
     }
 
     if (owner === 'java.util.Arrays' && spec.kind === 'invokestatic' && spec.name === 'stream' &&
@@ -1606,6 +1642,7 @@ function createRuntime(opts = {}) {
     /** let the binder answer for jar objects (the bus needs it) */
     useJar(jar) { jarModule = jar; return jarModule; },
     /** let the client answer `instanceof` for its own objects */
+    useNativeEnumValues(resolver) { nativeEnumValues = resolver; },
     useClassResolver(resolver) {
       classResolver = typeof resolver === 'function' ? resolver : null;
       return classResolver !== null;

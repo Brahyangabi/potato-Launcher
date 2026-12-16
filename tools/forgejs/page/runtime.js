@@ -1944,6 +1944,15 @@
     getComment() { return this.comment || ''; }
     setComment(text) { this.comment = text; return this; }
 
+    setValidValues(values) { this.validValues = values; return this; }
+    getValidValues() { return this.validValues ?? null; }
+    setLanguageKey(key) { this.languageKey = key; return this; }
+    getLanguageKey() { return this.languageKey ?? this.name; }
+    setShowInGui(show) { this.visibleInGui = !!show; return this; }
+    showInGui() { return this.visibleInGui !== false; }
+    hasChanged() { return this.changed; }
+    set(value) { this.setValue(value); }
+
     getString() { return this.isListValue ? this.value[0] : this.value; }
     getStringList() { return this.isListValue ? this.value.slice() : [this.value]; }
 
@@ -1979,7 +1988,7 @@
     }
 
     setValue(next) {
-      const normalized = this.isListValue ? [].concat(next).map(String) : String(next);
+      const normalized = this.isListValue ? Array.from(next?.data || (Array.isArray(next) ? next : [next]), String) : String(next);
       const same = this.isListValue
         ? normalized.length === this.value.length && normalized.every((v, i) => v === this.value[i])
         : normalized === this.value;
@@ -2019,6 +2028,9 @@
     getName() { return this.name; }
     setLanguageKey(key) { this.languageKey = key; return this; }
     getLanguageKey() { return this.languageKey == null ? this.name : this.languageKey; }
+    hasChanged() {
+      return !!this.changed || [...this.properties.values()].some(property => property.hasChanged());
+    }
     isChild() { return false; }
     get(key) {
       const want = String(key).toLowerCase();
@@ -2028,6 +2040,13 @@
     put(property) {
       this.properties.set(property.name.toLowerCase(), property);
       return property;
+    }
+    remove(key) {
+      if (typeof key !== 'string') return null;
+      const name = key.toLowerCase();
+      const previous = this.properties.get(name) || null;
+      if (this.properties.delete(name)) this.changed = true;
+      return previous;
     }
     getValues() {
       const out = {};
@@ -2059,24 +2078,31 @@
       this.file = file;
       this.caseSensitive = !!options.caseSensitive;
       this.root = new ConfigCategory('');
+      this.definedConfigVersion = options.version ?? null;
+      this.loadedConfigVersion = null;
       this.loaded = false;
       this.hasChangedFlag = false;
     }
 
     getConfigFile() { return this.file; }
+    getDefinedConfigVersion() { return this.definedConfigVersion; }
+    getLoadedConfigVersion() { return this.loadedConfigVersion; }
     hasChanged() {
       if (this.hasChangedFlag) return true;
-      for (const p of this.allProperties()) if (p.changed) return true;
+      for (const category of this.allCategories()) {
+        if (category.hasChanged()) return true;
+      }
       return false;
     }
     getCategories() { return this.root.getChildren(); }
 
+    *allCategories(category = this.root) {
+      yield category;
+      for (const child of category.children.values()) yield* this.allCategories(child);
+    }
+
     *allProperties() {
-      const walk = function* (cat) {
-        for (const p of cat.properties.values()) yield p;
-        for (const child of cat.children.values()) yield* walk(child);
-      };
-      yield* walk(this.root);
+      for (const category of this.allCategories()) yield* category.properties.values();
     }
 
     categoryNamed(name, create, comment) {
@@ -2124,6 +2150,7 @@
 
     load() {
       if (!this.file || !this.file.exists()) {
+        this.loadedConfigVersion = this.definedConfigVersion;
         this.loaded = true;
         return this;
       }
@@ -2134,12 +2161,15 @@
     }
 
     parse(text) {
+      this.loadedConfigVersion = text === '' ? this.definedConfigVersion : null;
       const lines = String(text).split(/\r?\n/);
       let stack = [this.root];
       let comment = [];
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i].trim();
         if (!line) { comment = []; continue; }
+        const version = line.match(/^~CONFIG_VERSION:\s*(.*)$/);
+        if (version) { this.loadedConfigVersion = version[1]; comment = []; continue; }
         if (line[0] === '#') {
           comment.push(line.replace(/^#\s?/, ''));
           continue;
@@ -2228,6 +2258,7 @@
 
     serialize() {
       const out = ['# Configuration file', ''];
+      if (this.definedConfigVersion != null) out.push('~CONFIG_VERSION: ' + this.definedConfigVersion, '');
       for (const cat of this.root.children.values()) {
         out.push(...cat.toLines(0));
         out.push('');
@@ -2241,7 +2272,10 @@
         if (typeof this.file.createNewFile === 'function' && !this.file.exists()) this.file.createNewFile();
         this.file.write(text);
       }
-      for (const p of this.allProperties()) p.changed = false;
+      for (const category of this.allCategories()) {
+        category.changed = false;
+        for (const property of category.properties.values()) property.changed = false;
+      }
       this.hasChangedFlag = false;
       return text;
     }
@@ -6529,8 +6563,8 @@
   class JavaMap {
     constructor(entries) {
       this.map = new Map();
-      if (entries && entries.map) entries.map.forEach((v, k) => this.map.set(k, v));
-      else if (Array.isArray(entries)) entries.forEach(pair => this.map.set(pair[0], pair[1]));
+      if (Array.isArray(entries)) entries.forEach(pair => this.map.set(pair[0], pair[1]));
+      else if (entries?.map instanceof Map) entries.map.forEach((v, k) => this.map.set(k, v));
     }
     put(key, value) {
       const had = this.map.has(key);
@@ -6659,6 +6693,100 @@
     }
   }
 
+  class JavaEnumSet extends JavaSet {
+    constructor(universe, items) {
+      super();
+      this.ordinals = new Map(universe.map((value, ordinal) => [value, ordinal]));
+      this.$javaClass = 'java.util.EnumSet';
+      this.addAll(items);
+    }
+    add(value) {
+      if (value == null) throw new Error('java.lang.NullPointerException');
+      if (!this.ordinals.has(value)) throw new Error('java.lang.ClassCastException');
+      const changed = super.add(value);
+      if (changed) this.set = new Set([...this.set].sort((a, b) => this.ordinals.get(a) - this.ordinals.get(b)));
+      return changed;
+    }
+    addAll(values) {
+      let changed = false;
+      for (const value of values?.set || values || []) changed = this.add(value) || changed;
+      return changed;
+    }
+  }
+
+  function immutableMutation() { throw new Error('java.lang.UnsupportedOperationException'); }
+
+  class ImmutableSetView extends JavaSet {
+    add() { return immutableMutation(); }
+    addAll() { return immutableMutation(); }
+    remove() { return immutableMutation(); }
+    clear() { return immutableMutation(); }
+    iterator() {
+      const it = super.iterator();
+      it.remove = immutableMutation;
+      return it;
+    }
+  }
+
+  class ImmutableListView extends JavaList {
+    add() { return immutableMutation(); }
+    addAt() { return immutableMutation(); }
+    addAll() { return immutableMutation(); }
+    set() { return immutableMutation(); }
+    remove() { return immutableMutation(); }
+    removeAt() { return immutableMutation(); }
+    clear() { return immutableMutation(); }
+    sort() { return immutableMutation(); }
+    iterator() {
+      const it = super.iterator();
+      it.remove = immutableMutation;
+      return it;
+    }
+  }
+
+  function sameMapKey(a, b) {
+    return Object.is(a, b) || (a != null && typeof a.equals === 'function' && !!a.equals(b)) ||
+      (a != null && typeof a.$equals === 'function' && !!a.$equals(b));
+  }
+
+  class ImmutableJavaMap extends JavaMap {
+    findKey(key) {
+      for (const candidate of this.map.keys()) if (sameMapKey(key, candidate)) return candidate;
+      return undefined;
+    }
+    get(key) { return super.get(this.findKey(key)); }
+    containsKey(key) { return super.containsKey(this.findKey(key)); }
+    getOrDefault(key, fallback) { return this.containsKey(key) ? this.get(key) : fallback; }
+    put() { return immutableMutation(); }
+    putAll() { return immutableMutation(); }
+    remove() { return immutableMutation(); }
+    clear() { return immutableMutation(); }
+    keySet() { return new ImmutableSetView([...this.map.keys()]); }
+    values() { return new ImmutableListView([...this.map.values()]); }
+    entrySet() {
+      return new ImmutableSetView([...this.map].map(([key, value]) => ({
+        getKey: () => key, getValue: () => value, setValue: immutableMutation
+      })));
+    }
+  }
+
+  class ImmutableMapBuilder {
+    constructor() { this.entries = []; }
+    put(key, value) {
+      if (key == null || value == null) throw new Error('java.lang.NullPointerException: ImmutableMap entry');
+      this.entries.push([key, value]);
+      return this;
+    }
+    build() {
+      const keys = [];
+      for (const [key] of this.entries) {
+        if (keys.some(existing => sameMapKey(key, existing))) throw new Error('java.lang.IllegalArgumentException: duplicate key');
+        keys.push(key);
+      }
+      return new ImmutableJavaMap(this.entries);
+    }
+  }
+
   /* `new DecimalFormat("#.##")` is how mods pretty-print numbers; `StringBuilder`
    * is how they build strings. Both are plain JS underneath. */
   class JavaDecimalFormat {
@@ -6702,6 +6830,27 @@
     }
     return String(value);
   };
+
+  class JavaColor {
+    constructor(...args) {
+      if (args.length <= 2) {
+        this.rgba = args[1] ? args[0] | 0 : (0xff000000 | args[0]);
+      } else {
+        const [red, green, blue, alpha = 255] = args;
+        if (![red, green, blue, alpha].every(value => Number.isInteger(value) && value >= 0 && value <= 255)) {
+          throw new Error('java.lang.IllegalArgumentException: color component out of range');
+        }
+        this.rgba = alpha << 24 | red << 16 | green << 8 | blue;
+      }
+    }
+    getRGB() { return this.rgba; }
+    getRed() { return (this.rgba >>> 16) & 255; }
+    getGreen() { return (this.rgba >>> 8) & 255; }
+    getBlue() { return this.rgba & 255; }
+    getAlpha() { return this.rgba >>> 24; }
+    hashCode() { return this.rgba; }
+    equals(other) { return other instanceof JavaColor && this.rgba === other.rgba; }
+  }
 
   class JavaStringBuilder {
     constructor(initial) {
@@ -6973,6 +7122,7 @@
   };
 
   const CLASSES = {
+    'java.awt.Color': JavaColor,
     'java.util.concurrent.Semaphore': JavaSemaphore,
     'java.util.concurrent.locks.ReentrantLock': JavaLock,
     'java.util.concurrent.locks.ReentrantReadWriteLock': JavaLock,
@@ -7017,6 +7167,17 @@
       join: (separator, values) => (values ? [...(values.items || values)].join(String(separator)) : '')
     },
     'java.lang.Integer': {
+      decode: text => {
+        if (text == null) throw new Error('java.lang.NullPointerException');
+        const match = /^([+-]?)(?:(?:0[xX]|#)([0-9a-fA-F]+)|0([0-7]+)|([0-9]+))$/.exec(String(text));
+        if (!match || match[0].length !== String(text).length || (match[4] && match[4].length > 1 && match[4][0] === '0')) {
+          throw new Error('java.lang.NumberFormatException');
+        }
+        const value = (match[1] === '-' ? -1 : 1) * parseInt(match[2] || match[3] || match[4], match[2] ? 16 : match[3] ? 8 : 10);
+        if (value < -2147483648 || value > 2147483647) throw new Error('java.lang.NumberFormatException');
+        return value === 0 ? 0 : value;
+      },
+      signum: value => value < 0 ? -1 : value > 0 ? 1 : 0,
       toString: value => String(value | 0),
       toHexString: value => (value >>> 0).toString(16),
       valueOf: value => value | 0,
@@ -7183,6 +7344,14 @@
   };
 
   const GUAVA_STATIC_METHODS = {
+    'com.google.common.collect.ImmutableMap': {
+      builder: () => new ImmutableMapBuilder(),
+      of: (...entries) => {
+        const builder = new ImmutableMapBuilder();
+        for (let index = 0; index < entries.length; index += 2) builder.put(entries[index], entries[index + 1]);
+        return builder.build();
+      }
+    },
     'com.google.common.collect.Sets': {
       newHashSet: (...args) => new JavaSet(guavaItems(args)),
       newHashSetWithExpectedSize: () => new JavaSet(),
@@ -7198,7 +7367,7 @@
 
   module.exports = {
     CLASSES, STATICS, STATIC_METHODS, GUAVA_STATIC_METHODS, STRING_METHODS, NUMBER_METHODS, BOOLEAN_METHODS, javaStringHash,
-    JavaMap, JavaList, JavaSet, JavaIterator,
+    JavaMap, JavaList, JavaSet, JavaEnumSet, JavaIterator,
     JavaDecimalFormat, JavaStringBuilder, JavaSemaphore, JavaAtomic, JavaLock
   };
 
@@ -9786,7 +9955,7 @@
   };
 
   const ENUMS = {
-    'net.minecraftforge.fml.relauncher.Side': makeEnum('Side', ['CLIENT', 'SERVER', 'BUKKIT']),
+    'net.minecraftforge.fml.relauncher.Side': SIDE,
     'net.minecraftforge.fml.common.gameevent.TickEvent$Phase': makeEnum('Phase', ['START', 'END']),
     'net.minecraftforge.fml.common.gameevent.TickEvent$Type': makeEnum('Type', ['WORLD', 'PLAYER', 'CLIENT', 'SERVER', 'RENDER']),
     'net.minecraftforge.client.event.RenderGameOverlayEvent$ElementType': makeEnum('ElementType', [
@@ -10067,6 +10236,7 @@
       }
       return gson;
     };
+    let nativeEnumValues = null;
     let classResolver = null;               /* java class name -> the client's constructor */
     /* the client symbols: mounted by the page, empty in Node */
     const client = opts.client || createClientBindings({ srg: opts.srg });
@@ -10413,7 +10583,11 @@
     }
 
     function makeConfiguration(desc, args) {
-      return new Configuration(args[0], { caseSensitive: desc.endsWith('Z)V') && !!args[args.length - 1] });
+      const config = new Configuration(args[0], {
+        version: desc.includes('Ljava/lang/String;') ? args[1] : null,
+        caseSensitive: desc.endsWith('Z)V') && !!args[args.length - 1]
+      });
+      return args[0] == null ? config : config.load();
     }
 
     function construct(holder, owner, desc, args) {
@@ -10480,6 +10654,9 @@
         built = new Ctor(...args);
       }
       else if (JDK_COLLECTIONS.CLASSES[owner]) {
+        if (owner === 'java.awt.Color' && !['(I)V', '(IZ)V', '(III)V', '(IIII)V'].includes(desc)) {
+          throw miss(owner, '<init>', desc, 'constructor');
+        }
         if (owner === 'java.util.EnumMap') {
           if (desc !== '(Ljava/lang/Class;)V') throw miss(owner, '<init>', desc, 'constructor');
           if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
@@ -10840,6 +11017,34 @@
       if (javaLang.owns(owner)) {
         const answer = javaLang.invoke(spec);
         if (answer && answer.handled) return answer.value;
+      }
+
+      if (owner === 'java.util.Collections' && spec.kind === 'invokestatic' && spec.name === 'addAll' &&
+          spec.desc === '(Ljava/util/Collection;[Ljava/lang/Object;)Z') {
+        const [target, array] = args;
+        if (target == null || array == null) throw new JavaThrowable('java.lang.NullPointerException');
+        let changed = false;
+        for (const value of array.data || array) {
+          changed = !!invoke({ kind: 'invokeinterface', owner: 'java.util.Collection', name: 'add',
+            desc: '(Ljava/lang/Object;)Z', receiver: target, args: [value] }) || changed;
+        }
+        return changed;
+      }
+
+      if (owner === 'java.util.EnumSet' && spec.kind === 'invokestatic' &&
+          ['allOf', 'noneOf'].includes(spec.name) && spec.desc === '(Ljava/lang/Class;)Ljava/util/EnumSet;') {
+        if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+        const type = args[0].$class;
+        const model = jarModule && jarModule.classes.get(type);
+        let universe;
+        if (model && (model.access & 0x4000)) {
+          const host = jarModule.host();
+          universe = model.fields.filter(field => (field.access & 0x4000) !== 0)
+            .map(field => host.getStatic(type, field.name, field.desc));
+        } else if (ENUMS[type]) universe = Object.values(ENUMS[type]);
+        else if (nativeEnumValues) universe = nativeEnumValues(type);
+        if (!universe) throw new JavaThrowable('java.lang.ClassCastException', 'EnumSet element class is not a supported enum');
+        return new JDK_COLLECTIONS.JavaEnumSet(universe, spec.name === 'allOf' ? universe : []);
       }
 
       if (owner === 'java.util.Arrays' && spec.kind === 'invokestatic' && spec.name === 'stream' &&
@@ -11311,6 +11516,7 @@
       /** let the binder answer for jar objects (the bus needs it) */
       useJar(jar) { jarModule = jar; return jarModule; },
       /** let the client answer `instanceof` for its own objects */
+      useNativeEnumValues(resolver) { nativeEnumValues = resolver; },
       useClassResolver(resolver) {
         classResolver = typeof resolver === 'function' ? resolver : null;
         return classResolver !== null;

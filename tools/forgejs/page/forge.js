@@ -641,6 +641,15 @@
       });
       /* `stack.getItem() instanceof ItemFood` decides whether a mod draws at all,
        * and only the client knows what its own objects are */
+      runtime.useNativeEnumValues(function (java) {
+        var js = resolve.javaToJs[java];
+        if (!js) return null;
+        var ctor = bridge.lookup(js);
+        var values = bridge.lookup(js + '_values');
+        if (!ctor || !ctor.$meta || !ctor.$meta.enum || typeof values !== 'function') return null;
+        var result = values();
+        return result && (result.data || result);
+      });
       runtime.useClassResolver(function (java) {
         var js = run.classTable && run.classTable[java];
         if (!js) return null;
