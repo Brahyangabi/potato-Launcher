@@ -297,7 +297,11 @@ class JarModule {
        * that receiver instead of the value the method was written for. */
       const isStatic = (found.method.access & 0x0008) !== 0
         || receiver === undefined || receiver === null;
-      const methodArgs = isStatic ? args.slice() : [receiver].concat(args);
+      const methodArgs = isStatic ? [] : [receiver];
+      interp.descriptorArgs(desc).forEach((type, index) => {
+        methodArgs.push(coerce(args[index], type));
+        if (type === 'J' || type === 'D') methodArgs.push(interp.HOLE);
+      });
       return unwrap(interp.run({
         insns: found.method.insns,
         /* a jar's own `try { ... } catch (...)`: the ranges and handlers that say

@@ -1982,7 +1982,7 @@ function createRuntime(opts = {}) {
       return obj[name];
     },
     putField: (obj, name, desc, value) => { if (obj) obj[name] = value; },
-    newArray: (kind, length) => new Array(length).fill(kind === 'ref' ? null : 0),
+    newArray: (kind, length) => new Array(length).fill(kind === 'ref' ? null : kind === 'long' ? 0n : 0),
     getResourceStream: () => null,
     /** see `isInstanceOf`: the port's answer to `instanceof` */
     isInstance: (value, className) => isInstanceOf(value, className),

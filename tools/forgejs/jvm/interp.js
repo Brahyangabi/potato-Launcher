@@ -12,9 +12,8 @@
  * until a method with both doubles and references reads the wrong local, so the
  * second slot is a HOLE here and the stack ops that must count slots respect it.
  *
- * Not supported, and each fails by name rather than by silence: `long` arithmetic
- * (BigInt is a different value type from Number and mixing them is a bug farm),
- * `invokedynamic`, `jsr`/`ret`, monitors, and `wide`.
+ * Long values use BigInt, wrapped to signed 64 bits. Legacy jsr/ret subroutines
+ * remain unsupported.
  */
 
 const HOLE = Symbol('second slot of a double');
@@ -89,6 +88,17 @@ const nameOf = op => NAMES[op] || ('opcode 0x' + op.toString(16));
 
 /* which opcodes this interpreter executes; anything else throws a named error
  * instead of quietly doing the wrong thing */
+const long = value => BigInt.asIntN(64, typeof value === 'bigint' ? value : BigInt(Math.trunc(value ?? 0)));
+const floatToLong = value => Number.isNaN(value) ? 0n : value >= 2 ** 63 ? (1n << 63n) - 1n :
+  value <= -(2 ** 63) ? -(1n << 63n) : long(value);
+const LONG_BINARY = {
+  0x61: (a, b) => a + b, 0x65: (a, b) => a - b, 0x69: (a, b) => a * b,
+  0x6d: (a, b) => a / b, 0x71: (a, b) => a % b,
+  0x79: (a, b) => a << (b & 63n), 0x7b: (a, b) => a >> (b & 63n),
+  0x7d: (a, b) => BigInt.asUintN(64, a) >> (b & 63n),
+  0x7f: (a, b) => a & b, 0x81: (a, b) => a | b, 0x83: (a, b) => a ^ b
+};
+
 const IMPLEMENTED = new Set();
 const impl = names => names.forEach(n => {
   const index = NAMES.indexOf(n);
@@ -99,6 +109,9 @@ impl(['nop', 'aconst_null', 'monitorenter', 'monitorexit',
   'lconst_0', 'lconst_1',
   'fconst_0', 'fconst_1', 'fconst_2', 'dconst_0', 'dconst_1',
   'bipush', 'sipush', 'ldc', 'ldc_w', 'ldc2_w',
+  'lload_0', 'lload_1', 'lload_2', 'lload_3', 'lstore', 'lstore_0', 'lstore_1', 'lstore_2', 'lstore_3',
+  'ladd', 'lsub', 'lmul', 'ldiv', 'lrem', 'lneg', 'lshl', 'lshr', 'lushr', 'land', 'lor', 'lxor',
+  'i2l', 'l2i', 'l2f', 'l2d', 'f2l', 'd2l', 'lcmp', 'lreturn', 'laload', 'lastore',
   'iload', 'fload', 'aload', 'lload', 'dload',
   'iload_0', 'iload_1', 'iload_2', 'iload_3', 'fload_0', 'fload_1', 'fload_2', 'fload_3',
   'aload_0', 'aload_1', 'aload_2', 'aload_3', 'dload_0', 'dload_1', 'dload_2', 'dload_3',
@@ -188,19 +201,6 @@ function run(spec) {
     const v = stack.pop();
     return v === HOLE ? stack.pop() : v;
   };
-  const peek = (depth = 0) => {
-    let i = stack.length - 1;
-    let seen = 0;
-    while (i >= 0) {
-      if (stack[i] !== HOLE) {
-        if (seen === depth) return stack[i];
-        seen++;
-      }
-      i--;
-    }
-    return undefined;
-  };
-
   const jump = insn => {
     const at = indexAt.get(insn.target);
     if (at === undefined) throw new Error('interpreter: branch to ' + insn.target + ' is not an instruction');
@@ -243,6 +243,7 @@ function run(spec) {
     'java.lang.reflect.InvocationTargetException': 'java.lang.ReflectiveOperationException',
     'java.lang.ReflectiveOperationException': 'java.lang.Exception',
     'java.lang.RuntimeException': 'java.lang.Exception',
+    'java.lang.ArithmeticException': 'java.lang.RuntimeException',
     'java.lang.IllegalArgumentException': 'java.lang.RuntimeException',
     'java.lang.IllegalStateException': 'java.lang.RuntimeException',
     'java.lang.NullPointerException': 'java.lang.RuntimeException',
@@ -281,8 +282,8 @@ function run(spec) {
       while (pc < insns.length) {
               if (++steps > maxSteps) throw new Error('interpreter: step limit reached at pc ' + insns[pc].pc);
           const insn = insns[pc];
-          const op = insn.op;
-          checkOp(insn);
+          const op = insn.op === 0xc4 ? insn.next : insn.op;
+          checkOp(op === insn.op ? insn : { op });
           const name = NAMES[op];
           let next = pc + 1;
 
@@ -297,43 +298,52 @@ function run(spec) {
           else if (op === 0x0f) push2(1);
           else if (op === 0x10 || op === 0x11) push(insn.value | 0);
           else if (op === 0x12 || op === 0x13) push(insn.value);
-          else if (op === 0x14) push2(insn.value);        /* ldc2_w: the double/long case */
-          /* a long is one JS number here, so the two-slot layout is the only part of
-           * `lconst` that matters: `push2` keeps the stack depth a descriptor expects */
-          else if (op === 0x09) push2(0);
-          else if (op === 0x0a) push2(1);
+          else if (op === 0x14) push2(insn.longValue === undefined ? insn.value : BigInt(insn.longValue));
+          else if (op === 0x09) push2(0n);
+          else if (op === 0x0a) push2(1n);
 
           /* ---------- locals ---------- */
           else if (op >= 0x15 && op <= 0x19) {
             const v = locals[insn.index];
-            if (NAMES[op] === 'dload') push2(v); else push(v);
+            if (op === 0x16) push2(long(v)); else if (op === 0x18) push2(v); else push(v);
           }
           else if (op >= 0x1a && op <= 0x2d) {
             /* iload_n lload_n fload_n dload_n within each group of four */
             const group = Math.floor((op - 0x1a) / 4);
             const slot = (op - 0x1a) % 4;
-            if (group === 3) push2(locals[slot]); else push(locals[slot]);
+            if (group === 1) push2(long(locals[slot])); else if (group === 3) push2(locals[slot]); else push(locals[slot]);
           }
           else if (op >= 0x36 && op <= 0x3a) {
             locals[insn.index] = pop();
+            if (op === 0x37 || op === 0x39) locals[insn.index + 1] = HOLE;
           }
           else if (op >= 0x3b && op <= 0x4e) {
             const group = Math.floor((op - 0x3b) / 4);
             const slot = (op - 0x3b) % 4;
             locals[slot] = pop();
-            if (group === 3) locals[slot + 1] = HOLE;
+            if (group === 1 || group === 3) locals[slot + 1] = HOLE;
           }
           else if (op === 0x84) { locals[insn.index] = ((locals[insn.index] | 0) + insn.value) | 0; }
 
           /* ---------- stack ---------- */
           else if (op === 0x57) pop();
-          else if (op === 0x58) { pop(); pop(); }
-          else if (op === 0x59) push(peek(0));
-          else if (op === 0x5a) { const a = pop(); const b = pop(); push(a); push(b); push(a); }
+          else if (op === 0x58) stack.length -= 2;
+          else if (op >= 0x59 && op <= 0x5e) {
+            const width = op >= 0x5c ? 2 : 1;
+            const depth = (op - 0x59) % 3;
+            stack.splice(stack.length - width - depth, 0, ...stack.slice(-width));
+          }
           else if (op === 0x5f) { const a = pop(); const b = pop(); push(a); push(b); }
-          else if (op === 0x5c) { const a = pop(); const b = pop(); push(b); push(a); push(b); push(a); }
 
           /* ---------- arithmetic ---------- */
+          else if (LONG_BINARY[op]) {
+            const b = long(pop()), a = long(pop());
+            if ((op === 0x6d || op === 0x71) && b === 0n) {
+              throw new JsException({ $throwable: 'java.lang.ArithmeticException', $javaMessage: '/ by zero' });
+            }
+            push2(long(LONG_BINARY[op](a, b)));
+          }
+          else if (op === 0x75) push2(long(-long(pop())));
           else if (op === 0x60) { const b = pop(); const a = pop(); push((a + b) | 0); }
           else if (op === 0x64) { const b = pop(); const a = pop(); push((a - b) | 0); }
           else if (op === 0x68) { const b = pop(); const a = pop(); push(Math.imul(a, b)); }
@@ -362,6 +372,11 @@ function run(spec) {
           else if (op === 0x82) { const b = pop(); const a = pop(); push(a ^ b); }
 
           /* ---------- conversions ---------- */
+          else if (op === 0x85) push2(BigInt(pop() | 0));
+          else if (op === 0x88) push(Number(BigInt.asIntN(32, long(pop()))));
+          else if (op === 0x89) push(Math.fround(Number(pop())));
+          else if (op === 0x8a) push2(Number(pop()));
+          else if (op === 0x8c || op === 0x8f) push2(floatToLong(pop()));
           else if (op === 0x86) push(pop());
           else if (op === 0x87) push2(pop() | 0);
           else if (op === 0x8b) push(pop() | 0);
@@ -373,6 +388,7 @@ function run(spec) {
           else if (op === 0x93) { const v = pop(); push((v << 16) >> 16); }
 
           /* ---------- compare ---------- */
+          else if (op === 0x94) { const b = long(pop()), a = long(pop()); push(a > b ? 1 : a < b ? -1 : 0); }
           else if (op === 0x95 || op === 0x96) {
             const b = pop(); const a = pop();
             push(a > b ? 1 : (a < b ? -1 : (op === 0x95 && (a !== a || b !== b) ? -1 : (op === 0x96 && (a !== a || b !== b) ? 1 : 0))));
@@ -412,9 +428,12 @@ function run(spec) {
           }
 
           /* ---------- fields ---------- */
-          else if (op === 0xb2) push(host.getStatic(insn.ref.owner, insn.ref.name, insn.ref.desc));
+          else if (op === 0xb2 || op === 0xb4) {
+            const { owner, name, desc } = insn.ref;
+            const value = coerce(op === 0xb2 ? host.getStatic(owner, name, desc) : host.getField(pop(), name, desc, owner), desc);
+            if (desc === 'J' || desc === 'D') push2(value); else push(value);
+          }
           else if (op === 0xb3) host.putStatic(insn.ref.owner, insn.ref.name, insn.ref.desc, pop());
-          else if (op === 0xb4) { const receiver = pop(); push(host.getField(receiver, insn.ref.name, insn.ref.desc, insn.ref.owner)); }
           else if (op === 0xb5) { const value = pop(); const receiver = pop(); host.putField(receiver, insn.ref.name, insn.ref.desc, value, insn.ref.owner); }
 
           /* ---------- calls ---------- */
@@ -454,11 +473,11 @@ function run(spec) {
             if (op === 0x35) v = (v << 16) >> 16;
             if (op === 0x31) push2(v); else push(v);
           }
-          else if (op === 0x2f) { const index = pop(); const array = arrayStorage(pop()); push2(array[index]); }
+          else if (op === 0x2f) { const index = pop(); const array = arrayStorage(pop()); push2(long(array[index])); }
           else if (op === 0x4f || op === 0x50 || op === 0x51 || op === 0x52 || op === 0x53 || op === 0x54 || op === 0x55 || op === 0x56) {
             const value = pop();
             const index = pop(); const array = arrayStorage(pop());
-            array[index] = op === 0x54 ? ((value << 24) >> 24) : (op === 0x55 ? (value & 0xffff) : (op === 0x56 ? ((value << 16) >> 16) : value));
+            array[index] = op === 0x50 ? long(value) : op === 0x54 ? ((value << 24) >> 24) : (op === 0x55 ? (value & 0xffff) : (op === 0x56 ? ((value << 16) >> 16) : value));
           }
           else if (op === 0xc0) push(host.checkCast ? host.checkCast(pop(), insn.className) : stack.pop());
           else if (op === 0xc1) push(host.isInstance ? (host.isInstance(pop(), insn.className) ? 1 : 0) : 0);
@@ -533,7 +552,8 @@ function coerce(value, type) {
   if (t === 'I' || t === 'S' || t === 'B') {
     return typeof value === 'boolean' ? (value ? 1 : 0) : (value | 0);
   }
-  if (t === 'F' || t === 'D' || t === 'J') return typeof value === 'number' ? value : Number(value);
+  if (t === 'J') return long(value);
+  if (t === 'F' || t === 'D') return typeof value === 'number' ? value : Number(value);
   return value;
 }
 
@@ -570,7 +590,7 @@ function coverage(insns) {
   let supported = 0;
   const missing = new Map();
   (insns || []).forEach(insn => {
-    if (IMPLEMENTED.has(insn.op)) supported++;
+    if (IMPLEMENTED.has(insn.op === 0xc4 ? insn.next : insn.op)) supported++;
     else {
       const n = nameOf(insn.op);
       missing.set(n, (missing.get(n) || 0) + 1);

@@ -952,7 +952,7 @@ The native atlas Pre callback runs and JEI enters its starter in load-complete,
 where it gets through timing, mod aliases and progress tracking. It traverses
 the native creative tabs and vanilla item/block registries, builds firework
 variants, and registers item, fluid and enchantment ingredients. The next
-blocker is the JVM `lstore` opcode after ingredient registry construction. Mod resource
+blocker is an unresolved `Object.getClass()` call after ingredient registry construction. Mod resource
 packs and custom sprite loading are not restored by this checkpoint. The event-channel port covers
 registration and inbound client events, not outbound Forge packet delivery. The regular
 launcher configuration does not enable the gate yet.
@@ -990,3 +990,8 @@ The collection copy/view batch adds Java iterator-based copy constructors,
 Guava ImmutableMap copy and bulk builder operations, and read-only live
 collection/list/set wrappers. Unmodifiable maps and full list-iterator and
 spliterator support are still outside this batch.
+
+The JVM long batch preserves exact classfile literals, signed 64-bit arithmetic,
+wide locals, long field and array operations, and two-slot method arguments.
+Native long-array marshalling and the legacy bytecode translator's long support
+remain separate from the interpreted JAR path.
