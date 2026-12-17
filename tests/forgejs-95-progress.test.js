@@ -1397,3 +1397,11 @@ test('JEI keyboard Pre and Post overloads both survive event bus registration', 
   assert.deepEqual(calls.map(([method, desc]) => [method, desc.match(/\$(Pre|Post);/)[1]]),
     [['onGuiKeyboardEvent', 'Pre'], ['onGuiKeyboardEvent', 'Post']]);
 });
+
+test('Arrays.sort(int[]) sorts numerically in place across JVM array representations', () => {
+  const rt = createRuntime();
+  for (const data of [[10, -1, 2], new Int32Array([10, -1, 2])]) {
+    rt.invoke({ kind: 'invokestatic', owner: 'java.util.Arrays', name: 'sort', desc: '([I)V', args: [{ data }] });
+    assert.deepEqual([...data], [-1, 2, 10]);
+  }
+});
