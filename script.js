@@ -544,7 +544,7 @@ async function forgejsMods() {
 
 /* Both page files, fetched once per launch so they can be carried inline: a
  * patched client must not depend on a second request from inside a blob page. */
-const FORGEJS_PAGE_REVISION = '?v=238';
+const FORGEJS_PAGE_REVISION = '?v=239';
 async function forgeJsPageSource() {
     const get = async function (path) {
         try {
@@ -589,7 +589,7 @@ function injectForgeJsIntoHtml(html, versionId, page) {
     /* 1. the epilogue has to be in the document before the classes are decoded */
     if (sources.epilogue && CLIENT_CALL.test(out) && out.indexOf('id="forgejs-epilogue"') < 0) {
         out = out.replace(CLIENT_CALL, function (call) {
-            return (sources.startupGate ? '<script>window.__forgejsNativeStartupGate=true;</script>' : '')
+            return (sources.startupGate !== false ? '<script>window.__forgejsNativeStartupGate=true;</script>' : '')
                 + '<script type="text/plain" id="forgejs-epilogue">'
                 + sources.epilogue + '</script>' + call;
         });
