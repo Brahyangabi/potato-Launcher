@@ -1948,7 +1948,14 @@ function createRuntime(opts = {}) {
     let receiver = spec.receiver;
     const args = spec.args || [];
 
-    if (owner === 'net.minecraft.client.renderer.texture.TextureManager' && spec.name === 'bindTexture' &&
+    if (owner === 'net.minecraft.client.renderer.texture.TextureAtlasSprite' && receiver && spec.desc === '()F') {
+      const method = client.translate(spec.name);
+      if (['getMinU', 'getMaxU', 'getMinV', 'getMaxV'].includes(method)) {
+        const uv = client.getGuiSpriteUv?.(receiver, method);
+        if (uv !== undefined) return uv;
+      }
+    }
+    if (owner === 'net.minecraft.client.renderer.texture.TextureManager' && client.translate(spec.name) === 'bindTexture' &&
         spec.desc === '(Lnet/minecraft/util/ResourceLocation;)V' && receiver && client.has(owner, spec.name)) {
       return client.call(owner, spec.name, args, receiver, spec.desc).value;
     }

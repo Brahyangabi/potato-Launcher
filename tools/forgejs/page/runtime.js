@@ -23564,7 +23564,14 @@
       let receiver = spec.receiver;
       const args = spec.args || [];
 
-      if (owner === 'net.minecraft.client.renderer.texture.TextureManager' && spec.name === 'bindTexture' &&
+      if (owner === 'net.minecraft.client.renderer.texture.TextureAtlasSprite' && receiver && spec.desc === '()F') {
+        const method = client.translate(spec.name);
+        if (['getMinU', 'getMaxU', 'getMinV', 'getMaxV'].includes(method)) {
+          const uv = client.getGuiSpriteUv?.(receiver, method);
+          if (uv !== undefined) return uv;
+        }
+      }
+      if (owner === 'net.minecraft.client.renderer.texture.TextureManager' && client.translate(spec.name) === 'bindTexture' &&
           spec.desc === '(Lnet/minecraft/util/ResourceLocation;)V' && receiver && client.has(owner, spec.name)) {
         return client.call(owner, spec.name, args, receiver, spec.desc).value;
       }
@@ -28670,7 +28677,13 @@
       if (!this.runtime) {
         throw new Error('bind: no runtime to answer ' + spec.owner + '.' + spec.name + spec.desc);
       }
-      return unwrap(this.runtime.invoke(spec));
+      const result = unwrap(this.runtime.invoke(spec));
+      if (spec.owner === 'net.minecraft.client.renderer.texture.TextureMap' &&
+          spec.desc === '(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;' &&
+          ['func_174942_a', 'registerSprite'].includes(spec.name)) {
+        this.runtime.client?.observeSprite?.(spec.receiver, spec.args[0], result);
+      }
+      return result;
     }
 
     useNativeFieldLayout(layoutFor) {

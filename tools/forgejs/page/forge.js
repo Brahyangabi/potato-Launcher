@@ -839,6 +839,53 @@
       }
       if (!serverSide && jarFiles && typeof javaString === 'function' && typeof decodeNativeString === 'function') {
         var jarTextures = new Map();
+        // JEI registers its own atlas, separate from the vanilla block atlas.
+        // The compiled texture manager loads the base TextureMap instead of
+        // executing the JAR's loadTexture override. Pack the JAR artwork and
+        // give the original sprite objects the UVs JEI's drawables read.
+        var jeiAtlas = { sprites: new Map(), regions: new Map(), started: false, handle: null };
+        var jeiSpriteRegions = new WeakMap();
+        function setSpriteRegion(sprite, region) {
+          if (sprite && region) jeiSpriteRegions.set(sprite, region);
+        }
+        runtime.client.getGuiSpriteUv = function (sprite, method) {
+          var region = jeiSpriteRegions.get(sprite);
+          return region && region['$' + method.slice(3, 4).toLowerCase() + method.slice(4)];
+        };
+        runtime.client.observeSprite = function (map, resource, sprite) {
+          if (map?.$jar !== 'mezz.jei.gui.textures.JeiTextureMap' || !sprite) return;
+          var value = resource?.$resourcePath ?? resource?.getPath?.();
+          if (value == null) return;
+          var path = typeof value === 'string' ? value : decodeNativeString(value);
+          jeiAtlas.sprites.set(path, sprite);
+          setSpriteRegion(sprite, jeiAtlas.regions.get(path));
+        };
+        async function uploadJeiAtlas() {
+          var entries = [...jarFiles].filter(function (entry) { return /^assets\/jei\/textures\/gui\/sprites\/.+\.png$/.test(entry[0]); });
+          if (!entries.length) throw new Error('JEI GUI sprite PNGs not found');
+          var images = await Promise.all(entries.map(function (entry) { return decodeImage(entry[1]); }));
+          var canvas = document.createElement('canvas');
+          canvas.width = images.reduce(function (width, image) { return width + image.width + 2; }, 0);
+          canvas.height = Math.max.apply(null, images.map(function (image) { return image.height + 2; }));
+          var context = canvas.getContext('2d');
+          if (!context) throw new Error('JEI GUI atlas canvas is unavailable');
+          var x = 1;
+          images.forEach(function (image, index) {
+            context.drawImage(image, x, 1);
+            var path = entries[index][0].slice('assets/jei/textures/'.length, -4);
+            jeiAtlas.regions.set(path, {
+              $minU: x / canvas.width, $maxU: (x + image.width) / canvas.width,
+              $minV: 1 / canvas.height, $maxV: (1 + image.height) / canvas.height
+            });
+            x += image.width + 2;
+            image.close?.();
+          });
+          var png = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/png'); });
+          if (!png) throw new Error('could not encode JEI GUI atlas');
+          jeiAtlas.handle = await uploadAssetBytes(new Uint8Array(await png.arrayBuffer()), 'jei:textures');
+          jeiAtlas.sprites.forEach(function (sprite, path) { setSpriteRegion(sprite, jeiAtlas.regions.get(path)); });
+          run.jeiAtlas = { sprites: jeiAtlas.sprites.size, regions: jeiAtlas.regions.size, handle: jeiAtlas.handle, matched: [...jeiAtlas.sprites.keys()].filter(function (path) { return jeiAtlas.regions.has(path); }).length };
+        }
         var nativeBind = bridge.lookup('nmcrt_TextureManager_bindTexture');
         var bindHandle = bridge.lookup('nleo_GlStateManager_bindTexture');
         if (typeof nativeBind === 'function' && typeof bindHandle === 'function') {
@@ -847,6 +894,15 @@
             var domain = resource && (resource.$resourceDomain || resource.getNamespace?.());
             var path = resource && (resource.$resourcePath || resource.getPath?.());
             if (domain && path) {
+              if (stringOf(domain) === 'jei' && stringOf(path) === 'textures' && jeiAtlas.sprites.size) {
+                if (jeiAtlas.handle) return bindHandle(jeiAtlas.handle);
+                if (!jeiAtlas.started) {
+                  jeiAtlas.started = true;
+                  uploadJeiAtlas().catch(function (error) { run.jeiAtlasError = String(error && error.message || error); });
+                }
+                // There is no native resource at this atlas key while it uploads.
+                return bindHandle(0);
+              }
               var key = 'assets/' + stringOf(domain) + '/' + stringOf(path);
               var bytes = jarFiles.get(key);
               if (bytes && key.endsWith('.png')) {
@@ -862,6 +918,7 @@
                     run.jarTextureErrors[key] = String(error && error.message || error);
                   });
                 }
+                return bindHandle(0);
               }
             }
             return nativeBind(manager, resource);

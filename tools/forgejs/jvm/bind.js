@@ -425,7 +425,13 @@ class JarModule {
     if (!this.runtime) {
       throw new Error('bind: no runtime to answer ' + spec.owner + '.' + spec.name + spec.desc);
     }
-    return unwrap(this.runtime.invoke(spec));
+    const result = unwrap(this.runtime.invoke(spec));
+    if (spec.owner === 'net.minecraft.client.renderer.texture.TextureMap' &&
+        spec.desc === '(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;' &&
+        ['func_174942_a', 'registerSprite'].includes(spec.name)) {
+      this.runtime.client?.observeSprite?.(spec.receiver, spec.args[0], result);
+    }
+    return result;
   }
 
   useNativeFieldLayout(layoutFor) {
