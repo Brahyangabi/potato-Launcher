@@ -29,7 +29,7 @@ class ForgeHooksClient {
     if(matrix){const m=Array.from(matrix);if(leftHand)for(let i=0;i<16;i++)if((i<4)!==(i%4===0))m[i]=-m[i];this.host.multiplyMatrix(m);}
     return replacement;
   }
-  dispatchRenderLast(context,partialTicks){this.host.post('RenderWorldLastEvent',{context,partialTicks});}
+  dispatchRenderLast(context,partialTicks){this.host.post('RenderWorldLastEvent',{context,ticks:partialTicks});}
   onDrawBlockHighlight(context,player,target,subId,partialTicks){return this.host.post('DrawBlockHighlightEvent',{context,player,target,subId,partialTicks});}
   getOffsetFOV(player,fov){const event={player,fov,newfov:fov};this.host.post('FOVUpdateEvent',event);return event.newfov;}
   playSound(manager,sound){const event={manager,sound,result:sound};this.host.post('PlaySoundEvent',event);return event.result;}

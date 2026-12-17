@@ -1,5 +1,6 @@
 'use strict';
 const { DefaultArtifactVersion, VersionParser } = require('./versioning');
+const API = 'net.minecraftforge.fml.common.API';
 const MOD = 'net.minecraftforge.fml.common.Mod';
 const standard = Object.freeze(['jinput.jar', 'lwjgl.jar', 'lwjgl_util.jar', 'rt.jar']);
 const libraryPrefixes = ('launchwrapper asm-all akka-actor_2.11 config scala jopt-simple lzma realms httpclient httpcore vecmath trove4j icu4j-core-mojang codecjorbis codecwav libraryjavawound librarylwjglopenal soundsystem netty-all guava commons-lang3 commons-compress commons-logging commons-io commons-codec jinput jutils gson authlib log4j-api log4j-core lwjgl lwjgl_util twitch jline jna platform oshi-core netty libraryjavasound fastutil').split(' ');
@@ -88,19 +89,24 @@ class ModAPIManager {
   registerDataTableAndParseAPI(table) {
     this.dataTable = table;
     this.containers.clear();
-    for (const record of table.getAll('net.minecraftforge.fml.common.API')) {
+    for (const record of table.getAll(API)) {
       const name = record.getClassName();
       if (!name.endsWith('.package-info')) continue;
       const { provides, owner, apiVersion } = record.getAnnotationInfo(), candidate = record.getCandidate();
+      if (![provides, owner, apiVersion].every(value => typeof value === 'string' && value.length)) {
+        this.warn?.(`Ignoring incomplete @API declaration on ${name}`);
+        continue;
+      }
+      const ownerVersion = VersionParser.parseVersionReference(owner);
       let api = this.containers.get(provides);
       if (!api) {
-        api = new APIContainer(provides, apiVersion, candidate.getModContainer(), VersionParser.parseVersionReference(owner));
+        api = new APIContainer(provides, apiVersion, candidate.getModContainer(), ownerVersion);
         this.containers.set(provides, api);
-      } else if (api.owner.getLabel() !== VersionParser.parseVersionReference(owner).getLabel() || api.version !== apiVersion) {
+      } else if (api.owner.toString() !== ownerVersion.toString() || api.version !== apiVersion) {
         this.warn?.(`Conflicting declarations for API ${provides}`);
       }
       api.packages.add(name.slice(0, -'.package-info'.length));
-      for (const mod of candidate.getContainedMods()) if (idOf(mod) !== owner) api.addReference(idOf(mod));
+      for (const mod of candidate.getContainedMods()) if (idOf(mod) !== ownerVersion.getLabel()) api.addReference(idOf(mod));
     }
     for (const api of this.containers.values()) {
       for (const pkg of api.packages) for (const candidate of table.getCandidatesFor(pkg)) {

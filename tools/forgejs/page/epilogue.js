@@ -2151,6 +2151,83 @@
       });
   }
 
+  C.installForgeGuiEvents = function (runtime) {
+    var prefix = 'net.minecraftforge.client.event.GuiScreenEvent$';
+    var wrapped = new WeakSet();
+    var pointer = new WeakMap();
+    var failures = new Map();
+    function post(type, fields) {
+      var screenType = fields.gui && fields.gui.constructor;
+      var failedTypes = failures.get(type);
+      if (failedTypes && failedTypes.has(screenType)) return false;
+      var previous = runtime.bus.lastFailure;
+      var result = runtime.bus.postFromClient(runtime.makeEvent(prefix + type, fields));
+      var failure = runtime.bus.lastFailure;
+      if (failure && failure !== previous) {
+        if (!failedTypes) failures.set(type, failedTypes = new Set());
+        failedTypes.add(screenType);
+        var report = window.__forgejsRun;
+        if (report) {
+          report.guiEventErrors = report.guiEventErrors || {};
+          report.guiEventErrors[type] = String(failure.error && failure.error.message || failure.error);
+        }
+      }
+      return result;
+    }
+    function input(original, type, screenOf) {
+      var native = lifecycle(original, null, function (_, args) {
+        var screen = screenOf(args);
+        if (screen.$mc1 && screen.$mc1.$currentScreen === screen) post(type + '$Post', { gui: screen });
+      });
+      return function () {
+        var screen = screenOf(arguments);
+        if (!$rt_resuming() && post(type + '$Pre', { gui: screen })) return;
+        return native.apply(this, arguments);
+      };
+    }
+    var keyboard = C.wrap('nmcg_GuiScreen_handleKeyboardInput', function (original) {
+      return input(original, 'KeyboardInputEvent', function (args) { return args[0]; });
+    });
+    var init = C.wrap('nmcg_GuiScreen_setWorldAndResolution', function (original) {
+      return lifecycle(original, function (screen) {
+        if (!wrapped.has(screen) && typeof screen.$drawScreen === 'function') {
+          var nativeDraw = screen.$drawScreen;
+          var draw = lifecycle(function (x, y, ticks, canceled) {
+            if (!canceled) return nativeDraw.call(screen, x, y, ticks);
+          }, null, function (_, args) {
+            if (!args[3]) post('DrawScreenEvent$Post', { gui: screen, x: args[0], y: args[1], ticks: args[2] });
+          });
+          var canceled = false;
+          screen.$drawScreen = function (x, y, ticks) {
+            if (!$rt_resuming()) {
+              pointer.set(screen, { x: x, y: y });
+              canceled = post('DrawScreenEvent$Pre', { gui: screen, x: x, y: y, ticks: ticks });
+            }
+            return draw(x, y, ticks, canceled);
+          };
+          if (typeof screen.$handleMouseInput === 'function') {
+            screen.$handleMouseInput = input(screen.$handleMouseInput, 'MouseInputEvent', function () { return screen; });
+          }
+          wrapped.add(screen);
+        }
+      }, function (_, args) {
+        var screen = args[0];
+        post('InitGuiEvent$Post', { gui: screen, buttons: screen.$buttonList });
+      });
+    });
+    if (init === 'wrapped') {
+      bindVirtual(C.lookup('nmcg_GuiScreen'), '$setWorldAndResolution',
+        C.lookup('nmcg_GuiScreen_setWorldAndResolution'));
+    }
+    var background = C.wrap('nmcg_GuiScreen_drawDefaultBackground', function (original) {
+      return lifecycle(original, null, function (_, args) {
+        var mouse = pointer.get(args[0]);
+        if (mouse) post('BackgroundDrawnEvent', { gui: args[0], x: mouse.x, y: mouse.y });
+      });
+    });
+    return { init: init, background: background, keyboard: keyboard };
+  };
+
   C.installForgeLifecycle = function (runtime, onTick) {
     C.clientLifecycleRuntime = runtime;
     function worldEvent(phase, value) {
@@ -2326,18 +2403,32 @@
     });
   };
 
+  // A Forge TextureMap subclass may register as tickable before its atlas has
+  // been uploaded. This client's optimized tick assumes native stitch created
+  // the framebuffer arrays. Leave stock atlases and ready mod atlases alone.
+  if (typeof nmcrt_TextureMap_tick === 'function') {
+    C.wrap('nmcrt_TextureMap_tick', function (original) {
+      return function (atlas) {
+        if (!$rt_resuming() && atlas && atlas.$jar && atlas.$copyColorFramebuffer == null) return;
+        return original.apply(this, arguments);
+      };
+    });
+    bindVirtual(nmcrt_TextureMap, '$tick', nmcrt_TextureMap_tick);
+  }
+
   C.fireTextureStitch = function (phase, atlas) {
     if (typeof C.onTextureStitch === 'function') C.onTextureStitch(phase, atlas);
   };
-  if (window.__forgejsNativeStartupGate === true) {
-    C.wrap('nmcrt_TextureMap_loadTextureAtlas', function (original) {
-      return function (atlas, resources) {
-        var result = original(atlas, resources);
-        if (!$rt_suspending()) C.fireTextureStitch('Post', atlas);
-        return result;
-      };
+  // In this build loadSprites clears and populates the map internally. The
+  // atlas entry is the first stable seam after that clear and before stitching.
+  C.wrap('nmcrt_TextureMap_loadTextureAtlas', function (original) {
+    return lifecycle(original, function (atlas) {
+      C.fireTextureStitch('Pre', atlas);
+      return atlas;
+    }, function (atlas) {
+      C.fireTextureStitch('Post', atlas);
     });
-  }
+  });
 
   // Opt-in while validating the native startup continuation with original JARs.
   if (window.__forgejsNativeStartupGate === true &&
@@ -2426,6 +2517,28 @@
     C.wrappedMethods[jsClass + '.' + method] = true;
     return 'wrapped';
   };
+
+  C.wrap('nmc_Minecraft_drawSplashScreen', function (original) {
+    return function () {
+      var result = original.apply(this, arguments);
+      if (!$rt_suspending() && !window.__forgejsNativeSplashDrawn) {
+        window.__forgejsNativeSplashDrawn = true;
+        if (window.__forgejsSplash) window.__forgejsSplash.nativeSplashDrawn();
+      }
+      return result;
+    };
+  });
+
+  // The first native screen can be the mandatory first-run disclaimer.
+  ['nmcg_GuiMainMenu', 'npmg_GuiScreenDisclaimer'].forEach(function (name) {
+    C.wrapMethod(name, '$drawScreen', function (original) {
+      return function () {
+        var result = original.apply(this, arguments);
+        if (!$rt_suspending() && window.__forgejsSplash) window.__forgejsSplash.titleReady();
+        return result;
+      };
+    });
+  });
 
   /**
    * Swap a client binding for the duration of one call, and give it back.

@@ -15,6 +15,19 @@
  * field, which is worse than a named error.
  */
 module.exports = new Map([
+  ['net.minecraft.client.renderer.RenderItem#zLevel', 'zLevel0'],
+  ['net.minecraft.client.gui.GuiButton#width', 'width19'],
+  ['net.minecraft.client.gui.GuiButton#height', 'height21'],
+  ['net.minecraft.client.gui.GuiButton#id', 'id1'],
+  ['net.minecraft.client.gui.GuiButton#x', 'xPosition2'],
+  ['net.minecraft.client.gui.GuiButton#y', 'yPosition'],
+  ['net.minecraft.client.gui.GuiButton#enabled', 'enabled1'],
+  ['net.minecraft.client.gui.GuiButton#visible', 'visible0'],
+  ['net.minecraft.client.gui.GuiScreen#mc', 'mc1'],
+  ['net.minecraft.client.gui.GuiScreen#fontRenderer', 'fontRendererObj0'],
+  ['net.minecraft.client.gui.GuiScreen#width', 'width7'],
+  ['net.minecraft.client.gui.GuiScreen#height', 'height10'],
+  ['net.minecraft.client.gui.inventory.GuiContainer#inventorySlots', 'inventorySlots0'],
   ['net.minecraft.client.Minecraft#fontRenderer', 'fontRendererObj'],
   ['net.minecraft.world.biome.Biome#decorator', 'theBiomeDecorator'],
   ['net.minecraft.util.math.ChunkPos#x', 'chunkXPos'],

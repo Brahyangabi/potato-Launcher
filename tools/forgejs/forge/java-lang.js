@@ -372,6 +372,13 @@ function createJavaLang(opts = {}) {
             for (const value of upstream()) yield fn('Function', 'apply', 'Ljava/lang/Object;', mapper, value);
           });
         },
+        distinct() {
+          const upstream = take();
+          return stage(function* () {
+            const seen = new Set();
+            for (const value of upstream()) if (!seen.has(value)) { seen.add(value); yield value; }
+          });
+        },
         sorted(...args) {
           const comparator = args.length ? notNull(args[0]) : null;
           const upstream = take();

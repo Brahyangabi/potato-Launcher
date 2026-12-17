@@ -74,6 +74,41 @@ class Matcher {
   start(group = 0) { return this.select(group)?.[0] ?? -1; }
   end(group = 0) { return this.select(group)?.[1] ?? -1; }
   group(group = 0) { const range = this.select(group); return range ? this.input.slice(...range) : null; }
+  replaceAll(replacement) { return this.replace(replacement, false); }
+  replaceFirst(replacement) { return this.replace(replacement, true); }
+  replace(replacement, first) {
+    replacement = value(replacement);
+    this.reset();
+    let out = '', cursor = 0;
+    while (this.find()) {
+      out += this.input.slice(cursor, this.start());
+      for (let i = 0; i < replacement.length; i++) {
+        const c = replacement[i];
+        if (c === '\\') {
+          if (++i === replacement.length) fail('java.lang.IllegalArgumentException', 'Trailing escape');
+          out += replacement[i];
+        } else if (c === '$') {
+          const next = replacement[++i];
+          if (next === '{') {
+            const end = replacement.indexOf('}', i + 1);
+            if (end < 0) fail('java.lang.IllegalArgumentException', 'Missing group terminator');
+            out += this.group(replacement.slice(i + 1, end)) ?? '';
+            i = end;
+          } else {
+            if (!/^[0-9]$/.test(next ?? '')) fail('java.lang.IllegalArgumentException', 'Illegal group reference');
+            let group = Number(next);
+            while (/^[0-9]$/.test(replacement[i + 1] ?? '') && group * 10 + Number(replacement[i + 1]) < this.match.length) {
+              group = group * 10 + Number(replacement[++i]);
+            }
+            out += this.group(group) ?? '';
+          }
+        } else out += c;
+      }
+      cursor = this.end();
+      if (first) break;
+    }
+    return out + this.input.slice(cursor);
+  }
   groupCount() { return this.compiled.regex('', '(?:' + this.compiled.syntax + ')|').exec('').length - 1; }
 }
 const statics = { [P]: { compile: (source, flags) => new Pattern(source, flags), quote: s => '\\Q' + value(s).replace(/\\E/g, '\\E\\\\E\\Q') + '\\E',

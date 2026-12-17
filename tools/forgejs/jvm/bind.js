@@ -22,6 +22,7 @@
  */
 
 const interp = require('./interp');
+const { matchesGenericType } = require('../forge/event-contracts');
 const { JavaThrowable } = require('../forge/java-lang');
 const { JarClasses, defaultOf, dotted } = require('./classes');
 
@@ -219,14 +220,37 @@ class JarModule {
     }
   }
 
-  /** the class that declares `name(desc)`, walking up the jar's own chain */
+  /** Class declarations win; otherwise resolve a maximally specific interface default. */
   findMethod(className, name, desc) {
     const key = String(name) + String(desc || '');
-    for (const cls of this.classes.chain(className)) {
+    const chain = this.classes.chain(className);
+    for (const cls of chain) {
       const m = cls.methods.get(key);
       if (m) return { cls, method: m };
     }
-    return null;
+    if (String(name).startsWith('<') || !chain.some(cls => cls.interfaces?.length)) return null;
+    const seen = new Set(), declarations = [];
+    const visit = type => {
+      if (seen.has(type)) return;
+      seen.add(type);
+      const cls = this.classes.get(type);
+      if (!cls) return;
+      const method = cls.methods.get(key);
+      if (method && !(method.access & (0x0002 | 0x0008))) declarations.push({ cls, method });
+      for (const parent of cls.interfaces || []) visit(parent);
+    };
+    for (const cls of chain) for (const type of cls.interfaces || []) visit(type);
+    const extendsInterface = (cls, name, visited = new Set()) => {
+      if (visited.has(cls.name)) return false;
+      visited.add(cls.name);
+      return (cls.interfaces || []).some(parent => parent === name ||
+        (this.classes.has(parent) && extendsInterface(this.classes.get(parent), name, visited)));
+    };
+    const defaults = declarations.filter(candidate => candidate.method.insns && !declarations.some(other =>
+      candidate !== other && extendsInterface(other.cls, candidate.cls.name)));
+    if (defaults.length > 1) throw new JavaThrowable('java.lang.IncompatibleClassChangeError',
+      'Conflicting interface defaults for ' + className + '.' + key);
+    return defaults[0] || null;
   }
 
   injectSidedProxies(modClass, side, selectedFields) {
@@ -432,7 +456,7 @@ class JarModule {
 
   host() {
     const self = this;
-    return {
+    return this.interpreterHost ||= {
       getStatic(owner, name, desc) {
         owner = dotted(owner);
         if (self.classes.has(owner)) self.ensureInitialized(owner);
@@ -557,10 +581,7 @@ class JarModule {
           return;
         }
         const fn = event => {
-          if (h.genericEventType && typeof event.getGenericType === 'function') {
-            const actual = event.getGenericType();
-            if ((actual?.$class ?? actual?.getName?.()) !== h.genericEventType) return;
-          }
+          if (!matchesGenericType(event, h.genericEventType)) return;
           return this.invokeJar(obj.$jar, h.name, h.desc, [event], obj);
         };
         fn.$subscribeEvent = {

@@ -506,6 +506,15 @@ function waitFor(sb, predicate, ms) {
         return r && (r.ok === true || r.error !== null || r.waitingFor);
     }, 8000);
     const richRun = rich.sb.__forgejsRun || {};
+    const richRuntime = rich.sb.__forgejsRuntime;
+    const fmlClientOwner = 'net.minecraftforge.fml.client.FMLClientHandler';
+    const fmlClient = richRuntime?.invoke({ kind:'invokestatic', owner:fmlClientOwner,
+        name:'instance', desc:'()Lnet/minecraftforge/fml/client/FMLClientHandler;' });
+    const richPack = richRuntime?.invoke({ kind:'invokevirtual', owner:fmlClientOwner, receiver:fmlClient,
+        name:'getResourcePackFor', desc:'(Ljava/lang/String;)Lnet/minecraft/client/resources/IResourcePack;', args:['appleskin'] });
+    check('FMLClientHandler exposes the launched mod archive by its declared ID',
+        richPack?.getFMLContainer().getModId() === 'appleskin' && richPack.hasResource('appleskin:textures/icons.png'));
+
     {
         const assert = require('node:assert/strict');
         const NNL = 'net.minecraft.util.NonNullList';

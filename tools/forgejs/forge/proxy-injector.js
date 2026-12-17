@@ -1,6 +1,6 @@
 'use strict';
 const PROXY = 'net.minecraftforge.fml.common.SidedProxy';
-const wrongSide = (annotations, side) => annotations?.some(entry => entry.type === 'net.minecraftforge.fml.relauncher.SideOnly' && entry.values.value?.name !== side);
+const { wrongSide } = require('./side-only');
 
 // Plan by JAR ownership before definitions are requested, so foreign-side
 // classes never need to pass through SideTransformer to be filtered out.

@@ -1,5 +1,6 @@
 'use strict';
 const { parse } = require('../../mod2efi/lib/classfile');
+const { wrongSide } = require('./side-only');
 const { compat } = require('../bytes');
 const { ImmutableJavaMap, ImmutableSetView } = require('./jdk');
 
@@ -25,11 +26,10 @@ function createAsmDataTable(classes, side) {
           : classes.get(owner);
       }
       catch { continue; } // Discovery must not define classes or initialize a wrong-side class.
-      const wrongSide = annotations => side && annotations?.some(a =>
-        a.type === 'net.minecraftforge.fml.relauncher.SideOnly' && a.values.value?.name !== side);
-      if (!cls || wrongSide(cls.annotations)) continue;
+      const excluded = annotations => side != null && wrongSide(annotations, side);
+      if (!cls || excluded(cls.annotations)) continue;
       const record = (annotations, name) => {
-        if (wrongSide(annotations)) return;
+        if (excluded(annotations)) return;
         for (const annotation of annotations || []) add(annotation.type, cls.name, name, annotation.values || {});
       };
       record(cls.annotations, cls.name);

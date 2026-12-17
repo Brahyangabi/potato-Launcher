@@ -27,6 +27,7 @@ const { createBrewing, REGISTRY: BREWING_REGISTRY, RECIPE: BREWING_RECIPE, STACK
 const { createComparators } = require('./comparators');
 const { createObjects } = require('./objects');
 const INT_MAPS = require('./int-maps');
+const FASTUTIL = require('./fastutil-collections');
 const { createFurnaceRecipes } = require('./furnace-recipes');
 const { createPairs } = require('./pairs');
 const { createIngredients } = require('./ingredients');
@@ -40,7 +41,33 @@ const { createWorldData } = require('./world-data');
 const { createRegistrations } = require('./registrations');
 const { createGraphTimings } = require('./graph-timings');
 const { createGDiff } = require('./gdiff');
+const SIDED_COMMON_METHODS = new Set(['getMinecraftServerInstance', 'getWorldThread', 'getClientToServerNetworkManager',
+  'getClientPlayHandler', 'getCurrentLanguage', 'showGuiScreen', 'reloadRenderers', 'resetClientRecipeBook',
+  'reloadSearchTrees', 'reloadCreativeSettings', 'getDataFixer', 'shouldAllowPlayerLogins', 'allowLogins']);
+const recipeContainer = require('./recipe-container');
+const eventContracts = require('./event-contracts');
+const plantContract = require('./plant-types');
+const loaderContext = require('../loader-context');
+const teleporter = require('./teleporter');
+const messageContext = require('./message-context');
+const simpleMessage = require('./simple-message');
+const fileResourcePack = require('./fml-file-resource-pack');
 const hostedServices = Object.freeze({
+  eventContracts,
+  plantContract,
+  packageContracts: require('./package-contracts'),
+  recipeContainer,
+  teleporter,
+  messageContext,
+  simpleMessage,
+  fileResourcePack,
+  folderResourcePack: require('./fml-folder-resource-pack'),
+  fmlClientHandler: require('./fml-client-handler'),
+  fmlCommonHandler: require('./fml-common-handler'),
+  networkCheckHandler: require('./network-check-handler'),
+  sidedHandler: require('./sided-handler'),
+  fmlWorldData: require('./fml-world-data'),
+  forgeModContainer: require('./forge-mod-container'),
   proxyInjector: require('./proxy-injector'),
   fmlSecurityManager: require('./fml-security-manager'),
   fmlModContainer: require('./fml-mod-container'),
@@ -55,6 +82,7 @@ const hostedServices = Object.freeze({
   serverLifecycle: require('./server-lifecycle'),
   gameData: require('./game-data'),
   launchLifecycle: require('./launch-lifecycle'),
+  yggdrasil: require('./yggdrasil'),
   browserLaunch: require('./browser-launch'),
   modContainers: require('./mod-containers'),
   startupServices: require('./startup-services'),
@@ -99,13 +127,14 @@ const { createConfigReflection } = require('./config-reflection');
 const { createModelLoaders } = require('./model-loaders');
 const forgeConstants = require('./forge-constants');
 const { createCustomRegistries } = require('./custom-registries');
+const { createGameRegistry } = require('./game-registry');
 const { createFileUtilities } = require('./file-utilities');
 const { createItemPredicates } = require('./item-predicates');
 const { createVertexPipeline } = require('./vertex-pipeline');
 const { createConfigElements } = require('./config-elements');
 const { createPlantTypes } = require('./plant-types');
 const { createCraftingApi } = require('./crafting-api');
-const { createSelectiveReload } = require('./selective-reload');
+const { createSelectiveReload, TYPE: RESOURCE_TYPE } = require('./selective-reload');
 const { createWorldTickets } = require('./world-tickets');
 const { createCapabilities } = require('./capabilities');
 const { createItems } = require('./items');
@@ -128,7 +157,7 @@ const { Scanner, byteStream } = require('./scanner');
 const { createFileSystem } = require('./files');
 const { createShims } = require('./shims');
 const { createClientBindings } = require('./client');
-const { EventBus, Event, EventPriority } = require('../eventbus');
+const { EventBus, Event, EventPriority, ListenerList } = require('../eventbus');
 const { memoryFile } = require('./file');
 
 const GAMEPLAY_EVENTS = require('./gameplay-events');
@@ -146,12 +175,16 @@ const SIDE = {
 
 /* JS classes a mod may construct by name, as Forge spells them */
 const { EnergyStorage, INTERFACE: ENERGY_INTERFACE, STORAGE: ENERGY_STORAGE } = require('./energy');
-const GENERIC_EVENT_INTERFACE = 'net.minecraftforge.fml.common.eventhandler.IGenericEvent';
+const EVENT_LISTENER_PREFIX = 'net.minecraftforge.fml.common.eventhandler.';
+const EVENT_LISTENER = EVENT_LISTENER_PREFIX + 'IEventListener';
+const LISTENER_LIST = EVENT_LISTENER_PREFIX + 'ListenerList';
+const EVENT_INVOKE_DESC = '(Lnet/minecraftforge/fml/common/eventhandler/Event;)V';
+const GENERIC_EVENT_INTERFACE = eventContracts.GENERIC_EVENT;
 const VERSION = require('./versioning');
 const { createLoaderApi, TYPES: LOADER_TYPES } = require('./loader-api');
 const ARTIFACT_VERSION = VERSION.PREFIX + 'ArtifactVersion';
 const COMPARATOR = 'java.util.Comparator';
-const EXTRA_TYPES = new Set([ARTIFACT_VERSION, LOADER_TYPES.TELEPORTER, LOADER_TYPES.CONTEXT, LOADER_TYPES.SHORT_NAME,
+const EXTRA_TYPES = new Set([eventContracts.CANCELABLE, ARTIFACT_VERSION, LOADER_TYPES.TELEPORTER, LOADER_TYPES.CONTEXT, LOADER_TYPES.SHORT_NAME,
   LOADER_TYPES.JSON, ...Object.keys(PARENTS).filter(name => name.startsWith('net.minecraftforge.'))]);
 const CLASSES = {
   [ENERGY_STORAGE]: EnergyStorage,
@@ -178,6 +211,8 @@ class Logger {
     this.lines.push({ level, message });
     if (typeof console !== 'undefined' && console.log) console.log('[' + this.name + '/' + level + '] ' + message);
   }
+  isEnabled(level) { return ['FATAL', 'ERROR', 'WARN', 'INFO'].includes(String(level)); }
+  log(level, ...args) { this._write(String(level), args); }
   trace(...a) { this._write('TRACE', a); }
   debug(...a) { this._write('DEBUG', a); }
   info(...a) { this._write('INFO', a); }
@@ -199,7 +234,17 @@ const makeEnum = (typeName, names) => {
   return constants;
 };
 
+const GL_BLEND = 'net.minecraft.client.renderer.GlStateManager';
+const blendFactorEnum = (type, entries) => Object.fromEntries(entries.map(([name, gl], ordinal) =>
+  [name, Object.freeze({ $javaClass: GL_BLEND + '$' + type, $enumName: name, ordinal, gl, toString: () => name })]));
+const blendFactors = [ ['ZERO', 0], ['ONE', 1], ['SRC_COLOR', 768], ['ONE_MINUS_SRC_COLOR', 769],
+  ['SRC_ALPHA', 770], ['ONE_MINUS_SRC_ALPHA', 771], ['DST_ALPHA', 772], ['ONE_MINUS_DST_ALPHA', 773],
+  ['DST_COLOR', 774], ['ONE_MINUS_DST_COLOR', 775], ['SRC_ALPHA_SATURATE', 776],
+  ['CONSTANT_COLOR', 32769], ['ONE_MINUS_CONSTANT_COLOR', 32770], ['CONSTANT_ALPHA', 32771], ['ONE_MINUS_CONSTANT_ALPHA', 32772] ];
+
 const ENUMS = {
+  [GL_BLEND + '$SourceFactor']: blendFactorEnum('SourceFactor', blendFactors.filter(([name]) => !['SRC_COLOR', 'ONE_MINUS_SRC_COLOR'].includes(name))),
+  [GL_BLEND + '$DestFactor']: blendFactorEnum('DestFactor', blendFactors.filter(([name]) => !['DST_COLOR', 'ONE_MINUS_DST_COLOR', 'SRC_ALPHA_SATURATE'].includes(name))),
   'java.util.concurrent.TimeUnit': TIME_UNIT,
   'net.minecraftforge.fml.relauncher.Side': SIDE,
   'net.minecraftforge.fml.common.gameevent.TickEvent$Phase': makeEnum('Phase', ['START', 'END']),
@@ -296,7 +341,7 @@ const FORGE_STATICS = {
   }
 };
 
-/* Locale is an object here only so it can be handed back to String methods */
+/* Hosted Java locale constants and stable default locale tokens. */
 const LOCALES = {
   ROOT: { name: 'ROOT', tag: '' },
   ENGLISH: { name: 'ENGLISH', tag: 'en' },
@@ -317,12 +362,27 @@ const LOCALES = {
   TRADITIONAL_CHINESE: { name: 'TRADITIONAL_CHINESE', tag: 'zh-TW' }
 };
 
+function localeToken(tag) {
+  const parts = tag.split('-');
+  const country = parts.find((part,index) => index > 0 && /^(?:[A-Z]{2}|[0-9]{3})$/.test(part)) ?? '';
+  return Object.freeze({ $javaClass:'java.util.Locale',tag, getLanguage:()=>parts[0],getCountry:()=>country,
+    toLanguageTag:()=>tag||'und',toString:()=>[parts[0],country].filter(Boolean).join('_') });
+}
+for (const name of Object.keys(LOCALES)) LOCALES[name] = localeToken(LOCALES[name].tag);
+function defaultLocaleTag(preferred) {
+  try { return Intl.getCanonicalLocales(String(preferred ?? Intl.DateTimeFormat().resolvedOptions().locale).replace(/_/g,'-'))[0] ?? 'en-US'; }
+  catch { return 'en-US'; }
+}
+
 const loggers = new Map();
 const loggerFor = name => {
   const key = String(name || 'mod');
   if (!loggers.has(key)) loggers.set(key, new Logger(key));
   return loggers.get(key);
 };
+
+const LOG_LEVELS = new Map(['OFF', 'FATAL', 'ERROR', 'WARN', 'INFO', 'DEBUG', 'TRACE', 'ALL'].map(name =>
+  [name, Object.freeze({ $javaClass: 'org.apache.logging.log4j.Level', name: () => name, toString: () => name })]));
 
 const LOG4J = {
   'org.apache.logging.log4j.LogManager': {
@@ -364,6 +424,12 @@ const EVENT_SPECS = {
     parent: 'net.minecraftforge.fml.common.gameevent.TickEvent', cancelable: false
   },
   'net.minecraftforge.fml.common.gameevent.TickEvent$ServerTickEvent': {
+    parent: 'net.minecraftforge.fml.common.gameevent.TickEvent', cancelable: false
+  },
+  'net.minecraftforge.fml.common.gameevent.TickEvent$WorldTickEvent': {
+    parent: 'net.minecraftforge.fml.common.gameevent.TickEvent', cancelable: false
+  },
+  'net.minecraftforge.fml.common.gameevent.TickEvent$PlayerTickEvent': {
     parent: 'net.minecraftforge.fml.common.gameevent.TickEvent', cancelable: false
   },
   'net.minecraftforge.fml.common.gameevent.TickEvent$RenderTickEvent': {
@@ -426,8 +492,8 @@ const JDK = {
     indexOf: (a, b) => String(a).indexOf(String(b)),
     startsWith: (a, b) => String(a).startsWith(String(b)),
     endsWith: (a, b) => String(a).endsWith(String(b)),
-    toLowerCase: a => String(a).toLowerCase(),
-    toUpperCase: a => String(a).toUpperCase(),
+    toLowerCase: (a, locale) => locale?.tag ? String(a).toLocaleLowerCase(locale.tag) : String(a).toLowerCase(),
+    toUpperCase: (a, locale) => locale?.tag ? String(a).toLocaleUpperCase(locale.tag) : String(a).toUpperCase(),
     trim: a => String(a).trim(),
     substring: (a, from, to) => String(a).substring(from, to === undefined ? String(a).length : to),
     charAt: (a, i) => String(a).charAt(i),
@@ -454,6 +520,10 @@ const JDK = {
     clamp: (v, lo, hi) => Math.min(Math.max(v, lo), hi)
   },
   'java.lang.Integer': {
+    compare: (left, right) => {
+      const a = left | 0, b = right | 0;
+      return a < b ? -1 : a > b ? 1 : 0;
+    },
     valueOf: v => v | 0,
     parseInt: (s, radix) => parseInt(String(s), radix === undefined ? 10 : radix),
     max: (a, b) => Math.max(a, b),
@@ -471,6 +541,8 @@ const FML_INIT = 'net.minecraftforge.fml.common.event.FMLInitializationEvent';
 const FML_POST_INIT = 'net.minecraftforge.fml.common.event.FMLPostInitializationEvent';
 
 function createRuntime(opts = {}) {
+  const localeTag = defaultLocaleTag(opts.defaultLocale);
+  const defaultLocale = Object.values(LOCALES).find(locale => locale.tag === localeTag) ?? localeToken(localeTag);
   const log = opts.log || (typeof console !== 'undefined' ? console : { log() {}, warn() {}, error() {} });
   /* LWJGL's GL functions need the client's GPU state, which only the page has: it
    * passes the seam in, and this runtime never reaches for the client itself. */
@@ -530,6 +602,7 @@ function createRuntime(opts = {}) {
   const objects = createObjects(collectionCall);
   const pairs = createPairs(collectionCall, value => !!value.$jar && classAssignable('java.util.Map$Entry', value.$jar));
   const fluids = createFluids({
+    activeModId: () => (loaderContext.active() ?? activeLifecycleContainer)?.getModId(),
     tankEvent: (leaf, tank, amount) => {
       const tile = tank.tile;
       const world = collectionCall(tile, 'net.minecraft.tileentity.TileEntity', 'func_145831_w', '()Lnet/minecraft/world/World;');
@@ -539,6 +612,7 @@ function createRuntime(opts = {}) {
         [tank.fluid, world, pos, tank, amount]));
     },
     invokeTank: (tank, name, desc) => collectionCall(tank, 'net.minecraftforge.fluids.IFluidTank', name, desc),
+    invokeFluid: (receiver, owner, name, desc, args) => collectionCall(receiver, owner, name, desc, args),
     block: name => getStatic('net.minecraft.init.Blocks', name, 'Lnet/minecraft/block/Block;'),
     rarity: () => getStatic('net.minecraft.item.EnumRarity', 'COMMON', 'Lnet/minecraft/item/EnumRarity;'),
     translate: key => invoke({ kind: 'invokestatic', owner: 'net.minecraft.util.text.translation.I18n',
@@ -571,9 +645,15 @@ function createRuntime(opts = {}) {
   const clientClassesInitialized = new Set();
   // One registry per launch, shared by all JARs in that runtime.
   const physicalSide = opts.side === 'SERVER' ? SIDE.SERVER : SIDE.CLIENT;
+  const modNetworkChecks = new hostedServices.networkCheckHandler.NetworkCheckRegistry(SIDE, log);
+  const sidedHandler = opts.sidedHost ? new hostedServices.sidedHandler.SidedHandler(physicalSide.name, opts.sidedHost, physicalSide) : null;
+  const messageContracts = simpleMessage.messageContracts((receiver, _owner, method, desc, args) => {
+    if (!receiver?.$jar) throw new TypeError('Expected an interpreted simple-channel implementation');
+    return jarModule.invokeJar(receiver.$jar, method, desc, args, receiver);
+  });
   function encodeMessage(message, writer) {
     if (!jarModule) throw new Error('network: no JAR for outgoing message');
-    jarModule.invokeJar(message.$jar, 'toBytes', '(Lio/netty/buffer/ByteBuf;)V', [writer], message);
+    messageContracts.encode(message, writer);
     return writer.finish();
   }
   const registry = new NetworkRegistry(
@@ -597,18 +677,14 @@ function createRuntime(opts = {}) {
         return instance;
       };
       const message = create(registration.message);
-      jarModule.invokeJar(message.$jar, 'fromBytes', '(Lio/netty/buffer/ByteBuf;)V', [buffer], message);
-      let handler = messageHandlers.get(registration);
+      messageContracts.decode(message, buffer);
+      let handler = registration.handler?.$jar ? registration.handler : messageHandlers.get(registration);
       if (!handler) {
         handler = create(registration.handler);
         messageHandlers.set(registration, handler);
       }
-      const context = { side: physicalSide, netHandler,
-        getClientHandler: () => physicalSide === SIDE.CLIENT ? netHandler : null,
-        getServerHandler: () => physicalSide === SIDE.SERVER ? netHandler : null };
-      const reply = jarModule.invokeJar(handler.$jar, 'onMessage',
-        '(Lnet/minecraftforge/fml/common/network/simpleimpl/IMessage;Lnet/minecraftforge/fml/common/network/simpleimpl/MessageContext;)Lnet/minecraftforge/fml/common/network/simpleimpl/IMessage;',
-        [message, context], handler);
+      const context = new messageContext.MessageContext(netHandler, physicalSide);
+      const reply = messageContracts.handle(handler, message, context);
       if (reply != null) {
         if (physicalSide === SIDE.CLIENT) registered.sendToServer(reply);
         else if (netHandler?.$playerEntity) registered.sendTo(reply, netHandler.$playerEntity);
@@ -619,10 +695,18 @@ function createRuntime(opts = {}) {
   const messageHandlers = new WeakMap();
   const minecraft = () => invoke({ owner: 'net.minecraft.client.Minecraft', name: 'getMinecraft',
     desc: '()Lnet/minecraft/client/Minecraft;', kind: 'invokestatic', args: [] });
-  const fmlClientHandler = { getClient: minecraft, getClientPlayerEntity: () => {
-    const game = minecraft();
-    return game ? client.field('net.minecraft.client.Minecraft', game, 'field_71439_g').value || null : null;
-  } };
+  const modResourcePacks = new Map();
+  const fmlClientHandler = new hostedServices.fmlClientHandler.FMLClientHandler({
+    client: minecraft, side: SIDE.CLIENT,
+    player: game => game ? client.field('net.minecraft.client.Minecraft', game, 'field_71439_g').value || null : null,
+    world: game => game ? client.field('net.minecraft.client.Minecraft', game, 'field_71441_e').value || null : null,
+    checkMods: (versions, side) => modNetworkChecks.checkModList(versions, side),
+    description: server => String(server.serverMOTD ?? ''),
+    language: () => sidedHandler?.getCurrentLanguage(),
+    playHandler: () => sidedHandler?.getClientPlayHandler(),
+    resourcePackFor: id => modResourcePacks.get(String(id)) ?? opts.resourcePackFor?.(id),
+    textureError: issue => log.warn?.('[forgejs] texture issue', issue)
+  });
   let jarModule = null;
   /* Gson is built on the jar reflection above, because what it serialises is a mod's
    * own class: `fromJson(reader, Config.class)` fills the fields the class file
@@ -772,7 +856,7 @@ function createRuntime(opts = {}) {
     missingModel: opts.missingModel, registerNative: opts.registerModelReloadListener, log });
   const configWidgets = createConfigWidgets({ call: collectionCall, field: (owner,value,name) => readFieldOf(value,name,owner), staticField: getStatic });
   const configReflection = createConfigReflection({ call: collectionCall, classToken, assignable: classAssignable, items: collectionItems });
-  const forgeHelpers = createForgeHelpers({ call: collectionCall, items: collectionItems, create: createHosted, classToken,
+  const forgeHelpers = createForgeHelpers({ fieldValue:getStatic, call: collectionCall, items: collectionItems, create: createHosted, classToken,
     terrain: () => terrainBus, ore: () => oreGenBus, bus: () => bus,
     field: (owner,value,name) => readFieldOf(value,name,owner),
     writeField: (owner,value,name,next) => {
@@ -793,9 +877,10 @@ function createRuntime(opts = {}) {
   const extensions = createExtensionApi({call: collectionCall, create: createHosted, items: collectionItems, instanceOf: isInstanceOf, classToken, staticField: getStatic, getCapability: capabilityPort.getRegistered});
   const additionalApis = [worldData, registrations, graphTimings, gdiff, extensions];
   const additional = key => Object.assign({}, ...additionalApis.map(api => api[key]));
-  const capabilityParents = { ...additional('parents'), ...configWidgets.parents, ...configReflection.parents, ...forgeHelpers.parents, ...modelLoaders.parents, ...customRegistries.parents, ...itemPredicates.parents, ...vertexApi.parents, ...configElements.parents, ...craftingApi.parents, ...reloadApi.parents, ...ticketApi.parents, ...permissions.parents, ...items.parents, ...fluids.parents, ...fluidHandlers.parents, ...animation.parents, ...modelState.parents, ...propertyApi.parents, ...capabilityPort.parents };
-  const capabilityConstructors = { ...additional('constructors'), ...configWidgets.constructors, ...configReflection.constructors, ...forgeHelpers.constructors, ...modelLoaders.constructors, ...customRegistries.constructors, ...itemPredicates.constructors, ...vertexApi.constructors, ...configElements.constructors, ...craftingApi.constructors, ...ticketApi.constructors, ...permissions.constructors, ...items.constructors, ...fluidHandlers.constructors, ...animation.constructors, ...modelState.constructors, ...propertyApi.constructors, ...capabilityPort.constructors };
-  const capabilityEnums = { ...additional('enums'), ...configReflection.enums, ...forgeHelpers.enums, ...configElements.enums, ...plantTypes.enums, ...reloadApi.enums, ...permissions.enums, ...animation.enums, ...modelState.enums, ...capabilityPort.enums };
+  const dummyPort = require('./dummy-mod-container').createDummyModContainer(opts.minecraftVersion ?? '1.12.2');
+  const capabilityParents = { ...dummyPort.parents, [fileResourcePack.TYPE]: [fileResourcePack.RESOURCE_PACK], ...additional('parents'), ...configWidgets.parents, ...configReflection.parents, ...forgeHelpers.parents, ...modelLoaders.parents, ...customRegistries.parents, ...itemPredicates.parents, ...vertexApi.parents, ...configElements.parents, ...craftingApi.parents, ...reloadApi.parents, ...ticketApi.parents, ...permissions.parents, ...items.parents, ...fluids.parents, ...fluidHandlers.parents, ...animation.parents, ...modelState.parents, ...propertyApi.parents, ...capabilityPort.parents };
+  const capabilityConstructors = { ...dummyPort.constructors, ...additional('constructors'), ...configWidgets.constructors, ...configReflection.constructors, ...forgeHelpers.constructors, ...modelLoaders.constructors, ...customRegistries.constructors, ...itemPredicates.constructors, ...vertexApi.constructors, ...configElements.constructors, ...craftingApi.constructors, ...ticketApi.constructors, ...permissions.constructors, ...items.constructors, ...fluidHandlers.constructors, ...animation.constructors, ...modelState.constructors, ...propertyApi.constructors, ...capabilityPort.constructors };
+  const capabilityEnums = { ...dummyPort.enums, ...additional('enums'), ...configReflection.enums, ...forgeHelpers.enums, ...configElements.enums, ...plantTypes.enums, ...reloadApi.enums, ...permissions.enums, ...animation.enums, ...modelState.enums, ...capabilityPort.enums };
   const capabilityStatics = { ...additional('statics'), ...configWidgets.statics, ...configReflection.statics, ...forgeHelpers.statics, ...modelLoaders.statics, ...vertexApi.statics, ...itemPredicates.statics, ...fileUtilities.statics, ...configElements.statics, ...plantTypes.statics, ...craftingApi.statics, ...reloadApi.statics, ...ticketApi.statics, ...permissions.statics, ...items.statics, ...modelState.statics, ...propertyApi.statics,
     'net.minecraftforge.common.util.RecipeMatcher': {
       findMatches(inputs, predicates) {
@@ -806,17 +891,20 @@ function createRuntime(opts = {}) {
       }
     }
   };
-  const capabilityFields = { ...additional('fields'), ...configWidgets.fields, ...configReflection.fields, ...forgeConstants.fields, ...customRegistries.fields, ...permissions.fields, ...items.fields, ...fluidHandlers.fields, ...propertyApi.fields };
-  const capabilityTypes = new Set(['net.minecraftforge.fml.common.ObfuscationReflectionHelper', ...configWidgets.types, ...configReflection.types, ...modelLoaders.types, ...forgeConstants.types, ...customRegistries.types, ...vertexApi.types, ...configElements.types, ...plantTypes.types, ...craftingApi.types, ...reloadApi.types, ...ticketApi.types, ...animation.types, ...modelState.types, ...propertyApi.types, ...capabilityPort.types, ...permissions.interfaces, ...items.interfaces, ...fluids.interfaces,
+  const capabilityFields = { ...dummyPort.fields, ...additional('fields'), ...configWidgets.fields, ...configReflection.fields, ...forgeConstants.fields, ...customRegistries.fields, ...permissions.fields, ...items.fields, ...fluidHandlers.fields, ...propertyApi.fields };
+  const capabilityTypes = new Set([simpleMessage.MESSAGE, simpleMessage.HANDLER, fileResourcePack.RESOURCE_PACK, messageContext.OWNER, EVENT_LISTENER, LISTENER_LIST, 'net.minecraftforge.fml.common.ObfuscationReflectionHelper', ...configWidgets.types, ...configReflection.types, ...modelLoaders.types, ...forgeConstants.types, ...customRegistries.types, ...vertexApi.types, ...configElements.types, ...plantTypes.types, ...craftingApi.types, ...reloadApi.types, ...ticketApi.types, ...animation.types, ...modelState.types, ...propertyApi.types, ...capabilityPort.types, ...permissions.interfaces, ...items.interfaces, ...fluids.interfaces,
     ...Object.keys(capabilityParents), ...Object.keys(capabilityConstructors), ...Object.keys(capabilityEnums),
     ...Object.keys(capabilityStatics), ...Object.keys(capabilityFields), 'net.minecraftforge.common.util.INBTSerializable', 'net.minecraftforge.common.ForgeModContainer']);
 
   const javaLang = createJavaLang({
     hasClass: name => {
+      if (name === 'net.minecraftforge.common.ForgeHooks') return true;
+      if (name === 'net.minecraftforge.client.ForgeHooksClient') return physicalSide === SIDE.CLIENT;
+      if (name === RESOURCE_TYPE && physicalSide === SIDE.SERVER) return false;
       if (name === ENERGY_INTERFACE || name === GENERIC_EVENT_INTERFACE || EXTRA_TYPES.has(name) ||
           loaderApi.constructors[name] || loaderApi.enums[name] || capabilityTypes.has(name)) return true;
       if (/^java\./.test(name)) return true;
-      if (CLASSES[name] || brewing.classes[name] || name === BREWING_REGISTRY || name === BREWING_RECIPE || INT_MAPS.owns(name) || pairs.classes[name] || name === pairs.PREFIX + 'Pair' || fluids.classes[name] || fluids.fields[name] || ENUMS[name] || JDK_COLLECTIONS.CLASSES[name]
+      if (CLASSES[name] || brewing.classes[name] || name === BREWING_REGISTRY || name === BREWING_RECIPE || INT_MAPS.owns(name) || FASTUTIL.owns(name) || pairs.classes[name] || name === pairs.PREFIX + 'Pair' || fluids.classes[name] || fluids.fields[name] || ENUMS[name] || JDK_COLLECTIONS.CLASSES[name]
         || JDK_COLLECTIONS.STATICS[name] || MINECRAFT.CLASSES[name] || MINECRAFT.STATICS[name]) return true;
       /* Forge surface this port answers itself. `Class.forName("cpw.mods.fml.client
        * .registry.ClientRegistry")` and `ClassLoader.getResource` are how a mod asks
@@ -889,6 +977,7 @@ function createRuntime(opts = {}) {
     Object.keys(spec.methods || {}).forEach(method => {
       made.prototype[method] = spec.methods[method];
     });
+    if (spec.interfaces?.includes(eventContracts.CONTEXT_SETTER)) made[eventContracts.contextAware] = true;
     Object.defineProperty(made, 'name', { value: dottedName.split('.').pop() });
     made.$forgeName = dottedName;
     eventClasses.set(dottedName, made);
@@ -1133,7 +1222,7 @@ function createRuntime(opts = {}) {
     if (owner === 'java.lang.Object') return {};
     /* a String built in bytecode: `new String(char[])` is how a jar assembles text */
     if (owner === 'java.lang.String') return { $new: owner };
-    if (JDK_COLLECTIONS.CLASSES[owner] || INT_MAPS.owns(owner)) return { $new: owner };
+    if (JDK_COLLECTIONS.CLASSES[owner] || INT_MAPS.owns(owner) || FASTUTIL.owns(owner)) return { $new: owner };
     if (MINECRAFT.CLASSES[owner]) return { $new: owner };
     if (owner === 'net.minecraftforge.fml.common.eventhandler.EventBus') return { $new: owner };
     /* A class of the live client. The object has to be the client's own — a mod's
@@ -1151,6 +1240,8 @@ function createRuntime(opts = {}) {
     const error = miss(owner, '<init>', '', 'class');
     throw error;
   }
+
+  const nativeSuperclassOwners = new WeakMap();
 
   function attachSuperclass(holder, parent) {
     const ownPrototype = Object.getPrototypeOf(holder);
@@ -1229,6 +1320,21 @@ function createRuntime(opts = {}) {
     return jarModule ? jarModule.invokeFromHost(spec) : invoke(spec);
   }
 
+  const gameRegistry = createGameRegistry({
+    call: collectionCall, items: collectionItems,
+    registerSelectorArgument: opts.registerSelectorArgument,
+    selectorError: (factory, error) => log.warn?.('[forgejs] entity selector factory failed', error),
+    itemBurnTime(stack) {
+      const item = stackCall(stack, 'func_77973_b', '()Lnet/minecraft/item/Item;');
+      return collectionCall(item, 'net.minecraft.item.Item', 'getItemBurnTime', '(Lnet/minecraft/item/ItemStack;)I', [stack]);
+    },
+    fireFuelEvent(stack, burnTime) {
+      const event = createHosted('net.minecraftforge.event.furnace.FurnaceFuelBurnTimeEvent', '(Lnet/minecraft/item/ItemStack;I)V', [stack, burnTime]);
+      bus.post(event);
+      return event.getBurnTime();
+    }
+  });
+
   function* collectionItems(source) {
     if (source == null) throw new JavaThrowable('java.lang.NullPointerException');
     const iterator = collectionCall(source, 'java.lang.Iterable', 'iterator', '()Ljava/util/Iterator;');
@@ -1254,13 +1360,8 @@ function createRuntime(opts = {}) {
   });
   const accessTransformerType = 'net.minecraftforge.fml.common.asm.transformers.AccessTransformer';
   const accessRules = new WeakMap();
-  const dummyMetadata = new WeakMap();
   let injectionData;
   function construct(holder, owner, desc, args) {
-    if (owner === 'net.minecraftforge.fml.common.DummyModContainer' && desc === '(Lnet/minecraftforge/fml/common/ModMetadata;)V') {
-      dummyMetadata.set(holder, args[0]);
-      return;
-    }
     if (owner === renderHandlerType && desc === '()V' && holder?.$jar) return;
     if (owner === accessTransformerType && desc === '(Ljava/lang/String;)V') {
       const path = String(args[0]).replace(/^\//, '');
@@ -1286,8 +1387,14 @@ function createRuntime(opts = {}) {
         readField: (type, value, name) => readFieldOf(value, name, type),
         create: createHosted, physicalSide
       });
-      if (holder?.$jar) attachSuperclass(holder, built);
-      else holder.$instance = built;
+      if (holder?.$jar) {
+        attachSuperclass(holder, built);
+        // Java event overrides are not JS methods. Forward this query so
+        // Event#setCanceled and the hosted bus both see transformed metadata.
+        if (jarModule?.findMethod(holder.$jar, 'isCancelable', '()Z')) {
+          holder.isCancelable = () => !!jarModule.invokeJar(holder.$jar, 'isCancelable', '()Z', [], holder);
+        }
+      } else holder.$instance = built;
       return;
     }
     if (holder && holder.$client) {
@@ -1321,8 +1428,39 @@ function createRuntime(opts = {}) {
     }
     if (holder && holder.$jar && /^net\.minecraft\./.test(owner)) {
       const made = client.construct(owner, desc, args);
-      if (!made || !made.ok) throw miss(owner, '<init>', desc, 'client superclass constructor');
+      if (!made?.ok) {
+        const error = miss(owner, '<init>', desc, 'client superclass constructor');
+        if (made?.why) error.message += ' (' + made.why + ')';
+        throw error;
+      }
       attachSuperclass(holder, made.value);
+      nativeSuperclassOwners.set(holder, owner);
+      if (owner === 'net.minecraft.client.gui.GuiScreen' && jarModule) {
+        const methods = [
+          ['drawScreen', 'func_73863_a', '(IIF)V'], ['initGui', 'func_73866_w_', '()V'],
+          ['updateScreen', 'func_73876_c', '()V'], ['handleMouseInput', 'func_146274_d', '()V'],
+          ['mouseClicked', 'func_73864_a', '(III)V'], ['keyTyped', 'func_73869_a', '(CI)V'],
+          ['doesGuiPauseGame', 'func_73868_f', '()Z'], ['onGuiClosed', 'func_146281_b', '()V'],
+          ['actionPerformed', 'func_146284_a', '(Lnet/minecraft/client/gui/GuiButton;)V']
+        ];
+        const module = jarModule;
+        for (const [slot, srg, signature] of methods) {
+          const method = [srg, slot].find(name => module.findMethod(holder.$jar, name, signature));
+          if (!method) continue;
+          const native = holder['$' + slot];
+          let failed = false;
+          holder['$' + slot] = (...values) => {
+            if (!failed) {
+              try { return module.invokeJar(holder.$jar, method, signature, values, holder); }
+              catch (error) {
+                failed = true;
+                opts.onHostedGuiError?.(holder.$jar, slot, error);
+              }
+            }
+            return typeof native === 'function' ? native.apply(holder, values) : undefined;
+          };
+        }
+      }
       return undefined;
     }
     if (holder && holder.$jar && owner === 'net.minecraftforge.common.config.Configuration') {
@@ -1387,6 +1525,18 @@ function createRuntime(opts = {}) {
     else if (owner === 'java.lang.Thread') built = makeThread(args[0], args[1]);
     else if (BIGMATH.CLASSES[owner]) built = new BIGMATH.CLASSES[owner](...args);
     else if (gsonModule().CLASSES[owner]) built = new (gsonModule().CLASSES[owner])(...args);
+    else if (owner === 'net.minecraftforge.fml.common.LoaderException') {
+      let message, cause = null;
+      if (desc === '(Ljava/lang/Throwable;)V') {
+        cause = args[0] ?? null;
+        if (cause != null) message = collectionCall(cause, 'java.lang.Throwable', 'toString', '()Ljava/lang/String;');
+      } else if (desc === '(Ljava/lang/String;)V' || desc === '(Ljava/lang/String;Ljava/lang/Throwable;)V') {
+        message = args[0] ?? undefined;
+        cause = args[1] ?? null;
+      } else if (desc !== '()V') throw miss(owner, '<init>', desc, 'constructor');
+      built = new JavaThrowable(owner, message);
+      built.$cause = cause;
+    }
     else if (isThrowableName(owner)) {
       /* `new SomeException("why")`, `new RuntimeException(cause)` and the four-arg
        * `(String, Throwable, boolean, boolean)` form all land here */
@@ -1404,6 +1554,10 @@ function createRuntime(opts = {}) {
     }
     else if (VECMATH.CLASSES[owner]) built = new VECMATH.CLASSES[owner](...args);
     else if (owner === 'net.minecraftforge.common.config.Configuration') built = makeConfiguration(desc, args);
+    else if (FASTUTIL.owns(owner)) {
+      built = FASTUTIL.create(owner, desc, args, collectionItems, collectionCall);
+      if (!built) throw miss(owner, '<init>', desc, 'constructor');
+    }
     else if (INT_MAPS.owns(owner)) {
       built = INT_MAPS.create(owner, desc, args, collectionItems, collectionCall);
       if (!built) throw miss(owner, '<init>', desc, 'constructor');
@@ -1415,7 +1569,12 @@ function createRuntime(opts = {}) {
       built = new Ctor(...args);
     }
     else if (JDK_COLLECTIONS.CLASSES[owner]) {
-      if (owner === 'java.awt.Color' && !['(I)V', '(IZ)V', '(III)V', '(IIII)V'].includes(desc)) {
+      if (owner === 'java.awt.Color' && desc === '(FFFF)V') {
+        args = args.map(x => {
+          if (!(x >= 0 && x <= 1)) throw new JavaThrowable('java.lang.IllegalArgumentException');
+          return Math.round(x * 255);
+        });
+      } else if (owner === 'java.awt.Color' && !['(I)V', '(IZ)V', '(III)V', '(IIII)V'].includes(desc)) {
         throw miss(owner, '<init>', desc, 'constructor');
       }
       const Ctor = JDK_COLLECTIONS.CLASSES[owner];
@@ -1459,9 +1618,22 @@ function createRuntime(opts = {}) {
   let activeLifecycleContainer = null;
   let modLifecycleLoader = null;
   let serverLifecycle = null;
+  const lifecycleStates = loaderApi.enums[LOADER_TYPES.STATE];
+  let currentLifecycleState = lifecycleStates.NOINIT;
+  const lifecycleStages = {
+    FMLConstructionEvent:'CONSTRUCTING', FMLPreInitializationEvent:'PREINITIALIZATION', FMLInitializationEvent:'INITIALIZATION',
+    FMLPostInitializationEvent:'POSTINITIALIZATION', FMLLoadCompleteEvent:'AVAILABLE', FMLServerAboutToStartEvent:'SERVER_ABOUT_TO_START',
+    FMLServerStartingEvent:'SERVER_STARTING', FMLServerStartedEvent:'SERVER_STARTED', FMLServerStoppingEvent:'SERVER_STOPPING',
+    FMLServerStoppedEvent:'SERVER_STOPPED'
+  };
   const modLifecycleController = {
     $javaClass: 'net.minecraftforge.fml.common.LoadController',
     activeContainer: () => activeLifecycleContainer,
+    isInState: state => state === currentLifecycleState,
+    hasReachedState: state => state != null && currentLifecycleState !== lifecycleStates.ERRORED && currentLifecycleState.$ordinal >= state.$ordinal,
+    getActiveModList: () => new JDK_COLLECTIONS.ImmutableListView([...modContainers.values()].filter(mod => !injectedLifecycle.get(mod.getModId())?.failed)),
+    checkErrors() {},
+    checkErrorsAfterAvailable() {},
     errorOccurred(container, error) {
       const registration = injectedLifecycle.get(container.getModId());
       if (registration) registration.failed = true;
@@ -1469,6 +1641,7 @@ function createRuntime(opts = {}) {
     }
   };
   function postInjectedLifecycle(name, args = []) {
+    if (lifecycleStages[name]) currentLifecycleState = lifecycleStates[lifecycleStages[name]];
     for (const registration of injectedLifecycle.values()) {
       if (registration.failed) continue;
       const { container, channel } = registration;
@@ -1603,6 +1776,7 @@ function createRuntime(opts = {}) {
     if (name === 'net.minecraftforge.registries.IForgeRegistryEntry' && nativeRegistryFor(value)) return true;
     if (name === BREWING_RECIPE && brewing.isRecipe(value)) return true;
     if (brewing.classes[name]) return value instanceof brewing.classes[name];
+    if (FASTUTIL.instanceOf(value,name)) return true;
     if (value instanceof INT_MAPS.IntMap && [value.$javaClass,
       INT_MAPS.PREFIX + 'Int2' + value.valueKind + 'Map', INT_MAPS.PREFIX + 'Int2' + value.valueKind + 'Function'].includes(name)) return true;
     if (value instanceof pairs.Pair && [pairs.PREFIX + 'Pair', value.$javaClass, 'java.util.Map$Entry', 'java.lang.Comparable', 'java.io.Serializable'].includes(name)) return true;
@@ -1702,6 +1876,7 @@ function createRuntime(opts = {}) {
 
   function classAssignable(target, source) {
     if (!target || !source) return false;
+    if (target === RESOURCE_TYPE && physicalSide === SIDE.SERVER) return false;
     if (target === source) return true;
     const primitive = /^(?:boolean|byte|char|short|int|long|float|double|void)$/;
     if (primitive.test(target) || primitive.test(source)) return false;
@@ -1749,6 +1924,19 @@ function createRuntime(opts = {}) {
     return walk(source);
   }
 
+  const rawEventListeners = new WeakMap(), rawEventTargets = new WeakMap();
+  function rawEventListener(target) {
+    if (target == null) throw new JavaThrowable('java.lang.NullPointerException');
+    if (typeof target.invoke === 'function') return target;
+    let callback = rawEventListeners.get(target);
+    if (!callback) {
+      callback = { invoke: event => collectionCall(target, EVENT_LISTENER, 'invoke', EVENT_INVOKE_DESC, [event]) };
+      rawEventListeners.set(target, callback);
+      rawEventTargets.set(callback, target);
+    }
+    return callback;
+  }
+
   const subscriberShims = new WeakMap();
 
   const exitGuard = new hostedServices.fmlSecurityManager.FMLSecurityManager();
@@ -1759,6 +1947,134 @@ function createRuntime(opts = {}) {
     const owner = String(spec.owner).replace(/\//g, '.');
     let receiver = spec.receiver;
     const args = spec.args || [];
+
+    if (owner === 'net.minecraft.client.renderer.texture.TextureManager' && spec.name === 'bindTexture' &&
+        spec.desc === '(Lnet/minecraft/util/ResourceLocation;)V' && receiver && client.has(owner, spec.name)) {
+      return client.call(owner, spec.name, args, receiver, spec.desc).value;
+    }
+    if (owner === 'java.lang.Math' && spec.kind === 'invokestatic' && spec.name === 'toIntExact' && spec.desc === '(J)I') {
+      const n = BigInt(args[0]);
+      if (BigInt.asIntN(32, n) !== n) throw new JavaThrowable('java.lang.ArithmeticException', 'integer overflow');
+      return Number(n);
+    }
+    if (owner === 'net.minecraft.util.text.TextFormatting' && spec.name === 'toString' &&
+        spec.desc === '()Ljava/lang/String;' && receiver?.$controlString != null) {
+      const format = client.call(owner, spec.name, args, receiver, spec.desc);
+      if (format.called) return format.value;
+    }
+    if (owner === 'net.minecraftforge.fml.client.config.GuiUtils' && spec.kind === 'invokestatic' && client.has(owner, spec.name)) {
+      if (spec.name === 'drawGradientRect' && spec.desc === '(IIIIIII)V') {
+        return client.call(owner, spec.name, args, undefined, spec.desc).value;
+      }
+      const signature = 'Ljava/util/List;IIIIILnet/minecraft/client/gui/FontRenderer;)V';
+      if (spec.name === 'drawHoveringText' && (spec.desc === '(' + signature || spec.desc === '(Lnet/minecraft/item/ItemStack;' + signature)) {
+        const [stack, lines, x, y, width, height, maxWidth, font] = args.length === 8 ? args : [null, ...args];
+        return client.call(owner, spec.name, [stack, [...collectionItems(lines)], x, y, width, height, maxWidth, font], undefined, spec.desc).value;
+      }
+    }
+    if (owner === 'net.minecraftforge.client.ForgeHooksClient' && spec.kind === 'invokestatic' &&
+        spec.name === 'handleCameraTransforms' && spec.desc === '(Lnet/minecraft/client/renderer/block/model/IBakedModel;Lnet/minecraft/client/renderer/block/model/ItemCameraTransforms$TransformType;Z)Lnet/minecraft/client/renderer/block/model/IBakedModel;' &&
+        typeof args[0]?.$getItemCameraTransforms === 'function') {
+      const native = client.call(owner, spec.name, args, undefined, spec.desc);
+      if (native.called) return native.value;
+    }
+    if (owner === 'net.minecraftforge.event.ForgeEventFactory' && spec.kind === 'invokestatic' &&
+        spec.name === 'onItemTooltip' && spec.desc === '(Lnet/minecraft/item/ItemStack;Lnet/minecraft/entity/player/EntityPlayer;Ljava/util/List;Lnet/minecraft/client/util/ITooltipFlag;)Lnet/minecraftforge/event/entity/player/ItemTooltipEvent;') {
+      const event = createHosted('net.minecraftforge.event.entity.player.ItemTooltipEvent',
+        spec.desc.slice(0, spec.desc.indexOf(')') + 1) + 'V', args);
+      bus.post(event);
+      return event;
+    }
+    if (owner === 'java.time.Duration' && spec.kind === 'invokestatic' &&
+        ['ofHours', 'ofSeconds'].includes(spec.name) && spec.desc === '(J)Ljava/time/Duration;') {
+      const checkedLong = value => {
+        if (BigInt.asIntN(64, value) !== value) throw new JavaThrowable('java.lang.ArithmeticException', 'long overflow');
+        return value;
+      };
+      const seconds = checkedLong(BigInt(args[0]) * (spec.name === 'ofHours' ? 3600n : 1n));
+      return { $javaClass: owner, toMillis: () => checkedLong(seconds * 1000n) };
+    }
+    if (owner === 'java.lang.String' && spec.name === 'regionMatches' &&
+        spec.desc === '(ILjava/lang/String;II)Z') {
+      const [start, other, offset, length] = args;
+      if (receiver == null || other == null) throw new JavaThrowable('java.lang.NullPointerException');
+      const self = String(receiver), text = String(other);
+      return start >= 0 && offset >= 0 && start <= self.length - length && offset <= text.length - length &&
+        (length <= 0 || self.slice(start, start + length) === text.slice(offset, offset + length));
+    }
+    if (owner === 'java.lang.String' && spec.kind !== 'invokestatic' &&
+        (spec.name === 'toLowerCase' || spec.name === 'toUpperCase')) {
+      if (receiver == null || spec.desc === '(Ljava/util/Locale;)Ljava/lang/String;' && args[0] == null) {
+        throw new JavaThrowable('java.lang.NullPointerException');
+      }
+      if (spec.desc === '()Ljava/lang/String;') return JDK[owner][spec.name](receiver, defaultLocale);
+      if (spec.desc === '(Ljava/util/Locale;)Ljava/lang/String;') return JDK[owner][spec.name](receiver, args[0]);
+    }
+
+    if (owner === 'net.minecraft.util.NonNullList' && spec.kind !== 'invokestatic' &&
+        spec.name === 'sort' && spec.desc === '(Ljava/util/Comparator;)V') {
+      if (receiver == null) throw new JavaThrowable('java.lang.NullPointerException');
+      const object = 'Ljava/lang/Object;', comparator = args[0];
+      const size = collectionCall(receiver, owner, 'size', '()I');
+      const values = Array.from({length:size}, (_, i) => collectionCall(receiver, owner, 'get', '(I)' + object, [i]));
+      values.sort((a,b) => {
+        if (comparator != null) return collectionCall(comparator, 'java.util.Comparator', 'compare', '(' + object.repeat(2) + ')I', [a,b]);
+        if (a == null || b == null) throw new JavaThrowable('java.lang.NullPointerException');
+        if (typeof a === 'string' && typeof b === 'string') return a < b ? -1 : a > b ? 1 : 0;
+        if (!isInstanceOf(a, 'java.lang.Comparable')) throw new JavaThrowable('java.lang.ClassCastException');
+        return collectionCall(a, 'java.lang.Comparable', 'compareTo', '(' + object + ')I', [b]);
+      });
+      values.forEach((value, i) => collectionCall(receiver, owner, 'set', '(I' + object + ')' + object, [i,value]));
+      return;
+    }
+
+    if (receiver instanceof fileResourcePack.FMLFileResourcePack &&
+        (owner === fileResourcePack.RESOURCE_PACK || owner === fileResourcePack.TYPE)) {
+      const signature = spec.name + spec.desc;
+      if (signature === 'getPackName()Ljava/lang/String;') return receiver.getPackName();
+      if (signature === 'getResourceDomains()Ljava/util/Set;') return new JavaSet(receiver.namespaces());
+      const locDesc = '(Lnet/minecraft/util/ResourceLocation;)';
+      if (signature === 'resourceExists' + locDesc + 'Z' || signature === 'getInputStream' + locDesc + 'Ljava/io/InputStream;') {
+        const loc = args[0];
+        if (loc == null) throw new JavaThrowable('java.lang.NullPointerException');
+        const path = loc instanceof MINECRAFT.ResourceLocation ? String(loc) : {
+          namespace: collectionCall(loc, 'net.minecraft.util.ResourceLocation', 'getResourceDomain', '()Ljava/lang/String;'),
+          path: collectionCall(loc, 'net.minecraft.util.ResourceLocation', 'getResourcePath', '()Ljava/lang/String;')
+        };
+        if (spec.name === 'resourceExists') return receiver.hasResource(path);
+        const data = receiver.getResource(path);
+        if (data == null) throw new JavaThrowable('java.io.FileNotFoundException', String(loc));
+        return byteStream(data);
+      }
+    }
+    if (owner === recipeContainer.OWNER && receiver instanceof recipeContainer.RecipeContainer &&
+        (spec.kind === 'invokeinterface' || spec.kind === 'invokevirtual')) {
+      const method = recipeContainer.methods.get(spec.name + spec.desc);
+      if (method) return receiver[method]();
+    }
+    if (owner === EVENT_LISTENER && spec.name === 'invoke' && spec.desc === EVENT_INVOKE_DESC &&
+        (spec.kind === 'invokeinterface' || spec.kind === 'invokevirtual')) {
+      if (receiver instanceof EventPriority) return receiver.invoke(args[0]);
+      if (receiver && ENUMS[EVENT_LISTENER_PREFIX + 'EventPriority'][receiver.name] === receiver) return EventPriority[receiver.name].invoke(args[0]);
+      if (typeof receiver?.invoke === 'function') return receiver.invoke(args[0]);
+    }
+    if (owner === LISTENER_LIST && receiver instanceof ListenerList) {
+      const id = args[0];
+      if (spec.name === 'register' && spec.desc === '(ILnet/minecraftforge/fml/common/eventhandler/EventPriority;Lnet/minecraftforge/fml/common/eventhandler/IEventListener;)V') {
+        receiver.register(id, EventPriority[args[1].name], rawEventListener(args[2]));
+        return;
+      }
+      if (spec.name === 'unregister' && spec.desc === '(ILnet/minecraftforge/fml/common/eventhandler/IEventListener;)V') {
+        receiver.unregister(id, rawEventListener(args[1]));
+        return;
+      }
+      if (spec.name === 'getListeners' && spec.desc === '(I)[Lnet/minecraftforge/fml/common/eventhandler/IEventListener;') {
+        const listeners = receiver.getListeners(id);
+        const results = listeners.map(listener => rawEventTargets.get(listener) ?? listener);
+        Object.defineProperty(results, '$javaClass', { value: '[L' + EVENT_LISTENER + ';' });
+        return results;
+      }
+    }
 
     if (owner === 'java.lang.System' && spec.kind === 'invokestatic') {
       if (spec.name === 'exit' && spec.desc === '(I)V') return exitGuard.checkPermission('exitVM.' + (args[0] | 0));
@@ -1796,13 +2112,6 @@ function createRuntime(opts = {}) {
       }
     }
     if (owner === 'net.minecraftforge.fml.relauncher.FMLInjectionData' && spec.name === 'data' && injectionData) return injectionData;
-    if (receiver && dummyMetadata.has(receiver) && /^net\.minecraftforge\.fml\.common\.(?:DummyModContainer|ModContainer)$/.test(owner)) {
-      const meta = dummyMetadata.get(receiver);
-      if (spec.name === 'getMetadata') return meta;
-      if (spec.name === 'getModId') return meta.modId;
-      if (spec.name === 'getName') return meta.name;
-      if (spec.name === 'getVersion') return meta.version;
-    }
     if (owner === FML_GUAVA_BUS && receiver?.$javaClass === FML_GUAVA_BUS &&
         ['register', 'unregister', 'post'].includes(spec.name)) return receiver[spec.name](...args);
     if (owner === accessTransformerType && spec.name === 'transform' && accessRules.has(receiver)) {
@@ -1813,6 +2122,11 @@ function createRuntime(opts = {}) {
     }
     if (owner === 'net.minecraftforge.fluids.FluidEvent' && spec.kind === 'invokestatic' && spec.name === 'fireEvent' &&
         spec.desc === '(Lnet/minecraftforge/fluids/FluidEvent;)V') { bus.post(args[0]); return; }
+    if (owner === 'org.lwjgl.input.Keyboard' && spec.kind === 'invokestatic' &&
+        ['getEventCharacter', 'getEventKey', 'getEventKeyState', 'enableRepeatEvents', 'areRepeatEventsEnabled'].includes(spec.name)) {
+      const native = client.call(owner, spec.name, args, undefined, spec.desc);
+      if (native.called) return native.value;
+    }
     if (owner === 'org.lwjgl.input.Mouse' && spec.kind === 'invokestatic' &&
         /^get(?:X|Y|Event(?:X|Y|DX|DY|DWheel|Button|ButtonState|Nanoseconds))$/.test(spec.name)) {
       const attempt = client.call(owner, spec.name, args, undefined, spec.desc);
@@ -1833,6 +2147,14 @@ function createRuntime(opts = {}) {
       }
     }
     if (owner === LOADER_TYPES.CONTEXT && spec.name === 'setModContainer' && receiver != null && typeof receiver.setModContainer !== 'function') return;
+    if (owner === teleporter.OWNER && spec.name === 'placeEntity' && spec.desc === teleporter.PLACE &&
+        (spec.kind === 'invokeinterface' || spec.kind === 'invokevirtual')) {
+      if (receiver instanceof teleporter.HostedTeleporter) return receiver.placeEntity(...args);
+      if (receiver != null && classAssignable(teleporter.OWNER, classOf(receiver).$class) && opts.teleporterHost?.placeEntity) {
+        opts.teleporterHost.placeEntity(receiver, args[0], args[1], Math.fround(args[2]));
+        return;
+      }
+    }
     if (owner === LOADER_TYPES.TELEPORTER && spec.name === 'isVanilla' && receiver != null && typeof receiver.isVanilla !== 'function') {
       return classOf(receiver).$class === 'net.minecraft.world.Teleporter';
     }
@@ -1845,7 +2167,14 @@ function createRuntime(opts = {}) {
         return gameplayEnum[args[0]];
       }
     }
+    if (receiver instanceof Event && spec.kind === 'invokespecial' && spec.name === 'isCancelable' && spec.desc === '()Z') {
+      const Parent = owner === GAMEPLAY_EVENTS.ROOT || GAMEPLAY_EVENTS.specs[owner] ? eventType(owner) : null;
+      if (Parent) return Parent.prototype.isCancelable.call(receiver);
+    }
     if (receiver instanceof Event && spec.kind !== 'invokestatic') {
+      if (spec.name === 'setCanceled' && spec.desc === '(Z)V' && !receiver.isCancelable()) {
+        throw new JavaThrowable('java.lang.UnsupportedOperationException', 'Event is not cancelable');
+      }
       const result = 'Lnet/minecraftforge/fml/common/eventhandler/Event$Result;';
       if (spec.name === 'getResult' && spec.desc === '()' + result) return gameplayResults[receiver.getResult()];
       if (spec.name === 'setResult' && spec.desc === '(' + result + ')V') {
@@ -1934,7 +2263,7 @@ function createRuntime(opts = {}) {
     /* a throwable the mod built or caught: its message and cause are data the mod
      * reads, and log4j prints them */
     if (receiver && (receiver instanceof JavaThrowable || receiver.$throwable)) {
-      if (spec.name === 'getMessage' || spec.name === 'getLocalizedMessage') return receiver.$javaMessage || null;
+      if (spec.name === 'getMessage' || spec.name === 'getLocalizedMessage') return receiver.$javaMessage ?? null;
       if (spec.name === 'getCause') return receiver.$cause || null;
       if (spec.name === 'initCause') { receiver.$cause = args[0] || null; return receiver; }
       if (spec.name === 'addSuppressed') return undefined;
@@ -2050,11 +2379,17 @@ function createRuntime(opts = {}) {
         configElements.defaults(owner, spec.name, spec.desc, receiver, isInstanceOf);
       if (inherited) return inherited();
     }
+    const registryDefault = customRegistries.defaults(owner, spec.name, spec.desc, receiver, isInstanceOf);
+    if (registryDefault) return registryDefault();
     const registryFunction = customRegistries.resolve(owner, spec.name, spec.desc, receiver, args);
     if (registryFunction) return registryFunction();
     if (owner === 'java.lang.Object' && receiver != null && (typeof receiver === 'object' || typeof receiver === 'function')) {
       if (spec.name === 'toString' && spec.desc === '()Ljava/lang/String;') {
         if (spec.kind !== 'invokespecial') {
+          if (receiver.$controlString != null) {
+            const format = client.call('net.minecraft.util.text.TextFormatting', 'toString', [], receiver, spec.desc);
+            if (format.called && format.value != null) return format.value;
+          }
           if (receiver.constructor?.$meta) {
             const native = client.call(owner, spec.name, args, receiver, spec.desc);
             if (native.called) return native.value;
@@ -2077,6 +2412,7 @@ function createRuntime(opts = {}) {
 
     if (owner === 'java.lang.Class' && receiver?.$class && spec.kind !== 'invokestatic') {
       const self = receiver.$class.replace(/\//g, '.');
+      if (spec.name === 'desiredAssertionStatus' && spec.desc === '()Z') return false; // JVM default: assertions disabled.
       const native = classResolver && classResolver(self)?.$meta;
       if (spec.name === 'cast' && spec.desc === '(Ljava/lang/Object;)Ljava/lang/Object;') {
         if (args[0] != null && !classAssignable(self, classOf(args[0]).$class) && !isInstanceOf(args[0], self)) {
@@ -2146,6 +2482,10 @@ function createRuntime(opts = {}) {
       }
     }
 
+    if (owner === 'net.minecraft.item.Item' && spec.kind !== 'invokestatic' &&
+        spec.name === 'getCreatorModId' && spec.desc === '(Lnet/minecraft/item/ItemStack;)Ljava/lang/String;') {
+      return forgeHelpers.creatorModId(args[0]);
+    }
     if (spec.kind !== 'invokestatic' && receiver && ['getRegistryName', 'setRegistryName', 'getRegistryType'].includes(spec.name)) {
       const registry = nativeRegistryFor(receiver);
       if (registry) {
@@ -2163,6 +2503,15 @@ function createRuntime(opts = {}) {
           return receiver;
         }
       }
+    }
+
+    if (spec.kind === 'invokestatic') {
+      const method = gameRegistry.lookup(owner, spec.name, spec.desc);
+      if (method) return method(...args);
+    }
+    if (owner === 'net.minecraft.item.Item' && spec.name === 'getItemBurnTime' && spec.desc === '(Lnet/minecraft/item/ItemStack;)I') {
+      if (receiver == null) throw new JavaThrowable('java.lang.NullPointerException');
+      return typeof receiver.getItemBurnTime === 'function' ? receiver.getItemBurnTime(args[0]) : -1;
     }
 
     if (owner === 'net.minecraftforge.fml.common.registry.GameRegistry' && spec.kind === 'invokestatic' &&
@@ -2337,6 +2686,29 @@ function createRuntime(opts = {}) {
       if (method) return method(...args);
     }
 
+    if (owner === 'java.util.Collections' && spec.kind === 'invokestatic' &&
+        spec.name === 'newSetFromMap' && spec.desc === '(Ljava/util/Map;)Ljava/util/Set;') {
+      const map = args[0], object = 'Ljava/lang/Object;';
+      if (map == null) throw new JavaThrowable('java.lang.NullPointerException');
+      const call = (name, desc, ...args) => collectionCall(map, 'java.util.Map', name, desc, args);
+      if (!call('isEmpty', '()Z')) throw new JavaThrowable('java.lang.IllegalArgumentException', 'Map is non-empty');
+      const result = new JavaSet();
+      result.set = {
+        get size() { return call('size', '()I'); },
+        has: value => call('containsKey', '(' + object + ')Z', value),
+        add: value => call('put', '(' + object + object + ')' + object, value, true),
+        delete(value) {
+          if (!this.has(value)) return false;
+          call('remove', '(' + object + ')' + object, value);
+          return true;
+        },
+        clear: () => call('clear', '()V'),
+        [Symbol.iterator]: () => collectionItems(call('keySet', '()Ljava/util/Set;'))
+      };
+      result.iterator = () => new JDK_COLLECTIONS.JavaIterator([...result.set], value => result.set.delete(value));
+      return result;
+    }
+
     if (owner === 'java.util.Collections' && spec.kind === 'invokestatic' && spec.name === 'unmodifiableMap' &&
         spec.desc === '(Ljava/util/Map;)Ljava/util/Map;') {
       if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
@@ -2410,6 +2782,42 @@ function createRuntime(opts = {}) {
     if (owner === 'java.util.Comparator') {
       const comparatorFactory = comparators(spec.name, spec.desc, spec.kind === 'invokestatic');
       if (comparatorFactory) return comparatorFactory(receiver, ...args);
+    }
+    const fastutilMethod = spec.kind === 'invokestatic' ? FASTUTIL.statics(owner,spec.name,spec.desc,args) :
+      FASTUTIL.invoke(receiver,spec.name,spec.desc,args,collectionItems);
+    if (fastutilMethod) return fastutilMethod();
+    if (receiver instanceof JavaSet && spec.kind !== 'invokestatic' &&
+        spec.name === 'equals' && spec.desc === '(Ljava/lang/Object;)Z') {
+      const other = args[0];
+      if (receiver === other) return true;
+      if (!isInstanceOf(other, 'java.util.Set') || receiver.size() !== collectionCall(other, 'java.util.Set', 'size', '()I')) return false;
+      for (const value of collectionItems(other)) if (!receiver.contains(value)) return false;
+      return true;
+    }
+    if (receiver instanceof JavaSet && receiver.constructor === JavaSet && spec.kind !== 'invokestatic' &&
+        spec.name === 'addAll' && spec.desc === '(Ljava/util/Collection;)Z') {
+      let changed = false;
+      for (const value of collectionItems(args[0])) changed = receiver.add(value) || changed;
+      return changed;
+    }
+    if (receiver instanceof JavaList && spec.kind !== 'invokestatic' &&
+        spec.name === 'addAll' && spec.desc === '(Ljava/util/Collection;)Z') {
+      const values = [...collectionItems(args[0])];
+      if (!values.length) return false;
+      return receiver.addAll(values);
+    }
+    if (receiver instanceof JavaList && spec.kind !== 'invokestatic' &&
+        ['removeAll', 'retainAll'].includes(spec.name) && spec.desc === '(Ljava/util/Collection;)Z') {
+      if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+      const keep = spec.name === 'retainAll';
+      const values = receiver.items.filter(value =>
+        !!collectionCall(args[0], 'java.util.Collection', 'contains', '(Ljava/lang/Object;)Z', [value]) === keep);
+      const changed = values.length !== receiver.items.length;
+      if (changed) {
+        receiver.items.length = 0;
+        for (const value of values) receiver.items.push(value);
+      }
+      return changed;
     }
     const defaultCollectionMethod = collectionDefaults({ ...spec, owner, receiver, args });
     if (defaultCollectionMethod) return defaultCollectionMethod();
@@ -2622,15 +3030,37 @@ function createRuntime(opts = {}) {
         spec.desc === '([Ljava/lang/Object;)Ljava/util/stream/Stream;') return javaLang.streamOf(args[0]);
     if (owner === 'java.util.stream.Collectors' && spec.kind === 'invokestatic' && spec.name === 'toList' &&
         spec.desc === '()Ljava/util/stream/Collector;') return { $collect: items => new JavaList([...items]) };
+    if (owner === 'java.util.stream.Collectors' && spec.kind === 'invokestatic' && spec.desc.endsWith(')Ljava/util/stream/Collector;')) {
+      if (spec.name === 'toSet' && spec.desc.startsWith('()')) return { $collect: items => new JavaSet(items) };
+      if (spec.name === 'joining' && spec.desc.startsWith('(Ljava/lang/CharSequence;)')) {
+        if (args[0] == null) throw new JavaThrowable('java.lang.NullPointerException');
+        return { $collect: items => Array.from(items,String).join(String(args[0])) };
+      }
+    }
     if (receiver != null && spec.kind !== 'invokestatic' &&
-        ['java.util.Collection', 'java.util.List', 'java.util.Set', 'java.util.ArrayList'].includes(owner) &&
+        ['java.util.Collection', 'java.util.List', 'java.util.Set', 'java.util.ArrayList', 'net.minecraft.util.NonNullList'].includes(owner) &&
         spec.name === 'stream' && spec.desc === '()Ljava/util/stream/Stream;') {
       return javaLang.streamOf(function* () {
-        const iterator = invoke({ kind: 'invokeinterface', owner: 'java.util.Collection', name: 'iterator',
+        const iterator = invoke({ kind: 'invokeinterface', owner, name: 'iterator',
           desc: '()Ljava/util/Iterator;', receiver });
         const step = (name, desc) => invoke({ kind: 'invokeinterface', owner: 'java.util.Iterator', name, desc, receiver: iterator });
         while (step('hasNext', '()Z')) yield step('next', '()Ljava/lang/Object;');
       });
+    }
+    if ((owner === 'java.util.List' || owner === 'java.util.Collection') && spec.kind !== 'invokestatic' &&
+        spec.name === 'clear' && spec.desc === '()V' && typeof receiver?.$add === 'function' && typeof receiver.clear !== 'function') {
+      const native = client.call('java.util.List', 'clear', args, receiver, spec.desc);
+      if (native.called) return native.value;
+    }
+    if ((owner === 'java.util.List' || owner === 'java.util.Collection') && spec.kind !== 'invokestatic' &&
+        spec.name === 'add' && spec.desc === '(Ljava/lang/Object;)Z' && typeof receiver?.$add === 'function') {
+      const native = client.call('java.util.List', 'add', args, receiver, spec.desc);
+      if (native.called) return native.value;
+    }
+    if (owner === 'java.util.List' && spec.kind !== 'invokestatic' && spec.name === 'get' &&
+        spec.desc === '(I)Ljava/lang/Object;' && typeof receiver?.$get2 === 'function') {
+      const native = client.call(owner,spec.name,args,receiver,spec.desc);
+      if (native.called) return native.value;
     }
     if (receiver instanceof JavaList && spec.kind !== 'invokestatic') {
       if (spec.name === 'add' && spec.desc === '(ILjava/lang/Object;)V') return receiver.addAt(...args);
@@ -2686,8 +3116,11 @@ function createRuntime(opts = {}) {
     if (physicalSide === SIDE.CLIENT && owner === 'net.minecraftforge.client.MinecraftForgeClient') {
       if (['getRenderPass', 'getRenderLayer', 'reserveStencilBit', 'releaseStencilBit', 'clearRenderCache'].includes(spec.name)) return forgeClient[spec.name](...args);
     }
-    if (physicalSide === SIDE.CLIENT && owner === 'net.minecraftforge.client.ForgeHooksClient') {
-      if (['setRenderLayer', 'setRenderPass', 'fixDomain'].includes(spec.name)) return clientHooks[spec.name](...args);
+    if (physicalSide === SIDE.CLIENT && owner === 'net.minecraftforge.client.ForgeHooksClient' && spec.kind === 'invokestatic') {
+      const signatures = { setRenderLayer:'(Lnet/minecraft/util/BlockRenderLayer;)V', setRenderPass:'(I)V',
+        fixDomain:'(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;',
+        dispatchRenderLast:'(Lnet/minecraft/client/renderer/RenderGlobal;F)V', getOffsetFOV:'(Lnet/minecraft/entity/player/EntityPlayer;F)F' };
+      if (own(signatures,spec.name) && signatures[spec.name] === spec.desc) return clientHooks[spec.name](...args);
     }
     if (owner === 'net.minecraftforge.fml.common.Loader') {
       if (spec.name === 'isModLoaded') return loadedMods.has(String(args[0] || '').toLowerCase());
@@ -2707,8 +3140,12 @@ function createRuntime(opts = {}) {
       if (spec.name === 'instance') return fmlStub;
     }
 
-    if (fmlStub[spec.name] && owner === 'net.minecraftforge.fml.common.FMLCommonHandler') {
+    if (owner === 'net.minecraftforge.fml.common.FMLCommonHandler' && typeof fmlStub[spec.name] === 'function' &&
+        spec.name !== 'constructor' && spec.name !== 'tick') {
       return fmlStub[spec.name](...args);
+    }
+    if (sidedHandler && owner === 'net.minecraftforge.fml.common.FMLCommonHandler' && SIDED_COMMON_METHODS.has(spec.name)) {
+      return sidedHandler[spec.name === 'getMinecraftServerInstance' ? 'server' : spec.name](...args);
     }
 
     /* LWJGL's input: `Keyboard.isKeyDown(int)`, which the client keeps in its own
@@ -2746,6 +3183,26 @@ function createRuntime(opts = {}) {
     const reflected = reflection.reflective(spec, receiver, args);
     if (reflected.handled) return canonicalClassResult(reflected.value);
 
+    if ((owner === 'java.lang.StringBuilder' || owner === 'java.lang.StringBuffer') &&
+        spec.name === 'append' && spec.desc.startsWith('(Ljava/lang/Object;)') && receiver?.$chars &&
+        args[0]?.$controlString != null) {
+      const format = client.call('net.minecraft.util.text.TextFormatting', 'toString', [], args[0], '()Ljava/lang/String;');
+      if (format.called && format.value != null) return receiver.append(format.value);
+    }
+
+    // TeaVM's virtual font methods take a Java String, not the interpreter's JS string.
+    if (owner === 'net.minecraft.client.gui.FontRenderer' && typeof receiver?.$drawString === 'function' &&
+        spec.desc.startsWith('(Ljava/lang/String;') && ['drawString', 'drawStringWithShadow', 'getStringWidth'].includes(client.translate(spec.name))) {
+      const native = client.call(owner, spec.name, args, receiver, spec.desc);
+      if (native.called) return native.value;
+    }
+
+    // A superclass call must not hit a virtual override installed on its receiver.
+    if (spec.kind === 'invokespecial' && receiver && owner.startsWith('net.minecraft.')) {
+      const base = client.call(owner, spec.name, args, receiver, spec.desc);
+      if (base.called) return base.value;
+    }
+
     /* anything with a JS method of that name: Forge's own objects, and the
      * lifecycle event we just handed the mod. Argument count is not checked
      * because Java overloads are erased here. */
@@ -2772,6 +3229,8 @@ function createRuntime(opts = {}) {
       }
     }
 
+    if (owner === 'net.minecraft.item.Item' && receiver && spec.name === 'getFontRenderer' &&
+        spec.desc === '(Lnet/minecraft/item/ItemStack;)Lnet/minecraft/client/gui/FontRenderer;') return null;
     if (items.invokeDefault(owner, spec.name, spec.desc, receiver)) return true;
     // Vanilla TeaVM ItemStacks have no Forge capability providers. A jar/native
     // override above wins; otherwise two unextended stacks are compatible.
@@ -2902,6 +3361,8 @@ function createRuntime(opts = {}) {
 
     /* the JDK: the mod's own logic, not the client's. A static call has no
      * receiver; an instance call has the JS primitive (a string) as one. */
+    if (owner === 'java.util.Locale' && spec.kind === 'invokestatic' && spec.name === 'getDefault' &&
+        spec.desc === '()Ljava/util/Locale;') return defaultLocale;
     if (own(JDK, owner) && own(JDK[owner], spec.name)) {
       return spec.kind === 'invokestatic'
         ? JDK[owner][spec.name](...args)
@@ -2986,16 +3447,27 @@ function createRuntime(opts = {}) {
   const loaderStub = {
     getConfigDir: () => new files.File('config'),
     isModLoaded: id => loadedMods.has(String(id).toLowerCase()),
-    activeModContainer: () => activeLifecycleContainer,
+    activeModContainer: () => loaderContext.active() ?? activeLifecycleContainer,
     getModList: () => new JDK_COLLECTIONS.ImmutableListView([...modContainers.values()]),
     getIndexedModList: () => new JDK_COLLECTIONS.ImmutableJavaMap([...modContainers])
   };
 
-  const fmlStub = {
-    getSide: () => physicalSide,
-    getEffectiveSide: () => physicalSide,
-    getInstance: () => fmlStub
-  };
+  const tickPrefix = 'net.minecraftforge.fml.common.gameevent.TickEvent$';
+  let renderTickTime = 0;
+  const fmlStub = new hostedServices.fmlCommonHandler.FMLCommonHandler({
+    bus, log, makeEvent, physicalSide, delegate: sidedHandler, sides: SIDE,
+    types: ENUMS[tickPrefix + 'Type'], phases: ENUMS[tickPrefix + 'Phase'],
+    versions: { minecraft: opts.minecraftVersion ?? '1.12.2', mcp: 'MCP 9.42', forge: opts.forgeVersion },
+    modCounts: () => ({ total: modContainers.size, active: modContainers.size }),
+    findContainer: mod => typeof mod === 'string' ? modContainers.get(mod) ?? null : modInstances.get(mod) ?? null,
+    playerSide: player => isInstanceOf(player, 'net.minecraft.entity.player.EntityPlayerMP') ? SIDE.SERVER : SIDE.CLIENT,
+    setRenderTime: value => { renderTickTime = value; },
+    addCrashDetail(category, detail) {
+      const name = collectionCall(detail, 'net.minecraftforge.fml.common.ICrashCallable', 'getLabel', '()Ljava/lang/String;');
+      return collectionCall(category, 'net.minecraft.crash.CrashReportCategory', 'func_189529_a',
+        '(Ljava/lang/String;Lnet/minecraft/crash/ICrashReportDetail;)V', [name, detail]);
+    }
+  });
 
   /* ---------- statics ---------- */
 
@@ -3027,6 +3499,11 @@ function createRuntime(opts = {}) {
   }
   const systemStreams = { out: consoleStream('log'), err: consoleStream('error') };
   function getStatic(owner, name, desc) {
+    if (owner === 'java.awt.Color' && desc === 'Ljava/awt/Color;') {
+      const color = JDK_COLLECTIONS.CLASSES[owner].colors[name];
+      if (color) return color;
+    }
+    if (owner === 'org.apache.logging.log4j.Level' && desc === 'Lorg/apache/logging/log4j/Level;' && LOG_LEVELS.has(name)) return LOG_LEVELS.get(name);
     if (owner === 'net.minecraftforge.fml.common.thread.SidedThreadGroups' && Object.hasOwn(sidedThreadGroups, name)) return sidedThreadGroups[name];
     if (owner === 'net.minecraftforge.client.ClientCommandHandler' && name === 'instance' && physicalSide === SIDE.CLIENT) return commandSingleton;
     if (owner === 'java.lang.System' && desc === 'Ljava/io/PrintStream;' && Object.hasOwn(systemStreams, name)) return systemStreams[name];
@@ -3156,6 +3633,14 @@ function createRuntime(opts = {}) {
 
   return {
     hostedServices,
+    getHostedSelectorArguments: gameRegistry.getSelectorArguments,
+    createHostedFMLContainer(host) {
+      const data = new hostedServices.gameData.GameData(customRegistries.active, host);
+      return new hostedServices.fmlWorldData.FMLContainer({ ...host,
+        takeSnapshot: () => data.takePersistentSnapshot(),
+        injectSnapshot: snapshots => data.injectPersistentSnapshot(snapshots)
+      });
+    },
     createHostedGameData: host => new hostedServices.gameData.GameData(customRegistries.active, host),
     launchTransformerExclusions,
     bus,
@@ -3164,15 +3649,12 @@ function createRuntime(opts = {}) {
     nativeModelReload(manager) {
       modelLoaders.reload(manager, nativeResourceListener);
     },
+    getHostedRenderTickTime: () => renderTickTime,
     nativeTick(phaseName) {
-      const prefix = 'net.minecraftforge.fml.common.gameevent.TickEvent$';
-      const server = physicalSide === SIDE.SERVER;
-      const type = server ? 'SERVER' : 'CLIENT';
-      const phase = ENUMS[prefix + 'Phase'][phaseName];
-      if (!phase) throw new Error('Invalid native tick phase: ' + phaseName);
-      if (server) ticketApi.statics['net.minecraftforge.common.WorldWorkerManager'].tick(phaseName === 'START');
-      bus.postFromClient(makeEvent(prefix + (server ? 'Server' : 'Client') + 'TickEvent',
-        { phase, type: ENUMS[prefix + 'Type'][type], side: SIDE[type] }));
+      const type = physicalSide.name;
+      if (!ENUMS[tickPrefix + 'Phase'][phaseName]) throw new Error('Invalid native tick phase: ' + phaseName);
+      if (physicalSide === SIDE.SERVER) ticketApi.statics['net.minecraftforge.common.WorldWorkerManager'].tick(phaseName === 'START');
+      fmlStub.tick(type, phaseName, {}, true);
     },
     nativeGeneration(phase, world, rand, pos, extra = {}) {
       const prefix = 'net.minecraftforge.event.terraingen.';
@@ -3250,6 +3732,7 @@ function createRuntime(opts = {}) {
     nativeServerStopped(server) { postServerLifecycle('FMLServerStoppedEvent', server); },
     installServerLifecycle(listener) { serverLifecycle = listener; },
     postInjectedLifecycle,
+    modLifecycleController,
     fingerprintViolationEvent(name, expected) {
       const source = { getName: () => name, getPath: () => name, getAbsolutePath: () => name,
         exists: () => true, isFile: () => true, isDirectory: () => false, toString: () => name };
@@ -3351,6 +3834,14 @@ function createRuntime(opts = {}) {
       const containers = [];
       api.injectAPIModContainers(containers, modContainers);
     },
+    registerModResourcePack({ id, name, source, logoFile }, entries) {
+      if (physicalSide !== SIDE.CLIENT || !id || !entries) return null;
+      const container = { getModId: () => id, getName: () => name || id,
+        getSource: () => source, getMetadata: () => ({ logoFile }) };
+      const pack = new fileResourcePack.FMLFileResourcePack(container, entries, opts.decodePackImage);
+      modResourcePacks.set(id, pack);
+      return pack;
+    },
     registerMod(id, name, instance, version = '') {
       if (!id || !instance) return;
       const container = Object.freeze({ getModId: () => id, getName: () => name || id,
@@ -3359,8 +3850,11 @@ function createRuntime(opts = {}) {
       modInstances.set(instance, container);
       modInstances.set(container, container);
       loadedMods.add(id.toLowerCase());
+      modNetworkChecks.register(jarModule, container, instance);
     },
     registry,
+    sidedHandler,
+    checkRemoteMods: (versions, side) => modNetworkChecks.checkModList(versions, side),
     remoteModList: () => new Map([...modContainers].map(([id, container]) => [id, container.getVersion() || ''])),
     eventType,
     makeEvent,
@@ -3378,6 +3872,11 @@ function createRuntime(opts = {}) {
       if (obj.$fields && obj.$fields.has(name)) return obj.$fields.get(name);
       if (owner === 'net.minecraftforge.common.ticket.SimpleTicket' && name === 'isValid' && desc === 'Z') return obj.valid;
       if (Object.prototype.hasOwnProperty.call(obj, name)) return obj[name];
+      const nativeOwner = nativeSuperclassOwners.get(obj);
+      if (nativeOwner && !String(owner || '').startsWith('net.minecraft.')) {
+        const inherited = client.field(nativeOwner, obj, name);
+        if (inherited.found) return inherited.value;
+      }
       if (/^net\.minecraft\./.test(String(owner || ''))) {
         const attempt = client.field(owner, obj, name);
         /* A field a mod asks for is often the whole reason its overlay is blank:
@@ -3392,7 +3891,10 @@ function createRuntime(opts = {}) {
       }
       return obj[name];
     },
-    putField: (obj, name, desc, value) => { if (obj) obj[name] = value; },
+    putField: (obj, name, desc, value, owner) => {
+      if (!obj) return;
+      if (!client.writeField(nativeSuperclassOwners.get(obj) || owner, obj, name, value)) obj[name] = value;
+    },
     newArray: (kind, length, component) => {
       const array = new Array(length).fill(kind === 'ref' ? null : kind === 'long' ? 0n : 0);
       const name = String(component || 'java.lang.Object').replace(/\//g, '.');
@@ -3403,6 +3905,11 @@ function createRuntime(opts = {}) {
     getResourceStream: () => null,
     /** see `isInstanceOf`: the port's answer to `instanceof` */
     isInstance: (value, className) => isInstanceOf(value, className),
+    queryPlant(plant, world, pos) { return plantContract.queryPlant(collectionCall, plant, world, pos); },
+    placeEntityWithTeleporter(receiver, world, entity, yaw) {
+      if (receiver == null) throw new JavaThrowable('java.lang.NullPointerException');
+      return collectionCall(receiver, teleporter.OWNER, 'placeEntity', teleporter.PLACE, [world, entity, Math.fround(yaw)]);
+    },
     /** let the binder answer for jar objects (the bus needs it) */
     useJar(jar, { deferDiscovery = false } = {}) {
       jarModule = jar;

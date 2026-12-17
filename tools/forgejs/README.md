@@ -103,8 +103,9 @@ bindings do not count toward the Forge source-file audit.
 
 ## Current Forge coverage
 
-**644 of 695 upstream Forge 1.12.x Java source files (92.7%)** have a partial or
-complete ForgeJS counterpart. This is a breadth measure, not a measure of
+**695 of 695 upstream Forge 1.12.x Java source files (100%)** now have named
+entries in the coverage inventory, including package metadata. This is a breadth
+measure, not a measure of
 complete method coverage or working mods. The 50% milestone adds custom
 registries, model loading and baking interfaces, config controls and adapters,
 and world-generation helpers. The 55% milestone adds entity registration and
@@ -615,9 +616,66 @@ dependencies and exposes hosted class-loader and container adapters.
 fingerprints. `worldBackup` emits a standard stored ZIP, in memory, through
 the host filesystem adapter. It does not support ZIP64.
 
-### Progress toward 95%
+### Progress toward 100%
 
-The [in-progress inventory](milestones/95-percent-progress.txt) adds eighteen
+The [current inventory](milestones/100-percent-progress.txt) adds all 11
+upstream `package-info.java` counterparts. `hostedServices.packageContracts`
+exposes each package's nonnull parameter and return defaults and an opt-in
+validator for adapter calls. It matches exact packages, honors explicit
+nullable overrides, and does not change Java call semantics in production.
+These entries represent metadata contracts, not new executable Forge classes.
+
+Four runtime contracts are now inventoried as well. `IContextSetter` scopes
+the active mod to the registering listener's owner and restores the prior
+context on failure. `IGenericEvent` type filtering is shared by instance and
+automatic static subscribers. `FluidTankPropertiesWrapper` reads live tank
+state and returns a defensive copy of its contents. `LoaderException`
+implements the message and cause semantics of its four Java constructors.
+Simple channels exercise interpreted `IMessage` serialization and
+`IMessageHandler` dispatch, including an already-instantiated handler.
+`IFMLLoadingPlugin` and `IFMLCallHook` receive separate early-startup data
+maps, with setup hooks called after plugin injection. The default browser
+client still needs a class-definition backend for coremods. `SideOnly`
+checks the declared Forge enum and uses the same side filter across JAR
+transformations and annotation discovery.
+Interpreted `ICapabilityProvider` and `INBTSerializable` implementations
+round-trip through `CapabilityDispatcher`. Hosted plant queries call both
+`IPlantable` methods without patching native plant growth. Custom client
+`IResourceType` markers are selected by identity and are unavailable to
+server-side class probes. Runtime-visible `@Cancelable` now drives
+cancellation through interpreted event construction and hosted bus dispatch.
+Package `@API` discovery excludes the versioned provider from its own
+dependants. `@Optional` strips missing integrations from class definitions.
+`DummyModContainer` supplies passive metadata and version information without
+registering itself on the lifecycle bus.
+`ForgeHooks` dispatches living fall and jump events; `ForgeHooksClient`
+exposes render-last and FOV callbacks. These are partial hook surfaces, not
+patches to every native call site. The `IForgeRegistry` default collection
+method also works with interpreted implementations and preserves overrides.
+
+The [historical inventory](milestones/historical-baseline.txt) now names all
+278 previously aggregate entries without adding them to the count again. The
+[reference map](milestones/historical-baseline-evidence.tsv) records a Git
+revision and path for each. Event families were matched against the runtime's
+constructor and payload definitions, collapsing nested event types to their
+outer Java source file. Loader, item, fluid, permission, and other contracts
+were matched against their implementations and milestone notes. The final three entries are `Config`, `LoadController`, and `Mod`.
+Classfile fixtures verify config defaults and mod metadata discovery. The
+hosted lifecycle controller exposes the current phase and active containers;
+it does not replace the native Forge loader.
+
+```sh
+node tools/forgejs/tools/audit-coverage.js /path/to/MinecraftForge-1.12.x --list-unmapped
+node tools/forgejs/tools/audit-coverage.js /path/to/MinecraftForge-1.12.x --require-complete
+```
+
+The strict check fails unless every upstream path is named once and no
+unnamed historical entries remain. Passing it would establish an exhaustive
+source inventory, not complete Forge behavior or support for every mod.
+
+### 95% additions
+
+The [95% inventory](milestones/95-percent.txt) adds thirty-five
 counterparts since the 90% milestone. `createRuntime().createHostedGameData(host)` stages, freezes and
 restores the active hosted registries, refreshes delegates and supports ordered
 registry-event dispatch. Native registries and remote snapshot remapping are
@@ -643,7 +701,56 @@ forwarding and embedded output routing. They do not replace the native gateway
 or its handshake state machine. The JAR launcher also discovers side- and owner-filtered `@SidedProxy` fields
 outside the main mod class, with Forge's conventional nested proxy fallback.
 Interpreted exit and security-manager replacement calls are trapped; this
-policy is not a desktop JVM security manager. The 95% target is 661 files and has not yet been
+policy is not a desktop JVM security manager. `createHostedFMLContainer(host)` adds the FML save compound: saved mod
+versions, registry ID/alias records, legacy-format reading, and missing
+mapping diagnostics. The hosted `GameData` stage validates all supplied
+registries before restoring IDs in place. `fmlWorldData.WorldDataHandler`
+coordinates injected containers and backup confirmations through a host NBT
+adapter. This is not installed in the compiled client's `level.dat` reader;
+it does not update native registries or change the remote handshake. Interpreted JARs can now register `GameRegistry` fuel handlers, entity-selector
+factories and weighted world generators. Explicit runtime calls exercise
+Forge's fuel event/legacy precedence and Java-compatible chunk seeding.
+Native furnace, command-parser and chunk-generation call sites are not hooked
+by these bindings. Public `@NetworkCheckHandler` methods in interpreted JARs now receive a
+per-handler copy of the remote mod-version map and a Forge `Side` before the
+client acknowledges the remote Forge mod list. Hosted `IFMLSidedHandler`
+delegation supports world threads, client connections, sided packet events
+and client-only operations through an explicit `sidedHost` adapter. It does
+not install a new native server or status-query hook. `FMLCommonHandler` now builds sided tick payloads (including the existing
+compiled-client tick path), exposes hosted mod lookup and branding, and
+registers crash details. `FMLClientHandler` adds hosted server-list Forge
+metadata, compatibility diagnostics, and deduplicated texture errors. These
+server-list and texture reporting APIs do not install native ping or texture
+loader hooks. Hosted `Yggdrasil.login` exchanges legacy development launch
+arguments through an explicit authentication adapter. It does not contact Mojang
+or change browser launcher authentication. The JAR class pipeline now promotes
+classes and non-private methods with runtime-visible `@SubscribeEvent`
+annotations to public and rejects private subscribers. It does not rewrite
+compiled client classes in the default browser launch. The default mod JAR
+pipeline now runs `EventSubscriptionTransformer` for event subclasses whose
+ancestry is visible in raw JAR headers or known hosted event types. It generates
+annotation-derived boolean queries without overriding existing methods. It does
+not generate JVM listener lists or constructors or transform compiled client
+classes.
+`TerminalTransformer` now runs after mod transformers on eligible JAR
+classes. It reports and reroutes direct exit calls to the hosted exit trap;
+it cannot terminate the browser. Hosted `ForgeModContainer` saves dimension
+data and fluid defaults through its host, handles Forge-only config changes,
+and refreshes caches after remaps. It is not wired to native world saves.
+Interpreted `IEventListener` implementations can now register on hosted
+listener lists, run in priority order, and unregister by Java object identity.
+Hosted `IRecipeContainer` exposes the live crafting matrix and result inventory
+through Java-interface calls. The hosted `FMLFolderResourcePack` reads a mod
+folder through a directory adapter, with logo lookup and fallback metadata.
+Neither adds a native recipe-book or filesystem hook. Hosted `FMLFileResourcePack`
+snapshots the archive index while exposing Forge pack metadata, logo and container
+identity. The browser JAR launcher registers each mod's owning archive by mod ID
+before construction; interpreted mods can use `FMLClientHandler.getResourcePackFor`
+to query domains and open resource streams. This does not change native resource
+pack ordering or mounting. Simple-network dispatch now uses `MessageContext` with read-only side
+and handler fields and checked sided accessors. `ITeleporter` can invoke hosted
+or interpreted placement callbacks without a native dimension-transfer hook.
+The audited source-file target of 661 has been
 reached.
 
 ### 90% additions
@@ -670,8 +777,8 @@ in the compiled game. Hosts supply rendering, registry, NBT and world adapters.
 Chunk tickets do not persist across world reloads in this implementation; the
 universal bucket does not install native right-click handling, and the enum
 helper does not mutate native enums. The audit checks upstream membership and
-uniqueness of listed milestones; the first 278 files remain an aggregate
-historical baseline. Gateway verification still uses a local protocol fixture,
+uniqueness across the named historical baseline and later milestones. The
+[100% audit plan](#progress-toward-100) describes the remaining unmapped paths. Gateway verification still uses a local protocol fixture,
 not an end-to-end browser join against a real Java Forge server.
 
 ### 85% additions
@@ -721,8 +828,8 @@ patches, fake players are not native entities, and cooperative threads are not
 JVM threads. Run `node --test tests/forgejs-80-api.test.js` for the focused
 behavior checks. To validate the listed deltas against an upstream checkout, run
 `node tools/forgejs/tools/audit-coverage.js /path/to/MinecraftForge-1.12.x`.
-The audit carries forward the historical 278-file baseline through 40%; it
-checks that every subsequently inventoried file exists and is listed only once.
+The audit checks that each inventoried path exists upstream and appears only
+once, including paths already reconstructed from the historical baseline.
 
 ### 75% wiring status
 
@@ -868,3 +975,29 @@ The 40% batch adds these distinct upstream counterparts:
 
 Matrix and Optional runtime support, nested classes, and integration with
 existing provider interfaces are not counted as additional Forge files.
+
+### JEI compatibility testing
+
+Run `npm run test:live-jei` to boot the checked-in JEI 1.12.2 JAR against
+the shipped TeaVM client and ForgeJS page loader. This is a startup probe,
+not a recipe UI test. It exits nonzero on startup failure and reports the
+mod's stage and first blocking binding. For interactive testing, generate
+the single-JAR page with `node tools/forgejs/tools/build-jar-preview.js`
+and serve `out/forgejs-jar-preview` over HTTP.
+
+`npm run test:live-jei-preinit` checks the narrower milestone: the real JEI
+`preInit` callback must return successfully. The headless harness initializes
+TeaVM's calendar and timezone classes normally initialized by native `main()`;
+without them, logging inside `TextureMap` construction fails before pre-init.
+`npm run test:live-jei-init` also requires `init` to return and checks that
+JEI registered a tickable texture in the compiled client's real texture manager.
+The headless fixture constructs that manager and its resource manager without
+booting WebGL. Full startup still stops in JEI's `loadComplete` resource callback
+with a `NullPointerException`. These probes do not verify the recipe UI.
+
+The native texture atlas now dispatches `TextureStitchEvent.Pre` before
+stitching and `Post` after completion, including on launches without the
+startup gate. The compiled-client regression checks event order and atlas
+identity. JEI listens to `Pre` to create its GUI sprite descriptors; the
+headless JEI startup probe still does not run the block-atlas reload that
+would deliver that event during a browser launch.

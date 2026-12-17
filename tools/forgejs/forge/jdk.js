@@ -833,7 +833,67 @@ const STRING_METHODS = {
   })
 };
 
+class JavaPoint {
+  constructor(x=0,y=0) { this.$javaClass='java.awt.Point'; this.x=x|0; this.y=y|0; }
+  getX() { return this.x; }
+  getY() { return this.y; }
+  distance(other) { return Math.hypot(this.x-other.getX(),this.y-other.getY()); }
+}
+class JavaRectangle {
+  constructor(x=0,y=0,width=0,height=0) {
+    if (x instanceof JavaRectangle) ({x,y,width,height}=x);
+    Object.assign(this,{$javaClass:'java.awt.Rectangle',x:x|0,y:y|0,width:width|0,height:height|0});
+  }
+  contains(x,y) { return this.width>0 && this.height>0 && x>=this.x && y>=this.y && x<this.x+this.width && y<this.y+this.height; }
+  intersects(other) { return this.width>0 && this.height>0 && other.width>0 && other.height>0 &&
+    this.x<other.x+other.width && other.x<this.x+this.width && this.y<other.y+other.height && other.y<this.y+this.height; }
+  getMaxY() { return this.y+this.height; }
+  translate(dx,dy) {
+    const clamp=n=>Math.max(-2147483648,Math.min(2147483647,n));
+    const x=this.x+dx,y=this.y+dy;
+    this.x=clamp(x);this.y=clamp(y);
+    if(this.width>=0)this.width=clamp(this.width+x-this.x);
+    if(this.height>=0)this.height=clamp(this.height+y-this.y);
+  }
+  union(other) {
+    if(this.width<0||this.height<0)return new JavaRectangle(other);
+    if(other.width<0||other.height<0)return new JavaRectangle(this);
+    const x=Math.min(this.x,other.x), y=Math.min(this.y,other.y);
+    return new JavaRectangle(x,y,Math.min(2147483647,Math.max(this.x+this.width,other.x+other.width)-x),
+      Math.min(2147483647,Math.max(this.y+this.height,other.y+other.height)-y));
+  }
+}
+
+class JavaArrayDeque {
+  constructor() { this.items = []; this.head = 0; }
+  add(value) {
+    if (value == null) throw new JavaThrowable('java.lang.NullPointerException');
+    this.items.push(value);
+    return true;
+  }
+  size() { return this.items.length - this.head; }
+  isEmpty() { return this.size() === 0; }
+  remove() {
+    if (this.isEmpty()) throw new JavaThrowable('java.util.NoSuchElementException');
+    const value = this.items[this.head];
+    this.items[this.head++] = null;
+    if (this.head * 2 >= this.items.length) {
+      this.items = this.items.slice(this.head);
+      this.head = 0;
+    }
+    return value;
+  }
+}
+
+JavaColor.colors = Object.create(null);
+for (const [name, rgb] of Object.entries({ white: 0xffffff, gray: 0x808080, black: 0, red: 0xff0000 })) {
+  JavaColor.colors[name] = JavaColor.colors[name.toUpperCase()] = Object.freeze(Object.assign(new JavaColor(rgb), { $javaClass: 'java.awt.Color' }));
+}
+
 const CLASSES = {
+  'java.util.ArrayDeque': JavaArrayDeque,
+  'java.awt.Point': JavaPoint,
+  'java.awt.Rectangle': JavaRectangle,
   'java.awt.Color': JavaColor,
   'java.util.concurrent.Semaphore': JavaSemaphore,
   'java.util.concurrent.locks.ReentrantLock': JavaLock,

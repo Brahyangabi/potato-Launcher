@@ -38,6 +38,7 @@
 
   function note(stage, detail) {
     run.stage = stage;
+    if (window.__forgejsSplash) window.__forgejsSplash.progress(stage, detail);
     var line = '[' + stage + ']' + (detail === undefined ? '' : ' ' + detail);
     run.log.push(line);
     if (window.console && window.console.log) {
@@ -64,6 +65,7 @@
   function fail(stage, error) {
     run.stage = stage;
     run.ok = false;
+    if (window.__forgejsSplash) window.__forgejsSplash.close();
     run.error = (error && error.message) ? error.message : String(error);
     if (window.console && window.console.error) {
       window.console.error('[forgejs] ' + stage + ' failed: ' + run.error);
@@ -654,7 +656,7 @@
   /* the resolver the client seams were built from, kept for the mixin weaver */
   var clientLookup = null;
 
-  function mountClient(runtime) {
+  function mountClient(runtime, jarFiles) {
     var mounts = [];
     var client = runtime.client;
     var w = window;
@@ -682,6 +684,29 @@
         'getEventDWheel', 'getEventButton', 'getEventButtonState', 'getEventNanoseconds'].forEach(function (name) {
         mount('org.lwjgl.input.Mouse', name, bridge.lookup('nle_Mouse_' + name), 'native client sample');
       });
+      if (!serverSide) {
+        var mouseEventFields = { getEventX: '$posX9', getEventY: '$posY9' };
+        Object.keys(mouseEventFields).forEach(function (name) {
+          if (typeof bridge.lookup('nle_Mouse_' + name) !== 'function' && typeof bridge.lookup('nle_Mouse_next') === 'function') {
+            mount('org.lwjgl.input.Mouse', name, function () {
+              var event = bridge.lookup('nlei_PlatformInput_currentEvent');
+              return event ? event[mouseEventFields[name]] : -1;
+            }, 'native mouse event position');
+          }
+        });
+        ['getEventCharacter', 'getEventKey', 'getEventKeyState', 'enableRepeatEvents'].forEach(function (name) {
+          mount('org.lwjgl.input.Keyboard', name, bridge.lookup('nle_Keyboard_' + name), 'native keyboard event');
+        });
+        if (typeof bridge.lookup('nle_Keyboard_enableRepeatEvents') === 'function') {
+          mount('org.lwjgl.input.Keyboard', 'areRepeatEventsEnabled', function () {
+            return !!bridge.lookup('nlei_PlatformInput_enableRepeatEvents');
+          }, 'native keyboard repeat state');
+        }
+        var getKeyCode = bridge.lookup('nmcs_KeyBinding_getKeyCode');
+        if (typeof getKeyCode === 'function') mount('net.minecraft.client.settings.KeyBinding', 'isActiveAndMatches', function (binding, key) {
+          return key !== 0 && getKeyCode(binding) === key;
+        }, 'vanilla key binding match');
+      }
       var randomClass = bridge.lookup('nle_EaglercraftRandom');
       if (typeof randomClass === 'function') {
         ['nextInt', 'nextFloat', 'nextDouble', 'nextBoolean', 'nextGaussian', 'nextLong'].forEach(function (name) {
@@ -698,7 +723,7 @@
       }
       bridge.onTextureStitch = function (phase, atlas) {
         var name = 'net.minecraftforge.client.event.TextureStitchEvent$' + phase;
-        runtime.bus.postFromClient(runtime.makeEvent(name, { getMap: function () { return atlas; } }));
+        runtime.bus.postFromClient(runtime.makeEvent(name, { map: atlas }));
         run.textureStitchHooks = true;
         var stitches = run.textureStitches || (run.textureStitches = { Pre: 0, Post: 0 });
         stitches[phase]++;
@@ -724,14 +749,212 @@
           mount('net.minecraft.client.resources.' + name, 'registerReloadListener', addReloadListener, 'native resource reload listener');
         });
       }
+      if (typeof bridge.lookup('nmcgi_GuiContainer') === 'function') {
+        var guiBounds = { getGuiLeft: '$guiLeft', getGuiTop: '$guiTop', getXSize: '$xSize', getYSize: '$ySize' };
+        ['net.minecraft.client.gui.inventory.GuiContainer', 'net.minecraft.client.renderer.InventoryEffectRenderer'].forEach(function (owner) {
+          Object.keys(guiBounds).forEach(function (name) {
+            mount(owner, name, function (screen) { return screen[guiBounds[name]]; }, 'native container bounds');
+          });
+          [['mc', '$mc1'], ['width', '$width7'], ['height', '$height10']].forEach(function (entry) {
+            runtime.client.mountField(owner, entry[0], function (screen) { return screen[entry[1]]; });
+          });
+        });
+        mount('net.minecraft.client.Minecraft', 'getRenderPartialTicks', function (game) {
+          return game.$timer.$field_194147_b;
+        }, 'native render clock');
+      }
+      if (typeof bridge.lookup('nmcr_RenderItem') === 'function') {
+        mount('net.minecraft.client.renderer.RenderItem', 'getItemModelMesher', function (renderer) {
+          return renderer.$itemModelMesher;
+        }, 'native item model mesher');
+      }
+      var renderModelWithColor = bridge.lookup('nmcr_RenderItem_func_191967_a');
+      var renderModelColorOnly = bridge.lookup('nmcr_RenderItem_func_191965_a');
+      if (typeof renderModelWithColor === 'function' && typeof renderModelColorOnly === 'function') {
+        mount('net.minecraft.client.renderer.RenderItem', 'renderModel', function (renderer, model, colorOrStack, stack) {
+          if (typeof colorOrStack !== 'number') return renderModelWithColor(renderer, model, -1, colorOrStack);
+          if (stack === undefined) return renderModelColorOnly(renderer, model, colorOrStack);
+          return renderModelWithColor(renderer, model, colorOrStack, stack);
+        }, 'native baked model rendering');
+      }
+      var applyItemOverride = bridge.lookup('nmcrbm_ItemOverrideList_applyOverride');
+      var ModelLocation = bridge.lookup('nmcrbm_ModelResourceLocation');
+      var initModelLocation = bridge.lookup('nmcrbm_ModelResourceLocation__init_1');
+      var nativeGetModel = bridge.lookup('nmcrbm_ModelManager_getModel');
+      var javaString = bridge.lookup('$rt_str');
+      if ([applyItemOverride, ModelLocation, initModelLocation, nativeGetModel, javaString].every(function (fn) { return typeof fn === 'function'; })) {
+        mount('net.minecraft.client.renderer.block.model.ItemOverrideList', 'handleItemState', function (overrides, original, stack, world, entity) {
+          var location = applyItemOverride(overrides, stack, world, entity);
+          if (location == null) return original;
+          var key = new ModelLocation();
+          initModelLocation(key, location, javaString('inventory'));
+          return nativeGetModel(clientInstance().$renderItem.$itemModelMesher.$modelManager2, key);
+        }, 'native item override lookup');
+      }
+      ['blendFunc', 'tryBlendFuncSeparate'].forEach(function (name) {
+        var native = bridge.lookup('nleo_GlStateManager_' + name);
+        if (typeof native === 'function') mount('net.minecraft.client.renderer.GlStateManager', name, function (_) {
+          return native.apply(null, Array.prototype.slice.call(arguments, 1).map(function (value) {
+            return typeof value === 'number' ? value : value.gl;
+          }));
+        }, 'native GL blend factors');
+      });
+      var guiUtils = 'net.minecraftforge.fml.client.config.GuiUtils';
+      var nativeGradient = bridge.lookup('nmcg_Gui_drawGradientRect');
+      if (typeof nativeGradient === 'function') mount(guiUtils, 'drawGradientRect', function (_, z, left, top, right, bottom, start, end) {
+        return nativeGradient({ $zLevel: z }, left, top, right, bottom, start, end);
+      }, 'native GUI gradient');
+      var makeTooltipList = bridge.lookup('ju_ArrayList__init_');
+      var addTooltipLine = bridge.lookup('ju_ArrayList_add');
+      var wrapTooltipLine = bridge.lookup('nmcg_FontRenderer_listFormattedStringToWidth');
+      if ([makeTooltipList, addTooltipLine, javaString].every(function (fn) { return typeof fn === 'function'; })) {
+        mount(guiUtils, 'drawHoveringText', function (_, stack, lines, x, y, width, height, maxWidth, font) {
+          var game = clientInstance(), screen = game && game.$currentScreen;
+          var nativeTooltip = bridge.lookup('nmcg_GuiScreen_drawHoveringText');
+          if (!screen || typeof nativeTooltip !== 'function' || !lines.length) return;
+          var list = makeTooltipList();
+          lines.forEach(function (line) {
+            var text = typeof line === 'string' ? javaString(line) : line;
+            var wrapped = maxWidth > 0 && typeof wrapTooltipLine === 'function' ? wrapTooltipLine(font, text, maxWidth) : null;
+            if (wrapped && typeof wrapped.$size === 'function' && typeof wrapped.$get2 === 'function') {
+              for (var i = 0; i < wrapped.$size(); i++) addTooltipLine(list, wrapped.$get2(i));
+            } else addTooltipLine(list, text);
+          });
+          var surface = Object.create(screen);
+          Object.assign(surface, { $fontRendererObj0: font, $width7: width, $height10: height });
+          var z = surface.$itemRender.$zLevel0;
+          try { return nativeTooltip(surface, list, x, y); }
+          finally { surface.$itemRender.$zLevel0 = z; }
+        }, 'native hovering text');
+      }
+      var formatCode = bridge.lookup('nmut_TextFormatting_toString');
+      var decodeNativeString = bridge.lookup('$rt_ustr');
+      if (typeof formatCode === 'function' && typeof decodeNativeString === 'function') {
+        mount('net.minecraft.util.text.TextFormatting', 'toString', function (format) {
+          return format && format.$controlString != null ? decodeNativeString(formatCode(format)) : null;
+        }, 'native text formatting code');
+      }
+      if (!serverSide && jarFiles && typeof javaString === 'function' && typeof decodeNativeString === 'function') {
+        var jarTextures = new Map();
+        var nativeBind = bridge.lookup('nmcrt_TextureManager_bindTexture');
+        var bindHandle = bridge.lookup('nleo_GlStateManager_bindTexture');
+        if (typeof nativeBind === 'function' && typeof bindHandle === 'function') {
+          mount('net.minecraft.client.renderer.texture.TextureManager', 'bindTexture', function (manager, resource) {
+            var stringOf = function (value) { return typeof value === 'string' ? value : decodeNativeString(value); };
+            var domain = resource && (resource.$resourceDomain || resource.getNamespace?.());
+            var path = resource && (resource.$resourcePath || resource.getPath?.());
+            if (domain && path) {
+              var key = 'assets/' + stringOf(domain) + '/' + stringOf(path);
+              var bytes = jarFiles.get(key);
+              if (bytes && key.endsWith('.png')) {
+                var entry = jarTextures.get(key);
+                if (entry?.handle) return bindHandle(entry.handle);
+                if (!entry) {
+                  entry = {};
+                  jarTextures.set(key, entry);
+                  Promise.resolve().then(function () { return uploadAssetBytes(bytes, key); }).then(function (handle) {
+                    entry.handle = handle;
+                  }).catch(function (error) {
+                    run.jarTextureErrors = run.jarTextureErrors || {};
+                    run.jarTextureErrors[key] = String(error && error.message || error);
+                  });
+                }
+              }
+            }
+            return nativeBind(manager, resource);
+          }, 'native texture binding with JAR assets');
+        }
+        var translations = new Map();
+        jarFiles.forEach(function (bytes, key) {
+          var match = /^assets\/[^/]+\/lang\/([^/]+)\.lang$/.exec(key);
+          if (!match) return;
+          var lang = match[1].toLowerCase();
+          var rows = translations.get(lang);
+          if (!rows) translations.set(lang, rows = new Map());
+          new TextDecoder().decode(bytes).split(/\r?\n/).forEach(function (line) {
+            var equal = line.indexOf('=');
+            if (equal > 0 && !line.startsWith('#')) rows.set(line.slice(0, equal), line.slice(equal + 1));
+          });
+        });
+        ['canTranslate', 'translateToLocal', 'translateToFallback'].forEach(function (name) {
+          var native = bridge.lookup('nmutt_I18n_' + name);
+          if (typeof native !== 'function' || translations.size === 0) return;
+          mount('net.minecraft.util.text.translation.I18n', name, function (_, key) {
+            var text = typeof key === 'string' ? key : decodeNativeString(key);
+            var lang = clientInstance()?.$gameSettings?.$language;
+            lang = lang ? (typeof lang === 'string' ? lang : decodeNativeString(lang)).toLowerCase() : 'en_us';
+            var fallback = translations.get('en_us');
+            var translated = (name === 'translateToFallback' ? undefined : translations.get(lang)?.get(text)) ?? fallback?.get(text);
+            if (translated !== undefined) return name === 'canTranslate' ? true : translated;
+            var result = native(typeof key === 'string' ? javaString(key) : key);
+            return name === 'canTranslate' ? !!result : decodeNativeString(result);
+          }, 'JAR language entries');
+        });
+      }
+      var FontRenderer = bridge.lookup('nmcg_FontRenderer');
+      var fontWidth = bridge.lookup('nmcg_FontRenderer_getStringWidth');
+      if (typeof FontRenderer === 'function' && typeof javaString === 'function') {
+        var fontText = function (text) { return typeof text === 'string' ? javaString(text) : text; };
+        mount('net.minecraft.client.gui.FontRenderer', 'drawString', function (font, text, x, y, color, shadow) {
+          return font.$drawString(fontText(text), x, y, color, shadow ? 1 : 0);
+        }, 'native font text conversion');
+        mount('net.minecraft.client.gui.FontRenderer', 'drawStringWithShadow', function (font, text, x, y, color) {
+          return font.$drawString(fontText(text), x, y, color, 1);
+        }, 'native font text conversion');
+        if (typeof fontWidth === 'function') mount('net.minecraft.client.gui.FontRenderer', 'getStringWidth', function (font, text) {
+          return fontWidth(font, fontText(text));
+        }, 'native font text conversion');
+      }
+      var getCameraTransform = bridge.lookup('nmcrbm_ItemCameraTransforms_getTransform');
+      var applyCameraTransform = bridge.lookup('nmcrbm_ItemCameraTransforms_applyTransformSide');
+      if (typeof getCameraTransform === 'function' && typeof applyCameraTransform === 'function') {
+        mount('net.minecraftforge.client.ForgeHooksClient', 'handleCameraTransforms', function (_, model, type, leftHand) {
+          applyCameraTransform(getCameraTransform(model.$getItemCameraTransforms(), type), leftHand ? 1 : 0);
+          return model;
+        }, 'native baked model camera transform');
+      }
+      var nativeSetFocused = bridge.lookup('nmcg_GuiTextField_setFocused');
+      if (typeof nativeSetFocused === 'function') {
+        mount('net.minecraft.client.gui.GuiTextField','setFocused',nativeSetFocused,'native text-field focus');
+      }
+      if (typeof bridge.lookup('nmcg_GuiTextField') === 'function') {
+        mount('net.minecraft.client.gui.GuiTextField', 'setTextColor', function (field, color) {
+          field.$enabledColor = color;
+        }, 'native text color');
+        mount('net.minecraft.client.gui.GuiTextField','isFocused',function (field) {
+          return !!field.$isFocused;
+        },'native text-field focus');
+      }
+      if (typeof javaString === 'function') mount('java.util.List', 'add', function (list, value) {
+        return list.$add(typeof value === 'string' ? javaString(value) : value);
+      }, 'native List virtual add');
+      var NativeArrayList = bridge.lookup('ju_ArrayList'), nativeListClear = bridge.lookup('ju_ArrayList_clear');
+      if (typeof NativeArrayList === 'function' && typeof nativeListClear === 'function') {
+        mount('java.util.List', 'clear', function (list) {
+          if (typeof list.$clear === 'function') return list.$clear();
+          if (list instanceof NativeArrayList) return nativeListClear(list);
+          throw new Error('ForgeJS: unsupported native List.clear receiver');
+        }, 'native List clear');
+      }
+      var NativeListString = bridge.lookup('jl_String'), decodeListString = bridge.lookup('$rt_ustr');
+      if (typeof NativeListString === 'function' && typeof decodeListString === 'function') {
+        mount('java.util.List', 'get', function (list, index) {
+          var get = list && (list.$get2 || list.get);
+          if (typeof get !== 'function') throw new Error('ForgeJS: unsupported List receiver');
+          var value = get.call(list, index);
+          return value instanceof NativeListString ? decodeListString(value) : value;
+        }, 'native List virtual get');
+      }
       var nativeLocation = bridge.lookup('nmu_ResourceLocation');
       var decodeLocationString = bridge.lookup('$rt_ustr');
       if (typeof nativeLocation === 'function' && typeof decodeLocationString === 'function') {
-        mount('net.minecraft.util.ResourceLocation', 'getNamespace', function (location) {
-          if (!(location instanceof nativeLocation)) return location.getNamespace();
-          var domain = location.$resourceDomain;
-          return typeof domain === 'string' ? domain : decodeLocationString(domain);
-        }, 'native resource namespace field');
+        [['getNamespace', '$resourceDomain'], ['getPath', '$resourcePath']].forEach(function (entry) {
+          mount('net.minecraft.util.ResourceLocation', entry[0], function (location) {
+            if (!(location instanceof nativeLocation)) return location[entry[0]]();
+            var value = location[entry[1]];
+            return typeof value === 'string' ? value : decodeLocationString(value);
+          }, 'native resource location field');
+        });
       }
       var resolve = staticLookup(bridge);
       clientLookup = resolve;
@@ -1429,13 +1652,14 @@
       /* which jar each entry came from: the classpath is one file map, but the Mods
        * panel speaks per mod, so the mixin report below is also totalled per jar
        * instead of one mod's numbers being read as another's */
-      var owners = new Map();
+      var owners = new Map(), archiveOwners = new Map();
       maps.forEach(function (one, index) {
         var from = (run.jars && run.jars[index] && run.jars[index].name) || ('jar ' + (index + 1));
         one.forEach(function (value, key) {
           if (files.has(key)) return;
           files.set(key, value);
           owners.set(key, from);
+          if (key.endsWith('.class')) archiveOwners.set(key, one);
         });
       });
       var browserLaunch = window.ForgeJS.require('tools/forgejs/forge/browser-launch.js');
@@ -2102,6 +2326,10 @@
       run.gl = glSeam;
       var runtime = runtimeModule.createRuntime({
         srg: srg, loadedMods: [], textures: textures, gl: glSeam,
+        onHostedGuiError: function (owner, method, error) {
+          run.hostedGuiErrors = run.hostedGuiErrors || {};
+          run.hostedGuiErrors[owner + '.' + method] = String(error && error.message || error);
+        },
         sendToServer: window.forgejsClient?.sendForgePayloadToServer,
         systemProperties: startupProperties(),
         selectiveResourceReloadEnabled: cfg.selectiveResourceReloadEnabled === true,
@@ -2174,7 +2402,7 @@
       var startup = window.forgejsClient && window.forgejsClient.startup;
       function launch(beforeResources) {
         if (startup) run.preInitBeforeInitialAtlas = beforeResources;
-        mountClient(runtime);
+        mountClient(runtime, files);
         var bridge = window.forgejsClient;
         if (bridge && bridge.installForgeModels) bridge.installForgeModels(runtime);
         var phases;
@@ -2194,7 +2422,7 @@
             run.forgeSmoothLightmap = bridge.installForgeSmoothLightmap?.();
             run.forgeLightPipelineEnabled = lightPipelineEnabled();
           }
-          phases = runPhases(runtime, jar, fileModule, startup);
+          phases = runPhases(runtime, jar, fileModule, startup, archiveOwners);
         }
         finally { if (startup) startup.release(); }
         return Promise.resolve(phases).then(function () {
@@ -2846,7 +3074,7 @@
     return run.mixins;
   }
 
-  function runPhases(runtime, jar, fileModule, startup) {
+  function runPhases(runtime, jar, fileModule, startup, archiveOwners) {
     /* Every mod the launch handed over, in the order the list has them — that is
      * what FML.loadMods does, and one mod's failure does not unload the rest. */
     var mods = (window.__forgejsMods || []).filter(function (m) { return !!m; });
@@ -2869,6 +3097,12 @@
         return { id: mod.id || mod.modid, mainClass: mod.mainClass,
           source: run.fileOwners.get(mod.mainClass.replace(/\./g, '/') + '.class') };
       }), function (path) { return run.fileOwners.get(path); }, proxySide, function (warning) { noteDetail('proxy', warning); });
+    if (archiveOwners) mods.forEach(function (mod) {
+      if (!mod.mainClass) return;
+      var entry = mod.mainClass.replace(/\./g, '/') + '.class';
+      runtime.registerModResourcePack({ id: mod.id || mod.modid, name: mod.name,
+        source: run.fileOwners.get(entry), logoFile: mod.logoFile }, archiveOwners.get(entry));
+    });
     runtime.postInjectedLifecycle('FMLConstructionEvent');
 
     for (var m = 0; m < mods.length; m++) {
@@ -2878,7 +3112,7 @@
         run.mods.push({ id: mod.id || mod.modid, name: mod.name || mod.jar, error: 'no @Mod class found in this jar' });
         continue;
       }
-      var report = { id: mod.id || mod.modid, name: mod.name || mod.jar, mainClass: modClass, calls: 0, error: null };
+      var report = { id: mod.id || mod.modid, name: mod.name || mod.jar, mainClass: modClass, calls: 0, completedPhases: [], error: null };
       run.mods.push(report);
 
       var instance;
@@ -2964,6 +3198,7 @@
           callbacks.forEach(function (callback) {
             jar.invokeJar(report.mainClass, callback, desc, [payload], job.instance);
           });
+          report.completedPhases.push(name);
           note(name, report.mainClass + ': ' + jar.calls.length + ' calls so far');
         } catch (error) {
           report.error = name + ': ' + String(error && error.message || error);
@@ -2997,6 +3232,20 @@
       runPhase('init', 'FMLInitializationEvent', function (job) { return runtime.initEvent([job.metadata]); });
       runtime.postInjectedLifecycle('FMLPostInitializationEvent');
       runPhase('postInit', 'FMLPostInitializationEvent', function (job) { return runtime.postInitEvent([job.metadata]); });
+      if (window.__forgejsSplash && typeof requestAnimationFrame === 'function') {
+        window.__forgejsSplash.progress('loadComplete', 'Completing mod loading');
+        // Let the splash paint the current stage before a synchronous mod callback.
+        return new Promise(function (resolve) {
+          var fallback = setTimeout(resolve, 100);
+          requestAnimationFrame(function () { requestAnimationFrame(function () {
+            clearTimeout(fallback); resolve();
+          }); });
+        }).then(completeLoading);
+      }
+      return completeLoading();
+    }
+
+    function completeLoading() {
       runtime.postInjectedLifecycle('FMLLoadCompleteEvent');
       runPhase('loadComplete', 'FMLLoadCompleteEvent', function (job) { return runtime.loadCompleteEvent([job.metadata]); });
       if (run.error) { run.unbound = runtime.unbound(); return run; }
@@ -3007,6 +3256,7 @@
         + run.unbound.length + ' unbound');
 
       if (serverSide) { run.ok = true; return run; }
+      if (window.__forgejsSplash) window.__forgejsSplash.finished();
 
       /* from here on the loader rides the client's own HUD render; the probe stays
        * only to say what is missing while no frame has arrived yet */
@@ -3075,6 +3325,7 @@
           return runtime.hostedServices.handshake.createRemoteClient({
             mods: new Map([['minecraft', '1.12.2'], ['mcp', '9.42'], ...runtime.remoteModList()]),
             channels: [...runtime.registry.channels.keys()], send, reject,
+            checkMods: runtime.checkRemoteMods,
             injectSnapshot: validateRegistry,
             complete: function () { note('network', 'remote FML handshake complete'); }
           });
@@ -3083,6 +3334,7 @@
       installTooltipHook(runtime);
       installTitleLine(runtime);
       installTick(runtime);
+      run.guiEvents = window.forgejsClient?.installForgeGuiEvents?.(runtime);
       probeHud(runtime, 0);
       }
       return run;

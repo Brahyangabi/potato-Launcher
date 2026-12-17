@@ -177,6 +177,8 @@ class JsException extends Error {
  *   checkCast(value, className), isInstance(value, className)
  * }
  */
+const instructionOffsets = new WeakMap();
+
 function run(spec) {
   const insns = spec.insns || [];
   const host = spec.host || {};
@@ -188,8 +190,12 @@ function run(spec) {
   let steps = 0;
 
   /* branch targets are byte-code offsets; map them to indices once */
-  const indexAt = new Map();
-  insns.forEach((insn, i) => indexAt.set(insn.pc, i));
+  let indexAt = instructionOffsets.get(insns);
+  if (!indexAt) {
+    indexAt = new Map();
+    insns.forEach((insn, i) => indexAt.set(insn.pc, i));
+    instructionOffsets.set(insns, indexAt);
+  }
 
   const need = name => function () {
     throw new Error('interpreter: ' + name + ' is not implemented yet');

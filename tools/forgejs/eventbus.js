@@ -23,6 +23,8 @@
  * Everything after registration is the same algorithm as the Java.
  */
 
+const { contextAware, invokeWithOwner } = require('./forge/event-contracts');
+
 class EventPriority {
   constructor(ordinal, name) {
     this.ordinal = ordinal;
@@ -263,16 +265,14 @@ class EventBus {
   }
 
   registerOne(eventType, target, fn, info, owner) {
+    const invoke = event => {
+      if (!event.isCancelable() || !event.isCanceled() || info.receiveCanceled) fn.call(target, event);
+    };
     const asm = {
       priority: info.priority,
       receiveCanceled: info.receiveCanceled,
       event: eventType,
-      invoke: event => {
-        /* ASMEventHandler.invoke */
-        if (!event.isCancelable() || !event.isCanceled() || info.receiveCanceled) {
-          fn.call(target, event);
-        }
-      }
+      invoke: eventType[contextAware] ? event => invokeWithOwner(event, owner, () => invoke(event)) : invoke,
     };
     /* event.getListenerList().register(busID, priority, listener) — the list is
      * per event class, so the event type is what matters here */

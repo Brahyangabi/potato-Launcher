@@ -2513,3 +2513,113 @@
     else if (doc.addEventListener) doc.addEventListener('DOMContentLoaded', ensurePanel);
   }
 })(typeof window !== 'undefined' ? window : this);
+
+/* Forge 1.12.x SplashProgress: the original texture quads and drawBar layout,
+ * rendered on Canvas2D instead of a second LWJGL display thread.
+ * Layout adapted from Minecraft Forge, copyright (c) 2016-2020, LGPL-2.1.
+ * See ../assets/splash/README.md for source and texture provenance. */
+(function (global) {
+  'use strict';
+  var base = global.__forgejsConfig && global.__forgejsConfig.splashAssets;
+  var doc = global.document;
+  if (!base || !doc || !global.Image || !global.requestAnimationFrame || global.__forgejsSplash) return;
+  var canvas = doc.createElement('canvas'), ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  canvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;z-index:2147483646;pointer-events:none';
+  canvas.setAttribute('aria-hidden', 'true');
+  var active = true, title = false, complete = false, nativePainted = false, pendingPaint = false, frame, timer, started, images, glyphs;
+  var stages = [ ['Loading', 'Reading mod JARs'], ['Construction', 'Constructing mods'],
+    ['Pre-initialization', 'Initializing mods'], ['Initialization', 'Initializing mods'],
+    ['Post-initialization', 'Finishing mod loading'], ['Loading', 'Completing startup'] ];
+  var step = 0;
+  var phase = {fetch:0, unzip:0, instance:1, preInit:2, init:3, postInit:4, loadComplete:5, phases:5};
+  function close() {
+    if (!active) return;
+    active = false;
+    if (frame != null) global.cancelAnimationFrame(frame);
+    if (timer != null) global.clearTimeout(timer);
+    if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
+  }
+  function attach() {
+    if (!active || !nativePainted || !images || canvas.parentNode) return;
+    (doc.body || doc.documentElement).appendChild(canvas);
+    frame=global.requestAnimationFrame(draw);
+  }
+  function nativeSplashDrawn() {
+    if (!active || pendingPaint || nativePainted) return;
+    pendingPaint=true;
+    // Leave a browser paint between the native draw and installing the overlay.
+    frame=global.requestAnimationFrame(function () {
+      frame=global.requestAnimationFrame(function () { nativePainted=true; attach(); });
+    });
+  }
+  global.__forgejsSplash = { close:close, nativeSplashDrawn:nativeSplashDrawn, titleReady:function () { title=true; if (complete) close(); },
+    finished:function () { complete=true; if (title) close(); }, progress:function (stage, detail) {
+    if (Object.prototype.hasOwnProperty.call(phase, stage)) {
+      step = Math.max(step, phase[stage]);
+      if (phase[stage] === step && detail && stage !== 'phases') stages[step][1] = String(detail).slice(0,48);
+    }
+  } };
+  function asset(name) {
+    return new Promise(function (resolve, reject) {
+      var image = new global.Image();
+      image.crossOrigin = 'anonymous';
+      image.onload = function () { resolve(image); };
+      image.onerror = reject;
+      image.src = new URL(name + '.png',base).href;
+    });
+  }
+  function bitmapFont(source) {
+    var atlas = doc.createElement('canvas');
+    atlas.width = atlas.height = 128;
+    var g = atlas.getContext('2d');
+    g.drawImage(source,0,0);
+    var pixels = g.getImageData(0,0,128,128).data, widths = [];
+    for (var ch=0;ch<128;ch++) {
+      var x=(ch%16)*8,y=(ch>>4)*8,w=7;
+      search: for (;w>=0;w--) for (var row=0;row<8;row++) if (pixels[((y+row)*128+x+w)*4+3]) break search;
+      widths[ch] = ch===32 ? 4 : Math.max(1,w+2);
+    }
+    g.globalCompositeOperation='source-in'; g.fillStyle='#000'; g.fillRect(0,0,128,128);
+    return { atlas:atlas,widths:widths };
+  }
+  function text(value,x,y,centered) {
+    var codes = Array.from(value,function (letter) { var n=letter.charCodeAt(0); return n<128?n:63; });
+    if (centered) x-=codes.reduce(function (w,n) { return w+glyphs.widths[n]; },0);
+    codes.forEach(function (n) {
+      ctx.drawImage(glyphs.atlas,(n%16)*8,(n>>4)*8,8,8,x,y,16,16);
+      x+=glyphs.widths[n]*2;
+    });
+  }
+  function draw(now) {
+    if (!active) return;
+    if (started == null) started = now;
+    var w = global.innerWidth, h = global.innerHeight, dpr = global.devicePixelRatio || 1;
+    var pw=Math.max(1,Math.round(w*dpr)),ph=Math.max(1,Math.round(h*dpr));
+    if (canvas.width!==pw || canvas.height!==ph) { canvas.width=pw; canvas.height=ph; }
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.imageSmoothingEnabled=false;
+    ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h);
+    var scale=Math.min(1,w/512,h/480);
+    ctx.save();ctx.translate(w/2,h/2);ctx.scale(scale,scale);
+    ctx.drawImage(images[0],-256,-256,512,512);
+    text(stages[step].join(' - '),-200,70,false);
+    ctx.fillStyle='#c0c0c0';ctx.fillRect(-200,90,400,20);
+    ctx.fillStyle='#fff';ctx.fillRect(-199,91,398,18);
+    ctx.fillStyle='#cb3d35';ctx.fillRect(-199,91,Math.floor(398*((complete ? stages.length : step)+1)/(stages.length+1)),18);
+    text((complete ? stages.length : step)+'/'+stages.length,0,93,true);
+    ctx.restore();
+    var sprite=images[1].width, count=images[1].height/sprite;
+    var index=Math.floor((now-started)*60/5000)%count;
+    ctx.drawImage(images[1],0,index*sprite,sprite,sprite,w-sprite*scale,h-sprite*scale,sprite*scale,sprite*scale);
+    frame=global.requestAnimationFrame(draw);
+  }
+  Promise.all([asset('mojang'),asset('forge'),asset('ascii')]).then(function (loaded) {
+    if (!active) return;
+    images=loaded;glyphs=bitmapFont(loaded[2]);
+    attach();
+  }).catch(close);
+  if (global.__forgejsNativeSplashDrawn) nativeSplashDrawn();
+  // Do not cover an unsupported client or a failed resource load indefinitely.
+  timer=global.setTimeout(close,60000);
+})(typeof window !== 'undefined' ? window : globalThis);
