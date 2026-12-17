@@ -3,24 +3,28 @@ const { ModCandidate, ModDiscoverer } = require('./mod-discovery');
 const { ModAPIManager, ModContainerFactory, ModClassLoader, InjectedModContainer } = require('./mod-containers');
 const { FMLLaunchHandler, FMLTweaker, FMLServerTweaker } = require('./launch-lifecycle');
 const { ClassPatchManager } = require('./class-patches');
-const { SideTransformer, ModAccessTransformer, PatchingTransformer, ModAPITransformer } = require('../jvm/forge-transformers');
+const { layout, SideTransformer, EventSubscriberTransformer, EventSubscriptionTransformer, TerminalTransformer, ModAccessTransformer, PatchingTransformer, ModAPITransformer } = require('../jvm/forge-transformers');
 const { discoverCoremods, createCoremodPipeline } = require('../jvm/coremods');
 const { FMLRelaunchLog, DuplicateModsFoundException, WrongMinecraftVersionException } = require('./startup-services');
+const { specs: hostedEvents, ROOT: EVENT } = require('./gameplay-events');
 const { DefaultArtifactVersion, VersionParser } = require('./versioning');
 
 class DiscoveredMod {
   constructor(mainClass, candidate, annotation) { Object.assign(this, { mainClass, candidate, annotation }); }
-  shouldLoadInEnvironment() { return !this.annotation.clientSideOnly || this.candidate.side === 'CLIENT'; }
+  shouldLoadInEnvironment() { return (!this.annotation.clientSideOnly || this.candidate.side === 'CLIENT') &&
+      (!this.annotation.serverSideOnly || this.candidate.side === 'SERVER'); }
 }
 function prepareLaunch(jar, sources, { side, backend, log = console, strictMinecraftVersion = false } = {}) {
-  const discovery = new ModDiscoverer(), inputClasses = new Set(), candidates = [];
+  const discovery = new ModDiscoverer(), inputClasses = new Map(), candidates = [];
   const factory = new ModContainerFactory(DiscoveredMod, log);
   for (const { name, files } of sources) {
     const candidate = new ModCandidate(name, files);
     candidate.side = side;
     discovery.addCandidate(candidate);
     candidates.push(candidate);
-    for (const entry of files.keys()) if (entry.endsWith('.class') && !entry.startsWith('META-INF/')) inputClasses.add(entry.slice(0, -6).replace(/\//g, '.'));
+    for (const [entry, bytes] of files) if (entry.endsWith('.class') && !entry.startsWith('META-INF/')) {
+      inputClasses.set(entry.slice(0, -6).replace(/\//g, '.'), bytes);
+    }
   }
   discovery.identifyMods({ factory });
   const api = new ModAPIManager({ warn: message => log.warn?.(message) });
@@ -62,7 +66,27 @@ function prepareLaunch(jar, sources, { side, backend, log = console, strictMinec
   patches.setup(backend?.binaryPatches ?? [], side);
   const access = new ModAccessTransformer();
   for (const { name, files } of sources) access.addJar(name, files);
-  const before = [new PatchingTransformer(patches), new SideTransformer(side), access, optional];
+  const before = [new PatchingTransformer(patches), new SideTransformer(side), new EventSubscriberTransformer(), access, optional];
+  // Walk raw headers rather than defining parent classes during transformation.
+  // Forward declarations and side-specific mod classes cannot trigger loading
+  // here. Unknown/external ancestry is not assumed to be a Forge event.
+  function isEventParent(owner) {
+    const visited = new Set();
+    let name = owner;
+    while (name && !visited.has(name)) {
+      if (name === EVENT) return true;
+      visited.add(name);
+      const bytes = inputClasses.get(name);
+      if (bytes) {
+        try { name = layout(bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes)).superName?.replaceAll('/', '.'); }
+        catch { return false; }
+      } else {
+        name = Object.hasOwn(hostedEvents, name) ? hostedEvents[name].parent : null;
+      }
+    }
+    return false;
+  }
+  const after = [new EventSubscriptionTransformer(isEventParent), new TerminalTransformer(message => log.warn?.(message))];
   const blackboard = new Map(), classLoaderExclusions = new Set();
   const logger = new FMLRelaunchLog(() => ({ log(level, text, cause) {
     const method = ({ WARN: 'warn', ERROR: 'error', DEBUG: 'debug', TRACE: 'debug' })[level] ?? 'info';
@@ -82,7 +106,8 @@ function prepareLaunch(jar, sources, { side, backend, log = console, strictMinec
       }
     },
     injectTransformers() {
-      pipeline = createCoremodPipeline(jar, plugins, { before, installDeclaredAccess: true, data: backend?.pluginData?.bind(backend) });
+      pipeline = createCoremodPipeline(jar, plugins, { before, after, installDeclaredAccess: true,
+        deobfuscationFileName: handler.injection.deobfuscationDataName(), data: backend?.pluginData?.bind(backend) });
       transformers = pipeline.initialize();
       if (backend) backend.install(pipeline, jar);
       jar.classes.useLocalTransformer((owner, bytes) => {

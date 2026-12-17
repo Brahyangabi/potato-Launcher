@@ -72,12 +72,8 @@ function createExtensionApi({call,create,items,instanceOf,classToken,staticField
  bind(ap,'('+ref(stateInterface)+')V',asm=>({hasCapability:c=>registered!==null&&c===registered,getCapability:c=>registered!==null&&c===registered?asm:null}));
  parents[ap]=['net.minecraftforge.common.capabilities.ICapabilityProvider'];
 
- const cap='net.minecraftforge.fluids.capability.', fluidHandler=cap+'IFluidHandler', tile=cap+'TileFluidHandler', container=cap+'ItemFluidContainer', provider='net.minecraftforge.common.capabilities.ICapabilityProvider';
- const tank='net.minecraftforge.fluids.FluidTank', properties=cap+'FluidTankPropertiesWrapper', fluidStack='Lnet/minecraftforge/fluids/FluidStack;';
- bind(properties,'('+ref(tank)+')V',tank=>({getContents:()=>inv(tank,fluidHandler,'getTankProperties','()['+ref(cap+'IFluidTankProperties'))[0].getContents(),
-   getCapacity:()=>inv(tank,'net.minecraftforge.fluids.FluidTank','getCapacity','()I'),canFill:()=>inv(tank,'net.minecraftforge.fluids.FluidTank','canFill','()Z'),canDrain:()=>inv(tank,'net.minecraftforge.fluids.FluidTank','canDrain','()Z'),
-   canFillFluidType:f=>inv(tank,'net.minecraftforge.fluids.FluidTank','canFillFluidType','('+fluidStack+')Z',f),canDrainFluidType:f=>inv(tank,'net.minecraftforge.fluids.FluidTank','canDrainFluidType','('+fluidStack+')Z',f)}));
- parents[properties]=[cap+'IFluidTankProperties'];
+ const cap='net.minecraftforge.fluids.capability.', tile=cap+'TileFluidHandler', container=cap+'ItemFluidContainer', provider='net.minecraftforge.common.capabilities.ICapabilityProvider';
+ const tank='net.minecraftforge.fluids.FluidTank';
  const capability=()=>staticField(cap+'CapabilityFluidHandler','FLUID_HANDLER_CAPABILITY','Lnet/minecraftforge/common/capabilities/Capability;');
  bind(tile,'()V',()=>{const t=create(tank,'(I)V',[1000]);return {tank:t,hasCapability:c=>c!=null&&c===capability(),getCapability:c=>c!=null&&c===capability()?t:null,
    readFromNBT:tag=>{t.readFromNBT(tag);},writeToNBT:tag=>t.writeToNBT(tag)};});

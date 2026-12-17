@@ -87,6 +87,13 @@ function createForgeHelpers({call,items,create,terrain,ore,bus,instanceOf,classT
   return {enums,parents,constructors,statics:{[TERRAIN+'TerrainGen']:terrainStatics,[UTIL+'PacketUtil']:{writeItemStackFromClientToServer:writeStack}},
     resolve(owner,name,desc,args){
       if(owner===TERRAIN+'TerrainGen'&&name==='decorate')return ()=>decorate(desc,args);
+      if(owner===HOOK && name==='onLivingFall' && desc==='('+ref(LIVING)+'FF)[F') return () => {
+        const event=post(bus,'net.minecraftforge.event.entity.living.LivingFallEvent',[ref(LIVING),'F','F'],args);
+        return event.isCanceled()?null:[event.getDistance(),event.getDamageMultiplier()];
+      };
+      if(owner===HOOK && name==='onLivingJump' && desc==='('+ref(LIVING)+')V') return () => {
+        post(bus,'net.minecraftforge.event.entity.living.LivingEvent$LivingJumpEvent',[ref(LIVING)],args);
+      };
       if(owner===HOOK&&name==='getLootingLevel') {
         if(desc==='('+ref(LIVING)+SOURCE+'I)I')return ()=>lootingEvent(...args);
         if(desc==='('+mc('entity.Entity').repeat(2)+SOURCE+')I')return ()=>looting(...args);

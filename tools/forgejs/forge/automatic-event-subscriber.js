@@ -1,5 +1,7 @@
 'use strict';
 const { EventPriority } = require('../eventbus');
+const { matchesGenericType } = require('./event-contracts');
+const { wrongSide } = require('./side-only');
 const loaderContext = require('../loader-context');
 const ANNOTATION = 'net.minecraftforge.fml.common.Mod$EventBusSubscriber';
 
@@ -15,8 +17,7 @@ function injectAutomaticSubscribers(jar, mods, { side, ownerOf, eventType, bus, 
     if (!candidates) continue;
     const name = path.slice(0, -6).replaceAll('/', '.');
     const annotations = jar.classes.inspectAnnotations(path);
-    const restricted = annotations.find(entry => entry.type === 'net.minecraftforge.fml.relauncher.SideOnly');
-    if (restricted && restricted.values.value?.name !== side) continue;
+    if (wrongSide(annotations, side)) continue;
     const annotation = annotations.find(entry => entry.type === ANNOTATION);
     if (!annotation) continue;
     const { value, modid } = annotation.values ?? {};
@@ -33,7 +34,7 @@ function injectAutomaticSubscribers(jar, mods, { side, ownerOf, eventType, bus, 
       const type = eventType(handler.eventType);
       if (!type) { warn(`No event class for ${cls.name}.${handler.name}: ${handler.eventType}`); continue; }
       const fn = event => {
-        if (handler.genericEventType && event.getGenericType?.()?.$class !== handler.genericEventType) return;
+        if (!matchesGenericType(event, handler.genericEventType)) return;
         return jar.invokeJar(cls.name, handler.name, handler.desc, [event]);
       };
       fn.$subscribeEvent = { eventType: type, priority: EventPriority[handler.priority] ?? EventPriority.NORMAL, receiveCanceled: handler.receiveCanceled };

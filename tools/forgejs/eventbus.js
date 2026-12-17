@@ -23,6 +23,8 @@
  * Everything after registration is the same algorithm as the Java.
  */
 
+const { contextAware, invokeWithOwner } = require('./forge/event-contracts');
+
 class EventPriority {
   constructor(ordinal, name) {
     this.ordinal = ordinal;
@@ -263,16 +265,14 @@ class EventBus {
   }
 
   registerOne(eventType, target, fn, info, owner) {
+    const invoke = event => {
+      if (!event.isCancelable() || !event.isCanceled() || info.receiveCanceled) fn.call(target, event);
+    };
     const asm = {
       priority: info.priority,
       receiveCanceled: info.receiveCanceled,
       event: eventType,
-      invoke: event => {
-        /* ASMEventHandler.invoke */
-        if (!event.isCancelable() || !event.isCanceled() || info.receiveCanceled) {
-          fn.call(target, event);
-        }
-      }
+      invoke: eventType[contextAware] ? event => invokeWithOwner(event, owner, () => invoke(event)) : invoke,
     };
     /* event.getListenerList().register(busID, priority, listener) — the list is
      * per event class, so the event type is what matters here */
@@ -295,7 +295,12 @@ class EventBus {
     const listeners = event.getListenerList().getListeners(this.busID);
     let index = 0;
     try {
-      for (; index < listeners.length; index++) listeners[index].invoke(event);
+      for (; index < listeners.length; index++) {
+        listeners[index].invoke(event);
+        // A TeaVM-native call made by an interpreted listener may yield. The
+        // remaining listeners belong to the now-suspended frame and must wait too.
+        if (typeof this.shouldYield === 'function' && this.shouldYield()) break;
+      }
     } catch (throwable) {
       this.exceptionHandler.handleException(this, event, listeners, index, throwable);
       throw throwable;

@@ -17,7 +17,7 @@
  * call, and the frames after it can be left half-finished.
  */
 
-function createShims({ invoke, log, textures }) {
+function createShims({ invoke, log, textures, modelLocation }) {
   /* one line per location, not one per frame: the first frame a texture is asked for
    * is worth knowing about, the four-hundredth is noise */
   const noted = new Set();
@@ -34,6 +34,35 @@ function createShims({ invoke, log, textures }) {
   };
 
   const table = {
+    // The TeaVM optimizer inlined this getter in the native UI; its backing
+    // boolean remains on GuiTextField and setFocused writes it.
+    'net.minecraft.client.Minecraft#getRenderPartialTicks'(spec) {
+      const game = spec.receiver;
+      return game.$isGamePaused0 ? (game.$field_193996_ah ?? 0) : (game.$timer?.$field_194147_b ?? 0);
+    },
+    'net.minecraft.client.gui.GuiTextField#isFocused'(spec) {
+      return !!spec.receiver.$isFocused;
+    },
+    'net.minecraft.client.gui.GuiTextField#setTextColor'(spec) {
+      spec.receiver.$enabledColor = spec.args[0] | 0;
+    },
+    'net.minecraft.client.renderer.RenderItem#getItemModelMesher'(spec) {
+      return spec.receiver.$itemModelMesher ?? null;
+    },
+    'net.minecraft.client.renderer.block.model.ItemOverrideList#handleItemState'(spec) {
+      const [model, stack, world, entity] = spec.args || [];
+      const owner = 'net.minecraft.client.renderer.block.model.ItemOverrideList';
+      const selected = invoke({ kind: 'invokevirtual', owner, name: 'applyOverride',
+        desc: '(Lnet/minecraft/item/ItemStack;Lnet/minecraft/world/World;Lnet/minecraft/entity/EntityLivingBase;)Lnet/minecraft/util/ResourceLocation;',
+        receiver: spec.receiver, args: [stack, world, entity] });
+      if (selected == null) return model;
+      const game = invoke({ kind: 'invokestatic', owner: 'net.minecraft.client.Minecraft', name: 'getMinecraft', desc: '()Lnet/minecraft/client/Minecraft;', args: [] });
+      const render = invoke({ kind: 'invokevirtual', owner: 'net.minecraft.client.Minecraft', name: 'getRenderItem', desc: '()Lnet/minecraft/client/renderer/RenderItem;', receiver: game, args: [] });
+      const mesher = invoke({ kind: 'invokevirtual', owner: 'net.minecraft.client.renderer.RenderItem', name: 'getItemModelMesher', desc: '()Lnet/minecraft/client/renderer/ItemModelMesher;', receiver: render, args: [] });
+      const manager = invoke({ kind: 'invokevirtual', owner: 'net.minecraft.client.renderer.ItemModelMesher', name: 'getModelManager', desc: '()Lnet/minecraft/client/renderer/block/model/ModelManager;', receiver: mesher, args: [] });
+      const location = modelLocation(selected);
+      return invoke({ kind: 'invokevirtual', owner: 'net.minecraft.client.renderer.block.model.ModelManager', name: 'getModel', desc: '(Lnet/minecraft/client/renderer/block/model/ModelResourceLocation;)Lnet/minecraft/client/renderer/block/model/IBakedModel;', receiver: manager, args: [location] });
+    },
     /**
      * 1.12.2 `TextureManager.bindTexture(ResourceLocation)`:
      *

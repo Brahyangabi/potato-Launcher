@@ -34,4 +34,4 @@ function createSelectiveReload({ call, enabled }) {
     }
   };
 }
-module.exports = { createSelectiveReload };
+module.exports = { createSelectiveReload, TYPE };

@@ -56,6 +56,7 @@ const ENTRIES = [
   'tools/forgejs/forge/mixins.js',
   'tools/forgejs/forge/file.js',
   'tools/forgejs/forge/textures.js',
+  'tools/forgejs/forge/texture-atlas.js',
   /* the pack list and the sky reader: what a resource pack ships, asked the way the
    * client's own resource manager asks it */
   'tools/forgejs/forge/packs.js',

@@ -214,6 +214,23 @@ test('native lifecycle and first query gather capability providers once per targ
   assert.deepEqual(seen, [world, chunk, entity, stack].map(obj => [obj, obj.$javaClass]));
 });
 
+test('overloaded JAR event subscribers register separately and preserve descriptor dispatch', () => {
+  const { JarModule } = require('../tools/forgejs/jvm/bind');
+  const { model, SUBSCRIBE } = require('../tools/forgejs/jvm/classes');
+  const { EventBus } = require('../tools/forgejs/eventbus');
+  const rt = createRuntime(), jar = new JarModule(), bus = new EventBus();
+  const name = 'fixture.Input', prefix = 'net.minecraftforge.client.event.GuiScreenEvent$KeyboardInputEvent$';
+  const pre = prefix + 'Pre', post = prefix + 'Post';
+  const parsed = model({ name, methods: [pre, post].map(type => ({ name: 'onKeyboard', desc: '(' + ref(type) + ')V', annotations: [{ type: SUBSCRIBE }] })) });
+  jar.classes.chain = () => [parsed];
+  const calls = [];
+  jar.invokeJar = (_, handler, desc) => calls.push([handler, desc]);
+  const shim = jar.handlersFor({ $jar: name }, rt.eventType);
+  bus.register(shim);
+  bus.post(rt.makeEvent(pre)); bus.post(rt.makeEvent(post));
+  assert.deepEqual(calls, [['onKeyboard', '(' + ref(pre) + ')V'], ['onKeyboard', '(' + ref(post) + ')V']]);
+});
+
 test('typed JAR capability subscribers receive only matching host types; raw listeners receive both', () => {
   const { JarModule } = require('../tools/forgejs/jvm/bind');
   const { model, SUBSCRIBE } = require('../tools/forgejs/jvm/classes');

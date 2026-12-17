@@ -38,6 +38,7 @@
 
   function note(stage, detail) {
     run.stage = stage;
+    if (window.__forgejsSplash) window.__forgejsSplash.progress(stage, detail);
     var line = '[' + stage + ']' + (detail === undefined ? '' : ' ' + detail);
     run.log.push(line);
     if (window.console && window.console.log) {
@@ -64,6 +65,7 @@
   function fail(stage, error) {
     run.stage = stage;
     run.ok = false;
+    if (window.__forgejsSplash) window.__forgejsSplash.close();
     run.error = (error && error.message) ? error.message : String(error);
     if (window.console && window.console.error) {
       window.console.error('[forgejs] ' + stage + ' failed: ' + run.error);
@@ -483,6 +485,12 @@
           (args || []).map(function (value) { return toNativeArgument('Ljava/lang/String;', value); })) }
           : { ok: false, why: 'no native ResourceLocation constructor for ' + desc };
       }
+      if (owner === 'net.minecraft.client.renderer.block.model.ModelResourceLocation' &&
+          desc === '(Lnet/minecraft/util/ResourceLocation;Ljava/lang/String;)V') {
+        var makeModelLocation = bridge.lookup(js + '__init_2');
+        return typeof makeModelLocation === 'function' ? { ok: true, value: makeModelLocation(args[0], toNativeArgument('Ljava/lang/String;', args[1])) } :
+          { ok: false, why: 'no native ModelResourceLocation(ResourceLocation, String) constructor' };
+      }
       if (owner === 'net.minecraft.item.crafting.ShapelessRecipes' &&
           desc === '(Ljava/lang/String;Lnet/minecraft/item/ItemStack;Lnet/minecraft/util/NonNullList;)V') {
         var Recipe = bridge.lookup(js);
@@ -678,10 +686,53 @@
     /* every other static is found in the client itself, when it has it */
     var bridge = w.forgejsClient || null;
     if (bridge && typeof bridge.lookup === 'function') {
+      // TeaVM compiles TextFormatting.toString() as a free scope function, but
+      // native vanilla code stringifies enum instances through the virtual
+      // `$toString` slot. Without this bridge, native tooltip construction emits
+      // `TextFormatting@identity` before it ever reaches ForgeJS's StringBuilder.
+      var NativeTextFormatting = bridge.lookup('nmut_TextFormatting');
+      var nativeTextFormattingToString = bridge.lookup('nmut_TextFormatting_toString');
+      if (typeof NativeTextFormatting === 'function' && typeof nativeTextFormattingToString === 'function') {
+        NativeTextFormatting.prototype.$toString = function () { return nativeTextFormattingToString(this); };
+        NativeTextFormatting.prototype.toString = function () {
+          var value = nativeTextFormattingToString(this);
+          var decode = bridge.lookup('$rt_ustr');
+          return typeof value === 'string' ? value : typeof decode === 'function' ? decode(value) : String(value);
+        };
+      }
       if (!serverSide) ['getX', 'getY', 'getEventX', 'getEventY', 'getEventDX', 'getEventDY',
         'getEventDWheel', 'getEventButton', 'getEventButtonState', 'getEventNanoseconds'].forEach(function (name) {
-        mount('org.lwjgl.input.Mouse', name, bridge.lookup('nle_Mouse_' + name), 'native client sample');
+        var native = bridge.lookup('nle_Mouse_' + name);
+        if (typeof native !== 'function' && (name === 'getEventX' || name === 'getEventY')) {
+          var field = name === 'getEventX' ? '$posX9' : '$posY9';
+          native = function () { var event = bridge.lookup('nlei_PlatformInput_currentEvent'); return event ? event[field] : -1; };
+        }
+        mount('org.lwjgl.input.Mouse', name, native, 'native client sample');
       });
+      if (!serverSide) ['getEventCharacter', 'getEventKey', 'getEventKeyState', 'enableRepeatEvents', 'getKeyName', 'isKeyDown'].forEach(function (name) {
+        var native = bridge.lookup('nle_Keyboard_' + name);
+        if (typeof native === 'function') mount('org.lwjgl.input.Keyboard', name, function () {
+          return native.apply(null, Array.prototype.slice.call(arguments, 1));
+        }, 'native client keyboard');
+      });
+      if (!serverSide) mount('org.lwjgl.input.Keyboard', 'areRepeatEventsEnabled', function () {
+        return !!bridge.lookup('nlei_PlatformInput_enableRepeatEvents');
+      }, 'native repeat flag');
+      var tessellatorOwner = 'net.minecraft.client.renderer.Tessellator';
+      var nativeTessellator = bridge.lookup('nmcr_Tessellator_getInstance');
+      if (typeof nativeTessellator === 'function') {
+        mount(tessellatorOwner, 'getInstance', function () {
+          var instance = bridge.lookup('nmcr_Tessellator_instance');
+          if (instance) return instance;
+          var made = nativeTessellator();
+          return made || bridge.lookup('nmcr_Tessellator_instance');
+        }, 'native tessellator singleton');
+        mount(tessellatorOwner, 'getBuffer', function (receiver) {
+          if (receiver && receiver.$worldRenderer) return receiver.$worldRenderer;
+          var native = bridge.lookup('nmcr_Tessellator_getBuffer');
+          return typeof native === 'function' ? native(receiver) : null;
+        }, 'native tessellator buffer');
+      }
       var randomClass = bridge.lookup('nle_EaglercraftRandom');
       if (typeof randomClass === 'function') {
         ['nextInt', 'nextFloat', 'nextDouble', 'nextBoolean', 'nextGaussian', 'nextLong'].forEach(function (name) {
@@ -727,12 +778,137 @@
       var nativeLocation = bridge.lookup('nmu_ResourceLocation');
       var decodeLocationString = bridge.lookup('$rt_ustr');
       if (typeof nativeLocation === 'function' && typeof decodeLocationString === 'function') {
-        mount('net.minecraft.util.ResourceLocation', 'getNamespace', function (location) {
-          if (!(location instanceof nativeLocation)) return location.getNamespace();
-          var domain = location.$resourceDomain;
-          return typeof domain === 'string' ? domain : decodeLocationString(domain);
-        }, 'native resource namespace field');
+        [['getNamespace', '$resourceDomain'], ['getPath', '$resourcePath']].forEach(function (entry) {
+          mount('net.minecraft.util.ResourceLocation', entry[0], function (location) {
+            if (location && typeof location[entry[0]] === 'function') return location[entry[0]]();
+            if (!(location instanceof nativeLocation)) return null;
+            var value = location[entry[1]];
+            return typeof value === 'string' ? value : decodeLocationString(value);
+          }, 'native resource ' + entry[0] + ' field');
+        });
       }
+      var textureUtilInit = bridge.lookup('nmcrt_TextureUtil_$callClinit');
+      var spriteFrames = bridge.lookup('iudfo_ObjectArrayList__init_');
+      var spriteFrameGrow = bridge.lookup('iudfo_ObjectArrayList_grow');
+      var arrayClass = bridge.lookup('$rt_arraycls'), intClass = bridge.lookup('$rt_intcls'), makeArray = bridge.lookup('$rt_createArray');
+      if (typeof spriteFrames === 'function' && typeof spriteFrameGrow === 'function' && typeof arrayClass === 'function' && typeof intClass === 'function' && typeof makeArray === 'function') {
+        mount('net.minecraft.client.renderer.texture.TextureMap', 'initMissingImage', function (atlas) {
+          if (typeof textureUtilInit === 'function') textureUtilInit();
+          var pixels = bridge.lookup('nmcrt_TextureUtil_MISSING_TEXTURE_DATA');
+          if (!atlas || !atlas.$missingImage || !pixels) return;
+          var sprite = atlas.$missingImage;
+          sprite.$width9 = sprite.$height12 = 16;
+          var mipmaps = makeArray(arrayClass(intClass()), (atlas.$mipmapLevels0 | 0) + 1);
+          mipmaps.data[0] = pixels;
+          if (!sprite.$framesTextureData) sprite.$framesTextureData = spriteFrames();
+          var list = sprite.$framesTextureData;
+          list.$size4 = 0;
+          spriteFrameGrow(list, 1);
+          list.$a0.data[0] = mipmaps;
+          list.$size4 = 1;
+        }, 'native missing sprite mipmap');
+      }
+      var atlasSupport = window.ForgeJS.require('tools/forgejs/forge/texture-atlas.js');
+      var spriteOwner = 'net.minecraft.client.renderer.texture.TextureAtlasSprite';
+      var resourceOwner = 'net.minecraft.client.resources.IResource';
+      var nativeResource = bridge.lookup('nmcr_SimpleReloadableResourceManager_getResource');
+      var nativeResourceCtor = bridge.lookup('nmcr_SimpleResource__init_0');
+      var nativeStream = bridge.lookup('ji_ByteArrayInputStream__init_1');
+      var nativeBytes = bridge.lookup('$rt_createByteArrayFromData');
+      var box = bridge.lookup('$rt_str'), unbox = bridge.lookup('$rt_ustr');
+      function string(value) { return typeof value === 'string' ? value : value == null ? '' : typeof unbox === 'function' ? unbox(value) : String(value); }
+      function locationString(value) {
+        if (typeof value === 'string') return value;
+        if (value && value.$resourceDomain != null && value.$resourcePath != null) return string(value.$resourceDomain) + ':' + string(value.$resourcePath);
+        if (value && typeof value.toString === 'function' && value.toString !== Object.prototype.toString) return string(value.toString());
+        return string(value && value.$resourceDomain) + ':' + string(value && value.$resourcePath);
+      }
+      function resourceBytes(resource) {
+        if (resource && resource.$forgejsBytes) return resource.$forgejsBytes;
+        if (!resource) return null;
+        var get = bridge.lookup('nmcr_SimpleResource_getInputStream');
+        var stream = typeof get === 'function' && resource.$resourceInputStream ? get(resource) : resource.getInputStream ? resource.getInputStream() : null;
+        if (!stream) return null;
+        var data = stream.$buf7 || stream.$buf1;
+        if (data && data.data) return new Uint8Array(data.data);
+        var read = bridge.lookup('nle_EaglerInputStream_inputStreamToBytesNoClose');
+        if (typeof read === 'function') { var bytes = read(stream); return bytes && bytes.data ? new Uint8Array(bytes.data) : null; }
+        return null;
+      }
+      function resourceMetadata(resource, section) {
+        if (resource && resource.$forgejsBytes && !resource.$forgejsMeta) return null;
+        var method = bridge.lookup('nmcr_SimpleResource_getMetadata');
+        if (typeof method === 'function' && resource && resource.$mapMetadataSections) return method(resource, typeof box === 'function' ? box(section) : section);
+        if (resource && typeof resource.getMetadata === 'function') return resource.getMetadata(section);
+        return null;
+      }
+      function getResource(manager, location) {
+        var shown = locationString(location), parts = shown.split(':');
+        var namespace = parts.length > 1 ? parts.shift() : 'minecraft', path = parts.join(':');
+        var nativeLocation = bridge.lookup('nmu_ResourceLocation__init_3');
+        if (typeof nativeLocation === 'function' && typeof box === 'function' && (location == null || !location.constructor?.$meta)) location = nativeLocation(box(shown));
+        var pack = run.packs && run.packs.packs().find(function (entry) { return entry.hasResource(namespace + ':' + path, 'assets'); });
+        var bytes = pack && pack.getResource(namespace + ':' + path, 'assets');
+        if (bytes && typeof nativeResourceCtor === 'function' && typeof nativeStream === 'function' && typeof nativeBytes === 'function') {
+          var meta = pack.getResource(namespace + ':' + path + '.mcmeta', 'assets');
+          var resource = nativeResourceCtor(typeof box === 'function' ? box(pack.getPackName()) : pack.getPackName(), location,
+            nativeStream(nativeBytes(new Int8Array(bytes))), meta ? nativeStream(nativeBytes(new Int8Array(meta))) : null,
+            manager && manager.$rmMetadataSerializer || null);
+          resource.$forgejsBytes = bytes; resource.$forgejsMeta = meta || null;
+          return resource;
+        }
+        if (manager && typeof manager.getResource === 'function') return manager.getResource(location);
+        if (typeof nativeResource === 'function' && manager && manager.$domainResourceManagers) {
+          try { return nativeResource(manager, location); }
+          catch (error) { if (error && !error.$throwable && String(error.constructor?.name || '').includes('FileNotFoundException')) error.$throwable = 'java.io.FileNotFoundException'; throw error; }
+        }
+        var error = new Error('Resource not found: ' + shown); error.$throwable = 'java.io.FileNotFoundException'; throw error;
+      }
+      ['IResourceManager', 'IReloadableResourceManager', 'SimpleReloadableResourceManager'].forEach(function (name) {
+        mount('net.minecraft.client.resources.' + name, 'getResource', getResource, 'mod pack and native resources');
+      });
+      mount(resourceOwner, 'getMetadata', function (resource, section) { return resourceMetadata(resource, string(section)); }, 'native resource metadata');
+      mount(resourceOwner, 'getInputStream', function (resource) {
+        if (resource && resource.$resourceInputStream) return resource.$resourceInputStream;
+        if (resource && typeof resource.getInputStream === 'function') return resource.getInputStream();
+        return null;
+      }, 'native resource input stream');
+      mount(resourceOwner, 'getResourceLocation', function (resource) { return resource && resource.$srResourceLocation || null; }, 'native resource location');
+      mount(resourceOwner, 'getResourcePackName', function (resource) { return resource && string(resource.$resourcePackName) || ''; }, 'native resource pack name');
+      mount(resourceOwner, 'hasMetadata', function (resource) { return !!(resource && (resource.$mcmetaInputStream || resource.$forgejsMeta)); }, 'native resource metadata presence');
+      mount('net.minecraft.client.renderer.texture.PngSizeInfo', 'makeFromResource', function (_, resource) {
+        var bytes = resourceBytes(resource); if (!bytes) throw new Error('resource has no PNG bytes');
+        return atlasSupport.pngSize(bytes);
+      }, 'PNG header from a mod or native resource');
+      mount(spriteOwner, 'hasCustomLoader', function (sprite, manager, location) {
+        return typeof sprite?.$hasCustomLoader === 'function' ? !!sprite.$hasCustomLoader(manager, location) : false;
+      }, 'default vanilla sprite has no custom loader');
+      mount(spriteOwner, 'load', function (sprite, manager, location, getSprite) {
+        return typeof sprite?.$load === 'function' ? !!sprite.$load(manager, location, getSprite) : false;
+      }, 'optional Forge sprite loader');
+      mount(spriteOwner, 'getIconName', function (sprite) { return string(sprite && sprite.$iconName); }, 'native sprite icon name');
+      mount(spriteOwner, 'loadSprite', function (sprite, size, animated) {
+        if (size && typeof size.width === 'number') {
+          var dimensions = atlasSupport.spriteSize(size, !!animated);
+          sprite.$width9 = dimensions.width; sprite.$height12 = dimensions.height; return;
+        }
+        var native = bridge.lookup('nmcrt_TextureAtlasSprite_loadSprite');
+        if (typeof native === 'function') return native(sprite, size, animated);
+        throw new Error('native TextureAtlasSprite cannot load these frames');
+      }, 'native sprite dimensions from a PNG');
+      mount(spriteOwner, 'loadSpriteFrames', function (sprite, resource, mipmapLevels) {
+        var bytes = resourceBytes(resource); if (!bytes) throw new Error('sprite resource has no PNG bytes');
+        var image = atlasSupport.decodePng(bytes), frames = atlasSupport.spriteFrames(image);
+        var list = sprite.$framesTextureData || (typeof spriteFrames === 'function' ? spriteFrames() : null);
+        var wrapInt = bridge.lookup('$rt_createIntArrayFromData');
+        if (!list || typeof spriteFrameGrow !== 'function' || typeof makeArray !== 'function' || typeof arrayClass !== 'function' || typeof intClass !== 'function' || typeof wrapInt !== 'function') throw new Error('native sprite frame storage is missing');
+        list.$size4 = 0; spriteFrameGrow(list, frames.length);
+        frames.forEach(function (frame, index) {
+          var mipmaps = makeArray(arrayClass(intClass()), Math.max(1, mipmapLevels | 0));
+          mipmaps.data[0] = wrapInt(frame); list.$a0.data[index] = mipmaps;
+        });
+        list.$size4 = frames.length; sprite.$framesTextureData = list;
+      }, 'decoded mod PNG frame data');
       var resolve = staticLookup(bridge);
       clientLookup = resolve;
       /* kept where a report or a test can ask it the same questions the loader
@@ -1429,13 +1605,14 @@
       /* which jar each entry came from: the classpath is one file map, but the Mods
        * panel speaks per mod, so the mixin report below is also totalled per jar
        * instead of one mod's numbers being read as another's */
-      var owners = new Map();
+      var owners = new Map(), archiveOwners = new Map();
       maps.forEach(function (one, index) {
         var from = (run.jars && run.jars[index] && run.jars[index].name) || ('jar ' + (index + 1));
         one.forEach(function (value, key) {
           if (files.has(key)) return;
           files.set(key, value);
           owners.set(key, from);
+          if (key.endsWith('.class')) archiveOwners.set(key, one);
         });
       });
       var browserLaunch = window.ForgeJS.require('tools/forgejs/forge/browser-launch.js');
@@ -2102,6 +2279,11 @@
       run.gl = glSeam;
       var runtime = runtimeModule.createRuntime({
         srg: srg, loadedMods: [], textures: textures, gl: glSeam,
+        isSuspending: function () {
+          var bridge = window.forgejsClient, check = bridge && bridge.lookup && bridge.lookup('$rt_suspending');
+          return typeof check === 'function' && check();
+        },
+        nativeArgument: function (type, value) { return clientLookup && typeof clientLookup.toNativeArgument === 'function' ? clientLookup.toNativeArgument(type, value) : value; },
         sendToServer: window.forgejsClient?.sendForgePayloadToServer,
         systemProperties: startupProperties(),
         selectiveResourceReloadEnabled: cfg.selectiveResourceReloadEnabled === true,
@@ -2148,6 +2330,10 @@
           else slot.other += 1;
         },
         /* LWJGL's keyboard, answered by the client's own input state */
+        hostGui: function (holder, owner) {
+          var bridge = window.forgejsClient;
+          if (bridge && bridge.hostJarGui) bridge.hostJarGui(holder, owner);
+        },
         guiOpen: function () { var game = clientInstance(); return !!(game && game.$currentScreen); },
         keyDown: function (key) {
           var b = window.forgejsClient;
@@ -2174,9 +2360,13 @@
       var startup = window.forgejsClient && window.forgejsClient.startup;
       function launch(beforeResources) {
         if (startup) run.preInitBeforeInitialAtlas = beforeResources;
-        mountClient(runtime);
+        mountClient(runtime, files);
         var bridge = window.forgejsClient;
         if (bridge && bridge.installForgeModels) bridge.installForgeModels(runtime);
+        if (bridge && bridge.installForgeGui) run.guiHooks = bridge.installForgeGui(runtime, function (event, error) {
+          var list = run.guiEventErrors || (run.guiEventErrors = []);
+          if (list.length < 20) list.push(event + ': ' + String(error && error.message || error));
+        });
         var phases;
         try {
           prepareLaunch(jar, 'CLIENT');
@@ -2194,7 +2384,7 @@
             run.forgeSmoothLightmap = bridge.installForgeSmoothLightmap?.();
             run.forgeLightPipelineEnabled = lightPipelineEnabled();
           }
-          phases = runPhases(runtime, jar, fileModule, startup);
+          phases = runPhases(runtime, jar, fileModule, startup, archiveOwners);
         }
         finally { if (startup) startup.release(); }
         return Promise.resolve(phases).then(function () {
@@ -2846,7 +3036,7 @@
     return run.mixins;
   }
 
-  function runPhases(runtime, jar, fileModule, startup) {
+  function runPhases(runtime, jar, fileModule, startup, archiveOwners) {
     /* Every mod the launch handed over, in the order the list has them — that is
      * what FML.loadMods does, and one mod's failure does not unload the rest. */
     var mods = (window.__forgejsMods || []).filter(function (m) { return !!m; });
@@ -2869,6 +3059,12 @@
         return { id: mod.id || mod.modid, mainClass: mod.mainClass,
           source: run.fileOwners.get(mod.mainClass.replace(/\./g, '/') + '.class') };
       }), function (path) { return run.fileOwners.get(path); }, proxySide, function (warning) { noteDetail('proxy', warning); });
+    if (archiveOwners) mods.forEach(function (mod) {
+      if (!mod.mainClass) return;
+      var entry = mod.mainClass.replace(/\./g, '/') + '.class';
+      runtime.registerModResourcePack({ id: mod.id || mod.modid, name: mod.name,
+        source: run.fileOwners.get(entry), logoFile: mod.logoFile }, archiveOwners.get(entry));
+    });
     runtime.postInjectedLifecycle('FMLConstructionEvent');
 
     for (var m = 0; m < mods.length; m++) {
@@ -2878,7 +3074,7 @@
         run.mods.push({ id: mod.id || mod.modid, name: mod.name || mod.jar, error: 'no @Mod class found in this jar' });
         continue;
       }
-      var report = { id: mod.id || mod.modid, name: mod.name || mod.jar, mainClass: modClass, calls: 0, error: null };
+      var report = { id: mod.id || mod.modid, name: mod.name || mod.jar, mainClass: modClass, calls: 0, completedPhases: [], error: null };
       run.mods.push(report);
 
       var instance;
@@ -2964,9 +3160,12 @@
           callbacks.forEach(function (callback) {
             jar.invokeJar(report.mainClass, callback, desc, [payload], job.instance);
           });
+          report.completedPhases.push(name);
           note(name, report.mainClass + ': ' + jar.calls.length + ' calls so far');
         } catch (error) {
           report.error = name + ': ' + String(error && error.message || error);
+          if (error && error.stack) report.errorStack = String(error.stack);
+          if (error && error.$forgejsTrace) report.trace = error.$forgejsTrace.slice(0, 15);
           if (mods.length === 1) fail('phase', error);
           else note('phases', report.mainClass + ' stopped in ' + name);
         } finally { report.calls += jar.calls.length - before; }
@@ -3007,6 +3206,7 @@
         + run.unbound.length + ' unbound');
 
       if (serverSide) { run.ok = true; return run; }
+      if (window.__forgejsSplash) window.__forgejsSplash.finished();
 
       /* from here on the loader rides the client's own HUD render; the probe stays
        * only to say what is missing while no frame has arrived yet */
@@ -3075,6 +3275,7 @@
           return runtime.hostedServices.handshake.createRemoteClient({
             mods: new Map([['minecraft', '1.12.2'], ['mcp', '9.42'], ...runtime.remoteModList()]),
             channels: [...runtime.registry.channels.keys()], send, reject,
+            checkMods: runtime.checkRemoteMods,
             injectSnapshot: validateRegistry,
             complete: function () { note('network', 'remote FML handshake complete'); }
           });

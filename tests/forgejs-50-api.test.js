@@ -96,6 +96,18 @@ test('config widget clicks, visibility, truncation and slider updates use Forge 
   assert.deepEqual(updates,[0,10]);assert.equal(s.dragging,false); assert.equal(s.displayString,'Quality 10.0');
   assert.equal(call(rt,undefined,p+'GuiUtils','getColorCode','(CZ)I',97,true),5635925);
 });
+test('Forge gradient and tooltip delegate to native GUI using the supplied z and boxed lines',()=> {
+  const p='net.minecraftforge.fml.client.config.', mc='net.minecraft.client.Minecraft', gui='net.minecraft.client.gui.Gui', screen='net.minecraft.client.gui.GuiScreen';
+  const srg=require('../tools/forgejs/symbols/srg').fromJson(require('../tools/forgejs/data/mcp-1.12.2.json'));
+  const rt=createRuntime({srg,nativeArgument:(type,value)=>({$characters:{data:[...value].map(c=>c.charCodeAt(0))}})});
+  const calls=[], font={}, game={$renderItem:{$zLevel0:0},field_71466_p:font};
+  rt.client.mount(mc,'getMinecraft',()=>game);
+  rt.client.mount(gui,'drawGradientRect',(receiver,...args)=>calls.push(['gradient',receiver.$zLevel,...args]));
+  rt.client.mount(screen,'drawHoveringText',(receiver,list,x,y)=>calls.push(['tooltip',receiver.$width7,receiver.$height10,receiver.$fontRendererObj0,list.$size(),list.$get2(0).$characters.data,x,y]));
+  call(rt,undefined,p+'GuiUtils','drawGradientRect','(IIIIIII)V',0,2,3,4,5,6,7);
+  call(rt,undefined,p+'GuiUtils','drawHoveringText','(Lnet/minecraft/item/ItemStack;Ljava/util/List;IIIIILnet/minecraft/client/gui/FontRenderer;)V',{},new JavaList(['x']),8,9,100,80,-1,font);
+  assert.deepEqual(calls,[['gradient',0,2,3,4,5,6,7],['tooltip',100,80,font,1,[120],8,9]]);
+});
 test('terrain helpers post to the proper bus and carry generator changes and denial',()=> {
   const rt=createRuntime(), p='net.minecraftforge.event.terraingen.', terrain=p+'TerrainGen', source={}, out={};
   const mapName=p+'InitMapGenEvent', oreName=p+'OreGenEvent$GenerateMinable';

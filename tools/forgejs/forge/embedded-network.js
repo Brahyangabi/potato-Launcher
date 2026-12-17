@@ -1,4 +1,5 @@
 'use strict';
+const { MessageContext } = require('./message-context');
 const { Event } = require('../eventbus');
 const { ByteBufUtils } = require('./network-support');
 const PART_SIZE = 0x100000 - 0x50;
@@ -100,9 +101,7 @@ class SimpleChannelHandlerWrapper {
   }
   async channelRead(context, message) {
     if (context.side !== this.side || !(message instanceof this.requestType)) return false;
-    const response = await this.handler.onMessage(message, { side: this.side, netHandler: context.netHandler,
-      getServerHandler: () => this.side === 'SERVER' ? context.netHandler : null,
-      getClientHandler: () => this.side === 'CLIENT' ? context.netHandler : null });
+    const response = await this.handler.onMessage(message, new MessageContext(context.netHandler, this.side));
     if (response != null) await context.reply(response);
     return true;
   }

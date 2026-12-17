@@ -27,7 +27,7 @@ function discoverCoremods(jars, module) {
     const annotation = key => meta?.annotations.find(a => a.type === `${PLUGIN}$${key}`)?.values?.value;
     const version = annotation('MCVersion');
     if (version && version !== '1.12.2') throw new Error(`${plugin}: requires Minecraft ${version}`);
-    result.push({ name, plugin, index, sortingIndex: Number(annotation('SortingIndex') ?? 0),
+    result.push({ name, plugin, index, displayName: annotation('Name') || plugin.split('.').pop(), sortingIndex: Number(annotation('SortingIndex') ?? 0),
       exclusions: [plugin, ...[].concat(annotation('TransformerExclusions') ?? []).map(dotted)] });
   });
   return result.sort((a, b) => a.sortingIndex - b.sortingIndex || a.index - b.index);
@@ -62,9 +62,10 @@ function createCoremodPipeline(module, plugins, options = {}) {
         if (!implementsType(spec.plugin, PLUGIN)) throw new Error(`${spec.plugin} does not implement ${PLUGIN}`);
         const plugin = construct(spec.plugin);
         const names = invoke(spec.plugin, 'getASMTransformerClass', `()[${STRING}`, plugin);
-        const data = new JavaMap(Object.entries({ mcLocation: null, coremodLocation: null,
+        const launchData = { mcLocation: null, coremodLocation: null,
           coremodList: new JavaList(plugins.map(entry => entry.plugin)),
-          runtimeDeobfuscationEnabled: true, ...options.data?.(spec) }));
+          runtimeDeobfuscationEnabled: true, ...options.data?.(spec) };
+        const data = new JavaMap(Object.entries(launchData));
         for (const name of names?.data ?? names ?? []) {
           const owner = dotted(name);
           if (!implementsType(owner, TRANSFORMER)) throw new Error(`${owner} does not implement ${TRANSFORMER}`);
@@ -79,9 +80,9 @@ function createCoremodPipeline(module, plugins, options = {}) {
           const owner = dotted(setup);
           if (!implementsType(owner, CALL_HOOK)) throw new Error(`${owner} does not implement ${CALL_HOOK}`);
           const hook = construct(owner);
-          const callData = new JavaMap(['runtimeDeobfuscationEnabled','mcLocation','coremodLocation'].map(key => [key,data.get(key)]));
-          callData.put('classLoader', { $classLoader: true, $javaClass: 'net.minecraft.launchwrapper.LaunchClassLoader' });
-          callData.put('deobfuscationFileName', '/deobfuscation_data-1.12.2.lzma');
+          const callData = new JavaMap(['runtimeDeobfuscationEnabled','mcLocation','coremodLocation'].map(key => [key,launchData[key]]));
+          callData.put('classLoader', options.classLoader ?? { $classLoader: true, $javaClass: 'net.minecraft.launchwrapper.LaunchClassLoader' });
+          callData.put('deobfuscationFileName', options.deobfuscationFileName ?? '/deobfuscation_data-1.12.2.lzma');
           invoke(owner, 'injectData', '(Ljava/util/Map;)V', hook, [callData]);
           const result = module.declaresMethod?.(owner, 'call', '()Ljava/lang/Void;') ? '()Ljava/lang/Void;' : '()Ljava/lang/Object;';
           invoke(owner, 'call', result, hook);
@@ -136,6 +137,10 @@ function createCoremodPipeline(module, plugins, options = {}) {
             const output = wrapper.transform(raw, target, signed);
             accept(output?.data ?? output, owner);
           } finally { runningTransformers.delete(wrapper); }
+        }
+        if (!excluded(globalExclusions)) for (const stage of options.after ?? []) {
+          const output = stage.transform(raw, target, bytes);
+          if (output !== bytes) accept(output, stage.constructor.name);
         }
         const result = install(target, bytes);
         defined.add(target);

@@ -6,7 +6,7 @@ const PREFIX = 'net.minecraftforge.fluids.';
 const NBT = 'Lnet/minecraft/nbt/NBTTagCompound;';
 const STRING = 'Ljava/lang/String;';
 
-function createFluids({ block, translate, nbt, rarity, invokeTank, tankEvent }) {
+function createFluids({ block, translate, nbt, rarity, invokeTank, invokeFluid, tankEvent }) {
   const fluids = new Map(), names = new Map(), ids = new Map();
   const invalid = message => { throw new JavaThrowable('java.lang.IllegalArgumentException', message); };
   class Fluid {
@@ -87,6 +87,20 @@ function createFluids({ block, translate, nbt, rarity, invokeTank, tankEvent }) 
     return true;
   };
   const getFluid = name => fluids.get(name) ?? null;
+  const lookupFluidForBlock = target => {
+    if (target == null) return null;
+    if (typeof target.getFluid === 'function') return target.getFluid() ?? null;
+    if (typeof target.$getFluid === 'function') return target.$getFluid() ?? null;
+    for (const fluid of fluids.values()) {
+      if (fluid.block != null && fluid.block === target) return fluid;
+      if (fluid.nativeBlock && typeof block === 'function') {
+        for (const name of [fluid.nativeBlock, 'FLOWING_' + fluid.nativeBlock]) {
+          try { if (block(name) === target) return fluid; } catch (error) { if (!error?.unbound) throw error; }
+        }
+      }
+    }
+    return null;
+  };
   const vanilla = name => {
     const texture = suffix => new ResourceLocation('blocks/' + name + '_' + suffix);
     const fluid = new Fluid(name, texture('still'), texture('flow'), name === 'water' ? texture('overlay') : null);
@@ -148,6 +162,20 @@ function createFluids({ block, translate, nbt, rarity, invokeTank, tankEvent }) 
       return resource.amount;
     }
   }
+  const tankType = PREFIX + 'FluidTank', stackType = PREFIX + 'FluidStack';
+  const stackRef = 'Lnet/minecraftforge/fluids/FluidStack;';
+  class FluidTankPropertiesWrapper {
+    constructor(tank) { this.tank = tank; }
+    getContents() {
+      const contents = invokeFluid(this.tank, tankType, 'getFluid', '()' + stackRef);
+      return contents == null ? null : invokeFluid(contents, stackType, 'copy', '()' + stackRef);
+    }
+    getCapacity() { return invokeFluid(this.tank, tankType, 'getCapacity', '()I'); }
+    canFill() { return invokeFluid(this.tank, tankType, 'canFill', '()Z'); }
+    canDrain() { return invokeFluid(this.tank, tankType, 'canDrain', '()Z'); }
+    canFillFluidType(fluid) { return invokeFluid(this.tank, tankType, 'canFillFluidType', '(' + stackRef + ')Z', [fluid]); }
+    canDrainFluidType(fluid) { return invokeFluid(this.tank, tankType, 'canDrainFluidType', '(' + stackRef + ')Z', [fluid]); }
+  }
   class FluidTank {
     constructor(...args) {
       this.fluid = args.length === 1 ? null : args.length === 2 ? args[0] : new FluidStack(args[0], args[1]);
@@ -163,12 +191,7 @@ function createFluids({ block, translate, nbt, rarity, invokeTank, tankEvent }) 
     setTileEntity(tile) { this.tile = tile; }
     getInfo() { return new FluidTankInfo(this.fluid, this.capacity); }
     getTankProperties() {
-      return this.tankProperties ??= propertiesArray([{
-        $javaClass: cap + 'FluidTankPropertiesWrapper',
-        getContents: () => this.getFluid()?.copy() ?? null,
-        getCapacity: () => this.getCapacity(), canFill: () => this.canFill(), canDrain: () => this.canDrain(),
-        canFillFluidType: fluid => this.canFillFluidType(fluid), canDrainFluidType: fluid => this.canDrainFluidType(fluid)
-      }]);
+      return this.tankProperties ??= propertiesArray([new FluidTankPropertiesWrapper(this)]);
     }
     canFill() { return this.fillEnabled; }
     canDrain() { return this.drainEnabled; }
@@ -220,7 +243,7 @@ function createFluids({ block, translate, nbt, rarity, invokeTank, tankEvent }) 
     if (nbt(tag, 'hasKey', '(' + STRING + ')Z', ['Tag'])) stack.tag = nbt(tag, 'getCompoundTag', '(' + STRING + ')' + NBT, ['Tag']);
     return stack;
   };
-  const tankTypes = { [PREFIX + 'FluidTank']: FluidTank, [tankProperties]: FluidTankProperties,
+  const tankTypes = { [PREFIX + 'FluidTank']: FluidTank, [tankProperties]: FluidTankProperties, [cap + 'FluidTankPropertiesWrapper']: FluidTankPropertiesWrapper,
     [emptyHandler]: EmptyFluidHandler, [voidHandler]: VoidFluidHandler };
   for (const [type, ctor] of Object.entries({ ...tankTypes, [PREFIX + 'FluidTankInfo']: FluidTankInfo }))
     Object.defineProperty(ctor.prototype, '$javaClass', { value: type });
@@ -237,10 +260,11 @@ function createFluids({ block, translate, nbt, rarity, invokeTank, tankEvent }) 
       [voidHandler]: { INSTANCE: new EmptyFluidHandler() }, [PREFIX + 'FluidRegistry']: { WATER, LAVA }, [PREFIX + 'Fluid']: { BUCKET_VOLUME: 1000 } },
     methods: {
       [PREFIX + 'FluidRegistry']: {
-        registerFluid, getFluid, getRegisteredFluids: () => registered,
+        registerFluid, getFluid, lookupFluidForBlock, getRegisteredFluids: () => registered,
         isFluidRegistered: key => typeof key === 'string' ? fluids.has(key) : key instanceof Fluid && fluids.has(key.getName()),
         isFluidDefault: fluid => fluid instanceof Fluid && getFluid(fluid.getName()) === fluid,
         getMaxID: () => ids.size, getRegisteredFluidIDs: () => registeredIds,
+        getDefaultFluidName: fluid => names.get(fluid) ?? null,
         getFluidName: entry => {
           const fluid = entry instanceof FluidStack ? entry.getFluid() : entry;
           const name = names.get(fluid);
