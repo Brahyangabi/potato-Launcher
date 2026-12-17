@@ -15,6 +15,10 @@
  * field, which is worse than a named error.
  */
 module.exports = new Map([
+  ['net.minecraft.client.gui.GuiTextField#x', 'xPosition1'],
+  ['net.minecraft.client.gui.GuiTextField#y', 'yPosition0'],
+  ['net.minecraft.client.gui.GuiTextField#width', 'width23'],
+  ['net.minecraft.client.gui.GuiTextField#height', 'height25'],
   ['net.minecraft.client.renderer.RenderItem#zLevel', 'zLevel0'],
   ['net.minecraft.client.gui.GuiButton#width', 'width19'],
   ['net.minecraft.client.gui.GuiButton#height', 'height21'],

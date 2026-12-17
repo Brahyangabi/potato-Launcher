@@ -485,6 +485,7 @@ class JarModule {
         const obj = unwrap(receiver);
         if (obj && obj.$fields) {
           if (dotted(owner) === 'net.minecraftforge.common.ticket.SimpleTicket' && name === 'isValid' && desc === 'Z') { obj.valid = !!unwrap(value); return; }
+          if (!obj.$fields.has(name) && self.runtime?.writeInheritedClientField?.(obj, name, unwrap(value), dotted(owner))) return;
           obj.$fields.set(name, unwrap(value)); return;
         }
         const added = self.nativeAddedField(obj, name, desc, owner);

@@ -750,6 +750,9 @@
         });
       }
       if (typeof bridge.lookup('nmcgi_GuiContainer') === 'function') {
+        mount('net.minecraft.client.gui.inventory.GuiContainer', 'getSlotUnderMouse', function (screen) {
+          return screen.$theSlot ?? null;
+        }, 'native hovered slot');
         var guiBounds = { getGuiLeft: '$guiLeft', getGuiTop: '$guiTop', getXSize: '$xSize', getYSize: '$ySize' };
         ['net.minecraft.client.gui.inventory.GuiContainer', 'net.minecraft.client.renderer.InventoryEffectRenderer'].forEach(function (owner) {
           Object.keys(guiBounds).forEach(function (name) {
@@ -918,6 +921,15 @@
         mount('net.minecraft.client.gui.GuiTextField','setFocused',nativeSetFocused,'native text-field focus');
       }
       if (typeof bridge.lookup('nmcg_GuiTextField') === 'function') {
+        var setText = bridge.lookup('nmcg_GuiTextField_setText');
+        var getText = bridge.lookup('nmcg_GuiTextField_getText');
+        if (typeof setText === 'function' && typeof javaString === 'function') mount('net.minecraft.client.gui.GuiTextField', 'setText', function (field, text) {
+          return setText(field, typeof text === 'string' ? javaString(text) : text);
+        });
+        if (typeof getText === 'function' && typeof decodeNativeString === 'function') mount('net.minecraft.client.gui.GuiTextField', 'getText', function (field) {
+          var text = getText(field);
+          return typeof text === 'string' ? text : decodeNativeString(text);
+        });
         mount('net.minecraft.client.gui.GuiTextField', 'setTextColor', function (field, color) {
           field.$enabledColor = color;
         }, 'native text color');

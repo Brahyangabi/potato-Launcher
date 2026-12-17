@@ -24803,6 +24803,11 @@
         if (format.called && format.value != null) return receiver.append(format.value);
       }
 
+      if (owner === 'net.minecraft.client.gui.GuiTextField' && receiver &&
+          ['getText', 'setText'].includes(client.translate(spec.name)) && client.has(owner, spec.name)) {
+        return client.call(owner, spec.name, args, receiver, spec.desc).value;
+      }
+
       // TeaVM's virtual font methods take a Java String, not the interpreter's JS string.
       if (owner === 'net.minecraft.client.gui.FontRenderer' && typeof receiver?.$drawString === 'function' &&
           spec.desc.startsWith('(Ljava/lang/String;') && ['drawString', 'drawStringWithShadow', 'getStringWidth'].includes(client.translate(spec.name))) {
@@ -25503,6 +25508,10 @@
           throw miss(owner, attempt.name, desc, 'client field (' + name + ')');
         }
         return obj[name];
+      },
+      writeInheritedClientField(obj, name, value, owner) {
+        const base = nativeSuperclassOwners.get(obj);
+        return !!base && client.writeField(String(owner || '').startsWith('net.minecraft.') ? owner : base, obj, name, value);
       },
       putField: (obj, name, desc, value, owner) => {
         if (!obj) return;
@@ -28718,6 +28727,7 @@
           const obj = unwrap(receiver);
           if (obj && obj.$fields) {
             if (dotted(owner) === 'net.minecraftforge.common.ticket.SimpleTicket' && name === 'isValid' && desc === 'Z') { obj.valid = !!unwrap(value); return; }
+            if (!obj.$fields.has(name) && self.runtime?.writeInheritedClientField?.(obj, name, unwrap(value), dotted(owner))) return;
             obj.$fields.set(name, unwrap(value)); return;
           }
           const added = self.nativeAddedField(obj, name, desc, owner);
@@ -30437,6 +30447,10 @@
    * field, which is worse than a named error.
    */
   module.exports = new Map([
+    ['net.minecraft.client.gui.GuiTextField#x', 'xPosition1'],
+    ['net.minecraft.client.gui.GuiTextField#y', 'yPosition0'],
+    ['net.minecraft.client.gui.GuiTextField#width', 'width23'],
+    ['net.minecraft.client.gui.GuiTextField#height', 'height25'],
     ['net.minecraft.client.renderer.RenderItem#zLevel', 'zLevel0'],
     ['net.minecraft.client.gui.GuiButton#width', 'width19'],
     ['net.minecraft.client.gui.GuiButton#height', 'height21'],

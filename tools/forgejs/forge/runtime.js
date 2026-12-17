@@ -3190,6 +3190,11 @@ function createRuntime(opts = {}) {
       if (format.called && format.value != null) return receiver.append(format.value);
     }
 
+    if (owner === 'net.minecraft.client.gui.GuiTextField' && receiver &&
+        ['getText', 'setText'].includes(client.translate(spec.name)) && client.has(owner, spec.name)) {
+      return client.call(owner, spec.name, args, receiver, spec.desc).value;
+    }
+
     // TeaVM's virtual font methods take a Java String, not the interpreter's JS string.
     if (owner === 'net.minecraft.client.gui.FontRenderer' && typeof receiver?.$drawString === 'function' &&
         spec.desc.startsWith('(Ljava/lang/String;') && ['drawString', 'drawStringWithShadow', 'getStringWidth'].includes(client.translate(spec.name))) {
@@ -3890,6 +3895,10 @@ function createRuntime(opts = {}) {
         throw miss(owner, attempt.name, desc, 'client field (' + name + ')');
       }
       return obj[name];
+    },
+    writeInheritedClientField(obj, name, value, owner) {
+      const base = nativeSuperclassOwners.get(obj);
+      return !!base && client.writeField(String(owner || '').startsWith('net.minecraft.') ? owner : base, obj, name, value);
     },
     putField: (obj, name, desc, value, owner) => {
       if (!obj) return;
