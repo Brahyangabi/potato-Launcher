@@ -32,51 +32,6 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
 });
 
 {
-    const native = createClientBindings({ srg: srgModule.fromJson(fs.readFileSync(path.join(ROOT, 'tools/forgejs/data/mcp-1.12.2.json'), 'utf8')) });
-    const specialRuntime = createRuntime({ client: native });
-    let nativeFocus = 0, virtualFocus = 0;
-    native.mount('net.minecraft.client.gui.GuiTextField', 'setFocused', (receiver, focused) => { nativeFocus++; receiver.$isFocused = focused; });
-    const field = { $jar: 'fixture.GuiTextField', $isFocused: 0, $setFocused() { virtualFocus++; } };
-    const screen = { $guiLeft: 42, $guiTop: 17, $xSize: 176, $ySize: 166, $mc1: {}, $width7: 427, $height10: 240 };
-    const inventory = 'net.minecraft.client.renderer.InventoryEffectRenderer';
-    check('inventory effect renderer geometry comes from its native GuiContainer fields',
-        call(inventory, 'getGuiLeft', '()I', [], screen) === 42 && call(inventory, 'getGuiTop', '()I', [], screen) === 17 &&
-        call(inventory, 'getXSize', '()I', [], screen) === 176 && call(inventory, 'getYSize', '()I', [], screen) === 166);
-    check('inventory effect renderer inherits native GuiScreen field spellings', specialRuntime.getField(screen, 'field_146297_k', 'Lnet/minecraft/client/Minecraft;', inventory) === screen.$mc1 && specialRuntime.getField(screen, 'width', 'I', inventory) === 427 && specialRuntime.getField(screen, 'height', 'I', inventory) === 240);
-    const colorField = { $enabledColor: 0 };
-    const colorResult = specialRuntime.invoke({ kind: 'invokevirtual', owner: 'net.minecraft.client.gui.GuiTextField', name: 'func_146193_g', desc: '(I)V', receiver: colorField, args: [0xff112233] });
-    check('JEI search text color updates the native GuiTextField backing field', colorResult === undefined && colorField.$enabledColor === (0xff112233 | 0));
-    const cameraModel = {}, camera = 'net.minecraftforge.client.ForgeHooksClient';
-    check('Forge camera transforms leaves vanilla native baked models unchanged', call(camera, 'handleCameraTransforms', '(Lnet/minecraft/client/renderer/block/model/IBakedModel;Lnet/minecraft/client/renderer/block/model/ItemCameraTransforms$TransformType;Z)Lnet/minecraft/client/renderer/block/model/IBakedModel;', [cameraModel, null, false]) === cameraModel);
-    const model = {}, stack = {}, modelCalls = [];
-    native.mount('net.minecraft.client.renderer.RenderItem', 'renderItem0', (receiver, ...args) => { modelCalls.push([receiver, ...args]); });
-    const renderer = { $itemModelMesher: {} };
-    specialRuntime.invoke({ kind: 'invokevirtual', owner: 'net.minecraft.client.renderer.RenderItem', name: 'func_191961_a', desc: '(Lnet/minecraft/client/renderer/block/model/IBakedModel;Lnet/minecraft/item/ItemStack;)V', receiver: renderer, args: [model, stack] });
-    check('JEI RenderItem model overload delegates to the native item/model renderer', modelCalls.length === 1 && modelCalls[0][0] === renderer && modelCalls[0][1] === stack && modelCalls[0][2] === model);
-    check('vanilla Item font renderer defaults to null so JEI falls back to Minecraft', call('net.minecraft.item.Item', 'getFontRenderer', '(Lnet/minecraft/item/ItemStack;)Lnet/minecraft/client/gui/FontRenderer;', [stack], {}) === null);
-    const boxed = [];
-    const nativeFontRuntime = createRuntime({ srg: srgModule.fromJson(fs.readFileSync(path.join(ROOT, 'tools/forgejs/data/mcp-1.12.2.json'), 'utf8')), nativeArgument: (type, value) => { boxed.push([type, value]); return { $characters: { data: [value.charCodeAt(0)] } }; } });
-    class NativeFont {}
-    NativeFont.$meta = {};
-    const font = new NativeFont(), drawn = [];
-    font.$drawString = function (text, x, y, color, shadow) { drawn.push([text, x, y, color, shadow]); };
-    nativeFontRuntime.invoke({ owner: 'net.minecraft.client.gui.FontRenderer', name: 'func_175065_a', desc: '(Ljava/lang/String;FFIZ)I', receiver: font, args: ['x', 1, 2, 3, 1], kind: 'invokevirtual' });
-    check('native FontRenderer virtual draws box JVM strings before TeaVM reads them', boxed.length === 1 && boxed[0][0] === 'Ljava/lang/String;' && drawn[0][0].$characters.data[0] === 120 && drawn[0][4] === 1);
-    const glOwner = 'net.minecraft.client.renderer.GlStateManager', glCalls = [];
-    native.mount(glOwner, 'blendFunc', (_, ...args) => glCalls.push(['blend', ...args]));
-    native.mount(glOwner, 'tryBlendFuncSeparate', (_, ...args) => glCalls.push(['separate', ...args]));
-    const factor = (kind, name) => specialRuntime.getStatic(glOwner + '$' + kind + 'Factor', name, 'Lnet/minecraft/client/renderer/GlStateManager$' + kind + 'Factor;');
-    const source = factor('Source', 'SRC_ALPHA'), dest = factor('Dest', 'ONE_MINUS_SRC_ALPHA'), one = factor('Source', 'ONE'), zero = factor('Dest', 'ZERO');
-    const sref = 'Lnet/minecraft/client/renderer/GlStateManager$SourceFactor;', dref = 'Lnet/minecraft/client/renderer/GlStateManager$DestFactor;';
-    specialRuntime.invoke({ kind: 'invokestatic', owner: glOwner, name: 'func_187428_a', desc: '(' + sref + dref + sref + dref + ')V', args: [source, dest, one, zero] });
-    specialRuntime.invoke({ kind: 'invokestatic', owner: glOwner, name: 'func_187401_a', desc: '(' + sref + dref + ')V', args: [source, dest] });
-    check('vanilla GlStateManager blend enums retain identities and delegate their GL factors', source === factor('Source', 'SRC_ALPHA') && source.name() === 'SRC_ALPHA' && source.factor === 770 && glCalls[0].join(',') === 'separate,770,771,1,0' && glCalls[1].join(',') === 'blend,770,771');
-    const mesher = renderer.$itemModelMesher;
-    check('native RenderItem exposes its backing ItemModelMesher for JEI',
-        call('net.minecraft.client.renderer.RenderItem', 'func_175037_a', '()Lnet/minecraft/client/renderer/ItemModelMesher;', [], renderer) === mesher);
-    specialRuntime.invoke({ kind: 'invokespecial', owner: 'net.minecraft.client.gui.GuiTextField', name: 'func_146195_b', desc: '(Z)V', receiver: field, args: [1] });
-    specialRuntime.invoke({ kind: 'invokevirtual', owner: 'net.minecraft.client.gui.GuiTextField', name: 'func_146195_b', desc: '(Z)V', receiver: field, args: [0] });
-    check('explicit native superclass calls bypass the JAR virtual GUI slot', nativeFocus === 1 && field.$isFocused === 1 && virtualFocus === 1);
     const maps = 'com.google.common.collect.Maps';
     const original = call(maps, 'newLinkedHashMap', '()Ljava/util/LinkedHashMap;');
     original.put('second', 2);
@@ -97,47 +52,6 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
 
 {
     const assert = require('node:assert/strict');
-    check('Integer.compare is signed and does not subtract overflowing values', call('java.lang.Integer', 'compare', '(II)I', [-2147483648, 2147483647]) === -1 && call('java.lang.Integer', 'compare', '(II)I', [1, 1]) === 0);
-    const token = call('java.lang.Class', 'forName', '(Ljava/lang/String;)Ljava/lang/Class;', ['java.lang.String']);
-    check('assertions are disabled for hosted classes by default', call('java.lang.Class', 'desiredAssertionStatus', '()Z', [], token) === false);
-    const fastChars = 'it.unimi.dsi.fastutil.chars.', fastInts = 'it.unimi.dsi.fastutil.ints.';
-    const chars = runtime.newObject(fastChars + 'Char2ObjectOpenHashMap'); runtime.construct(chars, fastChars + 'Char2ObjectOpenHashMap', '()V', []);
-    const cmap = chars.$instance; cmap.put(97, 'a'); cmap.put(98, 'b');
-    const intSet = runtime.newObject(fastInts + 'IntOpenHashSet'); runtime.construct(intSet, fastInts + 'IntOpenHashSet', '(I)V', [2]);
-    const set = intSet.$instance; set.add(3); set.add(1); set.add(3);
-    check('fastutil char maps and int sets preserve primitive keys and Java return types', cmap.get(97) === 'a' && cmap.get(99) === null && cmap.entrySet().iterator().next().getKey().charValue() === 97 && [...cmap.values()].join(',') === 'a,b' && set.iterator().nextInt() === 3 && set.toIntArray().join(',') === '3,1' && set.$javaClass === fastInts + 'IntOpenHashSet');
-    const intList = runtime.newObject(fastInts + 'IntArrayList'); runtime.construct(intList, fastInts + 'IntArrayList', '(I)V', [2]);
-    intList.$instance.add(4); intList.$instance.add(3);
-    check('fastutil set addAll accepts an IntList despite its set(index,value) method', set.addAll(intList.$instance) && set.contains(4) && set.contains(3));
-    check('fastutil retainAll and removeAll iterate lists without confusing set(index,value)', set.retainAll(intList.$instance) && !set.contains(1) && set.removeAll(intList.$instance) && set.isEmpty());
-    const collectionList = new runtime.jdkClasses['java.util.ArrayList']();
-    const listInput = { iterator() { return new runtime.jdkClasses['java.util.ArrayList']([3, 4]).iterator(); } };
-    check('Java list addAll accepts an iterator-only collection and returns whether it changed', collectionList.addAll(listInput) && JSON.stringify(collectionList.items) === '[3,4]' && !collectionList.addAll({ iterator() { return new runtime.jdkClasses['java.util.ArrayList']().iterator(); } }));
-    check('Java list removeAll accepts an iterator-only collection', collectionList.removeAll(listInput) && collectionList.isEmpty());
-    const identityBacking = new runtime.jdkClasses['java.util.IdentityHashMap']();
-    const backed = call('java.util.Collections', 'newSetFromMap', '(Ljava/util/Map;)Ljava/util/Set;', [identityBacking]);
-    check('Collections.newSetFromMap is a live set view over an empty map', backed.add('a') && !backed.add('a') && identityBacking.get('a') === true && backed.contains('a') && backed.remove('a') && !identityBacking.containsKey('a'));
-    identityBacking.put('x', true);
-    assert.throws(() => call('java.util.Collections', 'newSetFromMap', '(Ljava/util/Map;)Ljava/util/Set;', [identityBacking]), { $throwable: 'java.lang.IllegalArgumentException' });
-    const readonlySource = new runtime.jdkClasses['java.util.ArrayList']([8, 9]);
-    const readonlyList = call('java.util.Collections', 'unmodifiableList', '(Ljava/util/List;)Ljava/util/List;', [readonlySource]);
-    const copied = new runtime.jdkClasses['java.util.ArrayList']();
-    call('java.util.List', 'addAll', '(Ljava/util/Collection;)Z', [readonlyList], copied);
-    check('Java List.addAll copies the contents of a runtime unmodifiable collection wrapper', JSON.stringify(copied.items) === '[8,9]');
-    const dequeHolder = runtime.newObject('java.util.ArrayDeque'); runtime.construct(dequeHolder, 'java.util.ArrayDeque', '(I)V', [128]); const deque = dequeHolder.$instance;
-    call('java.util.ArrayDeque', 'add', '(Ljava/lang/Object;)Z', ['a'], deque); call('java.util.ArrayDeque', 'add', '(Ljava/lang/Object;)Z', ['b'], deque);
-    check('ArrayDeque supports FIFO remove and rejects null', call('java.util.ArrayDeque', 'remove', '()Ljava/lang/Object;', [], deque) === 'a' && deque.poll() === 'b' && deque.poll() === null && runtime.isInstance(deque, 'java.util.Deque'));
-    assert.throws(() => deque.add(null), { $throwable: 'java.lang.NullPointerException' });
-    const duration = call('java.time.Duration', 'ofHours', '(J)Ljava/time/Duration;', [2n]);
-    check('java.time.Duration converts long hours and seconds to milliseconds', call('java.time.Duration', 'toMillis', '()J', [], duration) === 7200000n && call('java.time.Duration', 'ofSeconds', '(J)Ljava/time/Duration;', [3n]).toMillis() === 3000n);
-    const setA = new runtime.jdkClasses['java.util.HashSet'](); setA.add('a'); setA.add('b');
-    const setB = new runtime.jdkClasses['java.util.HashSet'](); setB.add('b'); setB.add('a');
-    check('Java Set.equals compares contents independent of insertion order', call('java.util.Set', 'equals', '(Ljava/lang/Object;)Z', [setB], setA) && setA.hashCode() === setB.hashCode());
-    const empty = call(fastChars + 'Char2ObjectMaps', 'emptyMap', '()Lit/unimi/dsi/fastutil/chars/Char2ObjectMap;');
-    assert.throws(() => empty.put(99, 'c'), { $throwable: 'java.lang.UnsupportedOperationException' });
-    const nonNull = { values: [3, 1, 2], iterator() { return new runtime.jdkClasses['java.util.ArrayList'](this.values).iterator(); }, set(index, value) { this.values[index] = value; } };
-    call('net.minecraft.util.NonNullList', 'sort', '(Ljava/util/Comparator;)V', [{ compare: (a, b) => a - b }], nonNull);
-    check('NonNullList default sorting invokes the comparator and writes back through List.set', JSON.stringify(nonNull.values) === '[1,2,3]');
     const mapDesc = 'Ljava/util/Map;', obj = 'Ljava/lang/Object;';
     const collections = (name, desc, ...args) => call('java.util.Collections', name, desc, args);
     const singleton = collections('singletonMap', '(' + obj.repeat(2) + ')' + mapDesc, null, null);
@@ -223,15 +137,8 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
     assert.throws(() => call(set, 'copyOf', '([Ljava/lang/Object;)' + desc(set), [[null]]), { $throwable: 'java.lang.NullPointerException' });
     const object = { $javaClass: 'fixture.Example' };
     const id = call('java.lang.System', 'identityHashCode', '(Ljava/lang/Object;)I', [object]);
-  check('Object.toString uses the Java class name and stable identity hash',
-      call('java.lang.Object', 'toString', '()Ljava/lang/String;', [], object) === 'fixture.Example@' + id.toString(16));
-  class NativeFormatting {}
-  NativeFormatting.$meta = { name: 'net.minecraft.util.text.TextFormatting' };
-  const formattingClient = createClientBindings({ srg: srgModule.fromJson(fs.readFileSync(path.join(ROOT, 'tools/forgejs/data/mcp-1.12.2.json'), 'utf8')) });
-  formattingClient.mount('net.minecraft.util.text.TextFormatting', 'toString', () => '§r');
-  const formattingRuntime = createRuntime({ client: formattingClient });
-  check('Object.toString dispatches to a native subclass override such as TextFormatting',
-      formattingRuntime.invoke({ kind: 'invokevirtual', owner: 'java.lang.Object', name: 'toString', desc: '()Ljava/lang/String;', receiver: new NativeFormatting(), args: [] }) === '§r');
+    check('Object.toString uses the Java class name and stable identity hash',
+        call('java.lang.Object', 'toString', '()Ljava/lang/String;', [], object) === 'fixture.Example@' + id.toString(16));
 }
 
 {
@@ -715,16 +622,6 @@ check('String.hashCode matches Java for "abc"',
     call('java.lang.String', 'hashCode', '()I', [], 'abc') === 97 * 31 * 31 + 98 * 31 + 99);
 check('String.format handles %s and %d', call('java.lang.String', 'format', '(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;',
     ['%s has %d', 'apple', 3]) === 'apple has 3');
-check('String.format unwraps a Java varargs array for JEI sprite paths', (() => {
-    const format = args => call('java.lang.String', 'format', '(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;', args);
-    const sprite = 'textures/gui/sprites/icons/arrow_previous.png';
-    return format(['%s:%s', 'jei', sprite]) === 'jei:' + sprite
-        && format(['%s:%s', ['jei', sprite]]) === 'jei:' + sprite
-        && format(['%s:%s', { data: ['jei', sprite] }]) === 'jei:' + sprite
-        && format(['%s/%s%s', ['textures/gui/sprites', 'icons/arrow_previous', '.png']]) === sprite
-        && format(['%s/%s%s', { data: ['textures/gui/sprites', 'icons/arrow_previous', '.png'] }]) === sprite
-        && format(['%s%n%%', 'line']) === 'line\n%';
-})());
 check('Math.max/min are bound', call('java.lang.Math', 'max', '(II)I', [3, 9]) === 9
     && call('java.lang.Math', 'min', '(II)I', [3, 9]) === 3);
 check('System.currentTimeMillis is a clock', typeof call('java.lang.System', 'currentTimeMillis', '()J') === 'number');
@@ -741,35 +638,11 @@ check('StringBuilder appends and stringifies', (() => {
     sb.append('a').append(1);
     return sb.toString() === 'a1';
 })());
-check('StringBuilder.append(Object) uses TextFormatting control string from TeaVM UTF-16 storage', (() => {
-    class NativeFormatting {}
-    NativeFormatting.$meta = { name: 'net.minecraft.util.text.TextFormatting' };
-    const formatting = new NativeFormatting();
-    formatting.$controlString = { $characters: { data: Uint16Array.from([0x00a7, 0x7c]) } };
-    const sb = new (require('../tools/forgejs/forge/jdk').JavaStringBuilder)();
-    sb.append(formatting);
-    return sb.toString() === '§|';
-})());
-check('String.format %s uses TeaVM TextFormatting.toString control code', (() => {
-    class NativeFormatting {}
-    NativeFormatting.$meta = { name: 'net.minecraft.util.text.TextFormatting' };
-    const formatting = new NativeFormatting();
-    formatting.$controlString = { $characters: { data: Uint16Array.from([0x00a7, 0x63]) } };
-    return call('java.lang.String', 'format', '(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;', ['%sItem', [formatting]]) === '§cItem';
-})());
 
 /* ---------- log4j, because every mod logs ---------- */
 check('LogManager.getLogger answers a logger with real methods', (() => {
     const logger = call('org.apache.logging.log4j.LogManager', 'getLogger', '(Ljava/lang/String;)Lorg/apache/logging/log4j/Logger;', ['test']);
     return logger && typeof logger.info === 'function' && logger.getName() === 'test';
-})());
-
-check('Log4j Level constants route generic Logger.log calls', (() => {
-    const owner = 'org.apache.logging.log4j.Level', desc = 'Lorg/apache/logging/log4j/Level;';
-    const warn = runtime.getStatic(owner, 'WARN', desc), error = runtime.getStatic(owner, 'ERROR', desc);
-    const logger = call('org.apache.logging.log4j.LogManager', 'getLogger', '(Ljava/lang/String;)Lorg/apache/logging/log4j/Logger;', ['level-test']);
-    call('org.apache.logging.log4j.Logger', 'log', '(' + desc + 'Ljava/lang/String;[Ljava/lang/Object;)V', [warn, 'message', ['detail']], logger);
-    return warn === runtime.getStatic(owner, 'WARN', desc) && warn.name() === 'WARN' && error.intLevel() < warn.intLevel() && logger.lines.at(-1).level === 'WARN' && logger.lines.at(-1).message.includes('detail') && call('org.apache.logging.log4j.Logger', 'isEnabled', '(' + desc + ')Z', [warn], logger) && !call('org.apache.logging.log4j.Logger', 'isEnabled', '(' + desc + ')Z', [runtime.getStatic(owner, 'DEBUG', desc)], logger);
 })());
 
 /* ---------- networking: accepted, recorded, and honestly undelivered ---------- */
@@ -1368,15 +1241,6 @@ check('and it is still a java exception, so a report can tell it apart',
         check(`Arrays range copy, fill and equals support ${kind}[]`, array[1] === zero &&
             invokeArray('equals', `([${kind}[${kind})Z`, copied, [zero, one, one]));
     }
-    const unsorted = { data: new Int32Array([10, -2, 4, 1]) };
-    invokeArray('sort', '([I)V', unsorted);
-    check('Arrays.sort int[] sorts TeaVM storage numerically in place', Array.from(unsorted.data).join(',') === '-2,1,4,10');
-    const ranged = [10, 4, 1, -2];
-    invokeArray('sort', '([III)V', ranged, 1, 3);
-    check('Arrays.sort range preserves elements outside the range', ranged.join(',') === '10,1,4,-2');
-    const floats = [NaN, 0, -0, -1];
-    invokeArray('sort', '([D)V', floats);
-    check('Arrays.sort puts negative zero before positive zero and NaN last', floats[0] === -1 && Object.is(floats[1], -0) && Object.is(floats[2], 0) && Number.isNaN(floats[3]));
     const obj = {};
     const objects = invokeArray('copyOf', '([Ljava/lang/Object;I)[Ljava/lang/Object;', [obj], 2);
     check('Object array copying preserves references and pads with null', objects[0] === obj && objects[1] === null);
@@ -1415,9 +1279,8 @@ check('and it is still a java exception, so a report can tell it apart',
 {
     const { createFluids } = require('../tools/forgejs/forge/fluids');
     const makeNBT = (data = {}) => ({ data });
-    const nativeBlocks = new Map();
     const fluidRuntime = createFluids({
-        block: name => { if (!nativeBlocks.has(name)) nativeBlocks.set(name, { name }); return nativeBlocks.get(name); }, translate: key => `localized:${key}`, rarity: () => 'common',
+        block: name => ({ name }), translate: key => `localized:${key}`, rarity: () => 'common',
         nbt: (tag, method, desc, args = []) => {
             const [key, value] = args;
             if (method === 'copy') return makeNBT(structuredClone(tag.data));
@@ -1432,19 +1295,13 @@ check('and it is still a java exception, so a report can tell it apart',
     const { WATER, LAVA } = fluidRuntime.fields[base + 'FluidRegistry'];
     check('vanilla fluids retain native block links, properties, and translation keys', WATER.getBlock().name === 'WATER' &&
         LAVA.getTemperature() === 1300 && LAVA.getLuminosity() === 15 && WATER.getLocalizedName() === 'localized:tile.water.name');
-    check('default fluid names expose the namespace used by ingredient helpers', registry.getDefaultFluidName(WATER) === 'water' && registry.getDefaultFluidName(LAVA) === 'lava');
-    check('fluid registry resolves native blocks and ignores unrelated blocks', registry.lookupFluidForBlock(WATER.getBlock()) === WATER && registry.lookupFluidForBlock(LAVA.getBlock()) === LAVA && registry.lookupFluidForBlock({}) === null);
-    const flowingWater = { name: 'FLOWING_WATER' }; nativeBlocks.set('FLOWING_WATER', flowingWater);
-    check('fluid registry resolves flowing water without treating ordinary blocks as fluids', registry.lookupFluidForBlock(flowingWater) === WATER && registry.lookupFluidForBlock({}) === null);
     const view = registry.getRegisteredFluids();
     const Fluid = fluidRuntime.classes[base + 'Fluid'];
     const custom = new Fluid('TestOil').setDensity(-10).setGaseous(true);
     const alternate = new Fluid('testoil');
     check('registry is live, first registration wins, and alternate stacks resolve to the default',
         registry.registerFluid(custom) && !registry.registerFluid(alternate) && registry.isFluidRegistered(alternate) &&
-        !registry.isFluidDefault(alternate) && registry.getDefaultFluidName(alternate) === 'testoil' && view.get('testoil') === custom && custom.isLighterThanAir() && custom.isGaseous());
-    const customBlock = {}; custom.setBlock(customBlock);
-    check('fluid registry resolves registered custom blocks and IFluidBlock instances', registry.lookupFluidForBlock(customBlock) === custom && registry.lookupFluidForBlock({ getFluid: () => custom }) === custom && registry.lookupFluidForBlock(null) === null);
+        !registry.isFluidDefault(alternate) && view.get('testoil') === custom && custom.isLighterThanAir() && custom.isGaseous());
     const Stack = fluidRuntime.classes[base + 'FluidStack'];
     const tag = makeNBT({ quality: 2 });
     const stack = new Stack(alternate, 750, tag);

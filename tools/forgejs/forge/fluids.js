@@ -6,8 +6,9 @@ const PREFIX = 'net.minecraftforge.fluids.';
 const NBT = 'Lnet/minecraft/nbt/NBTTagCompound;';
 const STRING = 'Ljava/lang/String;';
 
-function createFluids({ block, translate, nbt, rarity, invokeTank, invokeFluid, tankEvent }) {
+function createFluids({ block, translate, nbt, rarity, invokeTank, invokeFluid, tankEvent, activeModId = () => null }) {
   const fluids = new Map(), names = new Map(), ids = new Map();
+  const qualifiedNames = new Map(), qualifiedFluids = new Map();
   const invalid = message => { throw new JavaThrowable('java.lang.IllegalArgumentException', message); };
   class Fluid {
     constructor(name, still, flowing, overlay = null, color = -1) {
@@ -77,37 +78,35 @@ function createFluids({ block, translate, nbt, rarity, invokeTank, invokeFluid, 
       return tag;
     }
   }
-  const registerFluid = fluid => {
+  const registerFluid = (fluid, namespace = activeModId() ?? 'minecraft') => {
     if (!(fluid instanceof Fluid)) invalid('Invalid fluid');
     const name = fluid.getName();
+    const qualified = namespace + ':' + name;
+    const existing = qualifiedNames.get(fluid);
+    if (existing && existing !== qualified) invalid('Fluid already registered under ' + existing);
+    const previous = qualifiedFluids.get(qualified);
+    if (previous && previous !== fluid) qualifiedNames.delete(previous);
+    qualifiedNames.set(fluid, qualified);
+    qualifiedFluids.set(qualified, fluid);
     names.set(fluid, name);
     if (fluids.has(name)) return false;
     fluids.set(name, fluid);
     ids.set(fluid, ids.size + 1);
     return true;
   };
-  const getFluid = name => fluids.get(name) ?? null;
-  const lookupFluidForBlock = target => {
-    if (target == null) return null;
-    if (typeof target.getFluid === 'function') return target.getFluid() ?? null;
-    if (typeof target.$getFluid === 'function') return target.$getFluid() ?? null;
-    for (const fluid of fluids.values()) {
-      if (fluid.block != null && fluid.block === target) return fluid;
-      if (fluid.nativeBlock && typeof block === 'function') {
-        for (const name of [fluid.nativeBlock, 'FLOWING_' + fluid.nativeBlock]) {
-          try { if (block(name) === target) return fluid; } catch (error) { if (!error?.unbound) throw error; }
-        }
-      }
-    }
-    return null;
+  const getDefaultFluidName = fluid => {
+    const name = qualifiedNames.get(fluid);
+    if (!name) throw new JavaThrowable('java.lang.IllegalStateException', 'The fluid registry is corrupted');
+    return name;
   };
+  const getFluid = name => fluids.get(name) ?? null;
   const vanilla = name => {
     const texture = suffix => new ResourceLocation('blocks/' + name + '_' + suffix);
     const fluid = new Fluid(name, texture('still'), texture('flow'), name === 'water' ? texture('overlay') : null);
     fluid.nativeBlock = name.toUpperCase();
     fluid.unlocalizedName = 'tile.' + name;
     fluid.translationKey = 'tile.' + name + '.name';
-    registerFluid(fluid);
+    registerFluid(fluid, 'minecraft');
     return fluid;
   };
   const WATER = vanilla('water');
@@ -260,11 +259,19 @@ function createFluids({ block, translate, nbt, rarity, invokeTank, invokeFluid, 
       [voidHandler]: { INSTANCE: new EmptyFluidHandler() }, [PREFIX + 'FluidRegistry']: { WATER, LAVA }, [PREFIX + 'Fluid']: { BUCKET_VOLUME: 1000 } },
     methods: {
       [PREFIX + 'FluidRegistry']: {
-        registerFluid, getFluid, lookupFluidForBlock, getRegisteredFluids: () => registered,
+        registerFluid: fluid => registerFluid(fluid), getFluid, getDefaultFluidName,
+        getModId: stack => stack == null ? null : new ResourceLocation(getDefaultFluidName(stack.getFluid())).getNamespace(),
+        getRegisteredFluids: () => registered,
+        lookupFluidForBlock: value => {
+          if (value == null) return null;
+          if (value === block('FLOWING_WATER')) return WATER;
+          if (value === block('FLOWING_LAVA')) return LAVA;
+          for (const fluid of fluids.values()) if (fluid.getBlock() === value) return fluid;
+          return null;
+        },
         isFluidRegistered: key => typeof key === 'string' ? fluids.has(key) : key instanceof Fluid && fluids.has(key.getName()),
         isFluidDefault: fluid => fluid instanceof Fluid && getFluid(fluid.getName()) === fluid,
         getMaxID: () => ids.size, getRegisteredFluidIDs: () => registeredIds,
-        getDefaultFluidName: fluid => names.get(fluid) ?? null,
         getFluidName: entry => {
           const fluid = entry instanceof FluidStack ? entry.getFluid() : entry;
           const name = names.get(fluid);

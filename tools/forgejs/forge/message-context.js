@@ -1,4 +1,5 @@
 'use strict';
+const { JavaThrowable } = require('./java-lang');
 const OWNER = 'net.minecraftforge.fml.common.network.simpleimpl.MessageContext';
 
 class MessageContext {
@@ -12,7 +13,10 @@ class MessageContext {
     });
   }
   #getHandler(side) {
-    if (this.netHandler == null || (this.side.name ?? this.side) !== side) return null;
+    if (this.netHandler == null) return null;
+    if ((this.side.name ?? this.side) !== side) {
+      throw new JavaThrowable('java.lang.ClassCastException', `Message was not received on the ${side} side`);
+    }
     return this.netHandler;
   }
   getClientHandler() { return this.#getHandler('CLIENT'); }

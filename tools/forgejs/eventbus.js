@@ -295,12 +295,7 @@ class EventBus {
     const listeners = event.getListenerList().getListeners(this.busID);
     let index = 0;
     try {
-      for (; index < listeners.length; index++) {
-        listeners[index].invoke(event);
-        // A TeaVM-native call made by an interpreted listener may yield. The
-        // remaining listeners belong to the now-suspended frame and must wait too.
-        if (typeof this.shouldYield === 'function' && this.shouldYield()) break;
-      }
+      for (; index < listeners.length; index++) listeners[index].invoke(event);
     } catch (throwable) {
       this.exceptionHandler.handleException(this, event, listeners, index, throwable);
       throw throwable;

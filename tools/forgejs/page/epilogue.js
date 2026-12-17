@@ -2151,6 +2151,83 @@
       });
   }
 
+  C.installForgeGuiEvents = function (runtime) {
+    var prefix = 'net.minecraftforge.client.event.GuiScreenEvent$';
+    var wrapped = new WeakSet();
+    var pointer = new WeakMap();
+    var failures = new Map();
+    function post(type, fields) {
+      var screenType = fields.gui && fields.gui.constructor;
+      var failedTypes = failures.get(type);
+      if (failedTypes && failedTypes.has(screenType)) return false;
+      var previous = runtime.bus.lastFailure;
+      var result = runtime.bus.postFromClient(runtime.makeEvent(prefix + type, fields));
+      var failure = runtime.bus.lastFailure;
+      if (failure && failure !== previous) {
+        if (!failedTypes) failures.set(type, failedTypes = new Set());
+        failedTypes.add(screenType);
+        var report = window.__forgejsRun;
+        if (report) {
+          report.guiEventErrors = report.guiEventErrors || {};
+          report.guiEventErrors[type] = String(failure.error && failure.error.message || failure.error);
+        }
+      }
+      return result;
+    }
+    function input(original, type, screenOf) {
+      var native = lifecycle(original, null, function (_, args) {
+        var screen = screenOf(args);
+        if (screen.$mc1 && screen.$mc1.$currentScreen === screen) post(type + '$Post', { gui: screen });
+      });
+      return function () {
+        var screen = screenOf(arguments);
+        if (!$rt_resuming() && post(type + '$Pre', { gui: screen })) return;
+        return native.apply(this, arguments);
+      };
+    }
+    var keyboard = C.wrap('nmcg_GuiScreen_handleKeyboardInput', function (original) {
+      return input(original, 'KeyboardInputEvent', function (args) { return args[0]; });
+    });
+    var init = C.wrap('nmcg_GuiScreen_setWorldAndResolution', function (original) {
+      return lifecycle(original, function (screen) {
+        if (!wrapped.has(screen) && typeof screen.$drawScreen === 'function') {
+          var nativeDraw = screen.$drawScreen;
+          var draw = lifecycle(function (x, y, ticks, canceled) {
+            if (!canceled) return nativeDraw.call(screen, x, y, ticks);
+          }, null, function (_, args) {
+            if (!args[3]) post('DrawScreenEvent$Post', { gui: screen, x: args[0], y: args[1], ticks: args[2] });
+          });
+          var canceled = false;
+          screen.$drawScreen = function (x, y, ticks) {
+            if (!$rt_resuming()) {
+              pointer.set(screen, { x: x, y: y });
+              canceled = post('DrawScreenEvent$Pre', { gui: screen, x: x, y: y, ticks: ticks });
+            }
+            return draw(x, y, ticks, canceled);
+          };
+          if (typeof screen.$handleMouseInput === 'function') {
+            screen.$handleMouseInput = input(screen.$handleMouseInput, 'MouseInputEvent', function () { return screen; });
+          }
+          wrapped.add(screen);
+        }
+      }, function (_, args) {
+        var screen = args[0];
+        post('InitGuiEvent$Post', { gui: screen, buttons: screen.$buttonList });
+      });
+    });
+    if (init === 'wrapped') {
+      bindVirtual(C.lookup('nmcg_GuiScreen'), '$setWorldAndResolution',
+        C.lookup('nmcg_GuiScreen_setWorldAndResolution'));
+    }
+    var background = C.wrap('nmcg_GuiScreen_drawDefaultBackground', function (original) {
+      return lifecycle(original, null, function (_, args) {
+        var mouse = pointer.get(args[0]);
+        if (mouse) post('BackgroundDrawnEvent', { gui: args[0], x: mouse.x, y: mouse.y });
+      });
+    });
+    return { init: init, background: background, keyboard: keyboard };
+  };
+
   C.installForgeLifecycle = function (runtime, onTick) {
     C.clientLifecycleRuntime = runtime;
     function worldEvent(phase, value) {
@@ -2326,192 +2403,31 @@
     });
   };
 
-  // A JAR class extends a native GUI/texture class. Its bytecode overrides are
-  // named in MCP/SRG, while TeaVM calls some of them through different slots.
-  C.hostJarGui = function (holder, owner) {
-    var jar = window.__forgejsJarModule, native = {
-      'net.minecraft.client.gui.GuiScreen': 'nmcg_GuiScreen',
-      'net.minecraft.client.gui.GuiButton': 'nmcg_GuiButton',
-      'net.minecraft.client.gui.GuiTextField': 'nmcg_GuiTextField',
-      'net.minecraft.client.renderer.texture.TextureMap': 'nmcrt_TextureMap'
-    }[owner];
-    if (!jar || !native || !holder || !holder.$jar) return false;
-    var methods = {
-      'net.minecraft.client.gui.GuiScreen': [
-        ['func_73868_f', '()Z', 'doesGuiPauseGame'], ['func_73866_w_', '()V', 'initGui'],
-        ['func_73876_c', '()V', 'updateScreen'], ['func_73863_a', '(IIF)V', 'drawScreen'],
-        ['func_146274_d', '()V', 'handleMouseInput'], ['func_73864_a', '(III)V', 'mouseClicked'],
-        ['func_73869_a', '(CI)V', 'keyTyped'], ['func_146284_a', '(Lnet/minecraft/client/gui/GuiButton;)V', 'actionPerformed'],
-        ['func_146281_b', '()V', 'onGuiClosed']
-      ],
-      'net.minecraft.client.gui.GuiButton': [
-        ['func_191745_a', '(Lnet/minecraft/client/Minecraft;IIF)V', 'func_191745_a'],
-        ['func_146116_c', '(Lnet/minecraft/client/Minecraft;II)Z', 'mousePressed']
-      ],
-      'net.minecraft.client.gui.GuiTextField': [
-        ['func_146201_a', '(CI)Z', 'textboxKeyTyped'], ['func_146195_b', '(Z)V', 'setFocused'],
-        ['func_146181_i', '()Z', 'getEnableBackgroundDrawing'], ['func_146200_o', '()I', 'getWidth'],
-        ['func_146194_f', '()V', 'drawTextBox']
-      ],
-      'net.minecraft.client.renderer.texture.TextureMap': [
-        ['func_110551_a', '(Lnet/minecraft/client/resources/IResourceManager;)V', 'loadTexture0'],
-        ['func_110571_b', '(Lnet/minecraft/client/resources/IResourceManager;)V', 'loadTextureAtlas']
-      ]
-    }[owner] || [];
-    methods.forEach(function (entry) {
-      var method = entry[0], desc = entry[1], slot = '$' + entry[2];
-      var found = jar.findMethod(holder.$jar, method, desc);
-      if (found) {
-        holder[slot] = function () {
-          try { return jar.invokeJar(holder.$jar, method, desc, Array.prototype.slice.call(arguments), holder); }
-          catch (error) {
-            var run = window.__forgejsRun, list = run && (run.hostedGuiErrors || (run.hostedGuiErrors = []));
-            if (list && list.length < 20) list.push(holder.$jar + '.' + method + ': ' + String(error && error.message || error));
-            if (run && error && error.stack) { var stacks = run.hostedGuiStacks || (run.hostedGuiStacks = []); if (stacks.length < 20) stacks.push(String(error.stack)); }
-            throw error;
-          }
-        };
-      } else if (typeof holder[slot] !== 'function') {
-        var fn = C.lookup(native + '_' + entry[2]);
-        if (typeof fn === 'function') holder[slot] = function () { return fn.apply(null, [holder].concat(Array.prototype.slice.call(arguments))); };
-      }
-    });
-    if (owner === 'net.minecraft.client.renderer.texture.TextureMap') {
-      // The native terrain atlas also copies Eagler's material/color framebuffers.
-      // Forge-created atlases have no such terrain buffers, but still animate sprites.
-      holder.$tick = function () {
-        if (holder.$copyColorFramebuffer != null) return C.lookup('nmcrt_TextureMap_tick')(holder);
-        var list = holder.$listAnimatedSprites, data = list && (list.$array1?.data || list.$array1 || list.data || list);
-        var update = C.lookup('nmcrt_TextureAtlasSprite_updateAnimation');
-        if (data && typeof update === 'function') for (var i = 0; i < (list.$size0 ?? data.length); i++) {
-          if (data[i]) update(data[i]);
-        }
-      };
-    }
-    return true;
-  };
-
-  C.installForgeGui = function (runtime, report) {
-    if (C.forgeGuiHooks) return C.forgeGuiHooks;
-    var stats = C.forgeGuiHooks = {}, active = new WeakSet();
-    function post(name, fields) {
-      var event = runtime.makeEvent('net.minecraftforge.client.event.' + name, fields);
-      stats[name] = (stats[name] || 0) + 1;
-      try {
-        var canceled = C.withoutFrameBudget(function () { return runtime.bus.postFromClient(event); });
-        var failure = runtime.bus.lastFailure;
-        if (failure && failure.event === event.constructor.name && failure !== post.last) {
-          post.last = failure;
-          if (report) report(name, failure.error);
-        }
-        return canceled ? event : event;
-      } catch (error) { if (report) report(name, error); return event; }
-    }
-    function mouse(screen) {
-      var getX = C.lookup('nle_Mouse_getX'), getY = C.lookup('nle_Mouse_getY'), game = screen && screen.$mc1;
-      if (!game || !game.$displayWidth || !game.$displayHeight || typeof getX !== 'function' || typeof getY !== 'function') return [0, 0];
-      return [Math.imul(getX(), screen.$width7) / game.$displayWidth | 0,
-        screen.$height10 - (Math.imul(getY(), screen.$height10) / game.$displayHeight | 0) - 1];
-    }
-    function wrap(screen, slot, name, fields, after) {
-      var original = screen && screen[slot];
-      if (typeof original !== 'function') return false;
-      var marker = {};
-      screen[slot] = function () {
-        var args = Array.prototype.slice.call(arguments), thread = $rt_nativeThread(), state;
-        if ($rt_resuming()) {
-          var top = thread.stack[thread.stack.length - 1];
-          if (!top || top.marker !== marker) return original.apply(this, args);
-          state = thread.pop().state;
-        } else if (name) {
-          state = fields ? fields(this, args) : {};
-          if (!after) {
-            var event = post(name, state);
-            if (event.isCancelable() && event.isCanceled()) return;
-          }
-        }
-        var result = original.apply(this, args);
-        if ($rt_suspending()) { $rt_nativeThread().push({ marker: marker, state: state }); return result; }
-        if (after && name) post(name, fields ? fields(this, args) : {});
-        return result;
-      };
-      return true;
-    }
-    function attach(screen) {
-      if (!screen || active.has(screen) || typeof screen.$drawScreen !== 'function') return;
-      active.add(screen);
-      wrap(screen, '$drawScreen', 'GuiScreenEvent$DrawScreenEvent$Post', function (gui, args) {
-        return { gui: gui, x: args[0], y: args[1], ticks: args[2] };
-      }, true);
-      wrap(screen, '$initGui', 'GuiScreenEvent$InitGuiEvent$Post', function (gui) { return { gui: gui, buttons: gui.$buttonList }; }, true);
-      wrap(screen, '$handleMouseInput', 'GuiScreenEvent$MouseInputEvent$Pre', function (gui) { return { gui: gui }; }, false);
-      if (typeof screen.$drawGuiContainerForegroundLayer === 'function') {
-        wrap(screen, '$drawGuiContainerForegroundLayer', 'GuiContainerEvent$DrawForeground', function (gui, args) { return { gui: gui, x: args[0], y: args[1] }; }, true);
-      }
-      if (typeof screen.$actionPerformed === 'function') {
-        var action = screen.$actionPerformed;
-        screen.$actionPerformed = function (button) {
-          var event = post('GuiScreenEvent$ActionPerformedEvent$Pre', { gui: this, button: button, buttons: this.$buttonList });
-          if (event.isCancelable() && event.isCanceled()) return;
-          var result = action.call(this, event.button);
-          if (!$rt_suspending()) post('GuiScreenEvent$ActionPerformedEvent$Post', { gui: this, button: event.button, buttons: this.$buttonList });
-          return result;
-        };
-      }
-    }
-    var open = C.wrap('nmc_Minecraft_displayGuiScreen', function (original) {
-      return function (game, screen) {
-        if (!$rt_resuming()) {
-          var event = post('GuiOpenEvent', { gui: screen == null ? null : screen });
-          if (event.isCancelable() && event.isCanceled()) return;
-          screen = event.gui;
-          attach(screen);
-        }
-        return original.call(this, game, screen);
+  // A Forge TextureMap subclass may register as tickable before its atlas has
+  // been uploaded. This client's optimized tick assumes native stitch created
+  // the framebuffer arrays. Leave stock atlases and ready mod atlases alone.
+  if (typeof nmcrt_TextureMap_tick === 'function') {
+    C.wrap('nmcrt_TextureMap_tick', function (original) {
+      return function (atlas) {
+        if (!$rt_resuming() && atlas && atlas.$jar && atlas.$copyColorFramebuffer == null) return;
+        return original.apply(this, arguments);
       };
     });
-    var keyboard = C.wrap('nmcg_GuiScreen_handleKeyboardInput', function (original) {
-      var marker = {};
-      return function (screen) {
-        var state, thread = $rt_nativeThread();
-        if ($rt_resuming()) {
-          var top = thread.stack[thread.stack.length - 1];
-          if (!top || top.marker !== marker) return original.apply(this, arguments);
-          state = thread.pop().state;
-        } else {
-          var event = post('GuiScreenEvent$KeyboardInputEvent$Pre', { gui: screen });
-          if (event.isCancelable() && event.isCanceled()) return;
-          state = screen;
-        }
-        var result = original.apply(this, arguments);
-        if ($rt_suspending()) $rt_nativeThread().push({ marker: marker, state: state });
-        else post('GuiScreenEvent$KeyboardInputEvent$Post', { gui: state });
-        return result;
-      };
-    });
-    var background = C.wrap('nmcg_GuiScreen_drawDefaultBackground', function (original) {
-      return lifecycle(original, null, function (_, args) {
-        var screen = args[0], position = mouse(screen);
-        post('GuiScreenEvent$BackgroundDrawnEvent', { gui: screen, x: position[0], y: position[1] });
-      });
-    });
-    var game = C.lookup('nmc_Minecraft_theMinecraft');
-    if (game && game.$currentScreen) attach(game.$currentScreen);
-    stats.open = open; stats.keyboard = keyboard; stats.background = background;
-    return stats;
-  };
+    bindVirtual(nmcrt_TextureMap, '$tick', nmcrt_TextureMap_tick);
+  }
 
   C.fireTextureStitch = function (phase, atlas) {
     if (typeof C.onTextureStitch === 'function') C.onTextureStitch(phase, atlas);
   };
-  // The source splice delivers Pre before the client's sprite-map clear in both
-  // normal launches and startup-gated previews. This wrapper supplies Post.
+  // In this build loadSprites clears and populates the map internally. The
+  // atlas entry is the first stable seam after that clear and before stitching.
   C.wrap('nmcrt_TextureMap_loadTextureAtlas', function (original) {
-    return function (atlas, resources) {
-      var result = original(atlas, resources);
-      if (!$rt_suspending()) C.fireTextureStitch('Post', atlas);
-      return result;
-    };
+    return lifecycle(original, function (atlas) {
+      C.fireTextureStitch('Pre', atlas);
+      return atlas;
+    }, function (atlas) {
+      C.fireTextureStitch('Post', atlas);
+    });
   });
 
   // Opt-in while validating the native startup continuation with original JARs.
@@ -2603,18 +2519,25 @@
   };
 
   C.wrap('nmc_Minecraft_drawSplashScreen', function (original) {
-    return lifecycle(original, null, function () {
-      window.__forgejsNativeSplash = true;
-      if (window.__forgejsSplash) window.__forgejsSplash.nativeReady();
-    });
-  });
-
-  C.wrapMethod('nmcg_GuiMainMenu', '$drawScreen', function (original) {
     return function () {
       var result = original.apply(this, arguments);
-      if (!$rt_suspending() && window.__forgejsSplash) window.__forgejsSplash.titleReady();
+      if (!$rt_suspending() && !window.__forgejsNativeSplashDrawn) {
+        window.__forgejsNativeSplashDrawn = true;
+        if (window.__forgejsSplash) window.__forgejsSplash.nativeSplashDrawn();
+      }
       return result;
     };
+  });
+
+  // The first native screen can be the mandatory first-run disclaimer.
+  ['nmcg_GuiMainMenu', 'npmg_GuiScreenDisclaimer'].forEach(function (name) {
+    C.wrapMethod(name, '$drawScreen', function (original) {
+      return function () {
+        var result = original.apply(this, arguments);
+        if (!$rt_suspending() && window.__forgejsSplash) window.__forgejsSplash.titleReady();
+        return result;
+      };
+    });
   });
 
   /**

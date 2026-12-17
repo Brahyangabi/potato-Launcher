@@ -7,10 +7,40 @@ const TERRAIN='net.minecraftforge.event.terraingen.', UTIL='net.minecraftforge.c
 const STR='Ljava/lang/String;', JE='Lcom/google/gson/JsonElement;', T='Ljava/lang/reflect/Type;', OBJ='Ljava/lang/Object;';
 const ST=mc('item.ItemStack'), NB=mc('nbt.NBTTagCompound'), W=mc('world.World'), POS=mc('util.math.BlockPos'), CHUNK=mc('util.math.ChunkPos');
 const RNG='Ljava/util/Random;', SOURCE=mc('util.DamageSource'), LIVING='net.minecraft.entity.EntityLivingBase';
-function createForgeHelpers({call,items,create,terrain,ore,bus,instanceOf,classToken,field,writeField}) {
+function createForgeHelpers({call,items,create,terrain,ore,bus,instanceOf,classToken,field,writeField,fieldValue}) {
   const invoke=(v,o,n,d,...args)=>call(v,o,n,d,args);
   const event=(name,args,values)=>create(name,'('+args.join('')+')V',values);
   const post=(channel,name,args,values)=>{const value=event(name,args,values);channel().post(value);return value;};
+  function creatorModId(stack) {
+    const itemType='net.minecraft.item.Item', item=invoke(stack,'net.minecraft.item.ItemStack','func_77973_b','()'+ref(itemType));
+    const location=mc('util.ResourceLocation');
+    const namespace=key=>key==null?null:invoke(key,'net.minecraft.util.ResourceLocation','getNamespace','()'+STR);
+    const id=namespace(invoke(item,itemType,'getRegistryName','()'+location));
+    if(id!=='minecraft')return id;
+    const registryKey=(field,value)=>value==null?null:invoke(
+      fieldValue('net.minecraftforge.fml.common.registry.ForgeRegistries',field,'Lnet/minecraftforge/registries/IForgeRegistry;'),
+      'net.minecraftforge.registries.IForgeRegistry','getKey','(Lnet/minecraftforge/registries/IForgeRegistryEntry;)'+location,value);
+    if(instanceOf(item,'net.minecraft.item.ItemEnchantedBook')) {
+      const list='net.minecraft.nbt.NBTTagList', tags=invoke(undefined,'net.minecraft.item.ItemEnchantedBook','getEnchantments','('+ST+')'+ref(list),stack);
+      if(invoke(tags,list,'tagCount','()I')===1) {
+        const tag=invoke(tags,list,'getCompoundTagAt','(I)'+NB,0);
+        const enchantment=invoke(undefined,'net.minecraft.enchantment.Enchantment','getEnchantmentByID','(I)'+mc('enchantment.Enchantment'),
+          invoke(tag,'net.minecraft.nbt.NBTTagCompound','getShort','('+STR+')S','id'));
+        return namespace(registryKey('ENCHANTMENTS',enchantment))??id;
+      }
+    } else if(instanceOf(item,'net.minecraft.item.ItemPotion')||instanceOf(item,'net.minecraft.item.ItemTippedArrow')) {
+      const potion=invoke(undefined,'net.minecraft.potion.PotionUtils','getPotionFromItem','('+ST+')'+mc('potion.PotionType'),stack);
+      return namespace(registryKey('POTION_TYPES',potion))??id;
+    } else if(instanceOf(item,'net.minecraft.item.ItemMonsterPlacer')) {
+      const nbt='net.minecraft.nbt.NBTTagCompound', tag=invoke(stack,'net.minecraft.item.ItemStack','getTagCompound','()'+NB);
+      if(tag!=null) {
+        const entity=invoke(tag,nbt,'getCompoundTag','('+STR+')'+NB,'EntityTag');
+        const name=invoke(entity,nbt,'getString','('+STR+')'+STR,'id');
+        if(name) return name.includes(':')?name.split(':',1)[0].toLowerCase():id;
+      }
+    }
+    return id;
+  }
   const permitted=event=>event.getResult()!=='DENY' && event.getResult()?.$enumName!=='DENY';
   const D=TERRAIN+'DecorateBiomeEvent$Decorate', DTYPE=ref(D+'$EventType');
   const M=TERRAIN+'InitMapGenEvent', MT=mc('world.gen.MapGenBase');
@@ -84,9 +114,10 @@ function createForgeHelpers({call,items,create,terrain,ore,bus,instanceOf,classT
   Object.defineProperty(DeferredDecorator.prototype,'$javaClass',{value:deferred});parents[deferred]=[decorator];
   const constructors={[deferred]:{['('+ref(decorator)+')V']:([value])=>new DeferredDecorator(value)}};
   const {decorate,...terrainStatics}=terrainApi;
-  return {enums,parents,constructors,statics:{[TERRAIN+'TerrainGen']:terrainStatics,[UTIL+'PacketUtil']:{writeItemStackFromClientToServer:writeStack}},
+  return {creatorModId,enums,parents,constructors,statics:{[TERRAIN+'TerrainGen']:terrainStatics,[UTIL+'PacketUtil']:{writeItemStackFromClientToServer:writeStack}},
     resolve(owner,name,desc,args){
       if(owner===TERRAIN+'TerrainGen'&&name==='decorate')return ()=>decorate(desc,args);
+      if(owner===HOOK && name==='getDefaultCreatorModId' && desc==='('+ST+')'+STR) return () => creatorModId(args[0]);
       if(owner===HOOK && name==='onLivingFall' && desc==='('+ref(LIVING)+'FF)[F') return () => {
         const event=post(bus,'net.minecraftforge.event.entity.living.LivingFallEvent',[ref(LIVING),'F','F'],args);
         return event.isCanceled()?null:[event.getDistance(),event.getDamageMultiplier()];

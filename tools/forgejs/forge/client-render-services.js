@@ -25,11 +25,7 @@ class ForgeHooksClient {
   setRenderLayer(layer){this.client.layer=layer;}
   fixDomain(base,complex){const i=complex.indexOf(':');return i<0?base+complex:(i>1?complex.slice(0,i+1):'')+base+complex.slice(i+1);}
   handleCameraTransforms(model,type,leftHand){
-    const perspective=model?.handlePerspective??model?.$handlePerspective;
-    if(typeof perspective!=='function')return model;
-    const pair=perspective.call(model,type);
-    const replacement=typeof pair?.getLeft==='function'?pair.getLeft():pair?.[0];
-    const matrix=typeof pair?.getRight==='function'?pair.getRight():pair?.[1];
+    const [replacement,matrix]=model.handlePerspective(type);
     if(matrix){const m=Array.from(matrix);if(leftHand)for(let i=0;i<16;i++)if((i<4)!==(i%4===0))m[i]=-m[i];this.host.multiplyMatrix(m);}
     return replacement;
   }

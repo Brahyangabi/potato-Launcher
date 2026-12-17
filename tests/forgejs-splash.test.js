@@ -22,9 +22,14 @@ function sandbox() {
 test('Forge splash draws the original logo quad and animated Forge sprite, then hands off to the native title',async()=>{
   const {window,body,calls,frames}=sandbox();
   await new Promise(setImmediate);
-  assert.ok(body.child);
+  assert.equal(body.child,undefined,'loaded assets must not cover the native splash');
   function tick(now){const [id,fn]=frames.entries().next().value;frames.delete(id);fn(now);}
-  for (var i=0;i<8;i++) tick(i*100);
+  window.__forgejsSplash.nativeSplashDrawn();
+  tick(0);
+  assert.equal(body.child,undefined,'leave a paint for the original Mojang screen');
+  tick(16);
+  assert.ok(body.child);
+  tick(32);tick(132);
   assert.ok(calls.some(([src,...args])=>src?.endsWith('mojang.png')&&String(args)==='-256,-256,512,512'));
   assert.ok(calls.some(([src,x,y])=>src?.endsWith('forge.png')&&x===0&&y===128));
   window.__forgejsSplash.titleReady();

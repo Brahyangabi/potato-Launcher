@@ -35,47 +35,12 @@ function harness(textures, client) {
     if (spec.name === 'bindTexture') return undefined;
     return client && client[spec.name] !== undefined ? client[spec.name] : (spec.name === 'getTexture' ? null : 0);
   };
-  const shims = createShims({ invoke, log: text => logged.push(text), textures, modelLocation: value => ({ value, variant: 'inventory' }) });
+  const shims = createShims({ invoke, log: text => logged.push(text), textures });
   const location = text => ({ toString: () => text, $resourcePath: text });
   const bind = loc => shims.get('net.minecraft.client.renderer.texture.TextureManager', 'bindTexture')({
     args: [location(loc)], receiver: {}
   });
   return { calls, logged, shims, bind };
-}
-
-{
-  const h = harness(null, {}), field = { $isFocused: 0 };
-  const focus = h.shims.get('net.minecraft.client.gui.GuiTextField', 'isFocused');
-  check('the pruned GuiTextField getter reads the native backing boolean', focus({ receiver: field }) === false);
-  field.$isFocused = 1;
-  check('the GuiTextField getter observes native setFocused writes', focus({ receiver: field }) === true);
-  const color = h.shims.get('net.minecraft.client.gui.GuiTextField', 'setTextColor');
-  color({ receiver: field, args: [0xff112233] });
-  check('GuiTextField setTextColor writes the native enabledColor field', field.$enabledColor === (0xff112233 | 0));
-}
-
-{
-  const h = harness(null, {}), mesher = {};
-  const getter = h.shims.get('net.minecraft.client.renderer.RenderItem', 'getItemModelMesher');
-  check('the pruned RenderItem getter returns its native mesher', getter({ receiver: { $itemModelMesher: mesher } }) === mesher);
-}
-
-{
-  const h = harness(null, {}); const getter = h.shims.get('net.minecraft.client.Minecraft', 'getRenderPartialTicks');
-  const game = { $timer: { $field_194147_b: 0.75 }, $isGamePaused0: 0, $field_193996_ah: 0.25 };
-  check('Minecraft render partial ticks use the native timer field', getter({ receiver: game }) === 0.75);
-  game.$isGamePaused0 = 1;
-  check('paused Minecraft render partial ticks use the frozen native value', getter({ receiver: game }) === 0.25);
-}
-
-{
-  const original = {}, stack = {}, world = {}, entity = {}, game = {}, render = {}, mesher = {}, manager = {}, selected = {}, overridden = {};
-  let hit = null;
-  const h = harness(null, { applyOverride: spec => { hit = spec; return selected; }, getMinecraft: game, getRenderItem: render, getItemModelMesher: mesher, getModelManager: manager, getModel: spec => spec.receiver === manager && spec.args[0].value === selected && spec.args[0].variant === 'inventory' ? overridden : null });
-  const override = h.shims.get('net.minecraft.client.renderer.block.model.ItemOverrideList', 'handleItemState');
-  check('native override selection passes stack, world and entity through and resolves the inventory model', override({ receiver: {}, args: [original, stack, world, entity] }) === overridden && hit.args[0] === stack && hit.args[1] === world && hit.args[2] === entity);
-  const none = harness(null, { applyOverride: null });
-  check('an empty native override list returns the original baked model', none.shims.get('net.minecraft.client.renderer.block.model.ItemOverrideList', 'handleItemState')({ receiver: {}, args: [original, stack, world, entity] }) === original && none.calls.length === 1);
 }
 
 /* ---------- the ordinary case: the client already has it ---------- */

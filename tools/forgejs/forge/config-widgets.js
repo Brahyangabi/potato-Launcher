@@ -8,15 +8,7 @@ const ref=n=>'L'+n.replace(/\./g,'/')+';', LOC=ref('net.minecraft.util.ResourceL
 const texture='net.minecraft.client.renderer.texture.TextureManager';
 const colors=Object.assign([0,170,43520,43690,11141120,11141290,16755200,11184810,5592405,5592575,5635925,5636095,16733525,16733695,16777045,16777215,
   0,42,10752,10794,2752512,2752554,2763264,2763306,1381653,1381695,1392405,1392447,4134165,4134207,4144917,4144959],{$javaClass:'[I'});
-function nativeItems(value) {
-  if(value==null)return [];
-  if(value instanceof Set||Array.isArray(value))return value;
-  if(value.items)return value.items;
-  if(value.$get2&&value.$size){const n=value.$size();return Array.from({length:n},(_,i)=>value.$get2(i));}
-  if(typeof value.iterator==='function'){const out=[],it=value.iterator();while(it.hasNext())out.push(it.next());return out;}
-  return [];
-}
-function createConfigWidgets({call,field,staticField,items=nativeItems,nativeArgument=(type,value)=>value}) {
+function createConfigWidgets({call,field,staticField}) {
   const invoke=(v,o,n,d,...a)=>call(v,o,n,d,a);
   const minecraft=()=>invoke(undefined,MC,'getMinecraft','()'+ref(MC));
   const font=mc=>field(MC,mc,'field_71466_p');
@@ -25,27 +17,6 @@ function createConfigWidgets({call,field,staticField,items=nativeItems,nativeArg
   const gl=(n,d,...a)=>invoke(undefined,GL,n,d,...a);
   const bindTexture=(mc,id)=>invoke(invoke(mc,MC,'func_110434_K','()'+ref(texture)),texture,'func_110577_a','('+LOC+')V',id);
   const drawLabel=(f,text,x,y,color)=>invoke(f,FONT,'func_175063_a','('+STR+'FFI)I',text,x,y,color);
-  function gradient(z,left,top,right,bottom,start,end) {
-    invoke({$zLevel:z},'net.minecraft.client.gui.Gui','func_73733_a','(IIIIII)V',left,top,right,bottom,start,end);
-  }
-  function tooltip(stack,text,x,y,screenWidth,screenHeight,maxWidth,renderer) {
-    const lines=[];
-    for(const line of items(text)) {
-      if(line==null)continue;
-      if(maxWidth>0 && renderer && width(renderer,line)>maxWidth) {
-        const wrapped=invoke(renderer,FONT,'func_78271_c','('+STR+'I)Ljava/util/List;',line,maxWidth);
-        for(const part of items(wrapped))if(part!=null)lines.push(part);
-      } else lines.push(line);
-    }
-    if(!lines.length)return;
-    const game=minecraft(), f=renderer||font(game);
-    if(!f)return;
-    const nativeLines=lines.map(line=>nativeArgument(STR,line));
-    const list={$size:()=>nativeLines.length,$get2:i=>nativeLines[i],size:()=>nativeLines.length,get:i=>nativeLines[i]};
-    const itemRender=game?.$renderItem||{$zLevel0:0};
-    const screen={$width7:screenWidth,$height10:screenHeight,$fontRendererObj0:f,$itemRender:itemRender};
-    invoke(screen,'net.minecraft.client.gui.GuiScreen','func_146283_a','(Ljava/util/List;II)V',list,x,y);
-  }
   function rect(x,y,u,v,w,h,z) {
     const tess=invoke(undefined,TES,'func_178181_a','()'+ref(TES));
     const buffer=invoke(tess,TES,'func_178180_c','()'+ref(BUF));
@@ -175,6 +146,6 @@ function createConfigWidgets({call,field,staticField,items=nativeItems,nativeArg
     statics:{[GUI]:{getColorCode(code,lighter) {
       const index='0123456789abcdef'.indexOf(typeof code==='number'?String.fromCharCode(code):code)+(lighter?0:16);
       if(index<0)throw new JavaThrowable('java.lang.ArrayIndexOutOfBoundsException'); return colors[index];
-    },drawContinuousTexturedBox:boxOverload,drawTexturedModalRect:rect,drawGradientRect:gradient,drawHoveringText:tooltip}}};
+    },drawContinuousTexturedBox:boxOverload,drawTexturedModalRect:rect}}};
 }
 module.exports={createConfigWidgets};

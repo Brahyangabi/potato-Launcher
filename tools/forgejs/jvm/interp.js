@@ -177,6 +177,8 @@ class JsException extends Error {
  *   checkCast(value, className), isInstance(value, className)
  * }
  */
+const instructionOffsets = new WeakMap();
+
 function run(spec) {
   const insns = spec.insns || [];
   const host = spec.host || {};
@@ -188,8 +190,12 @@ function run(spec) {
   let steps = 0;
 
   /* branch targets are byte-code offsets; map them to indices once */
-  const indexAt = new Map();
-  insns.forEach((insn, i) => indexAt.set(insn.pc, i));
+  let indexAt = instructionOffsets.get(insns);
+  if (!indexAt) {
+    indexAt = new Map();
+    insns.forEach((insn, i) => indexAt.set(insn.pc, i));
+    instructionOffsets.set(insns, indexAt);
+  }
 
   const need = name => function () {
     throw new Error('interpreter: ' + name + ' is not implemented yet');
@@ -253,8 +259,6 @@ function run(spec) {
     'java.lang.IllegalArgumentException': 'java.lang.RuntimeException',
     'java.lang.IllegalStateException': 'java.lang.RuntimeException',
     'java.lang.NullPointerException': 'java.lang.RuntimeException',
-    'java.io.IOException': 'java.lang.Exception',
-    'java.io.FileNotFoundException': 'java.io.IOException',
     'java.lang.Exception': 'java.lang.Throwable',
     'java.lang.Error': 'java.lang.Throwable'
   };
@@ -438,13 +442,11 @@ function run(spec) {
           /* ---------- fields ---------- */
           else if (op === 0xb2 || op === 0xb4) {
             const { owner, name, desc } = insn.ref;
-            const target = op === 0xb4 ? pop() : undefined;
-            if (op === 0xb4 && target == null && !String(owner).replace(/\//g, '.').startsWith('net.minecraft.')) throw new JsException({ $throwable: 'java.lang.NullPointerException' });
-            const value = coerce(op === 0xb2 ? host.getStatic(owner, name, desc) : host.getField(target, name, desc, owner), desc);
+            const value = coerce(op === 0xb2 ? host.getStatic(owner, name, desc) : host.getField(pop(), name, desc, owner), desc);
             if (desc === 'J' || desc === 'D') push2(value); else push(value);
           }
           else if (op === 0xb3) host.putStatic(insn.ref.owner, insn.ref.name, insn.ref.desc, pop());
-          else if (op === 0xb5) { const value = pop(); const receiver = pop(); if (receiver == null) throw new JsException({ $throwable: 'java.lang.NullPointerException' }); host.putField(receiver, insn.ref.name, insn.ref.desc, value, insn.ref.owner); }
+          else if (op === 0xb5) { const value = pop(); const receiver = pop(); host.putField(receiver, insn.ref.name, insn.ref.desc, value, insn.ref.owner); }
 
           /* ---------- calls ---------- */
           else if (op >= 0xb6 && op <= 0xb9) {
@@ -463,11 +465,6 @@ function run(spec) {
               args,
               receiver
             });
-            /* A native client call can suspend TeaVM. Unlike a compiled caller,
-             * this interpreter has no continuation frame to resume, so unwind the
-             * interpreted stack immediately; the enclosing compiled frame observes
-             * the normal TeaVM suspending flag and owns the continuation. */
-            if (typeof host.shouldYield === 'function' && host.shouldYield()) return undefined;
             const ret = insn.ref.desc.slice(insn.ref.desc.indexOf(')') + 1);
             /* A JS boolean is not a Java `int`: `Loader.isModLoaded` answers true/false,
              * and `ifne` on that value would branch for `false` too. So the return is
@@ -558,11 +555,6 @@ function coerce(value, type) {
   const t = String(type || '');
   if (value === undefined || value === null) return value;
   if (t === 'Z') return value ? 1 : 0;
-  if (t === 'Ljava/lang/String;' && value && value.$characters && value.$characters.data) {
-    const data = value.$characters.data; let text = '';
-    for (let i = 0; i < data.length; i += 4096) text += String.fromCharCode(...data.slice(i, i + 4096));
-    return text;
-  }
   /* a `char` is a numeric type in Java, so it is a code unit here. A JS string
    * method answering one character has to become its code, or `charAt(0)` would
    * read as 0 and a mod's own escaping logic would take the wrong branch. */

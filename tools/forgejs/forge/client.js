@@ -135,6 +135,17 @@ function createClientBindings(opts = {}) {
       return { found: false, name: mcp };
     },
 
+    writeField(owner, obj, member, value) {
+      if (!String(owner || '').startsWith('net.minecraft.') || !obj) return false;
+      const name = translate(member);
+      const alias = FIELD_ALIASES.get(String(owner) + '#' + name);
+      for (const candidate of alias && alias !== name ? [alias, name] : [name]) {
+        const field = '$' + candidate;
+        if (field in obj) { obj[field] = value; return true; }
+      }
+      return false;
+    },
+
     /**
      * Where to look for a client symbol nobody mounted.
      *

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../page/epilogue.js'), 'utf8');
-const hook = source.slice(source.indexOf('  C.fireTextureStitch = function'), source.indexOf('  /**\n   * Wrap a *virtual*'));
+const hook = source.slice(source.indexOf('  // Opt-in while validating'), source.indexOf('  /**\n   * Wrap a *virtual*'));
 
 (async () => {
   const trace = [], slots = [];
@@ -16,7 +16,6 @@ const hook = source.slice(source.indexOf('  C.fireTextureStitch = function'), so
       symbols.nmc_Minecraft_refreshResources(game);
       if (thread.status === 0) trace.push('renderer ready');
     },
-    nmcrt_TextureMap_loadTextureAtlas() { trace.push('atlas load'); },
     nmc_Minecraft_refreshResources() {
       if (thread.status === 0) {
         trace.push('atlas begins');
@@ -30,7 +29,7 @@ const hook = source.slice(source.indexOf('  C.fireTextureStitch = function'), so
     }
   };
   let timeoutRelease;
-  const C = { lookup: name => symbols[name], onTextureStitch(phase) { trace.push('stitch ' + phase); }, wrap(name, wrap) { symbols[name] = wrap(symbols[name]); } };
+  const C = { lookup: name => symbols[name], wrap(name, wrap) { symbols[name] = wrap(symbols[name]); } };
   vm.runInNewContext(hook, { C, window: { __forgejsNativeStartupGate: true },
     $rt_nativeThread: () => thread, $rt_resuming: () => thread.status === 2,
     $rt_suspending: () => thread.status === 1,
@@ -40,17 +39,6 @@ const hook = source.slice(source.indexOf('  C.fireTextureStitch = function'), so
     },
     setTimeout(callback) { timeoutRelease = callback; } });
   symbols.nmc_Minecraft_startGame(game);
-  trace.length = 0;
-  thread.status = 0;
-  symbols.nmcrt_TextureMap_loadTextureAtlas({});
-  assert.deepEqual(trace, ['atlas load', 'stitch Post']);
-  const plainTrace = [], plainSymbols = { nmcrt_TextureMap_loadTextureAtlas() { plainTrace.push('atlas load'); } };
-  const plainBridge = { lookup: name => plainSymbols[name], onTextureStitch(phase) { plainTrace.push('stitch ' + phase); },
-    wrap(name, wrap) { plainSymbols[name] = wrap(plainSymbols[name]); } };
-  vm.runInNewContext(hook, { C: plainBridge, window: {}, $rt_suspending: () => false });
-  plainSymbols.nmcrt_TextureMap_loadTextureAtlas({});
-  assert.deepEqual(plainTrace, ['atlas load', 'stitch Post']);
-  trace.length = 0;
   assert.equal(await C.startup.beforeResources, true);
   assert.equal(C.startup.clientThread, javaThread);
   assert.deepEqual(trace, []);

@@ -79,16 +79,6 @@ check('high priority cannot cancel a non-cancelable event', () => {
   assert.strictEqual(bus.post(new Base()), false);
 });
 
-check('a suspending listener stops dispatch without invoking later listeners', () => {
-  const bus = new EventBus();
-  const seen = [];
-  bus.shouldYield = () => seen.includes('yield');
-  bus.register(handler(Base, EventPriority.HIGH, {}, () => seen.push('yield')));
-  bus.register(handler(Base, EventPriority.LOW, {}, () => seen.push('must-wait')));
-  bus.post(new Base());
-  assert.deepStrictEqual(seen, ['yield']);
-});
-
 check('post returns false when a cancelable event is not cancelled', () => {
   const bus = new EventBus();
   bus.register(handler(Cancelable, EventPriority.NORMAL, {}, () => {}));

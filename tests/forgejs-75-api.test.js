@@ -69,7 +69,7 @@ function method(name, desc = '()V', code = [177]) { return { access: 9, name, de
 test('API discovery creates dependency containers and optional transformer strips missing interfaces, signatures and methods', () => {
   const manager = new m.ModAPIManager(), table = new d.DiscoveryIndex(), discovery = new d.ModDiscoverer(table);
   const embedded = new d.ModCandidate('embedded.jar', new Map()), undeclared = new d.ModCandidate('undeclared.jar', new Map());
-  embedded.mods = [{ modid: 'embedded' }]; undeclared.mods = [{ modid: 'client' }];
+  embedded.mods = [{ modid: 'embedded' }, { modid: 'owner' }]; undeclared.mods = [{ modid: 'client' }];
   const apiAnnotation = cat(u2(1), u2(7), u2(3), u2(8), Buffer.from('s'), u2(9),
     u2(10), Buffer.from('s'), u2(11), u2(12), Buffer.from('s'), u2(13));
   const packageInfo = build('api/package-info', [utf('RuntimeVisibleAnnotations'), utf('Lnet/minecraftforge/fml/common/API;'),
@@ -84,7 +84,7 @@ test('API discovery creates dependency containers and optional transformer strip
   const { loader, registered } = classLoader(transformer);
   manager.manageAPI(loader, discovery);
   assert.match(registered[0], /ModAPITransformer$/);
-  const mods = [embedded.mods[0]], lookup = new Map();
+  const mods = [...embedded.mods], lookup = new Map();
   manager.injectAPIModContainers(mods, lookup);
   const api = lookup.get('api');
   assert.equal(api.getName(), 'API: api');
@@ -95,7 +95,7 @@ test('API discovery creates dependency containers and optional transformer strip
   assert.deepEqual(mods, embedded.mods);
   const cls = build('fixture/Adapted', [utf('sample/Generic'), tag(7, 6), utf('java/lang/Runnable'), tag(7, 8), utf('Signature'),
     utf('Ljava/lang/Object;Lsample/Generic<Ljava/lang/String;>;Ljava/lang/Runnable;')],
-  [method('optional'), method('link', '(Lsample/Generic;)V'), method('keep')], [cat(u2(10), u4(2), u2(11))], [7, 9]);
+  [method('optional'), method('link', '(Lsample/Generic;)V'), method('reference', '()[Lsample/Generic;'), method('keep')], [cat(u2(10), u4(2), u2(11))], [7, 9]);
   const out = parse(compat(transformer.transform('fixture.Adapted', 'fixture.Adapted', cls)));
   assert.deepEqual(out.interfaces, ['java/lang/Runnable']);
   assert.deepEqual(out.methods.map(method => method.name), ['keep']);
@@ -211,7 +211,10 @@ test('browser launch discovers original class annotations without defining them,
     const runtime = createRuntime({ side }), jar = new JarModule({ files, runtime });
     runtime.useJar(jar, { deferDiscovery: true });
     const launch = runtime.hostedServices.browserLaunch.prepareLaunch(jar, [{ name: 'fixture.jar', files }], { side, log: {} });
-    assert.ok(launch.mods.some(mod => mod.modid === 'launchfixture'));
+    const discovered = launch.mods.find(mod => mod.modid === 'launchfixture');
+    assert.equal(discovered.annotation.modLanguage,'java');
+    assert.equal(discovered.annotation.useMetadata,false);
+    assert.equal(discovered.annotation.acceptableRemoteVersions,'');
     assert.equal(jar.classes.loaded.size, 0);
     assert.equal(jar.declaresMethod('fixture.LaunchMod', 'common', '()V'), true);
     assert.equal(jar.declaresMethod('fixture.LaunchMod', 'optional', '()V'), false);

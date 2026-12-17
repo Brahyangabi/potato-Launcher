@@ -48,7 +48,6 @@ test('client render caching, camera reflection, cloud lifecycle and command hook
   client.registerImageLayerSupplier('test',()=>42);assert.equal(client.getImageLayer('test'),42);
   const hooks=new r.ForgeHooksClient(client,{multiplyMatrix:m=>{matrix=m;}});hooks.setRenderPass(1);assert.equal(client.getRenderPass(),1);assert.equal(hooks.fixDomain('base/','test:name'),'test:base/name');
   const source=new Array(16).fill(1);assert.equal(hooks.handleCameraTransforms({handlePerspective:()=>[7,source]},null,true),7);assert.deepEqual(matrix.slice(0,6),[1,-1,-1,-1,-1,1]);assert.equal(source[1],1);
-  const vanilla={};assert.equal(hooks.handleCameraTransforms(vanilla,null,true),vanilla);assert.equal(hooks.handleCameraTransforms({$handlePerspective:()=>({getLeft:()=>8,getRight:()=>null})},null,false),8);
   const calls=[],cloud=new r.CloudRenderer({upload:q=>(assert.ok(q.length>0),q),draw:(_mesh,draw)=>calls.push(draw),dispose:()=>calls.push('dispose'),textureSize:()=>[128,128]});
   cloud.checkSettings({enabled:true,mode:2,distance:4,world});assert.equal(cloud.render(0,0,world,{prevPosX:0,posX:0,lastTickPosY:64,posY:64,prevPosZ:0,posZ:0}),true);assert.deepEqual(calls.map(c=>c.depthOnly),[true,false]);await cloud.onResourceManagerReload(null,()=>true);assert.equal(calls.at(-1),'dispose');
   const handler=new r.ClientCommandHandler({server:()=>null,inChat:()=>true,post:e=>(e.parameters.push('event'),false)});

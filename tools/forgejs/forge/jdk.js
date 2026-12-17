@@ -11,14 +11,6 @@
  */
 
 const { JavaThrowable } = require('./java-lang');
-function* iterableItems(other) {
-  if (other == null) return;
-  if (Array.isArray(other)) { yield* other; return; }
-  if (Array.isArray(other.items)) { yield* other.items; return; }
-  if (other.set instanceof Set) { yield* other.set; return; }
-  if (typeof other[Symbol.iterator] === 'function') { yield* other; return; }
-  if (typeof other.iterator === 'function') { const cursor = other.iterator(); while (cursor.hasNext()) yield typeof cursor.nextInt === 'function' ? cursor.nextInt() : cursor.next(); }
-}
 
 class JavaIterator {
   constructor(items, sink) {
@@ -128,19 +120,8 @@ class JavaList {
   isEmpty() { return this.items.length === 0; }
   clear() { this.items.length = 0; }
   addAll(other) {
-    if (other == null) throw new JavaThrowable('java.lang.NullPointerException');
-    const before = this.items.length;
-    for (const value of iterableItems(other)) this.items.push(value);
-    return this.items.length !== before;
-  }
-  containsAll(other) { for (const value of iterableItems(other)) if (!this.contains(value)) return false; return true; }
-  removeAll(other) {
-    const values = [...iterableItems(other)]; const before = this.items.length;
-    this.items = this.items.filter(value => !values.some(other => sameMapKey(value, other))); return this.items.length !== before;
-  }
-  retainAll(other) {
-    const values = [...iterableItems(other)]; const before = this.items.length;
-    this.items = this.items.filter(value => values.some(other => sameMapKey(value, other))); return this.items.length !== before;
+    (other && other.items ? other.items : other || []).forEach(v => this.items.push(v));
+    return true;
   }
   /* `Collection.toArray()` and `toArray(Object[])`: java returns the array it was
    * given when it is long enough (padding with nulls), a fresh one otherwise — and a
@@ -168,20 +149,11 @@ class JavaSet {
   remove(value) { return this.set.delete(value); }
   size() { return this.set.size; }
   isEmpty() { return this.set.size === 0; }
-  equals(other) {
-    if (this === other) return true;
-    if (!other || other.set instanceof Set === false) return false;
-    const values = [...other.set];
-    return this.set.size === values.length && [...this.set].every(value => values.some(item => sameMapKey(value, item)));
-  }
-  hashCode() { let result = 0; for (const value of this.set) result = (result + (typeof value?.hashCode === 'function' ? value.hashCode() : 0)) | 0; return result; }
   clear() { this.set.clear(); }
   iterator() { return new JavaIterator([...this.set], value => this.set.delete(value)); }
   addAll(other) {
-    if (other == null) throw new JavaThrowable('java.lang.NullPointerException');
-    const before = this.set.size;
-    for (const value of iterableItems(other)) this.set.add(value);
-    return this.set.size !== before;
+    (other ? [...(other.set || other)] : []).forEach(v => this.set.add(v));
+    return true;
   }
   /* how a mod turns a set into an array it indexes — 3dSkinLayers' `setupModel`
    * walks the model parts it toggles; insertion order, as java's HashSet here is
@@ -192,22 +164,6 @@ class JavaSet {
     for (let i = 0; i < array.length; i++) array[i] = i < items.length ? items[i] : null;
     return array.length >= items.length ? array : items;
   }
-}
-
-class MapBackedSet extends JavaSet {
-  constructor(backing) {
-    super(); this.backing = backing;
-    delete this.set;
-    Object.defineProperty(this, 'set', { get: () => new Set(backing.map.keys()) });
-  }
-  add(value) { return this.backing.put(value, true) == null; }
-  contains(value) { return this.backing.containsKey(value); }
-  remove(value) { return this.backing.remove(value) != null; }
-  clear() { this.backing.clear(); }
-  size() { return this.backing.size(); }
-  isEmpty() { return this.backing.isEmpty(); }
-  iterator() { return new JavaIterator([...this.set], value => this.remove(value)); }
-  addAll(other) { let changed = false; for (const value of iterableItems(other)) changed = this.add(value) || changed; return changed; }
 }
 
 class JavaEnumSet extends JavaSet {
@@ -255,30 +211,6 @@ class TObjectIntHashMap extends JavaMap {
     this.put(key, next);
     return next;
   }
-}
-
-class JavaDeque extends JavaList {
-  constructor(capacity) { super(); if (typeof capacity === 'number' && capacity < 0) throw new JavaThrowable('java.lang.IllegalArgumentException'); }
-  add(value) { if (value == null) throw new JavaThrowable('java.lang.NullPointerException'); return super.add(value); }
-  addFirst(value) { if (value == null) throw new JavaThrowable('java.lang.NullPointerException'); this.items.unshift(value); }
-  addLast(value) { this.add(value); }
-  offer(value) { return this.add(value); }
-  offerFirst(value) { if (value == null) return false; this.addFirst(value); return true; }
-  offerLast(value) { if (value == null) return false; this.addLast(value); return true; }
-  remove(value) { if (arguments.length) return super.remove(value); return this.removeFirst(); }
-  removeFirst() { if (this.isEmpty()) throw new JavaThrowable('java.util.NoSuchElementException'); return this.items.shift(); }
-  removeLast() { if (this.isEmpty()) throw new JavaThrowable('java.util.NoSuchElementException'); return this.items.pop(); }
-  poll() { return this.isEmpty() ? null : this.items.shift(); }
-  pollFirst() { return this.poll(); }
-  pollLast() { return this.isEmpty() ? null : this.items.pop(); }
-  peek() { return this.items[0] ?? null; }
-  peekFirst() { return this.peek(); }
-  peekLast() { return this.items.at(-1) ?? null; }
-  element() { if (this.isEmpty()) throw new JavaThrowable('java.util.NoSuchElementException'); return this.items[0]; }
-  getFirst() { return this.element(); }
-  getLast() { if (this.isEmpty()) throw new JavaThrowable('java.util.NoSuchElementException'); return this.items.at(-1); }
-  push(value) { this.addFirst(value); }
-  pop() { return this.removeFirst(); }
 }
 
 class JavaStack extends JavaList {
@@ -602,17 +534,6 @@ const clientText = (value, offset, length) => {
     const to = length === undefined ? value.length : from + Number(length);
     return value.slice(from, to).map(code => String.fromCharCode(code)).join('');
   }
-  // TeaVM Java strings are objects, so String(value) is not a Java conversion.
-  // TextFormatting is also a TeaVM object whose Java toString() returns its
-  // $controlString; its compiled method isn't installed as a JS .toString().
-  const units = value?.$characters?.data;
-  if (units != null) return Array.from(units, unit => String.fromCharCode(unit & 0xffff)).join('');
-  if (value && value.constructor?.$meta?.name === 'net.minecraft.util.text.TextFormatting') {
-    const code = value.$controlString;
-    if (typeof code === 'string') return code;
-    const codeUnits = code?.$characters?.data;
-    if (codeUnits != null) return Array.from(codeUnits, unit => String.fromCharCode(unit & 0xffff)).join('');
-  }
   return String(value);
 };
 
@@ -621,7 +542,7 @@ class JavaColor {
     if (args.length <= 2) {
       this.rgba = args[1] ? args[0] | 0 : (0xff000000 | args[0]);
     } else {
-      let [red, green, blue, alpha = 255] = args;
+      const [red, green, blue, alpha = 255] = args;
       if (![red, green, blue, alpha].every(value => Number.isInteger(value) && value >= 0 && value <= 255)) {
         throw new Error('java.lang.IllegalArgumentException: color component out of range');
       }
@@ -636,38 +557,6 @@ class JavaColor {
   hashCode() { return this.rgba; }
   equals(other) { return other instanceof JavaColor && this.rgba === other.rgba; }
 }
-
-class JavaPoint {
-  constructor(x = 0, y = 0) { if (typeof x === 'object' && x !== null) { y = x.y; x = x.x; } this.x = x | 0; this.y = y | 0; }
-  getX() { return this.x; } getY() { return this.y; }
-  distance(other) { const x = typeof other?.getX === 'function' ? other.getX() : other.x, y = typeof other?.getY === 'function' ? other.getY() : other.y; return Math.hypot(this.x - x, this.y - y); }
-  translate(dx, dy) { this.x += dx; this.y += dy; }
-  equals(other) { return other instanceof JavaPoint && this.x === other.x && this.y === other.y; }
-}
-class JavaRectangle {
-  constructor(x = 0, y = 0, width = 0, height = 0) {
-    if (typeof x === 'object' && x !== null) { width = x.width; height = x.height; y = x.y; x = x.x; }
-    this.x = x | 0; this.y = y | 0; this.width = width | 0; this.height = height | 0;
-  }
-  getX() { return this.x; } getY() { return this.y; } getWidth() { return this.width; } getHeight() { return this.height; }
-  getMaxX() { return this.x + this.width; } getMaxY() { return this.y + this.height; }
-  isEmpty() { return this.width <= 0 || this.height <= 0; }
-  contains(x, y) { if (typeof x === 'object' && x !== null) { y = x.y; x = x.x; } return !this.isEmpty() && x >= this.x && y >= this.y && x - this.x < this.width && y - this.y < this.height; }
-  intersects(other) { return !this.isEmpty() && !other.isEmpty() && this.x < other.x + other.width && other.x < this.x + this.width && this.y < other.y + other.height && other.y < this.y + this.height; }
-  translate(dx, dy) { this.x += dx; this.y += dy; }
-  setBounds(x, y, width, height) { this.x = x; this.y = y; this.width = width; this.height = height; }
-  union(other) { if (this.isEmpty()) return new JavaRectangle(other); if (other.isEmpty()) return new JavaRectangle(this); const x = Math.min(this.x, other.x), y = Math.min(this.y, other.y); return new JavaRectangle(x, y, Math.max(this.x + this.width, other.x + other.width) - x, Math.max(this.y + this.height, other.y + other.height) - y); }
-  equals(other) { return other instanceof JavaRectangle && this.x === other.x && this.y === other.y && this.width === other.width && this.height === other.height; }
-}
-class JavaBufferedImage {
-  constructor(width, height, type = 1) { this.width = width; this.height = height; this.type = type; this.pixels = new Int32Array(width * height); }
-  getWidth() { return this.width; } getHeight() { return this.height; } getType() { return this.type; }
-  getRGB(x, y) { return this.pixels[y * this.width + x] | 0; }
-  setRGB(x, y, width, height, data, offset = 0, scansize = width) { const values = data?.data ?? data; for (let row = 0; row < height; row++) for (let col = 0; col < width; col++) this.pixels[(y + row) * this.width + x + col] = values[offset + row * scansize + col]; }
-  getRaster() { const bytes = new Int8Array(this.pixels.buffer); return { $javaClass: 'java.awt.image.WritableRaster', getDataBuffer: () => ({ $javaClass: 'java.awt.image.DataBufferByte', getData: () => bytes }) }; }
-}
-const COLOR_VALUES = { white: 0xffffff, WHITE: 0xffffff, red: 0xff0000, RED: 0xff0000, black: 0, BLACK: 0, gray: 0x808080, GRAY: 0x808080, blue: 0x0000ff, BLUE: 0x0000ff, green: 0x00ff00, GREEN: 0x00ff00, yellow: 0xffff00, YELLOW: 0xffff00, cyan: 0x00ffff, CYAN: 0x00ffff, magenta: 0xff00ff, MAGENTA: 0xff00ff, orange: 0xffc800, ORANGE: 0xffc800, pink: 0xffafaf, PINK: 0xffafaf, darkGray: 0x404040, DARK_GRAY: 0x404040, lightGray: 0xc0c0c0, LIGHT_GRAY: 0xc0c0c0 };
-const COLOR_STATICS = Object.fromEntries(Object.entries(COLOR_VALUES).map(([key, value]) => [key, new JavaColor(value)]));
 
 class JavaStringBuilder {
   constructor(initial) {
@@ -697,8 +586,6 @@ class JavaStringBuilder {
 
 /* java.util.Objects and friends are used constantly around collections */
 const STATICS = {
-  'java.awt.Color': COLOR_STATICS,
-  'java.awt.image.BufferedImage': { TYPE_INT_RGB: 1, TYPE_INT_ARGB: 2, TYPE_INT_ARGB_PRE: 3, TYPE_INT_BGR: 4, TYPE_3BYTE_BGR: 5, TYPE_4BYTE_ABGR: 6, TYPE_4BYTE_ABGR_PRE: 7, TYPE_USHORT_565_RGB: 8, TYPE_USHORT_555_RGB: 9, TYPE_BYTE_GRAY: 10, TYPE_USHORT_GRAY: 11, TYPE_BYTE_BINARY: 12, TYPE_BYTE_INDEXED: 13, TYPE_CUSTOM: 0 },
   /* the charsets a mod names when it opens a reader or writes bytes */
   'java.nio.charset.StandardCharsets': {
     UTF_8: { $javaClass: 'java.nio.charset.Charset', name: () => 'UTF-8', toString: () => 'UTF-8', displayName: () => 'UTF-8' },
@@ -760,11 +647,6 @@ const STATICS = {
     singletonList: value => new ImmutableListView([value]),
     singleton: value => new ImmutableSetView([value]),
     singletonMap: (key, value) => new ImmutableJavaMap([[key, value]]),
-    newSetFromMap: map => {
-      if (map == null) throw new JavaThrowable('java.lang.NullPointerException');
-      if (map.size()) throw new JavaThrowable('java.lang.IllegalArgumentException');
-      return new MapBackedSet(map);
-    },
     sort: list => { list.sort(); return undefined; }
   },
   'java.text.NumberFormat': {
@@ -799,15 +681,6 @@ class JavaSemaphore {
   hasQueuedThreads() { return false; }
   getQueueLength() { return 0; }
   toString() { return 'Semaphore[' + this.permits + ']'; }
-}
-
-class JavaDuration {
-  constructor(seconds) { this.seconds = BigInt(seconds); this.$javaClass = 'java.time.Duration'; }
-  toMillis() { return this.seconds * 1000n; }
-  toSeconds() { return this.seconds; }
-  getSeconds() { return this.seconds; }
-  getNano() { return 0; }
-  equals(other) { return other instanceof JavaDuration && other.seconds === this.seconds; }
 }
 
 class JavaAtomic {
@@ -925,17 +798,6 @@ const STRING_METHODS = {
   contains: (self, needle) => self.indexOf(String(needle)) >= 0,
   equals: (self, other) => self === other,
   equalsIgnoreCase: (self, other) => typeof other === 'string' && self.toLowerCase() === other.toLowerCase(),
-  regionMatches: (self, ...args) => {
-    const ignore = args.length === 5 ? !!args.shift() : false;
-    const [offset, other, otherOffset, length] = args;
-    if (other == null) throw new JavaThrowable('java.lang.NullPointerException');
-    if (offset < 0 || otherOffset < 0 || length < 0 || offset > self.length - length || otherOffset > other.length - length) return false;
-    for (let i = 0; i < length; i++) {
-      const a = self.charCodeAt(offset + i), b = other.charCodeAt(otherOffset + i);
-      if (a !== b && (!ignore || String.fromCharCode(a).toUpperCase().toLowerCase() !== String.fromCharCode(b).toUpperCase().toLowerCase())) return false;
-    }
-    return true;
-  },
   compareTo: (self, other) => {
     const text = String(other);
     return self === text ? 0 : (self < text ? -1 : 1);
@@ -971,11 +833,68 @@ const STRING_METHODS = {
   })
 };
 
+class JavaPoint {
+  constructor(x=0,y=0) { this.$javaClass='java.awt.Point'; this.x=x|0; this.y=y|0; }
+  getX() { return this.x; }
+  getY() { return this.y; }
+  distance(other) { return Math.hypot(this.x-other.getX(),this.y-other.getY()); }
+}
+class JavaRectangle {
+  constructor(x=0,y=0,width=0,height=0) {
+    if (x instanceof JavaRectangle) ({x,y,width,height}=x);
+    Object.assign(this,{$javaClass:'java.awt.Rectangle',x:x|0,y:y|0,width:width|0,height:height|0});
+  }
+  contains(x,y) { return this.width>0 && this.height>0 && x>=this.x && y>=this.y && x<this.x+this.width && y<this.y+this.height; }
+  intersects(other) { return this.width>0 && this.height>0 && other.width>0 && other.height>0 &&
+    this.x<other.x+other.width && other.x<this.x+this.width && this.y<other.y+other.height && other.y<this.y+this.height; }
+  getMaxY() { return this.y+this.height; }
+  translate(dx,dy) {
+    const clamp=n=>Math.max(-2147483648,Math.min(2147483647,n));
+    const x=this.x+dx,y=this.y+dy;
+    this.x=clamp(x);this.y=clamp(y);
+    if(this.width>=0)this.width=clamp(this.width+x-this.x);
+    if(this.height>=0)this.height=clamp(this.height+y-this.y);
+  }
+  union(other) {
+    if(this.width<0||this.height<0)return new JavaRectangle(other);
+    if(other.width<0||other.height<0)return new JavaRectangle(this);
+    const x=Math.min(this.x,other.x), y=Math.min(this.y,other.y);
+    return new JavaRectangle(x,y,Math.min(2147483647,Math.max(this.x+this.width,other.x+other.width)-x),
+      Math.min(2147483647,Math.max(this.y+this.height,other.y+other.height)-y));
+  }
+}
+
+class JavaArrayDeque {
+  constructor() { this.items = []; this.head = 0; }
+  add(value) {
+    if (value == null) throw new JavaThrowable('java.lang.NullPointerException');
+    this.items.push(value);
+    return true;
+  }
+  size() { return this.items.length - this.head; }
+  isEmpty() { return this.size() === 0; }
+  remove() {
+    if (this.isEmpty()) throw new JavaThrowable('java.util.NoSuchElementException');
+    const value = this.items[this.head];
+    this.items[this.head++] = null;
+    if (this.head * 2 >= this.items.length) {
+      this.items = this.items.slice(this.head);
+      this.head = 0;
+    }
+    return value;
+  }
+}
+
+JavaColor.colors = Object.create(null);
+for (const [name, rgb] of Object.entries({ white: 0xffffff, gray: 0x808080, black: 0, red: 0xff0000 })) {
+  JavaColor.colors[name] = JavaColor.colors[name.toUpperCase()] = Object.freeze(Object.assign(new JavaColor(rgb), { $javaClass: 'java.awt.Color' }));
+}
+
 const CLASSES = {
-  'java.awt.Color': JavaColor,
-  'java.awt.Rectangle': JavaRectangle,
+  'java.util.ArrayDeque': JavaArrayDeque,
   'java.awt.Point': JavaPoint,
-  'java.awt.image.BufferedImage': JavaBufferedImage,
+  'java.awt.Rectangle': JavaRectangle,
+  'java.awt.Color': JavaColor,
   'java.util.concurrent.Semaphore': JavaSemaphore,
   'java.util.concurrent.locks.ReentrantLock': JavaLock,
   'java.util.concurrent.locks.ReentrantReadWriteLock': JavaLock,
@@ -993,7 +912,6 @@ const CLASSES = {
   'java.util.concurrent.ConcurrentHashMap': JavaMap,
   'java.util.ArrayList': JavaList,
   'java.util.Stack': JavaStack,
-  'java.util.ArrayDeque': JavaDeque,
   'gnu.trove.map.hash.TObjectIntHashMap': TObjectIntHashMap,
   'java.util.List': JavaList,
   'java.util.LinkedList': JavaList,
@@ -1009,25 +927,15 @@ const CLASSES = {
 
 /* static methods of JDK classes: called with no receiver */
 const STATIC_METHODS = {
-  'java.time.Duration': {
-    ofHours: hours => new JavaDuration(BigInt(hours) * 3600n),
-    ofSeconds: seconds => new JavaDuration(seconds),
-    ofMinutes: minutes => new JavaDuration(BigInt(minutes) * 60n),
-    ofMillis: milliseconds => new JavaDuration(BigInt(milliseconds) / 1000n)
-  },
   'java.lang.String': {
     format: (template, ...args) => {
-      if (args.length && args[0]?.data != null) args = Array.from(args[0].data);
-      else if (args.length === 1 && Array.isArray(args[0])) args = args[0];
       let at = 0;
-      const text = value => value == null ? 'null' : typeof value === 'object' && typeof value.$toString === 'function' ? text(value.$toString()) : clientText(value);
-      return String(template).replace(/%([sdif%n])/g, (match, kind) => {
+      return String(template).replace(/%([sdif%.])/g, (match, kind) => {
         if (kind === '%') return '%';
-        if (kind === 'n') return '\n';
         const value = args[at++];
         if (kind === 'd' || kind === 'i') return String(Math.trunc(Number(value)));
         if (kind === 'f') return Number(value).toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
-        return text(value);
+        return String(value);
       });
     },
     valueOf: value => String(value),
@@ -1044,7 +952,6 @@ const STATIC_METHODS = {
       if (value < -2147483648 || value > 2147483647) throw new Error('java.lang.NumberFormatException');
       return value === 0 ? 0 : value;
     },
-    compare: (a, b) => a < b ? -1 : a > b ? 1 : 0,
     signum: value => value < 0 ? -1 : value > 0 ? 1 : 0,
     toString: value => String(value | 0),
     toHexString: value => (value >>> 0).toString(16),
@@ -1240,5 +1147,5 @@ const GUAVA_STATIC_METHODS = {
 module.exports = {
   CLASSES, STATICS, STATIC_METHODS, GUAVA_STATIC_METHODS, STRING_METHODS, NUMBER_METHODS, BOOLEAN_METHODS, javaStringHash,
   JavaMap, JavaList, JavaSet, JavaEnumSet, JavaIterator, ImmutableListView, ImmutableSetView, ImmutableJavaMap, sameMapKey,
-  JavaDecimalFormat, JavaStringBuilder, JavaSemaphore, JavaAtomic, JavaLock, JavaColor, JavaRectangle, JavaPoint, JavaBufferedImage
+  JavaDecimalFormat, JavaStringBuilder, JavaSemaphore, JavaAtomic, JavaLock
 };
