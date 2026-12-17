@@ -425,10 +425,12 @@ group('the splice function itself puts the epilogue inside the class scope', () 
   });
   const clear = 'ju_HashMap_clear($this.$mapRegisteredSprites);';
   const gateParts = 'AAA' + clear + 'BBB' + clear + 'CCC}))';
-  check('opt-in gate installs both atlas callbacks without losing the epilogue',
+  check('gated splice installs atlas Pre callbacks without losing the epilogue',
     (gate('eagler-js-0', gateParts).match(/fireTextureStitch\("Pre",\$this\)/g) || []).length === 2 &&
     gate('eagler-js-0', gateParts).includes(EPILOGUE));
-  check('default splice does not install opt-in atlas callbacks', !fn('eagler-js-0', gateParts).includes('fireTextureStitch("Pre",$this)'));
+  check('normal splice also fires Pre so JEI initializes textures before loadComplete',
+    (fn('eagler-js-0', gateParts).match(/fireTextureStitch\("Pre",\$this\)/g) || []).length === 2 &&
+    fn('eagler-js-0', gateParts).includes(EPILOGUE));
   const noElement = vm.runInNewContext('(' + FORGEJS_SPLICE_FN + ')',
     { document: { getElementById: () => null } });
   check('untouched when the epilogue is absent', noElement('eagler-js-0', parts) === parts);

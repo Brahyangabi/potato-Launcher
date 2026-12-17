@@ -355,7 +355,7 @@ const waitFor = async (predicate, ms) => {
         const mod = R.mods?.[0] || {}, phases = mod.completedPhases || [];
         check('real JEI constructor and preInit run', !!R.log?.some(line => line.includes('ran its own <init>')) && phases.includes('preInit'), JSON.stringify({ mod, error: R.error, loadError: loadError?.stack, bootstrap: sb.__jeiBootstrapError, log: R.log }));
         if (PREINIT_ONLY) check('preInit-only stops before native resource loading and init', !phases.includes('init') && !R.error, JSON.stringify({ mod, error: R.error }));
-        else check('real JEI lifecycle completes (the JAR declares no postInit)', ['preInit','init','loadComplete'].every(phase => phases.includes(phase)) && mod.missing?.includes('postInit') && !R.error && R.unbound?.length === 0, JSON.stringify({ mod, error: R.error, loadError: loadError?.stack, bootstrap: sb.__jeiBootstrapError, log: R.log, calls: sb.__forgejsJarModule?.calls?.slice(-15) }));
+        else check('real JEI lifecycle completes (the JAR declares no postInit)', ['preInit','init','loadComplete'].every(phase => phases.includes(phase)) && mod.missing?.includes('postInit') && !R.error && !mod.error && R.unbound?.length === 0, JSON.stringify({ mod, error: R.error, loadError: loadError?.stack, bootstrap: sb.__jeiBootstrapError, log: R.log, calls: sb.__forgejsJarModule?.calls?.slice(-15) }));
         if (!PREINIT_ONLY && !R.error) {
             let textureError = null, location = null;
             try {
