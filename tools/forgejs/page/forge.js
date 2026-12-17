@@ -3220,8 +3220,26 @@
       startup.release();
       return startup.finished.then(function (ready) {
         if (!ready) { fail('client startup', startup.error || 'native client startup failed'); return run; }
-        run.initAfterClientStartup = true;
-        return finishPhases();
+        // `startGame` can finish its async continuation before the final fields are
+        // visible to a scheduled loader callback. JEI's init dereferences
+        // Minecraft.textureManager (`$renderEngine`) directly, so do not enter
+        // INIT until the native client has actually installed that object.
+        var attempts = 0;
+        function continueWhenTextureManagerExists() {
+          var game = clientInstance();
+          if (game && game.$renderEngine) {
+            run.initAfterClientStartup = true;
+            run.textureManagerReady = true;
+            return finishPhases();
+          }
+          if (++attempts >= 600) {
+            run.textureManagerReady = false;
+            fail('client startup', 'Minecraft.textureManager was not created after native startup');
+            return run;
+          }
+          return new Promise(function (resolve) { setTimeout(resolve, 50); }).then(continueWhenTextureManagerExists);
+        }
+        return continueWhenTextureManagerExists();
       });
     }
     return finishPhases();
