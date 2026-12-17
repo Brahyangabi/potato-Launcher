@@ -252,6 +252,9 @@ function makeSandbox(opts = {}) {
         var GuiIngame = function nmcg_GuiIngame() {};
         GuiIngame.$meta = { name: 'net.minecraft.client.gui.GuiIngame', superclass: Gui };
         clientScope.nmcg_GuiIngame = GuiIngame;
+        clientScope.nmcr_Tessellator_instance = { $worldRenderer: { native: 'buffer' } };
+        clientScope.nmcr_Tessellator_getInstance = function () { return null; };
+        clientScope.nmcr_Tessellator_getBuffer = function () { return null; };
 
         /* the three overloads of one java name, numbered the way TeaVM numbers them,
          * with the arities the real build has */
@@ -551,6 +554,9 @@ function waitFor(sb, predicate, ms) {
     /* The resolver itself, on the case a jar hits constantly: the jar names the
      * class it called, this build declares the method on the class that owns it. */
     const clientRuntime = rich.sb.__forgejsRuntime;
+    const tessellator = clientRuntime.invoke({ kind: 'invokestatic', owner: 'net.minecraft.client.renderer.Tessellator', name: 'getInstance', desc: '()Lnet/minecraft/client/renderer/Tessellator;', args: [] });
+    const buffer = clientRuntime.invoke({ kind: 'invokevirtual', owner: 'net.minecraft.client.renderer.Tessellator', name: 'getBuffer', desc: '()Lnet/minecraft/client/renderer/BufferBuilder;', receiver: tessellator, args: [] });
+    check('native tessellator singleton and buffer are read from their backing fields', tessellator.$worldRenderer === buffer && buffer.native === 'buffer');
     const sentinel = { $heldItemMainhand: 'the main hand', $heldItemOffhand: 'the other hand' };
     const answer = clientRuntime && clientRuntime.client.call(
         'net.minecraft.entity.player.EntityPlayer', 'getHeldItemMainhand', [], sentinel);

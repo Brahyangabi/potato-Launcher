@@ -139,7 +139,8 @@ function createCollectionDefaults(call, items, isReadOnly) {
         call(receiver, LIST, 'set', '(I' + OBJECT + ')' + OBJECT, [i, next]);
       }
     };
-    if (collection && name === 'sort' && desc === '(Ljava/util/Comparator;)V') return () => sort(receiver, args[0]);
+    if ((collection || owner === 'net.minecraft.util.NonNullList') && name === 'sort' &&
+        desc === '(Ljava/util/Comparator;)V') return () => sort(receiver, args[0]);
     return null;
   };
 }

@@ -22,6 +22,8 @@
  */
 
 const interp = require('./interp');
+const { matchesGenericType } = require('../forge/event-contracts');
+const { EventPriority } = require('../eventbus');
 const { JavaThrowable } = require('../forge/java-lang');
 const { JarClasses, defaultOf, dotted } = require('./classes');
 
@@ -314,6 +316,9 @@ class JarModule {
         args: methodArgs,
         host: this.host()
       }));
+    } catch (error) {
+      if (error && typeof error === 'object' && !error.$forgejsTrace) error.$forgejsTrace = this.getTraceFrames();
+      throw error;
     } finally {
       this.frames.pop();
       this.depth--;
@@ -413,10 +418,20 @@ class JarModule {
 
   bindNativeReceiver(receiver, owner) {
     if (!receiver || typeof receiver !== 'object') return;
+    if (!this.nativeReceiverTypes) this.nativeReceiverTypes = new WeakMap();
     const previous = this.nativeReceiverTypes.get(receiver);
     if (!previous || this.classes.chain(owner).some(cls => cls.name === previous)) {
       this.nativeReceiverTypes.set(receiver, owner);
     }
+  }
+
+  fieldOwner(owner, name, desc) {
+    const type = dotted(owner);
+    const chain = this.classes.chain(type);
+    for (const cls of chain) {
+      if (cls.fields.some(field => field.name === name && field.desc === desc && !(field.access & 8))) return cls.name;
+    }
+    return chain.length ? chain[chain.length - 1].superName : null;
   }
 
   nativeAddedField(obj, name, desc, owner) {
@@ -452,6 +467,10 @@ class JarModule {
       getField(receiver, name, desc, owner) {
         const obj = unwrap(receiver);
         if (obj && obj.$fields && obj.$fields.has(name)) return coerce(unwrap(obj.$fields.get(name)), desc);
+        if (obj && obj.$jar && self.classes.has(dotted(owner))) {
+          const fieldOwner = self.fieldOwner(owner, name, desc);
+          if (fieldOwner && fieldOwner.startsWith('net.minecraft.') && self.runtime?.getField) return coerce(unwrap(self.runtime.getField(obj, name, desc, fieldOwner)), desc);
+        }
         const added = self.nativeAddedField(obj, name, desc, owner);
         if (added) return coerce(added.fields.has(added.key) ? added.fields.get(added.key) : defaultOf(desc), desc);
         if (self.runtime && self.runtime.getField) return coerce(unwrap(self.runtime.getField(obj, name, desc, owner)), desc);
@@ -461,6 +480,14 @@ class JarModule {
         const obj = unwrap(receiver);
         if (obj && obj.$fields) {
           if (dotted(owner) === 'net.minecraftforge.common.ticket.SimpleTicket' && name === 'isValid' && desc === 'Z') { obj.valid = !!unwrap(value); return; }
+          if (obj.$fields.has(name)) { obj.$fields.set(name, unwrap(value)); return; }
+          const fieldOwner = self.fieldOwner(owner, name, desc);
+          if (fieldOwner && fieldOwner.startsWith('net.minecraft.')) {
+            if (self.runtime && self.runtime.putField) { self.runtime.putField(obj, name, desc, unwrap(value), fieldOwner); return; }
+          }
+          if (dotted(owner).startsWith('net.minecraft.')) {
+            if (self.runtime && self.runtime.putField) { self.runtime.putField(obj, name, desc, unwrap(value), owner); return; }
+          }
           obj.$fields.set(name, unwrap(value)); return;
         }
         const added = self.nativeAddedField(obj, name, desc, owner);
@@ -473,6 +500,7 @@ class JarModule {
         if (frame && spec.pc !== undefined) frame.pc = spec.pc;
         return self.invokeFromHost(spec);
       },
+      shouldYield() { return !!self.runtime?.isSuspending?.(); },
       newObject(owner) {
         owner = dotted(owner);
         if (self.classes.has(owner)) return self.instanceOf(owner);
@@ -545,33 +573,36 @@ class JarModule {
     const obj = unwrap(instance);
     if (!obj || !obj.$jar) return null;
     const shim = { $jar: obj.$jar, $instance: obj, $handlers: [] };
-    const seen = new Set();
-    for (const cls of this.classes.chain(obj.$jar)) {
-      cls.handlers.forEach(h => {
-        if (seen.has(h.name + h.desc)) return;
-        seen.add(h.name + h.desc);
-        const eventType = eventTypeFor ? eventTypeFor(h.eventType) : null;
-        if (!eventType) {
-          this.log.warn('[forgejs] ' + obj.$jar + '.' + h.name + ' listens for '
-            + h.eventType + ', which this runtime has no event class for');
-          return;
-        }
-        const fn = event => {
-          if (h.genericEventType && typeof event.getGenericType === 'function') {
-            const actual = event.getGenericType();
-            if ((actual?.$class ?? actual?.getName?.()) !== h.genericEventType) return;
-          }
-          return this.invokeJar(obj.$jar, h.name, h.desc, [event], obj);
-        };
-        fn.$subscribeEvent = {
-          eventType,
-          priority: eventType.__priority || undefined,
-          receiveCanceled: h.receiveCanceled,
-          priorityName: h.priority
-        };
-        shim[h.name] = fn;
-        shim.$handlers.push(h);
-      });
+    const seen = new Set(), handlers = [];
+    for (const cls of this.classes.chain(obj.$jar)) for (const h of cls.handlers) {
+      if (seen.has(h.name + h.desc)) continue;
+      seen.add(h.name + h.desc);
+      handlers.push(h);
+    }
+    // A Java method name may have multiple @SubscribeEvent overloads (e.g.
+    // InputHandler.onGuiKeyboardEvent(Pre) and (Post)). Keep descriptor keys
+    // for all of them so EventBus.register sees both instead of overwriting one.
+    const counts = new Map();
+    for (const h of handlers) counts.set(h.name, (counts.get(h.name) || 0) + 1);
+    for (const h of handlers) {
+      const eventType = eventTypeFor ? eventTypeFor(h.eventType) : null;
+      if (!eventType) {
+        this.log.warn('[forgejs] ' + obj.$jar + '.' + h.name + ' listens for '
+          + h.eventType + ', which this runtime has no event class for');
+        continue;
+      }
+      const fn = event => {
+        if (!matchesGenericType(event, h.genericEventType)) return;
+        return this.invokeJar(obj.$jar, h.name, h.desc, [event], obj);
+      };
+      fn.$subscribeEvent = {
+        eventType,
+        priority: eventType.__priority || EventPriority[h.priority] || EventPriority.NORMAL,
+        receiveCanceled: h.receiveCanceled,
+        priorityName: h.priority
+      };
+      shim[counts.get(h.name) > 1 ? h.name + h.desc : h.name] = fn;
+      shim.$handlers.push(h);
     }
     return shim;
   }

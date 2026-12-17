@@ -126,14 +126,16 @@ class ConfigManager {
       const id = get('modid'), name = entry.getClassName();
       if (!id || !name) throw new Error('Invalid @Config declaration');
       if (!this.classes.has(id)) this.classes.set(id, new Map());
-      this.classes.get(id).set(name, { name, id, type: get('type')?.getValue?.() ?? get('type')?.name ?? get('type') ?? 'INSTANCE', file: (get('name') ?? id) + '.cfg', category: get('category') ?? 'general' });
+      const type = get('type');
+      const typeName = type?.getValue?.() ?? type?.$enumName ?? type?.value ?? type?.name ?? type ?? 'INSTANCE';
+      this.classes.get(id).set(name, { name, id, type:typeName, file:(get('name') || id) + '.cfg', category:get('category') ?? 'general' });
     }
   }
   getModConfigClasses(id) { return [...(this.loaded.get(id) ?? [])]; }
   hasConfigForMod(id) { return !!this.loaded.get(id)?.size; }
   load(id, type) { this.sync(id, type); }
   sync(id, type) {
-    for (const entry of this.classes.get(id)?.values() ?? []) if (entry.type === (type?.name ?? type)) {
+    for (const entry of this.classes.get(id)?.values() ?? []) if (entry.type === (type?.$enumName ?? type?.name ?? type)) {
       const cls = this.host.resolveClass(entry.name);
       let config = this.configs.get(entry.file);
       if (!config) { config = this.host.config(entry.file); config.load(); this.configs.set(entry.file, config); }

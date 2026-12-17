@@ -116,6 +116,10 @@ check('parameterArray answers Class tokens',
   call('java.lang.invoke.MethodType', 'parameterArray', '()[Ljava/lang/Class;', [], type)[0].$class
   === 'net.minecraft.client.settings.KeyBinding');
 
+const region = (text, args, receiver = 'abcDEF') => call('java.lang.String', 'regionMatches', args.length === 5 ? '(ZILjava/lang/String;II)Z' : '(ILjava/lang/String;II)Z', args, receiver);
+check('String.regionMatches honors offsets, bounds and case-sensitive mode', region('', [3, 'xxDEF', 2, 3]) && !region('', [3, 'xxdef', 2, 3]) && !region('', [-1, 'abc', 0, 1]));
+check('String.regionMatches supports the ignore-case overload', region('', [1, 3, 'xxdef', 2, 3]) && !region('', [0, 3, 'xxdef', 2, 3]));
+
 /* ---------- Arrays.stream(...).anyMatch(jar lambda) ---------- */
 
 const stream = call('java.util.Arrays', 'stream', '([Ljava/lang/Object;)Ljava/util/stream/Stream;',
@@ -123,6 +127,8 @@ const stream = call('java.util.Arrays', 'stream', '([Ljava/lang/Object;)Ljava/ut
 check('Arrays.stream answers a stream over a TeaVM backing array',
   call('java.util.Arrays', 'stream', '([Ljava/lang/Object;)Ljava/util/stream/Stream;',
     [{ data: ['a', 'b'] }], undefined, 'invokestatic').count() === 2);
+const distinct = call('java.util.Arrays', 'stream', '([Ljava/lang/Object;)Ljava/util/stream/Stream;', [['a', 'a', 'b']], undefined, 'invokestatic').distinct();
+check('stream distinct preserves first occurrence and counts unique elements', distinct.count() === 2);
 const predicate = {
   $jar: 'example.Predicate', test: value => value === 'b'
 };

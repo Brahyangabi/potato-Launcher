@@ -1,6 +1,8 @@
 'use strict';
 const { parse }=require('../../mod2efi/lib/classfile');
 const { compat }=require('../bytes');
+const { wrongSide } = require('../forge/side-only');
+const { CANCELABLE } = require('../forge/event-contracts');
 const dotted=name=>String(name).replace(/\//g,'.');
 const u2=n=>[n>>>8&255,n&255];
 function concat(parts){const out=new Uint8Array(parts.reduce((n,b)=>n+b.length,0));let index=0;for(const part of parts){out.set(part,index);index+=part.length;}return out;}
@@ -39,11 +41,11 @@ function layout(bytes){
       default:throw new Error('Unknown classfile constant '+kind);
     }
   }
-  const constantsEnd=at,access=at;short();const self=short();short();const interfaceStart=at,interfaces=Array.from({length:short()},()=>short());
+  const constantsEnd=at,access=at;short();const self=short(),superClass=short();const interfaceStart=at,interfaces=Array.from({length:short()},()=>short());
   function attributes(){const n=short(),out=[];for(let i=0;i<n;i++){const name=pool[short()],size=int(),start=at;at+=size;if(at>bytes.length)throw new RangeError('Truncated class attribute');out.push({name,start,size});}return out;}
   function members(){const start=at,n=short(),out=[];for(let i=0;i<n;i++){const flagAt=at,flags=short(),name=pool[short()],desc=pool[short()];attributes();out.push({flagAt,flags,name,desc,end:at});}return{start,members:out,end:at};}
   const fields=members(),methods=members(),classAttributes=attributes();
-  return {view,count,constantsEnd,access,self,interfaceStart,interfaces,pool,name:pool[pool[self].name],fields,methods,classAttributes};
+  return {view,count,constantsEnd,access,self,interfaceStart,interfaces,pool,name:pool[pool[self].name],superName:pool[pool[superClass]?.name],fields,methods,classAttributes};
 }
 class AccessTransformer {
   constructor(text=''){this.rules=new Map();this.addRules(text);}
@@ -93,7 +95,7 @@ class SideTransformer {
   constructor(side){if(!['CLIENT','SERVER'].includes(side))throw new Error('Invalid side');this.side=side;}
   transform(_raw,mapped,bytes){
     if(bytes==null)return bytes;
-    const model=parse(compat(bytes),{annotations:true}),wrong=a=>a?.some(v=>v.type==='net.minecraftforge.fml.relauncher.SideOnly'&&v.values.value?.name!==this.side);
+    const model=parse(compat(bytes),{annotations:true}),wrong=annotations=>wrongSide(annotations,this.side);
     if(wrong(model.annotations))throw new Error('Attempted to load class '+mapped+' for invalid side '+this.side);
     const fields=new Set(model.fields.filter(f=>wrong(f.annotations)).map(f=>f.name+f.desc));
     const methods=new Set(model.methods.filter(m=>wrong(m.annotations)).map(m=>m.name+m.desc));
@@ -109,6 +111,61 @@ class SideTransformer {
     return concat([bytes.subarray(0,meta.fields.start),...section(meta.fields,fields),...section(meta.methods,methods),bytes.subarray(meta.methods.end)]);
   }
 }
+class EventSubscriberTransformer {
+  transform(_raw, _mapped, bytes) {
+    if (bytes == null) return bytes;
+    const model = parse(compat(bytes), { annotations: true });
+    const subscribers = model.methods.filter(method => method.annotations?.some(
+      annotation => annotation.type === 'net.minecraftforge.fml.common.eventhandler.SubscribeEvent'));
+    if (!subscribers.length) return bytes;
+    const privateMethod = subscribers.find(method => method.access & 2);
+    if (privateMethod) throw new Error(`Cannot apply @SubscribeEvent to private method ${model.name}/${privateMethod.name}${privateMethod.desc}`);
+    const signatures = new Set(subscribers.map(method => method.name + method.desc));
+    const output = Uint8Array.from(bytes), meta = layout(output);
+    const publish = offset => meta.view.setUint16(offset, (meta.view.getUint16(offset) & ~7) | 1);
+    publish(meta.access);
+    for (const method of meta.methods.members) if (signatures.has(method.name + method.desc)) publish(method.flagAt);
+    return output;
+  }
+}
+// Hosted subset: synthesize annotation-derived queries. The interpreted
+// event bus owns listener lists; this does not inject Forge's JVM fields.
+class EventSubscriptionTransformer {
+  constructor(isEventParent) { this.isEventParent = isEventParent; }
+  transform(raw, _mapped, bytes) {
+    const name = dotted(raw);
+    const event = 'net.minecraftforge.fml.common.eventhandler.Event';
+    if (bytes == null || !name.includes('.') || name.startsWith('net.minecraft.') || name === event) return bytes;
+    const model = parse(compat(bytes), { annotations: true });
+    const methods = [
+      [CANCELABLE, 'isCancelable'],
+      [event + '$HasResult', 'hasResult'],
+    ].filter(([annotation, method]) => model.annotations?.some(entry => entry.type === annotation) &&
+      !model.methods.some(entry => entry.name === method && entry.desc === '()Z'));
+    if (!methods.length || !model.superName) return bytes;
+    const parent = dotted(model.superName);
+    if (parent !== event && !this.isEventParent?.(parent)) return bytes;
+    const meta = layout(bytes), constants = [];
+    let count = meta.count;
+    const utf = value => {
+      const encoded = encodeClassUtf8(value);
+      if (count >= 65535) throw new Error('Class constant pool exhausted');
+      constants.push([1, ...u2(encoded.length), ...encoded]);
+      return count++;
+    };
+    const descriptor = utf('()Z'), code = utf('Code');
+    const generated = methods.map(([, method]) => [
+      ...u2(1), ...u2(utf(method)), ...u2(descriptor), ...u2(1), ...u2(code),
+      0, 0, 0, 14, // Code attribute length
+      0, 1, 0, 1, 0, 0, 0, 2, 0x04, 0xac, 0, 0, 0, 0, // iconst_1; ireturn
+    ]);
+    const size = meta.methods.members.length + generated.length;
+    if (size > 65535) throw new Error('Class method table exhausted');
+    return concat([bytes.subarray(0, 8), u2(count), bytes.subarray(10, meta.constantsEnd), ...constants,
+      bytes.subarray(meta.constantsEnd, meta.methods.start), u2(size),
+      bytes.subarray(meta.methods.start + 2, meta.methods.end), ...generated, bytes.subarray(meta.methods.end)]);
+  }
+}
 class PatchingTransformer {constructor(manager){this.manager=manager;}transform(raw,mapped,bytes){return this.manager.applyPatch(raw,mapped,bytes);}}
 class ASMTransformerWrapper {
   constructor(coremod,owner,transform){Object.assign(this,{coremod,owner,run:transform});}
@@ -116,21 +173,29 @@ class ASMTransformerWrapper {
 }
 const EXIT_OWNER='net.minecraftforge.fml.common.asm.transformers.TerminalTransformer$ExitVisitor';
 class TerminalTransformer {
+  constructor(warn = () => {}) { this.warn = warn; }
   transform(_raw,_mapped,bytes){
     if(bytes==null)return bytes;
     const out=Uint8Array.from(bytes),meta=layout(out),additions=[],refs=new Map();let count=meta.count;
     function add(...data){if(count>=65535)throw new Error('Class constant pool exhausted');additions.push(data);return count++;}
-    const utf=s=>{const b=new TextEncoder().encode(s);return add(1,...u2(b.length),...b);};
+    const utf=s=>{const b=encodeClassUtf8(s);return add(1,...u2(b.length),...b);};
     function ref(name,desc){
       if(refs.has(name))return refs.get(name);
       const c=add(7,...u2(utf(EXIT_OWNER.replace(/\./g,'/')))),nt=add(12,...u2(utf(name)),...u2(utf(desc))),id=add(10,...u2(c),...u2(nt));refs.set(name,id);return id;
     }
+    const quiet = /^(?:com\/jcraft\/jogg\/|scala\/sys\/|net\/minecraft\/server\/gui\/MinecraftServerGui|com\/sun\/jna\/)/.test(meta.name) ||
+      ['net/minecraft/client/Minecraft', 'net/minecraft/server/dedicated/DedicatedServer',
+        'net/minecraft/server/dedicated/ServerHangWatchdog', 'net/minecraft/server/dedicated/ServerHangWatchdog$1',
+        'net/minecraftforge/fml/common/FMLCommonHandler'].includes(meta.name);
     for(const method of parse(compat(out)).methods)for(const insn of method.insns??[]){
       const r=insn.ref;if(r?.desc!=='(I)V')continue;
       let index;
       if(insn.op===0xb8&&r.owner==='java.lang.System'&&r.name==='exit')index=ref('systemExitCalled','(I)V');
       else if(insn.op===0xb6&&r.owner==='java.lang.Runtime'&&['halt','exit'].includes(r.name))index=ref(r.name==='halt'?'runtimeHaltCalled':'runtimeExitCalled','(Ljava/lang/Runtime;I)V');
-      if(index!=null){const at=method.codeOffset+insn.pc;out[at]=0xb8;meta.view.setUint16(at+1,index);}
+      if(index!=null){
+        if (!quiet) this.warn(`Rerouting ${r.owner}.${r.name} in ${meta.name}.${method.name}${method.desc} to FML`);
+        const at=method.codeOffset+insn.pc;out[at]=0xb8;meta.view.setUint16(at+1,index);
+      }
     }
     return additions.length?concat([out.subarray(0,8),u2(count),out.subarray(10,meta.constantsEnd),...additions,out.subarray(meta.constantsEnd)]):bytes;
   }
@@ -170,7 +235,7 @@ class ModAPITransformer {
         const iface=rule.iface.replace(/\./g,'/');
         if(!meta.interfaces.some(id=>internal(id)===iface))continue;
         removed.add(iface);
-        if(rule.striprefs)for(const m of meta.methods.members)if(m.desc.includes('L'+iface+';'))methods.add(m.name+m.desc);
+        if(rule.striprefs === true)for(const m of meta.methods.members)if(m.desc.includes(iface))methods.add(m.name+m.desc);
       }else if(member){
         const key=meta.name.endsWith('$class')?member.replace('(','(L'+meta.name.slice(0,-6)+';'):member;
         methods.add(key);
@@ -194,4 +259,4 @@ class ModAPITransformer {
       bytes.subarray(meta.fields.start,meta.methods.start),u2(members.length),...members.map(m=>bytes.subarray(m.flagAt,m.end)),tail]);
   }
 }
-module.exports={layout,concat,u2,encodeClassUtf8,AccessTransformer,ModAccessTransformer,SideTransformer,PatchingTransformer,ASMTransformerWrapper,TerminalTransformer,ModAPITransformer,EXIT_OWNER};
+module.exports={layout,concat,u2,encodeClassUtf8,AccessTransformer,ModAccessTransformer,SideTransformer,EventSubscriberTransformer,EventSubscriptionTransformer,PatchingTransformer,ASMTransformerWrapper,TerminalTransformer,ModAPITransformer,EXIT_OWNER};

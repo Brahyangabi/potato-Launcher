@@ -247,6 +247,16 @@ check('putfield writes through the host', (() => {
     });
     return obj.value === 5;
 })());
+check('the interpreter unwinds immediately when a native call suspends', (() => {
+    const h = host(); let yielded = false;
+    h.shouldYield = () => yielded;
+    h.invoke = () => { yielded = true; return undefined; };
+    const insns = program([
+        insn('invokestatic', { ref: { owner: 'net.minecraft.client.Minecraft', name: 'asyncCall', desc: '()V' } }),
+        insn('iconst_1'), insn('ireturn')
+    ]);
+    return interp.run({ insns, host: h }) === undefined;
+})());
 check('invokestatic passes the arguments in order', (() => {
     const h = host();
     const got = interp.run({

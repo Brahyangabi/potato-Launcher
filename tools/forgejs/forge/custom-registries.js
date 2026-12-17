@@ -220,7 +220,14 @@ function createCustomRegistries({call,create,classToken,assignable,typeOf,findNa
     class Factory { onCreate(reg,stage) { reg.setSlaveMap(id,new cls(reg)); } }
     bind(factory,Factory,'()V',[API+'$CreateCallback']); fields[factory]={ID:id};
   }
-  return {parents,constructors,fields,types:[ENTRY,LOCK,REG+'$Snapshot',...Object.keys(callbacks).map(k=>API+'$'+k),API+'$DummyFactory',API+'$MissingFactory'],active,
+  return {parents,constructors,fields,
+    defaults(owner,name,desc,receiver,instanceOf) {
+      if (name==='getValuesCollection' && desc==='()Ljava/util/Collection;' && receiver!=null &&
+          typeof receiver[name]!=='function' && (owner===API || instanceOf(receiver,API))) {
+        return () => call(receiver,API,'getValues','()Ljava/util/List;');
+      }
+      return null;
+    }, types:[ENTRY,LOCK,REG+'$Snapshot',...Object.keys(callbacks).map(k=>API+'$'+k),API+'$DummyFactory',API+'$MissingFactory'],active,
     resolve(owner,name,desc,receiver,args) {
       if(owner!==BUILDER || !(receiver instanceof Builder)) return null;
       const [callback]=args;

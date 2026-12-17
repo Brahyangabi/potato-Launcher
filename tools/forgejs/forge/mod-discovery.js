@@ -2,7 +2,7 @@
 const { parse } = require('../../mod2efi/lib/classfile');
 const { compat } = require('../bytes');
 const text = new TextDecoder();
-const MOD='net.minecraftforge.fml.common.Mod';
+const { MOD, modAnnotation } = require('./mod-annotation');
 const dotted=s=>String(s).replace(/\//g,'.');
 const annotationName=s=>dotted(/^L.*;$/.test(s)?s.slice(1,-1):s);
 const entries=files=>[...files].filter(([name])=>name.endsWith('.class')&&!/^(?:META-INF\/|__MACOSX)/.test(name));
@@ -103,8 +103,8 @@ function discover(candidate,table,{cache=false,sorted=false,factory}={}){
   try{info=metadata(files.get('mcmod.info'));}catch(error){candidate.problems.push(error);info=new Map();}
   const mods=[];
   function add(owner,values,version){
-    if(typeof values.modid!=='string'||!values.modid)throw new Error('Missing mod ID for '+owner);
-    const mod={...info.get(values.modid),...values,mainClass:owner,source:candidate.source,classVersion:version};
+    const annotation = modAnnotation(values,owner);
+    const mod={...info.get(values.modid),...values,mainClass:owner,source:candidate.source,classVersion:version,annotation};
     table.addContainer?.(mod);mods.push(mod);
   }
   if(cache&&files.has(ANNOTATION_JSON)){

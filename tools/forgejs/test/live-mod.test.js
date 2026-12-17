@@ -30,7 +30,12 @@ const vm = require('vm');
 
 const ROOT = path.join(__dirname, '..', '..', '..');
 const PAGE = path.join(ROOT, 'game', '1.12.2', 'index.html');
-const JAR = path.join(ROOT, 'AppleSkin-mc1.12-1.0.14.jar');
+const JEI = process.argv.includes('--jei');
+const PREINIT_ONLY = process.argv.includes('--preinit-only');
+const JAR_NAME = JEI ? 'jei_1.12.2-4.24.0.1043.jar' : 'AppleSkin-mc1.12-1.0.14.jar';
+const MOD_CLASS = JEI ? 'mezz.jei.JustEnoughItems' : 'squeek.appleskin.AppleSkin';
+const MOD_ID = JEI ? 'jei' : 'appleskin';
+const JAR = path.join(ROOT, JAR_NAME);
 const JAR_BYTES = require('fs').statSync(JAR).size;
 const SRG = path.join(ROOT, 'tools/forgejs/data/mcp-1.12.2.json');
 const PAGE_DIR = path.join(ROOT, 'tools', 'forgejs', 'page');
@@ -173,13 +178,12 @@ const sb = globals({
 sb.__forgejsConfig = {
     instance: '1.12.2-forgejs',
     workerScripts: ['runtime', 'jarMeta', 'starter'],
-    jars: [{ name: 'AppleSkin-mc1.12-1.0.14.jar', url: 'http://localhost/AppleSkin-mc1.12-1.0.14.jar' }],
-    jarUrl: 'http://localhost/AppleSkin-mc1.12-1.0.14.jar',
+    jars: [{ name: JAR_NAME, url: 'http://localhost/' + JAR_NAME }],
+    jarUrl: 'http://localhost/' + JAR_NAME,
     srgUrl: 'http://localhost/tools/forgejs/data/mcp-1.12.2.json',
-    modClass: 'squeek.appleskin.AppleSkin'
+    modClass: MOD_CLASS
 };
-sb.__forgejsMods = [{ id: 'appleskin', name: 'AppleSkin', jar: 'AppleSkin-mc1.12-1.0.14.jar',
-    mainClass: 'squeek.appleskin.AppleSkin' }];
+sb.__forgejsMods = [{ id: MOD_ID, name: JEI ? 'JEI' : 'AppleSkin', jar: JAR_NAME, mainClass: MOD_CLASS }];
 
 /* the pause menu is not what this measures; the epilogue still publishes the
  * client bridge and the mod list does not need a DOM here */
@@ -204,6 +208,7 @@ try {
      * part of `Minecraft.<init>` and nothing else. */
     const rig = '\n;window.__rig = { setMinecraft: function (m) {'
         + ' nmc_Minecraft_theMinecraft = m; return true; },'
+        + ' jeiFixture: function () { nle_EagRuntime_$callClinit(); nlei_EnumPlatformOS_$callClinit(); nle_EagRuntime_operatingSystem = nlei_EnumPlatformOS_LINUX; var mc = new nmc_Minecraft(); var manager = {}; mc.$fontRendererObj = new nmcg_FontRenderer(); mc.$fontRendererObj.$charWidth = $rt_createIntArray(256); mc.$fontRendererObj.$glyphWidth = $rt_createByteArray(65536); mc.$fontRendererObj.$FONT_HEIGHT = 9; for (var i = 0; i < 256; i++) { mc.$fontRendererObj.$charWidth.data[i] = 6; mc.$fontRendererObj.$glyphWidth.data[i] = 5; } mc.$renderEngine = manager; mc.$mcResourceManager = nmcr_SimpleReloadableResourceManager__init_0(null); nmc_Minecraft_theMinecraft = mc; nmcrt_TextureManager_loadTickableTexture = function (target, loc, texture) { if (target === manager) { manager.$lastTexture = texture; if (window.forgejsClient.onTextureStitch) window.forgejsClient.onTextureStitch("Pre", texture); return 1; } return 0; }; return manager; },'
         + ' tick: function (done) { $rt_startThread(function () { nmc_Minecraft_runTick({}); }, done); },'
         + ' loadFixtureWorld: function (mc, world, done) { $rt_startThread(function () { nmc_Minecraft_loadWorld0(mc, world, null); }, done); },'
         + ' fillClientChunk: function (chunk, full, done) { $rt_startThread(function () { nmwc_Chunk_fillChunk(chunk, null, 1, full); }, done); },'
@@ -285,7 +290,8 @@ try {
             if (manager.$texMap) nmcrt_TextureMap_loadTextureAtlas(manager.$texMap, resources);
         };
         nmcrt_TextureMap_loadTextureAtlas = function () {};
-        nmcrt_TextureMap_registerSprite = function (atlas, loc) { atlas.names.push($rt_ustr(loc.$toString())); };
+        var realTextureRegister = nmcrt_TextureMap_registerSprite;
+        nmcrt_TextureMap_registerSprite = function (atlas, loc) { if (atlas.$mapRegisteredSprites) return realTextureRegister(atlas, loc); atlas.names.push($rt_ustr(loc.$toString())); };
         nmcrt_TextureMap_getAtlasSprite = function (atlas, name) { return $rt_ustr(name); };
         nmcr_ItemModelMesher_getItemModel = function (mesher) { return mesher.$modelManager2.$defaultModel; };
         nmcr_BlockModelShapes_getModelForState = function (shapes) { return shapes.$modelManager0.$defaultModel; };
@@ -303,6 +309,23 @@ try {
     vm.runInContext(client.slice(0, at) + localGateRig + lifecycleRig + epilogue + rig + localStart + client.slice(at), sb, { timeout: 180000 });
     vm.runInContext(jarMeta, sb, { timeout: 60000 });
     vm.runInContext(runtime, sb, { timeout: 60000 });
+    if (JEI) {
+        // MainClass initialises these before constructing Minecraft; the live rig
+        // skips that entry point. TextureMap's logger needs the timezone cache.
+        sb.forgejsClient.lookup('ju_GregorianCalendar__clinit_')();
+        sb.forgejsClient.lookup('otcit_DateTimeZoneProvider__clinit_')();
+        if (!PREINIT_ONLY) {
+            ['jl_Integer', 'jl_Character', 'jl_Boolean', 'jl_Double', 'jl_Long', 'jl_Float', 'jl_Byte', 'jl_Short', 'cgcc_ObjectArrays', 'cgcc_ImmutableMap', 'cgcc_EmptyImmutableSet', 'cgcc_Iterators', 'cgcc_ReverseNaturalOrdering', 'cgcc_Hashing', 'cgcc_NaturalOrdering', 'cgcc_Tables', 'cgcc_ImmutableBiMap', 'cgcc_EmptyImmutableBiMap', 'cgcc_DiscreteDomain$IntegerDomain', 'cgcc_Cut$BelowAll', 'cgcc_Cut$AboveAll', 'cgcp_Ints', 'cgcb_Absent', 'iudf_HashCommon', 'iudfo_ObjectArrays', 'iudfo_ObjectIterators', 'ju_Collections', 'ju_Comparator$NaturalOrder', 'ju_Hashtable', 'jur_AbstractSet', 'nmu_IntIdentityHashBiMap', 'nmb_BlockRedstoneDiode', 'nmd_IBehaviorDispenseItem', 'nmi_ItemMinecart', 'nmi_ItemDye', 'nmp_PotionHelper', 'jnc_CoderResult', 'jt_DecimalFormat', 'jt_DecimalFormat$Constants', 'otcit_DoubleAnalyzer', 'otcit_FloatAnalyzer'].forEach(name => sb.forgejsClient.lookup(name + '__clinit_')());
+        }
+        if (!PREINIT_ONLY) {
+            sb.__rig.jeiFixture();
+            sb.forgejsClient.lookup('$rt_startThread')(function () { sb.forgejsClient.lookup('nmi_Bootstrap_register')(); }, function (error) { if (error) sb.__jeiBootstrapError = String(error.stack || error.message || error); });
+        }
+    }
+    if (JEI) sb.forgejsClient.startup = {
+        beforeResources: Promise.resolve(true), finished: PREINIT_ONLY ? new Promise(() => {}) : Promise.resolve(true), release() {},
+        clientThread: sb.forgejsClient.lookup('jl_Thread_currentThread')()
+    };
     vm.runInContext(starter, sb, { timeout: 60000 });
 } catch (e) {
     loadError = e;
@@ -323,11 +346,34 @@ const waitFor = async (predicate, ms) => {
     const run = () => sb.__forgejsRun || {};
     await waitFor(() => {
         const r = run();
-        return r && (r.ok === true || r.error || r.stage === 'hud');
+        return r && (r.ok === true || r.error || r.stage === 'hud' || (JEI && PREINIT_ONLY && r.mods?.[0]?.completedPhases?.includes('preInit')));
     }, 60000);
 
     const R = run();
     const bridge = sb.forgejsClient || {};
+    if (JEI) {
+        const mod = R.mods?.[0] || {}, phases = mod.completedPhases || [];
+        check('real JEI constructor and preInit run', !!R.log?.some(line => line.includes('ran its own <init>')) && phases.includes('preInit'), JSON.stringify({ mod, error: R.error, loadError: loadError?.stack, bootstrap: sb.__jeiBootstrapError, log: R.log }));
+        if (PREINIT_ONLY) check('preInit-only stops before native resource loading and init', !phases.includes('init') && !R.error, JSON.stringify({ mod, error: R.error }));
+        else check('real JEI lifecycle completes (the JAR declares no postInit)', ['preInit','init','loadComplete'].every(phase => phases.includes(phase)) && mod.missing?.includes('postInit') && !R.error && R.unbound?.length === 0, JSON.stringify({ mod, error: R.error, loadError: loadError?.stack, bootstrap: sb.__jeiBootstrapError, log: R.log, calls: sb.__forgejsJarModule?.calls?.slice(-15) }));
+        if (!PREINIT_ONLY && !R.error) {
+            let textureError = null, location = null;
+            try {
+                const jar = sb.__forgejsJarModule, proxy = jar.staticsOf('mezz.jei.JustEnoughItems').get('proxyLmezz/jei/startup/ProxyCommon;');
+                const map = proxy?.$fields?.get('textureMap'), spriteClass = bridge.lookup('nmcrt_TextureAtlasSprite'), box = bridge.lookup('$rt_str');
+                const sprite = new spriteClass(); sprite.$iconName = box('jei:gui/sprites/icons/arrow_previous');
+                const built = jar.invokeJar('mezz.jei.gui.textures.JeiTextureMap', 'getResourceLocation',
+                    '(Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;)Lnet/minecraft/util/ResourceLocation;', [sprite], map);
+                const read = name => jar.runtime.invoke({ kind: 'invokevirtual', owner: 'net.minecraft.util.ResourceLocation', name,
+                    desc: '()Ljava/lang/String;', receiver: built, args: [] });
+                location = read('func_110624_b') + ':' + read('func_110623_a');
+            } catch (error) { textureError = error.stack || String(error); }
+            check('real JEI arrow sprite path is not malformed by String.format', location === 'jei:textures/gui/sprites/icons/arrow_previous.png', textureError || location);
+        }
+        if (failures.length) { failures.forEach(failure => console.log('  FAIL ' + failure)); console.log('live JEI: ' + pass + ' passed, ' + failures.length + ' failed'); process.exit(1); }
+        console.log('live JEI: ' + pass + ' passed, 0 failed (' + phases.join(',') + ')');
+        process.exit(0);
+    }
 
     check('the client loads with the epilogue spliced in', loadError === null, loadError && loadError.message);
     check('the epilogue publishes a symbol lookup', typeof bridge.lookup === 'function');

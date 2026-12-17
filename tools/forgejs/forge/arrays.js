@@ -5,6 +5,7 @@ const ARRAY = '(\\[(?:[ZBCSIJFD]|Ljava/lang/Object;))';
 const COPY = new RegExp('^\\(' + ARRAY + '(I{1,2})\\)\\1$');
 const FILL = new RegExp('^\\(' + ARRAY + '(II)?([ZBCSIJFD]|Ljava/lang/Object;)\\)V$');
 const EQUALS = new RegExp('^\\(' + ARRAY + '\\1\\)Z$');
+const SORT = new RegExp('^\\(' + ARRAY + '(II)?\\)V$');
 const fail = type => { throw new JavaThrowable('java.lang.' + type); };
 const storage = value => {
   if (value == null) fail('NullPointerException');
@@ -35,6 +36,20 @@ function arrayMethod(name, desc) {
       if (start > end) fail('IllegalArgumentException');
       if (start < 0 || end > data.length) fail('ArrayIndexOutOfBoundsException');
       data.fill(item, start, end);
+    };
+  }
+  if (name === 'sort' && (match = SORT.exec(desc)) && match[1] !== '[Ljava/lang/Object;') {
+    return (value, from, to) => {
+      const data = storage(value), start = match[2] ? from : 0, end = match[2] ? to : data.length;
+      if (end < start) fail('IllegalArgumentException');
+      if (start < 0 || end > data.length) fail('ArrayIndexOutOfBoundsException');
+      const compare = (a, b) => {
+        if (Number.isNaN(a) || Number.isNaN(b)) return Number.isNaN(a) ? (Number.isNaN(b) ? 0 : 1) : -1;
+        if (a === b) return (a === 0 && b === 0 && (match[1] === '[F' || match[1] === '[D')) ? Number(Object.is(b, -0)) - Number(Object.is(a, -0)) : 0;
+        return a < b ? -1 : 1;
+      };
+      const sorted = Array.from(data).slice(start, end).sort(compare);
+      for (let i = 0; i < sorted.length; i++) data[start + i] = sorted[i];
     };
   }
   if (name === 'equals' && (match = EQUALS.exec(desc)) && match[1] !== '[Ljava/lang/Object;') {

@@ -544,7 +544,7 @@ async function forgejsMods() {
 
 /* Both page files, fetched once per launch so they can be carried inline: a
  * patched client must not depend on a second request from inside a blob page. */
-const FORGEJS_PAGE_REVISION = '?v=174';
+const FORGEJS_PAGE_REVISION = '?v=236';
 async function forgeJsPageSource() {
     const get = async function (path) {
         try {
@@ -656,7 +656,7 @@ function injectForgeJsIntoHtml(html, versionId, page) {
     });
     const jarUrl = carriedJars.length ? carriedJars[0].url : null;
     const config = '<script>window.__forgejsConfig = ' + asJson({
-        instance: patch.instance, minecraft: patch.minecraft, patch: 'forgejs', assetBase: assetBase,
+        instance: patch.instance, minecraft: patch.minecraft, patch: 'forgejs', assetBase: assetBase, splashAssets: abs('tools/forgejs/assets/splash/'),
         workerScripts: ['runtime.js', '../jar-meta.js', 'forge.js'].map(file => abs('tools/forgejs/page/' + file + FORGEJS_PAGE_REVISION)),
         jarUrl: jarUrl, jars: carriedJars, requireJarSha256: sources.requireJarSha256 === true, srgUrl: abs('tools/forgejs/data/mcp-1.12.2.json'),
         modClass: (first && first.mainClass) || null,

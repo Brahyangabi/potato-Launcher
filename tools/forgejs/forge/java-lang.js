@@ -131,6 +131,7 @@ function createJavaLang(opts = {}) {
       case 'isArray': return false;
       case 'isPrimitive': return /^(int|long|float|double|boolean|byte|char|short|void)$/.test(name);
       case 'isEnum': return false;
+      case 'desiredAssertionStatus': return false;
       case 'isAnnotation': return false;
       case 'isInstance':
         return isInstance ? !!isInstance(args[0], name) : false;
@@ -370,6 +371,19 @@ function createJavaLang(opts = {}) {
           const upstream = take();
           return stage(function* () {
             for (const value of upstream()) yield fn('Function', 'apply', 'Ljava/lang/Object;', mapper, value);
+          });
+        },
+        distinct() {
+          const upstream = take();
+          return stage(function* () {
+            const seen = new Set(), objects = [];
+            for (const value of upstream()) {
+              if (value == null || (typeof value !== 'object' && typeof value !== 'function')) {
+                if (!seen.has(value)) { seen.add(value); yield value; }
+              } else if (!objects.some(old => old === value || !!callback('java.lang.Object', 'equals', '(Ljava/lang/Object;)Z', old, [value]))) {
+                objects.push(value); yield value;
+              }
+            }
           });
         },
         sorted(...args) {

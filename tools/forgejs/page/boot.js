@@ -2513,3 +2513,129 @@
     else if (doc.addEventListener) doc.addEventListener('DOMContentLoaded', ensurePanel);
   }
 })(typeof window !== 'undefined' ? window : this);
+
+/* Forge 1.12.x SplashProgress: native Mojang first, then Forge's own splash. */
+(function (window) {
+  'use strict';
+  var cfg = window.__forgejsConfig || {}, doc = window.document;
+  if (!cfg.splashAssets || !doc || !doc.createElement || !window.Image || !window.requestAnimationFrame) return;
+  var canvas = null, context = null, frame = null, closed = false, nativeReady = false, title = false, complete = false;
+  var elapsed = 0, angle = 0, last = 0, bars = [], assets = {}, widths = [], glyphs = null;
+  var stages = { start: 0, unzip: 1, instance: 2, constructor: 3, preInit: 4, init: 5, postInit: 6, loadComplete: 7, phases: 8 };
+  var base = cfg.splashAssets;
+  var names = ['mojang', 'forge', 'ascii'];
+  var state = window.__forgejsSplash = { nativeReady: native, titleReady: titleReady, progress: progress, finished: finished, close: close };
+  function url(name) { try { return new URL(name + '.png', base).href; } catch (_) { return base + name + '.png'; } }
+  function native() {
+    if (closed || nativeReady) return;
+    nativeReady = true;
+    for (var name of names) {
+      var image = new window.Image();
+      image.onload = (function (key, value) { return function () { assets[key] = value; if (key === 'ascii') glyphWidths(value); if (ready()) attach(); }; })(name, image);
+      image.onerror = function () {};
+      image.src = url(name);
+    }
+    if (ready()) attach();
+  }
+  function glyphWidths(image) {
+    try {
+      var tmp = doc.createElement('canvas'); tmp.width = 128; tmp.height = 128;
+      var ctx = tmp.getContext('2d'); ctx.drawImage(image, 0, 0);
+      var pixels = ctx.getImageData(0, 0, 128, 128).data;
+      for (var i = 0; i < 256; i++) {
+        var x = (i % 16) * 8, y = (i >> 4) * 8, width = 0;
+        for (var col = 7; col >= 0; col--) {
+          var ink = false;
+          for (var row = 0; row < 8; row++) if (pixels[((y + row) * 128 + x + col) * 4 + 3] > 0) ink = true;
+          if (ink) { width = col + 1; break; }
+        }
+        widths[i] = width === 0 ? 4 : width + 1;
+      }
+      glyphs = image;
+    } catch (_) { glyphs = null; }
+  }
+  function text(value, x, y, size) {
+    if (!context || value == null) return 0;
+    var string = String(value), cursor = 0;
+    if (glyphs) {
+      for (var i = 0; i < string.length; i++) {
+        var code = string.charCodeAt(i) & 255, w = widths[code] || 4;
+        if (code !== 32) context.drawImage(glyphs, (code % 16) * 8, (code >> 4) * 8, 8, 8, x + cursor, y, size, size);
+        cursor += w * size / 8;
+      }
+    } else {
+      context.font = size + 'px monospace'; context.fillStyle = '#000'; context.fillText(string, x, y + size); cursor = string.length * size * 0.6;
+    }
+    return cursor;
+  }
+  function ready() { return assets.mojang && assets.forge; }
+  function attach() {
+    if (closed || canvas || !doc.body) return;
+    canvas = doc.createElement('canvas'); canvas.setAttribute('id', 'forgejs-splash');
+    canvas.style.position = 'fixed'; canvas.style.inset = '0'; canvas.style.width = '100%'; canvas.style.height = '100%';
+    canvas.style.zIndex = '2147483646'; canvas.style.pointerEvents = 'none'; canvas.style.imageRendering = 'pixelated';
+    context = canvas.getContext('2d');
+    if (!context) { canvas = null; return; }
+    doc.body.appendChild(canvas);
+    frame = window.requestAnimationFrame(draw);
+  }
+  function box(x, y, w, h, color) { context.fillStyle = color; context.fillRect(x, y, w, h); }
+  function bar(item, y) {
+    var label = item.title + (item.message ? ' - ' + item.message : '');
+    text(label, 120, y, 16);
+    box(120, y + 20, 400, 20, '#c0c0c0'); box(121, y + 21, 398, 18, '#fff');
+    var fill = 398 * ((item.step + 1) / (item.steps + 1));
+    box(121, y + 21, fill, 18, '#cb3d35');
+    var count = item.step + '/' + item.steps;
+    text(count, 320 - (count.length * 8), y + 22, 16);
+  }
+  function draw(now) {
+    if (closed) return;
+    if (last) elapsed += Math.min(now - last, 100); last = now; angle++;
+    var w = window.innerWidth || 854, h = window.innerHeight || 480;
+    if (canvas.width !== w) canvas.width = w; if (canvas.height !== h) canvas.height = h;
+    context.setTransform(1, 0, 0, 1, 0, 0); context.imageSmoothingEnabled = false;
+    box(0, 0, w, h, '#fff');
+    context.save(); context.translate(w / 2, h / 2);
+    context.drawImage(assets.mojang, -256, -256, 512, 512);
+    context.restore();
+    var memory = window.performance && window.performance.memory;
+    if (memory) {
+      var used = memory.usedJSHeapSize / 1048576, max = memory.jsHeapSizeLimit / 1048576, total = memory.totalJSHeapSize / 1048576;
+      text('Memory Used / Total', 120, 0, 16); box(120, 20, 400, 20, '#c0c0c0'); box(121, 21, 398, 18, '#fff');
+      box(121, 21, 398 * used / max, 18, used / max < .75 ? '#78cb34' : used / max < .85 ? '#e6e84a' : '#e42f2f');
+      box(121 + 398 * total / max - 2, 21, 2, 18, '#e42f2f');
+      var usage = Math.round(used) + ' MB / ' + Math.round(max) + ' MB'; text(usage, 320 - usage.length * 8, 22, 16);
+    }
+    if (bars.length) bar(bars[0], 310);
+    if (bars.length > 2) bar(bars[bars.length - 2], 365);
+    if (bars.length > 1) bar(bars[bars.length - 1], 420);
+    var image = assets.forge, fw = image.width || 128, fh = fw, frames = Math.floor((image.height || 4096) / fw), index = Math.floor(angle / 5) % frames;
+    context.save(); context.translate(w - fw / 2, h - fh / 2);
+    context.drawImage(image, 0, index * fw, fw, fh, -fw / 2, -fh / 2, fw, fh);
+    context.restore();
+    frame = window.requestAnimationFrame(draw);
+  }
+  function progress(stage, detail) {
+    if (closed) return;
+    var name = stage || 'Loading';
+    if (name === 'phases' || name === 'loadComplete') { if (name === 'phases') complete = true; }
+    var entry = bars.find(function (value) { return value.title === name; });
+    if (!entry) { entry = { title: name, message: '', step: stages[name] ?? 0, steps: 8 }; bars.push(entry); }
+    if (detail != null) entry.message = String(detail).slice(0, 65);
+    if (bars.length > 3) bars.splice(1, bars.length - 3);
+    if (name === 'phases') finished();
+  }
+  function titleReady() { title = true; if (complete) close(); }
+  function finished() { complete = true; if (title) close(); }
+  function close() {
+    if (closed) return;
+    closed = true;
+    if (frame != null && window.cancelAnimationFrame) window.cancelAnimationFrame(frame);
+    if (canvas && canvas.parentNode) canvas.parentNode.removeChild(canvas);
+    canvas = null;
+  }
+  if (window.__forgejsNativeSplash === true) native();
+  if (doc && doc.body && doc.body.appendChild) { /* native() will attach once assets load */ }
+  if (window.__forgejsNativeStartupGate !== true) native();
+})(typeof window !== 'undefined' ? window : this);

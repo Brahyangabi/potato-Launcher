@@ -39,6 +39,24 @@ test('matchers track nullable groups and progress after an empty match', () => {
   assert.throws(() => matcher.group(), { $throwable: 'java.lang.IllegalStateException' });
   assert.equal(matcher.reset('ab').lookingAt(), true);
   assert.equal(matcher.group(1), 'a');
+  const replace = (expression, text, replacement) => stat(rt, type, 'compile', '(' + S + ')' + ref(type), expression).matcher(text).replaceAll(replacement);
+  assert.equal(replace('\\s', 'A B C', ''), 'ABC');
+  assert.equal(replace('(a)(b)', 'ab ab', '$2$1'), 'ba ba');
+  assert.equal(replace('a', 'aaa', '\\$'), '$$$');
+  assert.equal(replace('(?<word>a)', 'a', '${word}b'), 'ab');
+  assert.equal(stat(rt, type, 'compile', '(' + S + ')' + ref(type), 'a').matcher('aaa').replaceFirst('b'), 'baa');
+});
+
+test('AWT geometry and colors used by JEI overlays preserve Java bounds', () => {
+  const rt = createRuntime(), rect = 'java.awt.Rectangle', point = 'java.awt.Point', color = 'java.awt.Color';
+  const a = make(rt, rect, '(IIII)V', 2, 3, 4, 5), b = make(rt, rect, '(IIII)V', 6, 8, 2, 3);
+  assert.equal(a.contains(5, 7), true); assert.equal(a.contains(6, 7), false);
+  assert.equal(a.intersects(b), false); assert.equal(a.union(b).getMaxY(), 11);
+  assert.equal(make(rt, rect, '(Ljava/awt/Rectangle;)V', a).equals(a), true);
+  const p = make(rt, point, '(II)V', 3, 4); assert.equal(p.distance(make(rt, point, '(II)V', 0, 0)), 5);
+  assert.equal(rt.getStatic(color, 'white', ref(color)).getRGB(), -1);
+  assert.equal(make(rt, color, '(IIII)V', 1, 0, 0, 1).getRGB(), 0x01010000);
+  assert.equal(make(rt, color, '(FFFF)V', 1, 0, 0, 0.5).getRGB(), -2130771968);
 });
 
 test('composed fluid handlers combine only matching fluid stacks and route typed operations', () => {
