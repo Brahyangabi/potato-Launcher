@@ -184,6 +184,12 @@ const PATCHED_FULL = injectForgeJsIntoHtml(CLIENT_HTML, '1.12.2-forgejs', {
     mainClass: 'squeek.appleskin.AppleSkin' }], notes: [] }
 });
 
+group('the normal ForgeJS launch waits for native startup before mod init', () => {
+  check('the startup gate marker is present before the eaglerRunJS call',
+    PATCHED_FULL.includes('<script>window.__forgejsNativeStartupGate=true;</script>') &&
+    PATCHED_FULL.indexOf('<script>window.__forgejsNativeStartupGate=true;</script>') < PATCHED_FULL.search(api.CLIENT_CALL));
+});
+
 group('the epilogue is carried in the document, before the classes are decoded', () => {
   const at = PATCHED.indexOf('id="forgejs-epilogue"');
   const call = PATCHED.search(api.CLIENT_CALL);
