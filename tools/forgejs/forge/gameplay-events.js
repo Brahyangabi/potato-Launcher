@@ -611,7 +611,9 @@ payload(screenUI + '$BackgroundDrawnEvent', screenUI, [gui], function ([screen],
 same(screenUI + '$PotionShiftEvent', screenUI, cancel);
 const initGuiEvent = payload(screenUI + '$InitGuiEvent', screenUI, [gui, LIST], ['gui', 'buttons'], { getButtonList: 'buttons' }, {}, { setButtonList: ['buttons'] });
 const drawGuiEvent = payload(screenUI + '$DrawScreenEvent', screenUI, [gui, I, I, F], ['gui', 'x', 'y', 'ticks'], { getMouseX: 'x', getMouseY: 'y', getRenderPartialTicks: 'ticks' });
-const actionGuiEvent = payload(screenUI + '$ActionPerformedEvent', screenUI, [gui, guiButton, LIST], ['gui', 'button', 'buttons'],
+const actionGuiEvent = payload(screenUI + '$ActionPerformedEvent', screenUI, [gui, guiButton, LIST], function ([screen, button, buttons], ctx) {
+  Object.assign(this, { gui: screen, button, buttons: new JavaList([...ctx.items(buttons)]) });
+},
   { getButton: 'button', getButtonList: 'buttons' }, {}, { setButton: ['button'], setButtonList: ['buttons'] });
 for (const name of [initGuiEvent, drawGuiEvent, actionGuiEvent]) {
   same(name + '$Pre', name, cancel);

@@ -405,6 +405,51 @@ group('spliced into a client-shaped script, the epilogue reaches the real classe
       && mine.$yPosition === 176 && mine.$yPosition < 200);
 });
 
+group('the real client carries every native call site Forge patches', () => {
+  /* The fake clientText above proves the splice runs; it cannot prove the
+   * patches landed. Decode the 3.2MB client the launcher actually ships and
+   * check each Forge call-site hook — a client rebuild that moves one of
+   * these lines must fail here instead of silently unpatching Forge. */
+  const payload = (CLIENT_HTML.match(/<script[^>]*id="eagler-js-0"[^>]*>([\s\S]*?)<\/script>/) || [])[1];
+  check('the eagler-js-0 payload is in the page', !!payload);
+  const len = Number((CLIENT_HTML.match(/eaglerRunJS\("eagler-js-0",(\d+)\)/) || [])[1]);
+  check('the runJS length for it is in the page', len > 0, String(len));
+  const decoder = [...CLIENT_HTML.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)]
+    .map(m => m[1]).filter(t => t.includes('function eaglerRead') || t.includes('function eaglerDecode'));
+  check('the decoder scripts are in the page', decoder.length >= 1, String(decoder.length));
+  const sb = { console, document: { getElementById: id => id === 'eagler-js-0' ? { textContent: payload, remove() {} } : null } };
+  vm.createContext(sb);
+  let real = null, threw = null;
+  try {
+    for (const t of decoder) vm.runInContext(t, sb);
+    real = Buffer.from(sb.eaglerDecode('eagler-js-0', len)).toString('utf8');
+  } catch (e) { threw = e; }
+  check('the real client decodes', real !== null && real.includes('function nmc_Minecraft_displayGuiScreen('), threw && threw.message);
+  if (!real) return;
+  const EPILOGUE_SRC = fs.readFileSync('tools/forgejs/page/epilogue.js', 'utf8');
+  const spliceSb = { console, document: { getElementById: id => id === 'forgejs-epilogue' ? { textContent: EPILOGUE_SRC } : null } };
+  spliceSb.window = spliceSb;
+  vm.createContext(spliceSb);
+  const splice = vm.runInContext('(' + FORGEJS_SPLICE_FN + ')', spliceSb);
+  const patched = splice('eagler-js-0', real);
+  check('the splice still runs on the real client', patched !== real && patched.includes('forgejsBridge'));
+  /* The epilogue that gets spliced in defines the same hook names, so count
+   * them on the patched text minus the epilogue: only the native sites. */
+  const count = (t, n) => t.split(n).length - 1;
+  const nativeCount = n => count(patched, n) - count(EPILOGUE_SRC, n);
+  check('GuiOpenEvent is posted from all six displayGuiScreen assignments',
+    nativeCount('beforeGuiShow') === 12, String(nativeCount('beforeGuiShow')));
+  check('the native early close moved to after GuiOpenEvent',
+    !patched.includes('var$2.$onGuiClosed();') &&
+    count(patched, '$this.$currentScreen.$onGuiClosed();') === 6,
+    String(count(patched, '$this.$currentScreen.$onGuiClosed();')));
+  check('InitGuiEvent.Pre guards clear+initGui', nativeCount('cancelGuiInit') === 1,
+    String(nativeCount('cancelGuiInit')));
+  check('ActionPerformedEvent.Pre/Post wrap the button press',
+    nativeCount('beforeGuiAction') === 2 && nativeCount('afterGuiAction') === 1,
+    nativeCount('beforeGuiAction') + '/' + nativeCount('afterGuiAction'));
+});
+
 group('with no epilogue source the page is still loadable and says what is missing', () => {
   const plain = injectForgeJsIntoHtml(CLIENT_HTML, '1.12.2-forgejs', {});
   check('no splice attempted', plain.indexOf('__forgejsSplice') < 0);

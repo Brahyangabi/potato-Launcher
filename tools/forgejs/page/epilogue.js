@@ -2156,12 +2156,12 @@
     var wrapped = new WeakSet();
     var pointer = new WeakMap();
     var failures = new Map();
-    function post(type, fields) {
+    function post(type, fields, event) {
       var screenType = fields.gui && fields.gui.constructor;
       var failedTypes = failures.get(type);
       if (failedTypes && failedTypes.has(screenType)) return false;
       var previous = runtime.bus.lastFailure;
-      var result = runtime.bus.postFromClient(runtime.makeEvent(prefix + type, fields));
+      var result = runtime.bus.postFromClient(event || runtime.makeEvent(prefix + type, fields));
       var failure = runtime.bus.lastFailure;
       if (failure && failure !== previous) {
         if (!failedTypes) failures.set(type, failedTypes = new Set());
@@ -2174,6 +2174,39 @@
       }
       return result;
     }
+    C.cancelGuiInit = function (screen) {
+      return post('InitGuiEvent$Pre', { gui: screen, buttons: screen.$buttonList });
+    };
+    function action(phase, screen, button) {
+      var type = 'ActionPerformedEvent$' + phase;
+      var fields = { gui: screen, button: button };
+      var event = runtime.makeEvent(prefix + type, Object.assign(fields, {
+        buttons: ju_ArrayList__init_4(screen.$buttonList)
+      }));
+      return { canceled: post(type, fields, event), button: event.getButton() };
+    }
+    C.beforeGuiAction = function (screen, button) {
+      var result = action('Pre', screen, button);
+      return result.canceled ? undefined : result.button;
+    };
+    C.afterGuiAction = function (screen, button) {
+      if (screen.$mc1?.$currentScreen === screen) action('Post', screen, button);
+    };
+    C.beforeGuiShow = function (game, screen) {
+      var event;
+      try {
+        event = runtime.makeEvent('net.minecraftforge.client.event.GuiOpenEvent', { gui: screen });
+        if (runtime.bus.postFromClient(event)) return undefined;
+        return event.getGui();
+      } catch (error) {
+        var report = window.__forgejsRun;
+        if (report) {
+          report.guiEventErrors = report.guiEventErrors || {};
+          report.guiEventErrors.GuiOpenEvent = String(error && error.message || error);
+        }
+        return screen;
+      }
+    };
     function input(original, type, screenOf) {
       var native = lifecycle(original, null, function (_, args) {
         var screen = screenOf(args);

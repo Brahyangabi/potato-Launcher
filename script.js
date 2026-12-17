@@ -357,10 +357,68 @@ function forgeJsPatchFor(versionId) {
  * therefore cannot see `nmc_Minecraft` — which is why the first version of this
  * patch changed nothing at all. The fix is to splice the epilogue into the
  * decoded text, at the one place in `eaglerRunJS` where it exists. */
+// Patch the native call sites, not a whole screen method: TeaVM can suspend
+// inside clear/init/actionPerformed and must resume without posting Pre twice.
+function forgeJsGuiCallSites(text) {
+    text = text.replace(/\r\n/g, '\n');
+    /* Each edit is [needle, replacement, occurrenceCount]: the needle must
+     * appear exactly that many times in the function body (default 1) or the
+     * whole patch is skipped. A client rebuild that moves these call sites
+     * must fail loudly in the tests, not half-apply here. */
+    function patch(name, edits) {
+        const start = text.indexOf('function ' + name + '(');
+        if (start < 0) return;
+        const end = text.indexOf('\n    function ', start);
+        if (end < 0) return;
+        let body = text.slice(start, end);
+        for (const [needle, replacement, count = 2] of edits) {
+            if (body.split(needle).length !== count) return;
+        }
+        for (const [needle, replacement] of edits) {
+            body = body.split(needle).join(replacement);
+        }
+        text = text.slice(0, start) + body + text.slice(end);
+    }
+    const bridge = 'window.forgejsClient';
+    /* Forge patches GuiScreen.setWorldAndResolution: InitGuiEvent.Pre is
+     * posted after mc/font/width/height are set and before clear+initGui;
+     * a cancel skips exactly those two lines (Post is posted by the wrapper
+     * either way, as Forge does). */
+    patch('nmcg_GuiScreen_setWorldAndResolution', [[
+        '$mc = $this.$buttonList;',
+        'if (' + bridge + '?.cancelGuiInit?.($this)) return; $mc = $this.$buttonList;'
+    ]]);
+    /* Forge patches GuiScreen.mouseClicked around actionPerformed: a Pre
+     * event may cancel the press (skip sound and action) or swap in a
+     * different button; Post fires only while this screen is still current. */
+    patch('nmcg_GuiScreen_mouseClicked', [[
+        '$this.$selectedButton = $guibutton;',
+        'if (' + bridge + '?.beforeGuiAction) { $guibutton = ' + bridge + '.beforeGuiAction($this, $guibutton); if ($guibutton === undefined) return; } $this.$selectedButton = $guibutton;'
+    ], [
+        '$this.$actionPerformed($guibutton);\n            if ($rt_suspending()) {\n                break main;\n            }',
+        '$this.$actionPerformed($guibutton);\n            if ($rt_suspending()) {\n                break main;\n            }\n            ' + bridge + '?.afterGuiAction?.($this, $guibutton);'
+    ]]);
+    /* Forge's Minecraft.displayGuiScreen patch: GuiOpenEvent is posted after
+     * the null->MainMenu/GameOver substitution and before the old screen is
+     * closed. The native early close is removed and re-added at every
+     * assignment site right after the event, so a cancel leaves the old
+     * screen open and re-showing the same screen does not close it. */
+    const showScreen = 'if (' + bridge + '?.beforeGuiShow) { var $guiEventScreen = ' + bridge + '.beforeGuiShow($this, $guiScreenIn); if ($guiEventScreen === undefined) return; $guiScreenIn = $guiEventScreen; }\n';
+    const closeOld = 'if ($this.$currentScreen !== null && $this.$currentScreen !== $guiScreenIn) { $this.$currentScreen.$onGuiClosed(); if ($rt_suspending()) { break main; } }\n';
+    patch('nmc_Minecraft_displayGuiScreen', [
+        ['var$2.$onGuiClosed();', '/* Forge: the old screen closes after GuiOpenEvent */'],
+        ['\n                $this.$currentScreen = $guiScreenIn;',
+         '\n                ' + showScreen + '                ' + closeOld + '                $this.$currentScreen = $guiScreenIn;', 6],
+        ['\n            $this.$currentScreen = $guiScreenIn;',
+         '\n            ' + showScreen + '            ' + closeOld + '            $this.$currentScreen = $guiScreenIn;']
+    ]);
+    return text;
+}
+
 const FORGEJS_SPLICE_FN =
     'function __forgejsSplice(id,t){try{if(id==="eagler-js-0"){'
   + 'var e=document.getElementById("forgejs-epilogue");'
-  + 'if(e&&e.textContent){var k=t.lastIndexOf("}))");if(k<0)k=t.length;'
+  + 'if(e&&e.textContent){t=(' + forgeJsGuiCallSites.toString() + ')(t);var k=t.lastIndexOf("}))");if(k<0)k=t.length;'
   + 'if(window.__forgejsNativeStartupGate===true){var needle="ju_HashMap_clear($this.$mapRegisteredSprites);";'
   + 'var parts=t.split(needle);if(parts.length===3){t=parts.join(needle+"window.forgejsClient.fireTextureStitch(\\"Pre\\",$this);");k=t.lastIndexOf("}))");if(k<0)k=t.length;}}'
   + 'return t.slice(0,k)+String.fromCharCode(10)+e.textContent+String.fromCharCode(10)+t.slice(k)}}}'
@@ -544,7 +602,7 @@ async function forgejsMods() {
 
 /* Both page files, fetched once per launch so they can be carried inline: a
  * patched client must not depend on a second request from inside a blob page. */
-const FORGEJS_PAGE_REVISION = '?v=235';
+const FORGEJS_PAGE_REVISION = '?v=236';
 async function forgeJsPageSource() {
     const get = async function (path) {
         try {
