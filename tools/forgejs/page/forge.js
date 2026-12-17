@@ -839,41 +839,68 @@
       }
       if (!serverSide && jarFiles && typeof javaString === 'function' && typeof decodeNativeString === 'function') {
         var jarTextures = new Map();
-        // JEI registers its own atlas, separate from the vanilla block atlas.
-        // The compiled texture manager loads the base TextureMap instead of
-        // executing the JAR's loadTexture override. Pack the JAR artwork and
-        // give the original sprite objects the UVs JEI's drawables read.
-        var jeiAtlas = { sprites: new Map(), regions: new Map(), started: false, handle: null };
-        var jeiSpriteRegions = new WeakMap();
+        // A JAR-provided texture atlas (any mod shipping its own TextureMap)
+        // never runs its loadTexture override: the compiled texture manager
+        // loads the base class instead. Pack each atlas's registered sprites
+        // out of the JAR and give the original sprite objects the UVs the
+        // drawables read. Nothing here is keyed on a mod's identity: the
+        // atlas's own name decides where its artwork comes from.
+        var hostedAtlases = new Map();
+        runtime.client.hostedAtlases = hostedAtlases;
+        var spriteRegions = new WeakMap();
+        var stringOf = function (value) { return typeof value === 'string' ? value : decodeNativeString(value); };
         function setSpriteRegion(sprite, region) {
-          if (sprite && region) jeiSpriteRegions.set(sprite, region);
+          if (sprite && region) spriteRegions.set(sprite, region);
         }
         runtime.client.getGuiSpriteUv = function (sprite, method) {
-          var region = jeiSpriteRegions.get(sprite);
+          var region = spriteRegions.get(sprite);
           return region && region['$' + method.slice(3, 4).toLowerCase() + method.slice(4)];
         };
+        // TextureMap only stores a base-path string, so the atlas's identity
+        // comes from the namespace its sprites live in: one hosted atlas per
+        // mod namespace, named after the first bind it answers. The vanilla
+        // namespace is never claimed — the compiled block atlas keeps it.
+        function hostedAtlasOf(resource) {
+          var ns = resource && (resource.$resourceDomain || resource.getNamespace?.());
+          if (ns == null) return null;
+          ns = stringOf(ns);
+          if (ns === 'minecraft') return null;
+          var atlas = hostedAtlases.get(ns);
+          if (!atlas) {
+            atlas = { name: null, namespace: ns, sprites: new Map(), regions: new Map(), started: false, handle: null };
+            hostedAtlases.set(ns, atlas);
+          }
+          return atlas;
+        }
         runtime.client.observeSprite = function (map, resource, sprite) {
-          if (map?.$jar !== 'mezz.jei.gui.textures.JeiTextureMap' || !sprite) return;
+          run.hostedAtlasSeen = { jar: String(map && map.$jar), base: String(map && map.$basePath), sprite: String(resource && (resource.$resourcePath || resource.getPath?.())) };
+          if (!map?.$jar || !sprite) return;
           var value = resource?.$resourcePath ?? resource?.getPath?.();
           if (value == null) return;
+          var atlas = hostedAtlasOf(resource);
+          if (!atlas) return;
           var path = typeof value === 'string' ? value : decodeNativeString(value);
-          jeiAtlas.sprites.set(path, sprite);
-          setSpriteRegion(sprite, jeiAtlas.regions.get(path));
+          atlas.sprites.set(path, sprite);
+          setSpriteRegion(sprite, atlas.regions.get(path));
         };
-        async function uploadJeiAtlas() {
-          var entries = [...jarFiles].filter(function (entry) { return /^assets\/jei\/textures\/gui\/sprites\/.+\.png$/.test(entry[0]); });
-          if (!entries.length) throw new Error('JEI GUI sprite PNGs not found');
+        async function uploadHostedAtlas(atlas) {
+          var prefix = 'assets/' + atlas.namespace + '/textures/';
+          var entries = [...jarFiles].filter(function (entry) {
+            return entry[0].startsWith(prefix) && entry[0].endsWith('.png') &&
+              atlas.sprites.has(entry[0].slice(prefix.length, -4));
+          });
+          if (!entries.length) throw new Error('hosted atlas PNGs not found: ' + atlas.name);
           var images = await Promise.all(entries.map(function (entry) { return decodeImage(entry[1]); }));
           var canvas = document.createElement('canvas');
           canvas.width = images.reduce(function (width, image) { return width + image.width + 2; }, 0);
           canvas.height = Math.max.apply(null, images.map(function (image) { return image.height + 2; }));
           var context = canvas.getContext('2d');
-          if (!context) throw new Error('JEI GUI atlas canvas is unavailable');
+          if (!context) throw new Error('hosted atlas canvas is unavailable: ' + atlas.name);
           var x = 1;
           images.forEach(function (image, index) {
             context.drawImage(image, x, 1);
-            var path = entries[index][0].slice('assets/jei/textures/'.length, -4);
-            jeiAtlas.regions.set(path, {
+            var path = entries[index][0].slice(prefix.length, -4);
+            atlas.regions.set(path, {
               $minU: x / canvas.width, $maxU: (x + image.width) / canvas.width,
               $minV: 1 / canvas.height, $maxV: (1 + image.height) / canvas.height
             });
@@ -881,10 +908,14 @@
             image.close?.();
           });
           var png = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/png'); });
-          if (!png) throw new Error('could not encode JEI GUI atlas');
-          jeiAtlas.handle = await uploadAssetBytes(new Uint8Array(await png.arrayBuffer()), 'jei:textures');
-          jeiAtlas.sprites.forEach(function (sprite, path) { setSpriteRegion(sprite, jeiAtlas.regions.get(path)); });
-          run.jeiAtlas = { sprites: jeiAtlas.sprites.size, regions: jeiAtlas.regions.size, handle: jeiAtlas.handle, matched: [...jeiAtlas.sprites.keys()].filter(function (path) { return jeiAtlas.regions.has(path); }).length };
+          if (!png) throw new Error('could not encode hosted atlas: ' + atlas.name);
+          atlas.handle = await uploadAssetBytes(new Uint8Array(await png.arrayBuffer()), atlas.name);
+          atlas.sprites.forEach(function (sprite, path) { setSpriteRegion(sprite, atlas.regions.get(path)); });
+          run.hostedAtlases = [...hostedAtlases.values()].map(function (entry) {
+            return { name: entry.name, sprites: entry.sprites.size, regions: entry.regions.size,
+              matched: [...entry.sprites.keys()].filter(function (path) { return entry.regions.has(path); }).length,
+              handle: entry.handle };
+          });
         }
         var nativeBind = bridge.lookup('nmcrt_TextureManager_bindTexture');
         var bindHandle = bridge.lookup('nleo_GlStateManager_bindTexture');
@@ -894,11 +925,13 @@
             var domain = resource && (resource.$resourceDomain || resource.getNamespace?.());
             var path = resource && (resource.$resourcePath || resource.getPath?.());
             if (domain && path) {
-              if (stringOf(domain) === 'jei' && stringOf(path) === 'textures' && jeiAtlas.sprites.size) {
-                if (jeiAtlas.handle) return bindHandle(jeiAtlas.handle);
-                if (!jeiAtlas.started) {
-                  jeiAtlas.started = true;
-                  uploadJeiAtlas().catch(function (error) { run.jeiAtlasError = String(error && error.message || error); });
+              var hosted = hostedAtlases.get(stringOf(domain));
+              if (hosted && hosted.sprites.size) {
+                if (!hosted.name) hosted.name = stringOf(domain) + ':' + stringOf(path);
+                if (hosted.handle) return bindHandle(hosted.handle);
+                if (!hosted.started) {
+                  hosted.started = true;
+                  uploadHostedAtlas(hosted).catch(function (error) { run.hostedAtlasError = String(error && error.message || error); });
                 }
                 // There is no native resource at this atlas key while it uploads.
                 return bindHandle(0);
@@ -3290,7 +3323,7 @@
       return startup.finished.then(function (ready) {
         if (!ready) { fail('client startup', startup.error || 'native client startup failed'); return run; }
         // `startGame` can finish its async continuation before the final fields are
-        // visible to a scheduled loader callback. JEI's init dereferences
+        // visible to a scheduled loader callback. A mod's init may dereference
         // Minecraft.textureManager (`$renderEngine`) directly, so do not enter
         // INIT until the native client has actually installed that object.
         var attempts = 0;
