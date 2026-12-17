@@ -361,8 +361,8 @@ const FORGEJS_SPLICE_FN =
     'function __forgejsSplice(id,t){try{if(id==="eagler-js-0"){'
   + 'var e=document.getElementById("forgejs-epilogue");'
   + 'if(e&&e.textContent){var k=t.lastIndexOf("}))");if(k<0)k=t.length;'
-  + 'if(window.__forgejsNativeStartupGate===true){var needle="ju_HashMap_clear($this.$mapRegisteredSprites);";'
-  + 'var parts=t.split(needle);if(parts.length===3){t=parts.join(needle+"window.forgejsClient.fireTextureStitch(\\"Pre\\",$this);");k=t.lastIndexOf("}))");if(k<0)k=t.length;}}'
+  + 'var needle="ju_HashMap_clear($this.$mapRegisteredSprites);";'
+  + 'var parts=t.split(needle);if(parts.length===3){t=parts.join(needle+"window.forgejsClient.fireTextureStitch(\\"Pre\\",$this);");k=t.lastIndexOf("}))");if(k<0)k=t.length;}'
   + 'return t.slice(0,k)+String.fromCharCode(10)+e.textContent+String.fromCharCode(10)+t.slice(k)}}}'
   + 'catch(x){}return t}';
 
@@ -544,7 +544,7 @@ async function forgejsMods() {
 
 /* Both page files, fetched once per launch so they can be carried inline: a
  * patched client must not depend on a second request from inside a blob page. */
-const FORGEJS_PAGE_REVISION = '?v=236';
+const FORGEJS_PAGE_REVISION = '?v=238';
 async function forgeJsPageSource() {
     const get = async function (path) {
         try {

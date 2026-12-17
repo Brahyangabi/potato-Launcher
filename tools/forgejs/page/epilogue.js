@@ -2504,15 +2504,15 @@
   C.fireTextureStitch = function (phase, atlas) {
     if (typeof C.onTextureStitch === 'function') C.onTextureStitch(phase, atlas);
   };
-  if (window.__forgejsNativeStartupGate === true) {
-    C.wrap('nmcrt_TextureMap_loadTextureAtlas', function (original) {
-      return function (atlas, resources) {
-        var result = original(atlas, resources);
-        if (!$rt_suspending()) C.fireTextureStitch('Post', atlas);
-        return result;
-      };
-    });
-  }
+  // The source splice delivers Pre before the client's sprite-map clear in both
+  // normal launches and startup-gated previews. This wrapper supplies Post.
+  C.wrap('nmcrt_TextureMap_loadTextureAtlas', function (original) {
+    return function (atlas, resources) {
+      var result = original(atlas, resources);
+      if (!$rt_suspending()) C.fireTextureStitch('Post', atlas);
+      return result;
+    };
+  });
 
   // Opt-in while validating the native startup continuation with original JARs.
   if (window.__forgejsNativeStartupGate === true &&
