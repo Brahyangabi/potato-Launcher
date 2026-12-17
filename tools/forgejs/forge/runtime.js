@@ -2338,7 +2338,7 @@ function createRuntime(opts = {}) {
         if (shim) {
           shim.$handlers.forEach(h => {
             const priority = (EventPriority && EventPriority[h.priority]) || EventPriority.NORMAL;
-            shim[h.name].$subscribeEvent.priority = priority;
+            shim[h.key].$subscribeEvent.priority = priority;
           });
           shims.set(args[0], shim);
           return receiver.register(shim);

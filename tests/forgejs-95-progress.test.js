@@ -1382,3 +1382,18 @@ test('jar classes inherit concrete interface defaults referenced through the imp
   assert.equal(jar.invokeFromHost({ kind: 'invokevirtual', owner: type, name, desc,
     args: [0, 3, 3], receiver: jar.instanceOf(type) }), 0);
 });
+
+test('JEI keyboard Pre and Post overloads both survive event bus registration', () => {
+  const { JarModule } = require('../tools/forgejs/jvm/bind');
+  const { readAll } = require('../tools/mod2efi/lib/zip');
+  const files = readAll(require('node:fs').readFileSync(require('node:path').join(__dirname, '../jei_1.12.2-4.24.0.1043.jar')));
+  const rt = createRuntime(), jar = new JarModule({ files, runtime: rt });
+  const calls = [], bus = new EventBus();
+  jar.invokeJar = (_, method, desc) => calls.push([method, desc]);
+  rt.useJar(jar);
+  rt.invoke({ kind: 'invokevirtual', owner: 'net.minecraftforge.fml.common.eventhandler.EventBus', name: 'register', desc: '(Ljava/lang/Object;)V', receiver: bus, args: [jar.instanceOf('mezz.jei.input.InputHandler')] });
+  const prefix = 'net.minecraftforge.client.event.GuiScreenEvent$KeyboardInputEvent$';
+  for (const phase of ['Pre', 'Post']) bus.post(rt.makeEvent(prefix + phase));
+  assert.deepEqual(calls.map(([method, desc]) => [method, desc.match(/\$(Pre|Post);/)[1]]),
+    [['onGuiKeyboardEvent', 'Pre'], ['onGuiKeyboardEvent', 'Post']]);
+});

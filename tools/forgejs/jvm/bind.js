@@ -591,8 +591,10 @@ class JarModule {
           receiveCanceled: h.receiveCanceled,
           priorityName: h.priority
         };
-        shim[h.name] = fn;
-        shim.$handlers.push(h);
+        // Java permits overloaded subscribers; a single JS property per name loses them.
+        const key = Object.hasOwn(shim, h.name) ? h.name + h.desc : h.name;
+        Object.defineProperty(shim, key, { value: fn });
+        shim.$handlers.push({ ...h, key });
       });
     }
     return shim;
