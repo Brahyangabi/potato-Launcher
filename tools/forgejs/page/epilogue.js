@@ -2151,6 +2151,115 @@
       });
   }
 
+  /* World-side events, spec'd from Forge's own World.java.patch and
+   * ForgeEventFactory: each bridge below is the call-site shape the patch
+   * writes, the event is built from the contract's fields, and only the patch's
+   * own decision (cancel, a replacement value, a boolean) comes back. There is
+   * no mod, no class name and no asset path anywhere in these hooks — a mod
+   * listener registers against the contract and the post does the rest. A
+   * listener that throws is recorded on the run report instead of thrown, so
+   * one bad handler cannot stop the tick that posted the event. */
+  C.installForgeWorldEvents = function (runtime) {
+    C.__forgejsWorldEvents = 1;
+    function failure(type, error) {
+      var report = window.__forgejsRun;
+      if (report) {
+        report.worldEventErrors = report.worldEventErrors || {};
+        report.worldEventErrors[type] = String((error && error.message) || error);
+      }
+    }
+    function post(type, fields) {
+      try {
+        return runtime.bus.postFromClient(runtime.makeEvent(type, fields));
+      } catch (error) {
+        failure(type, error);
+        return false;
+      }
+    }
+    C.beforeEntityJoin = function (entity, world) {
+      return post('net.minecraftforge.event.entity.EntityJoinWorldEvent', { entity: entity, world: world });
+    };
+    C.beforePlaySound = function (player, sound, category, volume, pitch) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.PlaySoundAtEntityEvent', {
+          entity: player, sound: sound, category: category, volume: volume, pitch: pitch
+        });
+        if (runtime.bus.postFromClient(event)) return null;
+        if (event.getSound() == null) return null;
+        if (event.getSound() !== sound || event.getCategory() !== category ||
+            event.getVolume() !== volume || event.getPitch() !== pitch) {
+          return { sound: event.getSound(), category: event.getCategory(), volume: event.getVolume(), pitch: event.getPitch() };
+        }
+        return undefined;
+      } catch (error) {
+        failure('PlaySoundAtEntityEvent', error);
+        return undefined;
+      }
+    };
+    /* The contract wants a real Java EnumSet, so it is built the way the
+     * decoded client builds one: ju_EnumSet.noneOf(EnumFacing.class) plus
+     * EnumSet.add for every side except the skipped face. If that materialises
+     * asynchronously the call site retries the case instead of posting a
+     * half-built set. */
+    function neighborSides(skipSide) {
+      var set = ju_EnumSet_noneOf($rt_cls(nmu_EnumFacing));
+      if ($rt_suspending()) return null;
+      var all = [nmu_EnumFacing_UP, nmu_EnumFacing_DOWN, nmu_EnumFacing_NORTH,
+                 nmu_EnumFacing_SOUTH, nmu_EnumFacing_EAST, nmu_EnumFacing_WEST];
+      for (var i = 0; i < all.length; i++) {
+        if (all[i] !== skipSide) set.$add(all[i]);
+      }
+      return set;
+    }
+    C.cancelNeighborNotify = function (world, pos, state, force, skipSide) {
+      try {
+        var sides = neighborSides(skipSide || null);
+        if (sides === null) return false;
+        return post('net.minecraftforge.event.world.BlockEvent$NeighborNotifyEvent', {
+          world: world, pos: pos, state: state, sides: sides, force: force
+        });
+      } catch (error) {
+        failure('NeighborNotifyEvent', error);
+        return false;
+      }
+    };
+    C.onExplosionStart = function (world, explosion) {
+      return post('net.minecraftforge.event.world.ExplosionEvent$Start', { world: world, explosion: explosion });
+    };
+    C.canEntityUpdate = function (entity) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.EntityEvent$CanUpdate', { entity: entity });
+        runtime.bus.postFromClient(event);
+        return !!event.getCanUpdate();
+      } catch (error) {
+        failure('EntityEvent$CanUpdate', error);
+        return false;
+      }
+    };
+    function collisionEvent(world, entity, aabb, boxes) {
+      return post('net.minecraftforge.event.world.GetCollisionBoxesEvent', {
+        world: world, entity: entity, aabb: aabb, boxes: boxes
+      });
+    }
+    C.postCollisionBoxes = function (world, entity, aabb, boxes) {
+      collisionEvent(world, entity, aabb, boxes);
+    };
+    C.gatherCollisionBoxes = function (world, entity, aabb, boxes) {
+      collisionEvent(world, entity, aabb, boxes);
+      try {
+        return ju_AbstractCollection_isEmpty(boxes) ? true : false;
+      } catch (error) {
+        failure('GetCollisionBoxesEvent', error);
+        return boxes && boxes.$size4 === 0;
+      }
+    };
+    return {
+      joins: 'EntityJoinWorldEvent', sound: 'PlaySoundAtEntityEvent',
+      notify: 'NeighborNotifyEvent', explosion: 'ExplosionEvent.Start',
+      canUpdate: 'CanUpdate', collision: 'GetCollisionBoxesEvent'
+    };
+  };
+
   C.installForgeGuiEvents = function (runtime) {
     var prefix = 'net.minecraftforge.client.event.GuiScreenEvent$';
     var wrapped = new WeakSet();

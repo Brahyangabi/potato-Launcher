@@ -448,6 +448,21 @@ group('the real client carries every native call site Forge patches', () => {
   check('ActionPerformedEvent.Pre/Post wrap the button press',
     nativeCount('beforeGuiAction') === 2 && nativeCount('afterGuiAction') === 1,
     nativeCount('beforeGuiAction') + '/' + nativeCount('afterGuiAction'));
+  check('EntityJoinWorldEvent at all four join sites',
+    nativeCount('beforeEntityJoin') === 4, String(nativeCount('beforeEntityJoin')));
+  check('PlaySoundAtEntityEvent at the source overload playSound funnels into',
+    nativeCount('beforePlaySound') === 1, String(nativeCount('beforePlaySound')));
+  check('NeighborNotifyEvent at both notify methods, each with a fresh state read',
+    nativeCount('cancelNeighborNotify') === 2, String(nativeCount('cancelNeighborNotify')));
+  check('ExplosionEvent.Start cancels before the detonation',
+    nativeCount('onExplosionStart') === 1, String(nativeCount('onExplosionStart')));
+  check('EntityEvent.CanUpdate rescues the out-of-range update',
+    nativeCount('canEntityUpdate') === 1, String(nativeCount('canEntityUpdate')));
+  check('GetCollisionBoxesEvent at the gather and at all four exits',
+    nativeCount('gatherCollisionBoxes') === 3 && nativeCount('postCollisionBoxes') === 4,
+    nativeCount('gatherCollisionBoxes') + '/' + nativeCount('postCollisionBoxes'));
+  check('loadEntities no longer bulk-adds the collection Forge joins one by one',
+    patched.includes('the collection joins one entity at a time below, not in bulk'));
 });
 
 group('with no epilogue source the page is still loadable and says what is missing', () => {

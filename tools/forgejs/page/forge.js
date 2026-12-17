@@ -3455,6 +3455,7 @@
       installTitleLine(runtime);
       installTick(runtime);
       run.guiEvents = window.forgejsClient?.installForgeGuiEvents?.(runtime);
+      run.worldEvents = window.forgejsClient?.installForgeWorldEvents?.(runtime);
       probeHud(runtime, 0);
       }
       return run;

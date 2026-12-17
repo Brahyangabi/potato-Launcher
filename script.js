@@ -415,10 +415,124 @@ function forgeJsGuiCallSites(text) {
     return text;
 }
 
+/* The world-side call sites, taken from Forge's own World.java.patch on the
+ * 1.12.x branch: every hook below is the exact insertion the patch writes at
+ * that vanilla method, with the patch's own return shape (cancel skips exactly
+ * the lines Forge skips). The bridge never sees a mod, a class name, or an
+ * asset path — it only builds the contracted event and hands back the patch's
+ * decision. A needle that no longer appears exactly once makes patch() skip
+ * the whole method, and the instance test counts the native sites, so a client
+ * rebuild that moves a call site fails loudly instead of half-applying. */
+function forgeJsWorldCallSites(text) {
+    text = text.replace(/\r\n/g, '\n');
+    function patch(name, edits) {
+        const start = text.indexOf('function ' + name + '(');
+        if (start < 0) return;
+        const end = text.indexOf('\n    function ', start);
+        if (end < 0) return;
+        let body = text.slice(start, end);
+        for (const [needle, replacement, count = 2] of edits) {
+            if (body.split(needle).length !== count) return;
+        }
+        for (const [needle, replacement] of edits) {
+            body = body.split(needle).join(replacement);
+        }
+        text = text.slice(0, start) + body + text.slice(end);
+        changed = true;
+    }
+    const bridge = 'forgejsWorldBridge()';
+    let changed = false;
+    const guard = 'if ($rt_suspending()) {\n                break main;\n            }';
+    /* EntityJoinWorldEvent fires at all four joins Forge patched:
+     * addWeatherEffect, spawnEntityInWorld (cancel is ignored for force-spawned
+     * entities and players), loadEntities — which Forge rewrote from one bulk
+     * addAll into a per-entity join — and joinEntityInSurroundings. */
+    patch('nmw_World_addWeatherEffect', [[
+        '        iudfo_ObjectArrayList_add($this.$weatherEffects, $entityIn);',
+        '        if (' + bridge + '?.beforeEntityJoin($entityIn, $this)) return 0;\n        iudfo_ObjectArrayList_add($this.$weatherEffects, $entityIn);'
+    ]]);
+    patch('nmw_World_spawnEntityInWorld', [[
+        '        case 4:\n            $tmp = nmw_World_getChunkFromChunkCoords($this, $i, $j);',
+        '        case 4:\n            if (' + bridge + '?.beforeEntityJoin($entityIn, $this) && !(var$6 || $entityIn.$forceSpawn)) return 0;\n            ' + guard + '\n            $tmp = nmw_World_getChunkFromChunkCoords($this, $i, $j);'
+    ]]);
+    patch('nmw_World_loadEntities', [
+        ['            iudfo_AbstractObjectList_addAll($entity, $entityCollection);',
+         '            /* Forge: the collection joins one entity at a time below, not in bulk */'],
+        ['        case 5:\n            $this.$onEntityAdded($entity);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 3;\n            continue main;',
+         '        case 5:\n            var $join = !' + bridge + '?.beforeEntityJoin($entity, $this);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($join) {\n                iudfo_ObjectArrayList_add($this.$loadedEntityList, $entity);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $this.$onEntityAdded($entity);\n                if ($rt_suspending()) {\n                    break main;\n                }\n            }\n            $ptr = 3;\n            continue main;']
+    ]);
+    patch('nmw_World_joinEntityInSurroundings', [[
+        '        case 4:\n            iudfo_ObjectArrayList_add(var$9, $entityIn);',
+        '        case 4:\n            if (' + bridge + '?.beforeEntityJoin($entityIn, $this)) return;\n            iudfo_ObjectArrayList_add(var$9, $entityIn);'
+    ]]);
+    /* PlaySoundAtEntityEvent sits where Forge put it — the doubles overload
+     * every other playSound funnels into — and a cancel or a null sound skips
+     * the broadcast, exactly as ForgeEventFactory.onPlaySoundAtEntity does. */
+    patch('nmw_World_playSound1', [[
+        '        case 0:\n            $i = 0;',
+        '        case 0:\n            var $soundMod = ' + bridge + '?.beforePlaySound($player, $soundIn, $category, $volume, $pitch);\n            if ($soundMod === null) return;\n            if ($soundMod) { $soundIn = $soundMod.sound; $category = $soundMod.category; $volume = $soundMod.volume; $pitch = $soundMod.pitch; }\n            $i = 0;'
+    ]]);
+    /* NeighborNotifyEvent at both notify methods. Forge reads the state at the
+     * call site, so the state read is a real state-machine step with the
+     * client's own suspension guard: a chunk that has to load retries the whole
+     * case, and the event is posted once, after the read succeeds. */
+    patch('nmw_World_notifyNeighborsOfStateChange', [[
+        '        case 0:\n            var$4 = nmum_BlockPos_west($pos);',
+        '        case 0:\n            $tmp = nmw_World_getBlockState($this, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (' + bridge + '?.cancelNeighborNotify($this, $pos, $tmp, $p_175685_3_)) return;\n            var$4 = nmum_BlockPos_west($pos);'
+    ]]);
+    patch('nmw_World_notifyNeighborsOfStateExcept', [[
+        '            if ($skipSide !== nmu_EnumFacing_WEST) {',
+        '            $tmp = nmw_World_getBlockState($this, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (' + bridge + '?.cancelNeighborNotify($this, $pos, $tmp, 0, $skipSide)) return;\n            if ($skipSide !== nmu_EnumFacing_WEST) {'
+    ]]);
+    /* ExplosionEvent.Start: cancel returns the Explosion without detonating it. */
+    patch('nmw_World_newExplosion', [[
+        '        case 2:\n            nmw_Explosion_doExplosionA($explosion);',
+        '        case 2:\n            if (' + bridge + '?.onExplosionStart($this, $explosion)) return $explosion;\n            nmw_Explosion_doExplosionA($explosion);'
+    ]]);
+    /* EntityEvent.CanUpdate: Forge lets the event rescue exactly the update
+     * the range check was about to skip; the contract's default is false, so
+     * with no listener the vanilla skip stands. */
+    patch('nmw_World_updateEntityWithOptionalForce', [[
+        '            if (!$i3)\n                return;',
+        '            if (!$i3) {\n                var $canUpdate = ' + bridge + '?.canEntityUpdate($entityIn);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if (!$canUpdate) return;\n            }'
+    ]]);
+    /* GetCollisionBoxesEvent two ways, as Forge does it: the four exits of
+     * getCollisionBoxes post before returning the list (the null-entity early
+     * return does not — Forge leaves it alone), and gatherCollisionBoxes posts
+     * at both of the emptiness checks inside the block gather, returning
+     * list.isEmpty() afterwards so mods can add or remove boxes. */
+    patch('nmw_World_getCollisionBoxes', [[
+        '            if ($i >= $list1.$size4)\n                return $list;',
+        '            if ($i >= $list1.$size4) {\n                ' + bridge + '?.postCollisionBoxes($this, $entityIn, $aabb, $list);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                return $list;\n            }', 5]
+    ]);
+    patch('nmw_World_func_191504_a', [
+        ['            $blockpos$pooledmutableblockpos = nmum_BlockPos__init_();',
+         '            $blockpos$pooledmutableblockpos = nmum_BlockPos__init_();\n            if ($p_191504_3_) {\n                var $empty = ' + bridge + '?.gatherCollisionBoxes($this, $p_191504_1_, $p_191504_2_, $p_191504_4_);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($empty) return 1;\n            }', 3],
+        ['        case 13:\n            $tmp = ju_AbstractCollection_isEmpty($p_191504_4_);',
+         '        case 13:\n            $tmp = ' + bridge + '?.gatherCollisionBoxes($this, $p_191504_1_, $p_191504_2_, $p_191504_4_);']
+    ]);
+    /* The integrated server runs these same World methods inside a worker,
+     * where there is no window and the worker's own forgejsClient has no event
+     * hooks — resolving the bridge through window-or-self keeps the server on
+     * the vanilla path instead of throwing ReferenceError out of World. */
+    if (changed && text.indexOf('function forgejsWorldBridge()') < 0) {
+        text = 'function forgejsWorldBridge() {\n'
+             + '  try {\n'
+             + '    var scope = typeof window !== \'undefined\' ? window : (typeof self !== \'undefined\' ? self : null);\n'
+             + '    var client = scope && scope.forgejsClient;\n'
+             + '    return (client && client.__forgejsWorldEvents === 1) ? client : null;\n'
+             + '  } catch (error) {\n'
+             + '    return null;\n'
+             + '  }\n'
+             + '}\n' + text;
+    }
+    return text;
+}
+
 const FORGEJS_SPLICE_FN =
     'function __forgejsSplice(id,t){try{if(id==="eagler-js-0"){'
   + 'var e=document.getElementById("forgejs-epilogue");'
-  + 'if(e&&e.textContent){t=(' + forgeJsGuiCallSites.toString() + ')(t);var k=t.lastIndexOf("}))");if(k<0)k=t.length;'
+  + 'if(e&&e.textContent){t=(' + forgeJsGuiCallSites.toString() + ')(t);t=(' + forgeJsWorldCallSites.toString() + ')(t);var k=t.lastIndexOf("}))");if(k<0)k=t.length;'
   + 'if(window.__forgejsNativeStartupGate===true){var needle="ju_HashMap_clear($this.$mapRegisteredSprites);";'
   + 'var parts=t.split(needle);if(parts.length===3){t=parts.join(needle+"window.forgejsClient.fireTextureStitch(\\"Pre\\",$this);");k=t.lastIndexOf("}))");if(k<0)k=t.length;}}'
   + 'return t.slice(0,k)+String.fromCharCode(10)+e.textContent+String.fromCharCode(10)+t.slice(k)}}}'
@@ -602,7 +716,7 @@ async function forgejsMods() {
 
 /* Both page files, fetched once per launch so they can be carried inline: a
  * patched client must not depend on a second request from inside a blob page. */
-const FORGEJS_PAGE_REVISION = '?v=236';
+const FORGEJS_PAGE_REVISION = '?v=237';
 async function forgeJsPageSource() {
     const get = async function (path) {
         try {
