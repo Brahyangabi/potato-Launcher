@@ -326,6 +326,20 @@ try {
         beforeResources: Promise.resolve(true), finished: PREINIT_ONLY ? new Promise(() => {}) : Promise.resolve(true), release() {},
         clientThread: sb.forgejsClient.lookup('jl_Thread_currentThread')()
     };
+    if (JEI && !PREINIT_ONLY) {
+        // Model the real client's async startGame continuation: it announces
+        // startup completion before the final TextureManager field becomes
+        // visible to the loader callback. The lifecycle must wait for the object.
+        const game = sb.forgejsClient.lookup('nmc_Minecraft_theMinecraft');
+        const manager = game && game.$renderEngine;
+        if (game && manager) {
+            game.$renderEngine = null;
+            sb.forgejsClient.startup.finished = new Promise(resolve => setTimeout(() => {
+                game.$renderEngine = manager;
+                resolve(true);
+            }, 150));
+        }
+    }
     vm.runInContext(starter, sb, { timeout: 60000 });
 } catch (e) {
     loadError = e;
@@ -355,7 +369,7 @@ const waitFor = async (predicate, ms) => {
         const mod = R.mods?.[0] || {}, phases = mod.completedPhases || [];
         check('real JEI constructor and preInit run', !!R.log?.some(line => line.includes('ran its own <init>')) && phases.includes('preInit'), JSON.stringify({ mod, error: R.error, loadError: loadError?.stack, bootstrap: sb.__jeiBootstrapError, log: R.log }));
         if (PREINIT_ONLY) check('preInit-only stops before native resource loading and init', !phases.includes('init') && !R.error, JSON.stringify({ mod, error: R.error }));
-        else check('real JEI lifecycle completes (the JAR declares no postInit)', ['preInit','init','loadComplete'].every(phase => phases.includes(phase)) && mod.missing?.includes('postInit') && !R.error && !mod.error && R.unbound?.length === 0, JSON.stringify({ mod, error: R.error, loadError: loadError?.stack, bootstrap: sb.__jeiBootstrapError, log: R.log, calls: sb.__forgejsJarModule?.calls?.slice(-15) }));
+        else check('real JEI lifecycle completes (the JAR declares no postInit)', ['preInit','init','loadComplete'].every(phase => phases.includes(phase)) && mod.missing?.includes('postInit') && !R.error && !mod.error && R.unbound?.length === 0 && R.textureManagerReady === true, JSON.stringify({ mod, error: R.error, textureManagerReady: R.textureManagerReady, loadError: loadError?.stack, bootstrap: sb.__jeiBootstrapError, log: R.log, calls: sb.__forgejsJarModule?.calls?.slice(-15) }));
         if (!PREINIT_ONLY && !R.error) {
             let textureError = null, location = null;
             try {
