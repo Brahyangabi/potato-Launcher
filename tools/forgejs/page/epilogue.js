@@ -3408,8 +3408,11 @@
           var top = b.top + i * port.ROW;
           if (top + 33 > b.bottom) return;
           if (mod === model.selected) {
-            rect(b.left + 1, top, b.right - 7, top + 33, 0xff808080);
-            rect(b.left + 2, top + 1, b.right - 8, top + 32, 0xff000000);
+            // Selection frame follows the same 35px row pitch as hit-testing;
+            // the previous 33px frame left the marker visibly short of its row.
+            var rowBottom = Math.min(top + port.ROW, b.bottom);
+            rect(b.left + 1, top, b.right - 7, rowBottom, 0xff808080);
+            rect(b.left + 2, top + 1, b.right - 8, rowBottom - 1, 0xff000000);
           }
           text(shorten(port.title(mod), count), b.left + 3, top + 2, 0xffffff);
           text(shorten(port.strip(mod.displayVersion || mod.version || ''), count), b.left + 3, top + 12, 0xcccccc);
