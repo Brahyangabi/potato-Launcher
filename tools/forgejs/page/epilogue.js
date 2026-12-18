@@ -2243,6 +2243,11 @@
     C.onExplosionStart = function (world, explosion) {
       return post('net.minecraftforge.event.world.ExplosionEvent$Start', { world: world, explosion: explosion });
     };
+    C.onExplosionDetonate = function (world, explosion, entities) {
+      return post('net.minecraftforge.event.world.ExplosionEvent$Detonate', {
+        world: world, explosion: explosion, entities: entities
+      });
+    };
     C.canEntityUpdate = function (entity) {
       try {
         var event = runtime.makeEvent('net.minecraftforge.event.entity.EntityEvent$CanUpdate', { entity: entity });

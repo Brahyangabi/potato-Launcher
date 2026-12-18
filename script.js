@@ -642,6 +642,13 @@ function forgeJsWorldCallSites(text) {
         ['        case 4:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($spawnPlacementTypeIn);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = $tmp;',
          '        case 4:\n            $tmp = $spawnPlacementTypeIn.$block.$canCreatureSpawn($spawnPlacementTypeIn, $worldIn, $blockpos, $block);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = $tmp;']
     ]);
+    /* Explosion: Forge posts Detonate with the gathered entity list so mods
+     * can strip blast victims before the damage loop; radius and the
+     * affected-blocks view ride the explosion object itself. */
+    patch('nmw_Explosion_doExplosionA', [[
+        '        case 8:\n            $tmp = nmw_World_getEntitiesWithinAABBExcludingEntity($set, $entity, $entityplayer);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $list = $tmp;\n            $vec3d = nmum_Vec3d__init_($this.$explosionX, $this.$explosionY, $this.$explosionZ);',
+        '        case 8:\n            $tmp = nmw_World_getEntitiesWithinAABBExcludingEntity($set, $entity, $entityplayer);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $list = $tmp;\n            $tmp = forgejsWorldBridge()?.onExplosionDetonate($set, $this, $list);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $vec3d = nmum_Vec3d__init_($this.$explosionX, $this.$explosionY, $this.$explosionZ);'
+    ]]);
     return text;
 }
 
