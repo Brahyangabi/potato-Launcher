@@ -472,8 +472,8 @@ group('the real client carries every native call site Forge patches', () => {
      nativeCount('nmw_World_checkNoEntityCollision0($this, $axisalignedbb)')].join('/'));
   check('TimeTracker wraps the entity and tile-entity ticks, both ends',
     nativeCount('trackTick') === 4, String(nativeCount('trackTick')));
-  check('restoringBlockSnapshots: field initialized, dupe guard at spawn',
-    nativeCount('$restoringBlockSnapshots') === 2,
+  check('restoringBlockSnapshots: field initialized, dupe guard at spawn and at every drop',
+    nativeCount('$restoringBlockSnapshots') === 4,
     String(nativeCount('$restoringBlockSnapshots')));
   /* Entity call sites: every hook carries the bridge prefix or its local
    * result variable — the decoded client is full of its own $onLivingUpdate
@@ -503,6 +503,42 @@ group('the real client carries every native call site Forge patches', () => {
   check('the entity bridge resolver ships with them',
     nativeCount('function forgejsEntityBridge()') === 1,
     String(nativeCount('function forgejsEntityBridge()')));
+  /* Block call sites: spec'd from Forge's block patches — every needle is
+   * bridge-prefixed (or a spliced-in local) so the decoded client's own
+   * method names and pre-existing fields never count. */
+  check('block hooks: harvest flow, drop capture and the silk path',
+    nativeCount('forgejsBlockBridge()?.prepareHarvest') === 1 &&
+    nativeCount('forgejsBlockBridge()?.captureSpawn') === 1 &&
+    nativeCount('forgejsBlockBridge()?.canSilkHarvest') === 1 &&
+    nativeCount('forgejsBlockBridge()?.silkHarvest') === 1 &&
+    nativeCount('forgejsBlockBridge()?.setHarvester') === 2,
+    [nativeCount('forgejsBlockBridge()?.prepareHarvest'), nativeCount('forgejsBlockBridge()?.captureSpawn'),
+      nativeCount('forgejsBlockBridge()?.canSilkHarvest'), nativeCount('forgejsBlockBridge()?.silkHarvest'),
+      nativeCount('forgejsBlockBridge()?.setHarvester')].join('/'));
+  check('block hooks: trample, crop growth on both sides and portal spawn',
+    nativeCount('forgejsBlockBridge()?.farmlandTrampleCanceled') === 1 &&
+    nativeCount('forgejsBlockBridge()?.cropsGrowPre') === 1 &&
+    nativeCount('forgejsBlockBridge()?.cropsGrowPost') === 1 &&
+    nativeCount('forgejsBlockBridge()?.portalSpawnCanceled') === 2,
+    [nativeCount('forgejsBlockBridge()?.farmlandTrampleCanceled'), nativeCount('forgejsBlockBridge()?.cropsGrowPre'),
+      nativeCount('forgejsBlockBridge()?.cropsGrowPost'), nativeCount('forgejsBlockBridge()?.portalSpawnCanceled')].join('/'));
+  check('block hooks: fluid source and place, plus the soil API',
+    nativeCount('forgejsBlockBridge()?.createFluidSource') === 1 &&
+    nativeCount('forgejsBlockBridge()?.fluidPlaceState') === 1 &&
+    nativeCount('forgejsBlockBridge()?.canSustainPlant') === 2 &&
+    nativeCount('forgejsBlockBridge()?.soilFertile') === 1,
+    [nativeCount('forgejsBlockBridge()?.createFluidSource'), nativeCount('forgejsBlockBridge()?.fluidPlaceState'),
+      nativeCount('forgejsBlockBridge()?.canSustainPlant'), nativeCount('forgejsBlockBridge()?.soilFertile')].join('/'));
+  check('block hooks: leaves decay API and Forge\'s material replaceable',
+    nativeCount('forgejsBlockBridge()?.canSustainLeaves') === 1 &&
+    nativeCount('forgejsBlockBridge()?.isLeaves') === 2 &&
+    nativeCount('forgejsBlockBridge()?.beginLeavesDecay') === 1 &&
+    nativeCount('return nmbm_Material_isReplaceable(') === 1,
+    [nativeCount('forgejsBlockBridge()?.canSustainLeaves'), nativeCount('forgejsBlockBridge()?.isLeaves'),
+      nativeCount('forgejsBlockBridge()?.beginLeavesDecay'), nativeCount('return nmbm_Material_isReplaceable(')].join('/'));
+  check('the block bridge resolver ships with them',
+    nativeCount('function forgejsBlockBridge()') === 1,
+    String(nativeCount('function forgejsBlockBridge()')));
 });
 
 group('with no epilogue source the page is still loadable and says what is missing', () => {

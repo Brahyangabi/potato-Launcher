@@ -2417,6 +2417,303 @@
     };
   };
 
+  /* Block-side events, spec'd from Forge's block patches: each bridge
+   * answers only what the patch's own line does with the event — a cancel
+   * boolean, a replacement state, a writable drop chance — and the default
+   * implementations reproduce Forge's own helpers (getDrops, canSustainPlant,
+   * isFertile, beginLeavesDecay) from the vanilla primitives the decoded
+   * client already has. A listener that throws is recorded on the run report
+   * instead of thrown, and the fallback on error is the vanilla value, so a
+   * bad handler can never cancel a tick it did not decide about. */
+  C.installForgeBlockEvents = function (runtime) {
+    C.__forgejsBlockEvents = 1;
+    var BLOCK = 'net.minecraftforge.event.world.BlockEvent$';
+    function failure(type, error) {
+      var report = window.__forgejsRun;
+      if (report) {
+        report.worldEventErrors = report.worldEventErrors || {};
+        report.worldEventErrors[type] = String((error && error.message) || error);
+      }
+    }
+    function post(type, fields) {
+      try {
+        return runtime.bus.postFromClient(runtime.makeEvent(type, fields));
+      } catch (error) {
+        failure(type, error);
+        return false;
+      }
+    }
+    /* hasResult events (CropGrow.Pre, CreateFluidSource): ForgeHooks reads
+     * the post result first and then the event's own DENY/ALLOW verdict. */
+    function verdict(event, canceled, def) {
+      if (canceled) return false;
+      var result = event.getResult ? event.getResult() : null;
+      var name = result && (result.$enumName || result);
+      if (name === 'DENY') return false;
+      if (name === 'ALLOW') return true;
+      return !!def;
+    }
+
+    /* harvestBlock threads the harvester through the fortune path so
+     * prepareHarvest can name it in HarvestDropsEvent, exactly like Forge's
+     * ThreadLocal harvesters field. */
+    C.setHarvester = function (player) {
+      C.__blockHarvester = player;
+    };
+    /* Forge's Block.getDrops: quantityDropped -> getItemDropped stacks, then
+     * HarvestDropsEvent over the list (mods may mutate it) with the chance the
+     * event hands back. Returns null only when the vanilla path must stand. */
+    C.prepareHarvest = function (block, world, pos, state, fortune, chance) {
+      try {
+        var rand = world.$rand;
+        var drops = ju_ArrayList__init_();
+        var count = block.$quantityDroppedWithBonus(fortune, rand);
+        if ($rt_suspending()) return null;
+        for (var i = 0; i < count; i++) {
+          var item = block.$getItemDropped(state, rand, fortune);
+          if ($rt_suspending()) return null;
+          if (item !== nmi_Items_AIR) {
+            var stack = new nmi_ItemStack;
+            nmi_ItemStack__init_0(stack, item, 1, block.$damageDropped(state));
+            if ($rt_suspending()) return null;
+            ju_ArrayList_add(drops, stack);
+          }
+        }
+        var event = runtime.makeEvent(BLOCK + 'HarvestDropsEvent', {
+          world: world, pos: pos, state: state, fortune: fortune, chance: chance,
+          drops: drops, harvester: C.__blockHarvester || null, silk: false
+        });
+        runtime.bus.postFromClient(event);
+        return { drops: drops, chance: event.getDropChance ? event.getDropChance() : chance };
+      } catch (error) {
+        failure('HarvestDropsEvent', error);
+        return null;
+      }
+    };
+    /* captureDrops: BlockSnapshot.revert and leaves getDrops collect instead
+     * of dropping; spawnAsEntity diverts the stack while the flag is set. */
+    C.captureSpawn = function (stack) {
+      if (!C.__captureDrops) return false;
+      try {
+        ju_ArrayList_add(C.__capturedDrops, stack);
+        return true;
+      } catch (error) {
+        failure('captureDrops', error);
+        return false;
+      }
+    };
+    C.beginCaptureDrops = function () {
+      C.__capturedDrops = ju_ArrayList__init_();
+      C.__captureDrops = true;
+      return C.__capturedDrops;
+    };
+    C.endCaptureDrops = function () {
+      C.__captureDrops = false;
+      var out = C.__capturedDrops;
+      C.__capturedDrops = null;
+      return out;
+    };
+    /* Forge's 4-arg canSilkHarvest wraps the vanilla silk check with
+     * silk_check_state; the vanilla no-arg answer is the default. */
+    C.canSilkHarvest = function (block, world, pos, state, player) {
+      try {
+        return block.$canSilkHarvest();
+      } catch (error) {
+        failure('canSilkHarvest', error);
+        return undefined;
+      }
+    };
+    /* Silk path: the drop goes through HarvestDropsEvent(silk, chance 1.0)
+     * before it spawns, and mods may add stacks for the loop to spawn. */
+    C.silkHarvest = function (world, pos, state, itemstack, player) {
+      try {
+        var drops = ju_ArrayList__init_();
+        if (itemstack && !nmi_ItemStack_func_190926_b(itemstack)) ju_ArrayList_add(drops, itemstack);
+        var event = runtime.makeEvent(BLOCK + 'HarvestDropsEvent', {
+          world: world, pos: pos, state: state, fortune: 0, chance: 1.0,
+          drops: drops, harvester: player, silk: true
+        });
+        runtime.bus.postFromClient(event);
+        var out = [];
+        for (var i = 0; i < drops.$size0; i++) out.push(ju_ArrayList_get(drops, i));
+        return out;
+      } catch (error) {
+        failure('HarvestDropsEvent', error);
+        return null;
+      }
+    };
+    /* ForgeHooks.onFarmlandTrample: post FarmlandTrampleEvent carrying dirt's
+     * default state; a cancel keeps the farmland. */
+    C.farmlandTrampleCanceled = function (world, pos, distance, entity) {
+      try {
+        return post(BLOCK + 'FarmlandTrampleEvent', {
+          world: world, pos: pos, state: nmi_Blocks_DIRT.$defaultBlockState,
+          distance: distance, entity: entity
+        });
+      } catch (error) {
+        failure('FarmlandTrampleEvent', error);
+        return false;
+      }
+    };
+    /* ForgeHooks.onCropsGrowPre / onCropsGrowPost. */
+    C.cropsGrowPre = function (world, pos, state, def) {
+      try {
+        var event = runtime.makeEvent(BLOCK + 'CropGrowEvent$Pre', { world: world, pos: pos, state: state });
+        return verdict(event, runtime.bus.postFromClient(event), def);
+      } catch (error) {
+        failure('CropGrowEvent.Pre', error);
+        return !!def;
+      }
+    };
+    C.cropsGrowPost = function (world, pos, original, state) {
+      try {
+        runtime.bus.postFromClient(runtime.makeEvent(BLOCK + 'CropGrowEvent$Post', {
+          world: world, pos: pos, original: original, state: state
+        }));
+      } catch (error) {
+        failure('CropGrowEvent.Post', error);
+      }
+    };
+    /* ForgeEventFactory.onTrySpawnPortal: the event reads the state at the
+     * fire's own position, as Forge's factory does. */
+    C.portalSpawnCanceled = function (world, pos, size) {
+      try {
+        var state = nmw_World_getBlockState(world, pos);
+        if ($rt_suspending()) return false;
+        return post(BLOCK + 'PortalSpawnEvent', { world: world, pos: pos, state: state, size: size });
+      } catch (error) {
+        failure('PortalSpawnEvent', error);
+        return false;
+      }
+    };
+    /* ForgeEventFactory.canCreateFluidSource (hasResult). */
+    C.createFluidSource = function (world, pos, def) {
+      try {
+        var state = nmw_World_getBlockState(world, pos);
+        if ($rt_suspending()) return !!def;
+        var event = runtime.makeEvent(BLOCK + 'CreateFluidSourceEvent', { world: world, pos: pos, state: state });
+        return verdict(event, runtime.bus.postFromClient(event), def);
+      } catch (error) {
+        failure('CreateFluidSourceEvent', error);
+        return !!def;
+      }
+    };
+    /* ForgeEventFactory.fireFluidPlaceBlockEvent: not cancelable in Forge —
+     * the factory returns whatever newState the event carries. */
+    C.fluidPlaceState = function (world, liquidPos, pos, defaultState) {
+      try {
+        var original = nmw_World_getBlockState(world, pos);
+        if ($rt_suspending()) return defaultState;
+        var event = runtime.makeEvent(BLOCK + 'FluidPlaceBlockEvent', {
+          world: world, pos: pos, liquidPos: liquidPos, state: defaultState,
+          newState: defaultState, original: original
+        });
+        runtime.bus.postFromClient(event);
+        return event.getNewState ? (event.getNewState() || defaultState) : defaultState;
+      } catch (error) {
+        failure('FluidPlaceBlockEvent', error);
+        return defaultState;
+      }
+    };
+    /* Forge's Block.canSustainPlant default: mod blocks may attach their own
+     * $canSustainPlant, vanilla plants answer through canSustainBush exactly
+     * as Forge's BlockBush branch does, and anything carrying a plant type
+     * gets Forge's switch. */
+    C.canSustainPlant = function (soilState, world, pos, direction, plantable) {
+      try {
+        var soil = soilState.$block;
+        if (typeof soil.$canSustainPlant === 'function') return !!soil.$canSustainPlant(soilState, world, pos, direction, plantable);
+        if (plantable instanceof nmb_BlockBush) return !!plantable.$canSustainBush(soilState);
+        if (typeof plantable.$getPlantType === 'function') {
+          var plantPos = nmum_BlockPos_offset(pos, direction);
+          var type = plantable.$getPlantType(world, plantPos);
+          if ($rt_suspending()) return undefined;
+          var name = type && (type.$enumName || type);
+          if (name === 'Crop') return soil === nmi_Blocks_FARMLAND;
+          if (name === 'Plains') return soil === nmi_Blocks_GRASS || soil === nmi_Blocks_DIRT || soil === nmi_Blocks_FARMLAND;
+          if (name === 'Nether') return soil === nmi_Blocks_SOUL_SAND;
+          if (name === 'Desert') return soil === nmi_Blocks_SAND;
+          return false;
+        }
+        return false;
+      } catch (error) {
+        failure('canSustainPlant', error);
+        return undefined;
+      }
+    };
+    /* Forge's Block.isFertile(World, BlockPos): farmland answers from its
+     * moisture, mod blocks may attach $isFertile, everything else is not
+     * fertile. undefined tells the call site to run the vanilla read. */
+    C.soilFertile = function (block, world, pos) {
+      try {
+        if (typeof block.$isFertile === 'function') return !!block.$isFertile(world, pos);
+        if (block === nmi_Blocks_FARMLAND) {
+          nmb_BlockFarmland_$callClinit();
+          if ($rt_suspending()) return undefined;
+          var state = nmw_World_getBlockState(world, pos);
+          if ($rt_suspending()) return undefined;
+          var moisture = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockFarmland_MOISTURE);
+          if ($rt_suspending()) return undefined;
+          return !!(moisture && moisture.$value > 0);
+        }
+        return false;
+      } catch (error) {
+        failure('isFertile', error);
+        return undefined;
+      }
+    };
+    /* Leaves: Forge's default answers with the vanilla constants, and mods
+     * may attach $canSustainLeaves / $isLeaves / $beginLeavesDecay. */
+    C.canSustainLeaves = function (state, world, pos) {
+      try {
+        var block = state.$block;
+        if (typeof block.$canSustainLeaves === 'function') return !!block.$canSustainLeaves(state, world, pos);
+        return block === nmi_Blocks_LOG || block === nmi_Blocks_LOG2;
+      } catch (error) {
+        failure('canSustainLeaves', error);
+        return undefined;
+      }
+    };
+    C.isLeaves = function (state, world, pos) {
+      try {
+        var block = state.$block;
+        if (typeof block.$isLeaves === 'function') return !!block.$isLeaves(state, world, pos);
+        nmbm_Material_$callClinit();
+        if ($rt_suspending()) return undefined;
+        return block.$blockMaterial === nmbm_Material_LEAVES;
+      } catch (error) {
+        failure('isLeaves', error);
+        return undefined;
+      }
+    };
+    C.beginLeavesDecay = function (state, world, pos) {
+      try {
+        var block = state.$block;
+        if (typeof block.$beginLeavesDecay === 'function') {
+          block.$beginLeavesDecay(state, world, pos);
+          return;
+        }
+        nmb_BlockLeaves_$callClinit();
+        if ($rt_suspending()) return;
+        var flag = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockLeaves_CHECK_DECAY);
+        if ($rt_suspending()) return;
+        if (flag && flag.$value1) return;
+        var next = nmbs_BlockStateContainer$StateImplementation_withProperty(state, nmb_BlockLeaves_CHECK_DECAY, jl_Boolean_valueOf(1));
+        if ($rt_suspending()) return;
+        var placed = world.$setBlockState(pos, next, 4);
+        if ($rt_suspending()) return;
+      } catch (error) {
+        failure('beginLeavesDecay', error);
+      }
+    };
+    return {
+      harvest: 'HarvestDropsEvent', trample: 'FarmlandTrampleEvent',
+      cropPre: 'CropGrowEvent.Pre', cropPost: 'CropGrowEvent.Post',
+      portal: 'PortalSpawnEvent', fluidSource: 'CreateFluidSourceEvent',
+      fluidPlace: 'FluidPlaceBlockEvent'
+    };
+  };
+
   C.installForgeGuiEvents = function (runtime) {
     var prefix = 'net.minecraftforge.client.event.GuiScreenEvent$';
     var wrapped = new WeakSet();

@@ -270,6 +270,37 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
         fieldKnock.getAttacker() === fieldAttacker && fieldKnock.getStrength() === 2 &&
         fieldKnock.getOriginalStrength() === 4 && fieldHurt.getAmount() === 7 &&
         fieldHurt.getSource() === cause && fieldHurt.isCancelable() === true);
+    /* The block bridges build their events field-style with exactly these
+     * keys, so the getters the spliced call sites read must answer here. */
+    const fieldDrops = { $size0: 0 };
+    const fieldHarvest = runtime.makeEvent(worldPrefix + 'BlockEvent$HarvestDropsEvent', {
+        world: world, pos: pos, state: state, fortune: 2, chance: 0.75,
+        drops: fieldDrops, harvester: null, silk: true
+    });
+    fieldHarvest.setDropChance(0.25);
+    const fieldTrample = runtime.makeEvent(worldPrefix + 'BlockEvent$FarmlandTrampleEvent', {
+        world: world, pos: pos, state: state, distance: 2.5, entity: entity
+    });
+    const fieldCropPost = runtime.makeEvent(worldPrefix + 'BlockEvent$CropGrowEvent$Post', {
+        world: world, pos: pos, original: state, state: state
+    });
+    const fieldFluid = runtime.makeEvent(worldPrefix + 'BlockEvent$FluidPlaceBlockEvent', {
+        world: world, pos: pos, liquidPos: pos, state: state, newState: state, original: state
+    });
+    const blockGetters = [
+        fieldHarvest.getFortuneLevel(), fieldHarvest.getDropChance(), fieldHarvest.isSilkTouching(),
+        fieldHarvest.getDrops() === fieldDrops, fieldHarvest.isCancelable(),
+        fieldTrample.getEntity() === entity, fieldTrample.getFallDistance(), fieldTrample.isCancelable(),
+        fieldCropPost.getOriginalState() === state, fieldCropPost.getState() === state,
+        fieldFluid.getNewState() === state, fieldFluid.getLiquidPos() === pos
+    ];
+    check('the field-style block posts answer the getters the bridges rely on',
+        blockGetters[0] === 2 && blockGetters[1] === 0.25 && blockGetters[2] === true &&
+        blockGetters[3] === true && blockGetters[4] === false &&
+        blockGetters[5] === true && blockGetters[6] === 2.5 && blockGetters[7] === true &&
+        blockGetters[8] === true && blockGetters[9] === true &&
+        blockGetters[10] === true && blockGetters[11] === true,
+        JSON.stringify(blockGetters));
     const pp = 'net.minecraftforge.event.entity.player.', pe = pp + 'PlayerEvent';
     const pl = 'Lnet/minecraft/entity/player/EntityPlayer;', itemStack = 'Lnet/minecraft/item/ItemStack;';
     const hand = 'Lnet/minecraft/util/EnumHand;', entityRef = 'Lnet/minecraft/entity/Entity;';
