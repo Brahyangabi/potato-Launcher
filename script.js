@@ -673,6 +673,22 @@ function forgeJsWorldCallSites(text) {
         '            $blockpos1 = $tmp;\n            $blockpos2 = nmum_BlockPos_down($blockpos1);\n            $ptr = 12;',
         '            $blockpos1 = $tmp;\n            $blockpos2 = nmum_BlockPos_down($blockpos1);\n            $ptr = 40;\n        case 40:\n            $tmp = nmw_World_isAreaLoaded0($this, $blockpos2, 1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (!$tmp) {\n                $n = $n + 1 | 0;\n                if ($n >= $o)\n                    return;\n                $ptr = 5;\n                continue main;\n            }\n            $ptr = 12;'
     ]]);
+    /* ChunkCache: reads never mutate the world (CHECK instead of
+     * IMMEDIATE tile-entity creation) and every chunk-array index is
+     * bounds- and null-checked, returning null / plains instead of
+     * throwing outside the cached region. */
+    patch('nmw_ChunkCache_getTileEntity', [[
+        '        case 0:\n            nmwc_Chunk$EnumCreateEntityType_$callClinit();\n            var$2 = nmwc_Chunk$EnumCreateEntityType_IMMEDIATE;',
+        '        case 0:\n            nmwc_Chunk$EnumCreateEntityType_$callClinit();\n            var$2 = nmwc_Chunk$EnumCreateEntityType_CHECK;'
+    ]]);
+    patch('nmw_ChunkCache_getTileEntity0', [[
+        '        case 0:\n            $i = ($p_190300_1_.$x0 >> 4) - $this.$chunkX1 | 0;\n            $j = ($p_190300_1_.$z0 >> 4) - $this.$chunkZ1 | 0;\n            var$5 = $this.$chunkArray.data[$i].data[$j];',
+        '        case 0:\n            $i = ($p_190300_1_.$x0 >> 4) - $this.$chunkX1 | 0;\n            $j = ($p_190300_1_.$z0 >> 4) - $this.$chunkZ1 | 0;\n            if ($i < 0 || $i >= $this.$chunkArray.data.length || $j < 0 || $j >= $this.$chunkArray.data[$i].data.length || $this.$chunkArray.data[$i].data[$j] === null)\n                return null;\n            var$5 = $this.$chunkArray.data[$i].data[$j];'
+    ]]);
+    patch('nmw_ChunkCache_getBiome', [[
+        '        case 0:\n            $i = ($pos.$x0 >> 4) - $this.$chunkX1 | 0;\n            $j = ($pos.$z0 >> 4) - $this.$chunkZ1 | 0;\n            var$4 = $this.$chunkArray.data[$i].data[$j];\n            var$5 = nmw_World_getBiomeProvider($this.$worldObj19);',
+        '        case 0:\n            $i = ($pos.$x0 >> 4) - $this.$chunkX1 | 0;\n            $j = ($pos.$z0 >> 4) - $this.$chunkZ1 | 0;\n            if ($i < 0 || $i >= $this.$chunkArray.data.length || $j < 0 || $j >= $this.$chunkArray.data[$i].data.length || $this.$chunkArray.data[$i].data[$j] === null)\n                return nmi_Biomes_PLAINS;\n            var$4 = $this.$chunkArray.data[$i].data[$j];\n            var$5 = nmw_World_getBiomeProvider($this.$worldObj19);'
+    ]]);
     return text;
 }
 

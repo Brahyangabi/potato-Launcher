@@ -6632,6 +6632,21 @@
   nmb_Block.prototype.$canCreatureSpawn = function ($state, $world, $pos, $type) {
     return this.$isSideSolid($state, $world, $pos, nmu_EnumFacing_UP);
   };
+  /* ChunkCache implements IBlockAccess.isSideSolid with the same bounds
+   * discipline as its other reads: out-of-height or outside the cached
+   * region falls back to the caller's default instead of touching the
+   * chunk array. */
+  nmw_ChunkCache.prototype.$isSideSolid = function ($pos, $side, $default) {
+    var $y = $pos.$y0;
+    if ($y < 0 || $y >= 256) return $default;
+    var $i = ($pos.$x0 >> 4) - this.$chunkX1 | 0;
+    var $j = ($pos.$z0 >> 4) - this.$chunkZ1 | 0;
+    if ($i < 0 || $i >= this.$chunkArray.data.length || $j < 0 || $j >= this.$chunkArray.data[$i].data.length || this.$chunkArray.data[$i].data[$j] === null) {
+      return $default;
+    }
+    var $state = this.$chunkArray.data[$i].data[$j].$getBlockState($pos);
+    return !!$state.$block.$isSideSolid($state, this, $pos, $side);
+  };
   nmb_BlockRedstoneComparator.prototype.$getWeakChanges = function ($world, $pos) { return true; };
   nmb_BlockRedstoneComparator.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {
     var $ptr, $tmp, $state, $state2;
