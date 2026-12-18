@@ -3758,6 +3758,16 @@ function createRuntime(opts = {}) {
       if (phase === 'Load') attachCapabilities(world, 'net.minecraft.world.World');
       bus.postFromClient(makeEvent('net.minecraftforge.event.world.WorldEvent$' + phase, { world }));
     },
+    /* Forge's server timings: the decoded World call sites reach the same
+     * Tracker instances /forge timings reads (graph-timings registers them
+     * under net.minecraftforge.server.timings.TimeTracker). Disabled by
+     * default, so every call is a map lookup and a null check. */
+    trackTick(kind, phase, object) {
+      const table = graphTimings.fields && graphTimings.fields['net.minecraftforge.server.timings.TimeTracker'];
+      const tracker = table && table[kind];
+      if (!tracker) return;
+      if (phase === 'start') tracker.trackStart(object); else tracker.trackEnd(object);
+    },
     nativeChunk(phase, chunk, world, x, z) {
       if (phase === 'Load') attachCapabilities(chunk, 'net.minecraft.world.chunk.Chunk');
       if (physicalSide === SIDE.SERVER && phase === 'Unload') ticketApi.unloadChunk(world, `${x},${z}`);

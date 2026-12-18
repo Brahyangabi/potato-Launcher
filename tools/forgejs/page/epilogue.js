@@ -2253,6 +2253,40 @@
         return boxes && boxes.$size4 === 0;
       }
     };
+
+    /* EntityPlaceEvent: Forge constructs a BlockSnapshot at the mayPlace call
+     * site and the contract queries it through ctx.call — the adapter carries
+     * getWorld/getPos/getReplacedBlock, which the runtime's receiver dispatch
+     * answers directly. The event's world/pos/state are supplied alongside the
+     * snapshot so the getters read the same values Forge's factory computes.
+     * The player gate lives at the call site: Forge only fires this for
+     * non-player placers (worldgen, fluids, pistons). */
+    C.onBlockPlace = function (world, placer, pos, state, facing, against) {
+      try {
+        const adapters = runtime.hostedServices && runtime.hostedServices.worldHostAdapters;
+        const Snapshot = adapters && adapters.BlockSnapshot;
+        if (!Snapshot) return undefined;
+        const snapshot = new Snapshot(world, pos, state);
+        const event = runtime.makeEvent('net.minecraftforge.event.world.BlockEvent$EntityPlaceEvent', {
+          snapshot, against, entity: placer, world, pos, state
+        });
+        return runtime.bus.postFromClient(event) ? true : undefined;
+      } catch (error) {
+        failure('EntityPlaceEvent', error);
+        return undefined;
+      }
+    };
+    /* TimeTracker samples are opt-in: trackStart/trackEnd do nothing until a
+     * tracker is enabled (the /forge timings command), so the vanilla tick
+     * path stays untouched while the hooks remain live for mods that read
+     * the timing data. */
+    C.trackTick = function (kind, phase, object) {
+      try {
+        if (runtime.trackTick) runtime.trackTick(kind, phase, object);
+      } catch (error) {
+        failure('TimeTracker', error);
+      }
+    };
     return {
       joins: 'EntityJoinWorldEvent', sound: 'PlaySoundAtEntityEvent',
       notify: 'NeighborNotifyEvent', explosion: 'ExplosionEvent.Start',

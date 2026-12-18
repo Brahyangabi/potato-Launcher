@@ -25376,6 +25376,16 @@
         if (phase === 'Load') attachCapabilities(world, 'net.minecraft.world.World');
         bus.postFromClient(makeEvent('net.minecraftforge.event.world.WorldEvent$' + phase, { world }));
       },
+      /* Forge's server timings: the decoded World call sites reach the same
+       * Tracker instances /forge timings reads (graph-timings registers them
+       * under net.minecraftforge.server.timings.TimeTracker). Disabled by
+       * default, so every call is a map lookup and a null check. */
+      trackTick(kind, phase, object) {
+        const table = graphTimings.fields && graphTimings.fields['net.minecraftforge.server.timings.TimeTracker'];
+        const tracker = table && table[kind];
+        if (!tracker) return;
+        if (phase === 'start') tracker.trackStart(object); else tracker.trackEnd(object);
+      },
       nativeChunk(phase, chunk, world, x, z) {
         if (phase === 'Load') attachCapabilities(chunk, 'net.minecraft.world.chunk.Chunk');
         if (physicalSide === SIDE.SERVER && phase === 'Unload') ticketApi.unloadChunk(world, `${x},${z}`);
@@ -27952,9 +27962,18 @@
     isDirty() { return true; }
     setCapabilities(provider, capabilities) { this.capabilities = capabilities; this.hydrate(); }
   }
+  /* The decoded client's WorldProvider predates getDimension(); ask whatever
+   * shape the world actually carries before falling back. */
+  const dimensionOf = world => {
+    const provider = world && (world.provider || world.$provider);
+    if (!provider) return 0;
+    if (typeof provider.getDimension === 'function') return provider.getDimension();
+    if (typeof provider.$getDimension === 'function') return provider.$getDimension();
+    return provider.$dimension ?? provider.dimension ?? 0;
+  };
   class BlockSnapshot {
     constructor(world, pos, state, flag = 3, nbt = null) {
-      Object.assign(this, { world, pos, state, flag, nbt, dimId: world.provider.getDimension() });
+      Object.assign(this, { world, pos, state, flag, nbt, dimId: dimensionOf(world) });
     }
     static getBlockSnapshot(world, pos, flag = 3) {
       return new BlockSnapshot(world, pos, world.getBlockState(pos), flag, world.getTileEntity(pos)?.serializeNBT() ?? null);
@@ -27971,6 +27990,20 @@
     setReplacedBlock(state) { this.state = state; }
     restore(force = false, notifyNeighbors = true) { return this.restoreToLocation(this.world, this.pos, force, notifyNeighbors); }
     restoreToLocation(world, pos, force, notifyNeighbors) {
+      /* Forge: no item drops while snapshots restore — spawnEntityInWorld's dupe
+       * guard reads this flag (both the decoded $-field and the plain name, so
+       * host-side worlds answer it too). */
+      const wasRestoring = world.$restoringBlockSnapshots;
+      world.$restoringBlockSnapshots = true;
+      world.restoringBlockSnapshots = true;
+      try {
+        return this.restoreToLocationBody(world, pos, force, notifyNeighbors);
+      } finally {
+        world.$restoringBlockSnapshots = wasRestoring;
+        world.restoringBlockSnapshots = !!wasRestoring;
+      }
+    }
+    restoreToLocationBody(world, pos, force, notifyNeighbors) {
       const current = this.getCurrentBlock(), replaced = this.state;
       const block = current.getBlock();
       if (!force && (block !== replaced.getBlock() || block.getMetaFromState(current) !== block.getMetaFromState(replaced))) return false;

@@ -165,6 +165,38 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
         local.isInstance(chunkEvent, worldPrefix + 'WorldEvent') && chunkEvent.getWorld() === world && chunkEvent.getChunk() === chunk &&
         chunkEvent.getData() === data && fromPos.getChunk() === pos && fromPos.getChunkInstance() === null &&
         fromChunk.getChunk() === pos && fromChunk.getChunkInstance() === chunk);
+
+    /* EntityPlaceEvent: Forge's factory posts it with a BlockSnapshot built at
+     * the mayPlace call site, and the contract queries the snapshot through
+     * ctx.call — the runtime dispatches those to the adapter's own methods.
+     * The world call site builds the event field-style (makeEvent), so both
+     * construction paths must answer every getter. */
+    const { BlockSnapshot } = require('../tools/forgejs/forge/world-host-adapters');
+    const placedWorld = { $dimension: 0, getBlockState: p => p === placedPos ? placedState : null };
+    const placedPos = { $x: 1, $y: 2, $z: 3 }, placedState = { $name: 'stone' };
+    const placedAgainst = { $name: 'dirt' };
+    const placedSnap = new BlockSnapshot(placedWorld, placedPos, placedState);
+    /* The factory picks the snapshot's current block for player placers and the
+     * replaced block otherwise (worldgen, fluids) — the runtime's isInstance
+     * answers true for a bare host object, so {} walks the player branch and
+     * null the non-player one. */
+    const playerShaped = {};
+    const asPlayer = make(worldPrefix + 'BlockEvent$EntityPlaceEvent',
+        'Lnet/minecraftforge/common/util/BlockSnapshot;Lnet/minecraft/block/state/IBlockState;Lnet/minecraft/entity/Entity;',
+        placedSnap, placedAgainst, playerShaped);
+    const asWorldgen = make(worldPrefix + 'BlockEvent$EntityPlaceEvent',
+        'Lnet/minecraftforge/common/util/BlockSnapshot;Lnet/minecraft/block/state/IBlockState;Lnet/minecraft/entity/Entity;',
+        placedSnap, placedAgainst, null);
+    const viaFields = runtime.makeEvent(worldPrefix + 'BlockEvent$EntityPlaceEvent',
+        { snapshot: placedSnap, against: placedAgainst, entity: null, world: placedWorld, pos: placedPos, state: placedState });
+    const placeAnswers = (e, entity) => e.getBlockSnapshot() === placedSnap && e.getPlacedAgainst() === placedAgainst &&
+        e.getEntity() === entity && e.getWorld() === placedWorld && e.getPos() === placedPos &&
+        e.getPlacedBlock() === placedState && e.getState() === placedState && e.isCancelable() === true;
+    check('EntityPlaceEvent answers the snapshot getters on both factory branches and the field path',
+        placeAnswers(asPlayer, playerShaped) && placeAnswers(asWorldgen, null) && placeAnswers(viaFields, null));
+    viaFields.setCanceled(true);
+    check('EntityPlaceEvent carries Forge cancellation for the mayPlace site',
+        viaFields.isCanceled() === true && asWorldgen.isCanceled() === false);
     const bus = new EventBus(), observed = [];
     const listener = { world: event => observed.push(event.getWorld()), all: event => observed.push(event) };
     SubscribeEvent(listener, 'world', local.eventType(worldPrefix + 'WorldEvent'));

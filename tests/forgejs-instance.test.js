@@ -463,6 +463,18 @@ group('the real client carries every native call site Forge patches', () => {
     nativeCount('gatherCollisionBoxes') + '/' + nativeCount('postCollisionBoxes'));
   check('loadEntities no longer bulk-adds the collection Forge joins one by one',
     patched.includes('the collection joins one entity at a time below, not in bulk'));
+  check('EntityPlaceEvent at mayPlace for non-player placers, collision split off',
+    nativeCount('forgejsWorldBridge()?.onBlockPlace') === 1 &&
+      nativeCount('var $againstPos = nmum_BlockPos_offset') === 1 &&
+      nativeCount('nmw_World_checkNoEntityCollision0($this, $axisalignedbb)') === 1,
+    [nativeCount('forgejsWorldBridge()?.onBlockPlace'),
+     nativeCount('var $againstPos = nmum_BlockPos_offset'),
+     nativeCount('nmw_World_checkNoEntityCollision0($this, $axisalignedbb)')].join('/'));
+  check('TimeTracker wraps the entity and tile-entity ticks, both ends',
+    nativeCount('trackTick') === 4, String(nativeCount('trackTick')));
+  check('restoringBlockSnapshots: field initialized, dupe guard at spawn',
+    nativeCount('$restoringBlockSnapshots') === 2,
+    String(nativeCount('$restoringBlockSnapshots')));
 });
 
 group('with no epilogue source the page is still loadable and says what is missing', () => {

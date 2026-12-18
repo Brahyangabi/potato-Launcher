@@ -451,8 +451,10 @@ function forgeJsWorldCallSites(text) {
         '        iudfo_ObjectArrayList_add($this.$weatherEffects, $entityIn);',
         '        if (' + bridge + '?.beforeEntityJoin($entityIn, $this)) return 0;\n        iudfo_ObjectArrayList_add($this.$weatherEffects, $entityIn);'
     ]]);
-    patch('nmw_World_spawnEntityInWorld', [[
-        '        case 4:\n            $tmp = nmw_World_getChunkFromChunkCoords($this, $i, $j);',
+    patch('nmw_World_spawnEntityInWorld', [
+        ['        }\n        main: while (true) { switch ($ptr) {',
+         '        }\n        if (!$this.$isRemote && ($entityIn === null || ($entityIn instanceof nmei_EntityItem && $this.$restoringBlockSnapshots))) return 0;\n        main: while (true) { switch ($ptr) {'],
+        ['        case 4:\n            $tmp = nmw_World_getChunkFromChunkCoords($this, $i, $j);',
         '        case 4:\n            if (' + bridge + '?.beforeEntityJoin($entityIn, $this) && !(var$6 || $entityIn.$forceSpawn)) return 0;\n            ' + guard + '\n            $tmp = nmw_World_getChunkFromChunkCoords($this, $i, $j);'
     ]]);
     patch('nmw_World_loadEntities', [
@@ -505,6 +507,22 @@ function forgeJsWorldCallSites(text) {
         '            if ($i >= $list1.$size4)\n                return $list;',
         '            if ($i >= $list1.$size4) {\n                ' + bridge + '?.postCollisionBoxes($this, $entityIn, $aabb, $list);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                return $list;\n            }', 5]
     ]);
+    /* Forge's World fields: the snapshot capture trio (BlockSnapshot.revert
+     * flips restoringBlockSnapshots so restoring a block cannot drop the item
+     * it replaced) and the capability slot initCapabilities fills. */
+    patch('nmw_World__init_', [[
+        '        case 0:\n            $this.$seaLevel = 63;',
+        '        case 0:\n            $this.$seaLevel = 63;\n            $this.$restoringBlockSnapshots = false;\n            $this.$captureBlockSnapshots = false;\n            $this.$capturedBlockSnapshots = null;\n            $this.$capabilities = null;'
+    ]]);
+    /* mayPlace (func_190527_a): Forge fires EntityPlaceEvent for non-player
+     * placers and checks collision without the placer — the 1-arg overload.
+     * The collision call moved to its own case so a chunk-loading resume
+     * re-enters past the event (suspension rule: the bridge stays last before
+     * a resume point). */
+    patch('nmw_World_func_190527_a', [
+        ['        case 6:\n            $tmp = nmw_World_checkNoEntityCollision($this, $axisalignedbb, $p_190527_5_);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $p_190527_3_ = $tmp;\n            if (!$p_190527_3_)\n                return 0;\n            $ptr = 4;\n            continue main;',
+         '        case 6:\n            var $againstPos = nmum_BlockPos_offset($p_190527_2_, nmu_EnumFacing_getOpposite($p_190527_4_));\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $against = nmw_World_getBlockState($this, $againstPos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (!($p_190527_5_ instanceof nmep_EntityPlayer) && ' + bridge + '?.onBlockPlace($this, $p_190527_5_, $p_190527_2_, $p_190527_1_.$defaultBlockState, $p_190527_4_, $against)) return 0;\n            $ptr = 9;\n            continue main;\n        case 9:\n            $tmp = nmw_World_checkNoEntityCollision0($this, $axisalignedbb);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $p_190527_3_ = $tmp;\n            if (!$p_190527_3_)\n                return 0;\n            $ptr = 4;\n            continue main;'],
+    ]);
     patch('nmw_World_func_191504_a', [
         ['            $blockpos$pooledmutableblockpos = nmum_BlockPos__init_();',
          '            $blockpos$pooledmutableblockpos = nmum_BlockPos__init_();\n            if ($p_191504_3_) {\n                var $empty = ' + bridge + '?.gatherCollisionBoxes($this, $p_191504_1_, $p_191504_2_, $p_191504_4_);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($empty) return 1;\n            }', 3],
@@ -526,6 +544,16 @@ function forgeJsWorldCallSites(text) {
              + '  }\n'
              + '}\n' + text;
     }
+    /* TimeTracker wraps exactly the two ticks Forge wraps: the entity update and
+     * the tile-entity update. Each hook pair straddles the tick with the
+     * suspension guard in between, so a resume re-enters the case and trackStart
+     * overwrites the pending sample instead of double-counting. */
+    patch('nmw_World_updateEntities', [
+        ['                    nmw_World_updateEntity($this, $entity2);\n                    if ($rt_suspending()) {\n                        break main;\n                    }\n                    break a;',
+         '                    ' + bridge + "?.trackTick('ENTITY_UPDATE', 'start', $entity2);\n                    nmw_World_updateEntity($this, $entity2);\n                    if ($rt_suspending()) {\n                        break main;\n                    }\n                    " + bridge + "?.trackTick('ENTITY_UPDATE', 'end', $entity2);\n                    break a;"],
+        ['                    $tileentity1.$update();\n                    if ($rt_suspending()) {\n                        break main;\n                    }\n                    break a;',
+         '                    ' + bridge + "?.trackTick('TILE_ENTITY_UPDATE', 'start', $tileentity1);\n                    $tileentity1.$update();\n                    if ($rt_suspending()) {\n                        break main;\n                    }\n                    " + bridge + "?.trackTick('TILE_ENTITY_UPDATE', 'end', $tileentity1);\n                    break a;"]
+    ]);
     return text;
 }
 
@@ -716,7 +744,7 @@ async function forgejsMods() {
 
 /* Both page files, fetched once per launch so they can be carried inline: a
  * patched client must not depend on a second request from inside a blob page. */
-const FORGEJS_PAGE_REVISION = '?v=237';
+const FORGEJS_PAGE_REVISION = '?v=238';
 async function forgeJsPageSource() {
     const get = async function (path) {
         try {
