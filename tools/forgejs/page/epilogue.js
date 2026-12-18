@@ -2223,6 +2223,23 @@
         return false;
       }
     };
+    /* The single-side form BlockRedstoneDiode.notifyNeighbors posts: only the
+     * diode's own facing is in the set, the way ForgeEventFactory.
+     * onNeighborNotify is called with EnumSet.of(opposite) there. Returns true
+     * when a listener canceled. */
+    C.cancelNeighborNotifySide = function (world, pos, state, side) {
+      try {
+        var sides = ju_EnumSet_noneOf($rt_cls(nmu_EnumFacing));
+        if ($rt_suspending()) return false;
+        sides.$add(side);
+        return post('net.minecraftforge.event.world.BlockEvent$NeighborNotifyEvent', {
+          world: world, pos: pos, state: state, sides: sides, force: false
+        });
+      } catch (error) {
+        failure('NeighborNotifyEvent', error);
+        return false;
+      }
+    };
     C.onExplosionStart = function (world, explosion) {
       return post('net.minecraftforge.event.world.ExplosionEvent$Start', { world: world, explosion: explosion });
     };
@@ -2615,6 +2632,81 @@
           }
           return potDrops;
         }
+        /* BlockPotato.getDrops: super's vanilla drops plus Forge's poison
+         * roll (the roll moved out of dropBlockAsItemWithChance). */
+        if (block instanceof nmb_BlockPotato) {
+          var potaDrops = ju_ArrayList__init_();
+          var potaCount = block.$quantityDroppedWithBonus(fortune, rand);
+          if ($rt_suspending()) return null;
+          for (var q = 0; q < potaCount; q++) {
+            var potaItem = block.$getItemDropped(state, rand, fortune);
+            if ($rt_suspending()) return null;
+            if (potaItem != null && potaItem !== nmi_Items_AIR) {
+              var potaStack = new nmi_ItemStack;
+              nmi_ItemStack__init_0(potaStack, potaItem, 1, block.$damageDropped(state));
+              if ($rt_suspending()) return null;
+              ju_ArrayList_add(potaDrops, potaStack);
+            }
+          }
+          var potaMax = nmb_BlockCrops_isMaxAge(block, state);
+          if ($rt_suspending()) return null;
+          if (potaMax && nle_EaglercraftRandom_nextInt(rand, 50) === 0) {
+            var poisonStack = new nmi_ItemStack;
+            nmi_ItemStack__init_(poisonStack, nmi_Items_POISONOUS_POTATO);
+            if ($rt_suspending()) return null;
+            ju_ArrayList_add(potaDrops, poisonStack);
+          }
+          return potaDrops;
+        }
+        /* BlockCocoa.getDrops: super's vanilla drops plus the brown-dye
+         * rolls (age 2+ gives three, otherwise one). */
+        if (block instanceof nmb_BlockCocoa) {
+          var cocDrops = ju_ArrayList__init_();
+          var cocCount = block.$quantityDroppedWithBonus(fortune, rand);
+          if ($rt_suspending()) return null;
+          for (var w = 0; w < cocCount; w++) {
+            var cocItem = block.$getItemDropped(state, rand, fortune);
+            if ($rt_suspending()) return null;
+            if (cocItem != null && cocItem !== nmi_Items_AIR) {
+              var cocStack = new nmi_ItemStack;
+              nmi_ItemStack__init_0(cocStack, cocItem, 1, block.$damageDropped(state));
+              if ($rt_suspending()) return null;
+              ju_ArrayList_add(cocDrops, cocStack);
+            }
+          }
+          nmb_BlockCocoa_$callClinit();
+          if ($rt_suspending()) return null;
+          var cocAgeState = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockCocoa_AGE);
+          if ($rt_suspending()) return null;
+          var cocJ = cocAgeState.$value >= 2 ? 3 : 1;
+          nmi_EnumDyeColor_$callClinit();
+          if ($rt_suspending()) return null;
+          for (var c = 0; c < cocJ; c++) {
+            var cocDye = new nmi_ItemStack;
+            nmi_ItemStack__init_0(cocDye, nmi_Items_DYE, 1, nmi_EnumDyeColor_BROWN.$dyeDamage);
+            if ($rt_suspending()) return null;
+            ju_ArrayList_add(cocDrops, cocDye);
+          }
+          return cocDrops;
+        }
+        /* BlockBanner.getDrops: the banner its TileEntity carries, or a plain
+         * banner — a full override with no super, exactly Forge's. */
+        if (block instanceof nmb_BlockBanner) {
+          var banTe = nmw_World_getTileEntity(world, pos);
+          if ($rt_suspending()) return null;
+          var banDrops = ju_ArrayList__init_();
+          if (banTe instanceof nmt_TileEntityBanner) {
+            var banStack = nmt_TileEntityBanner_func_190615_l(banTe);
+            if ($rt_suspending()) return null;
+            ju_ArrayList_add(banDrops, banStack);
+          } else {
+            var banPlain = new nmi_ItemStack;
+            nmi_ItemStack__init_0(banPlain, nmi_Items_BANNER, 1, 0);
+            if ($rt_suspending()) return null;
+            ju_ArrayList_add(banDrops, banPlain);
+          }
+          return banDrops;
+        }
         return null;
       } catch (error) {
         failure('getDropsOverride', error);
@@ -2846,6 +2938,78 @@
         if ($rt_suspending()) return;
       } catch (error) {
         failure('beginLeavesDecay', error);
+      }
+    };
+    /* Forge's Block.isSideSolid default (Block.patch): the vanilla short
+     * circuit, the special-cased blocks, and the normal-cube fallback. Mods
+     * may attach $isSideSolid. undefined means "no answer", so the caller
+     * keeps its vanilla isFullyOpaque check. Horizontal sides fall back to
+     * the normal-cube answer; every site the client splices in asks UP. */
+    C.isSideSolid = function (state, world, pos, side) {
+      try {
+        if (state == null) return false;
+        var block = state.$block;
+        if (typeof block.$isSideSolid === 'function') return !!block.$isSideSolid(state, world, pos, side);
+        nmu_EnumFacing_$callClinit();
+        if ($rt_suspending()) return undefined;
+        if (side == null) side = nmu_EnumFacing_UP;
+        var top = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque(state);
+        if ($rt_suspending()) return undefined;
+        if (top && side === nmu_EnumFacing_UP) return true;
+        if (block instanceof nmb_BlockSlab) {
+          nmb_BlockSlab_$callClinit();
+          if ($rt_suspending()) return undefined;
+          var full = nmbs_BlockStateContainer$StateImplementation_isFullBlock(state);
+          if ($rt_suspending()) return undefined;
+          var half = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockSlab_HALF);
+          if ($rt_suspending()) return undefined;
+          return !!full || (half === nmb_BlockSlab$EnumBlockHalf_TOP && side === nmu_EnumFacing_UP) || (half === nmb_BlockSlab$EnumBlockHalf_BOTTOM && side === nmu_EnumFacing_DOWN);
+        }
+        if (block instanceof nmb_BlockFarmland) return side !== nmu_EnumFacing_DOWN && side !== nmu_EnumFacing_UP;
+        if (block instanceof nmb_BlockStairs) {
+          nmb_BlockStairs_$callClinit();
+          if ($rt_suspending()) return undefined;
+          var stairHalf = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockStairs_HALF);
+          if ($rt_suspending()) return undefined;
+          var flipped = stairHalf === nmb_BlockStairs$EnumHalf_TOP;
+          if (side === nmu_EnumFacing_UP) return flipped;
+          if (side === nmu_EnumFacing_DOWN) return !flipped;
+          return !!block.$isNormalCube(state);
+        }
+        if (block instanceof nmb_BlockSnow) {
+          nmb_BlockSnow_$callClinit();
+          if ($rt_suspending()) return undefined;
+          var layers = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockSnow_LAYERS);
+          if ($rt_suspending()) return undefined;
+          return layers.$value >= 8;
+        }
+        if (block instanceof nmb_BlockHopper && side === nmu_EnumFacing_UP) return true;
+        if (block instanceof nmb_BlockCompressedPowered) return true;
+        return !!block.$isNormalCube(state);
+      } catch (error) {
+        failure('isSideSolid', error);
+        return undefined;
+      }
+    };
+    /* Forge's NoteBlockEvent.Play from BlockNote.eventReceived: post it,
+     * honor cancel, and hand back [instrument ordinal, noteId] as the event
+     * left them. null means canceled; undefined means no bridge, so the
+     * caller keeps the vanilla ids. */
+    C.noteBlockPlay = function (world, pos, state, id, param) {
+      try {
+        var NOTE = 'net.minecraftforge.event.world.NoteBlockEvent$';
+        var names = ['F_SHARP', 'G', 'G_SHARP', 'A', 'A_SHARP', 'B', 'C', 'C_SHARP', 'D', 'D_SHARP', 'E', 'F'];
+        var event = runtime.makeEvent(NOTE + 'Play', {
+          world: world, pos: pos, state: state, noteId: param,
+          instrument: runtime.getStatic(NOTE + 'Instrument', names[id] || 'F_SHARP', null)
+        });
+        if (runtime.bus.postFromClient(event)) return null;
+        var inst = event.getInstrument ? event.getInstrument() : null;
+        return [inst != null && inst.$ordinal != null ? inst.$ordinal : id,
+          event.getVanillaNoteId ? event.getVanillaNoteId() : param];
+      } catch (error) {
+        failure('NoteBlockEvent.Play', error);
+        return [id, param];
       }
     };
     return {

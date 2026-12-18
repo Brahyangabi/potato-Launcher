@@ -453,7 +453,7 @@ group('the real client carries every native call site Forge patches', () => {
   check('PlaySoundAtEntityEvent at the source overload playSound funnels into',
     nativeCount('beforePlaySound') === 1, String(nativeCount('beforePlaySound')));
   check('NeighborNotifyEvent at both notify methods, each with a fresh state read',
-    nativeCount('cancelNeighborNotify') === 2, String(nativeCount('cancelNeighborNotify')));
+    nativeCount('cancelNeighborNotify(') === 2, String(nativeCount('cancelNeighborNotify(')));
   check('ExplosionEvent.Start cancels before the detonation',
     nativeCount('onExplosionStart') === 1, String(nativeCount('onExplosionStart')));
   check('EntityEvent.CanUpdate rescues the out-of-range update',
@@ -517,8 +517,8 @@ group('the real client carries every native call site Forge patches', () => {
       nativeCount('forgejsBlockBridge()?.setHarvester')].join('/'));
   check('block hooks: trample, crop growth on both sides and portal spawn',
     nativeCount('forgejsBlockBridge()?.farmlandTrampleCanceled') === 1 &&
-    nativeCount('forgejsBlockBridge()?.cropsGrowPre') === 5 &&
-    nativeCount('forgejsBlockBridge()?.cropsGrowPost') === 8 &&
+    nativeCount('forgejsBlockBridge()?.cropsGrowPre') === 7 &&
+    nativeCount('forgejsBlockBridge()?.cropsGrowPost') === 13 &&
     nativeCount('forgejsBlockBridge()?.portalSpawnCanceled') === 2,
     [nativeCount('forgejsBlockBridge()?.farmlandTrampleCanceled'), nativeCount('forgejsBlockBridge()?.cropsGrowPre'),
       nativeCount('forgejsBlockBridge()?.cropsGrowPost'), nativeCount('forgejsBlockBridge()?.portalSpawnCanceled')].join('/'));
@@ -531,7 +531,7 @@ group('the real client carries every native call site Forge patches', () => {
       nativeCount('forgejsBlockBridge()?.canSustainPlant'), nativeCount('forgejsBlockBridge()?.soilFertile')].join('/'));
   check('block hooks: leaves decay API and Forge\'s material replaceable',
     nativeCount('forgejsBlockBridge()?.canSustainLeaves') === 1 &&
-    nativeCount('forgejsBlockBridge()?.isLeaves') === 3 &&
+    nativeCount('forgejsBlockBridge()?.isLeaves') === 4 &&
     nativeCount('forgejsBlockBridge()?.beginLeavesDecay') === 1 &&
     nativeCount('return nmbm_Material_isReplaceable(') === 1,
     [nativeCount('forgejsBlockBridge()?.canSustainLeaves'), nativeCount('forgejsBlockBridge()?.isLeaves'),
@@ -564,6 +564,27 @@ group('the real client carries every native call site Forge patches', () => {
       nativeCount('nmb_Block_dropBlockAsItem($this, $worldIn, $blockpos1, $state, 0)'),
       nativeCount('ju_ArrayList_add($silkDrops, $tmp)'),
       nativeCount('nmb_BlockBush_canBlockStay($this, $origWorld, $origPos, $state)')].join('/'));
+  check('block batch 4: rails, wire/diode support, growth events and leaves',
+    nativeCount('return $block instanceof nmb_BlockRailBase ? 1 : 0;') === 1 &&
+    nativeCount('if (var$8 === undefined) {') === 5 &&
+    nativeCount('var$3 = forgejsBlockBridge()?.isSideSolid($worldIn, $origWorld, $pos, nmu_EnumFacing_UP);') === 1 &&
+    nativeCount('$flag = forgejsBlockBridge()?.isSideSolid($pos, $worldIn, $blockpos, nmu_EnumFacing_UP);') === 1 &&
+    nativeCount('func_193401_d(var$3, $worldIn, nmum_BlockPos_down($pos), nmu_EnumFacing_UP)') === 3 &&
+    nativeCount('if (var$3 === undefined) {') === 1 &&
+    nativeCount('if ($flag === undefined) {') === 1 &&
+    nativeCount('if ($nn)') === 1 &&
+    nativeCount('if ($play === null)') === 1 &&
+    nativeCount('$old = $tileentitynote.$note;') === 1 &&
+    nativeCount('nmw_World_isAreaLoaded0($worldIn, $pos, 2)') === 1 &&
+    nativeCount('nmw_World_isAirBlock($worldIn, nmum_BlockPos_down($pos))') === 1 &&
+    nativeCount('if (!$origP3 && $p_189418_3_)') === 1 &&
+    nativeCount('$origState = nmw_World_getBlockState($worldIn, $pos);') === 1 &&
+    nativeCount('$state = $origState;') === 1 &&
+    nativeCount('if (var$7 === undefined) {') === 1 &&
+    nativeCount("typeof $tmp.beginLeavesDecay === 'function'") === 1 &&
+    nativeCount('if ($pre !== undefined ? !$pre : !var$5)') === 1 &&
+    nativeCount('if ($pre !== undefined ? !$pre : !!$flag)') === 1 &&
+    nativeCount('forgejsBlockBridge()?.cropsGrowPost($worldIn, $pos, $origState, $tmp)') === 4);
   check('the block bridge resolver ships with them',
     nativeCount('function forgejsBlockBridge()') === 1,
     String(nativeCount('function forgejsBlockBridge()')));
