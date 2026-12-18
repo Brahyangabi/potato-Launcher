@@ -2489,7 +2489,7 @@
           for (var i = 0; i < count; i++) {
             var item = target.$getItemDropped(tstate, rand, fortune);
             if ($rt_suspending()) return null;
-            if (item !== nmi_Items_AIR) {
+            if (item != null && item !== nmi_Items_AIR) {
               var stack = new nmi_ItemStack;
               nmi_ItemStack__init_0(stack, item, 1, target.$damageDropped(tstate));
               if ($rt_suspending()) return null;
@@ -2506,6 +2506,21 @@
       } catch (error) {
         failure('HarvestDropsEvent', error);
         return null;
+      }
+    };
+    /* Forge's fireBlockHarvesting: HarvestDropsEvent over a caller-built
+     * list (the silk-touch path); undefined means the caller keeps its list. */
+    C.fireHarvesting = function (drops, world, pos, state, fortune, chance, silk, harvester) {
+      try {
+        var event = runtime.makeEvent(BLOCK + 'HarvestDropsEvent', {
+          world: world, pos: pos, state: state, fortune: fortune, chance: chance,
+          drops: drops, harvester: harvester || null, silk: !!silk
+        });
+        runtime.bus.postFromClient(event);
+        return drops;
+      } catch (error) {
+        failure('HarvestDropsEvent', error);
+        return undefined;
       }
     };
     /* Forge's per-block getDrops overrides: nether wart's age/fortune
@@ -2550,6 +2565,55 @@
             }
           }
           return seedDrops;
+        }
+        /* Forge's BlockTallGrass.getDrops: the grass-seed roll with
+         * ForgeHooks.getGrassSeed's fortune sizing (one weighted entry). */
+        if (block instanceof nmb_BlockTallGrass) {
+          var tallDrops = ju_ArrayList__init_();
+          if (nle_EaglercraftRandom_nextInt(rand, 8) === 0) {
+            var tallSeed = new nmi_ItemStack;
+            nmi_ItemStack__init_0(tallSeed, nmi_Items_WHEAT_SEEDS,
+              1 + nle_EaglercraftRandom_nextInt(rand, fortune * 2 + 1), 0);
+            ju_ArrayList_add(tallDrops, tallSeed);
+          }
+          return tallDrops;
+        }
+        /* BlockSnow's quantityDropped(state) override: layers + 1 snowballs. */
+        if (block instanceof nmb_BlockSnow) {
+          nmb_BlockSnow_$callClinit();
+          if ($rt_suspending()) return null;
+          var layerState = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockSnow_LAYERS);
+          if ($rt_suspending()) return null;
+          var snowDrops = ju_ArrayList__init_();
+          var snowStack = new nmi_ItemStack;
+          nmi_ItemStack__init_0(snowStack, nmi_Items_SNOWBALL, layerState.$value + 1, 0);
+          ju_ArrayList_add(snowDrops, snowStack);
+          return snowDrops;
+        }
+        /* BlockFlowerPot.getDrops: the pot through the vanilla loop plus the
+         * plant the pot's TileEntity carries (breakBlock no longer spawns it). */
+        if (block instanceof nmb_BlockFlowerPot) {
+          var potDrops = ju_ArrayList__init_();
+          var potCount = block.$quantityDroppedWithBonus(fortune, rand);
+          if ($rt_suspending()) return null;
+          for (var p = 0; p < potCount; p++) {
+            var potItem = block.$getItemDropped(state, rand, fortune);
+            if ($rt_suspending()) return null;
+            if (potItem != null && potItem !== nmi_Items_AIR) {
+              var potStack = new nmi_ItemStack;
+              nmi_ItemStack__init_0(potStack, potItem, 1, block.$damageDropped(state));
+              if ($rt_suspending()) return null;
+              ju_ArrayList_add(potDrops, potStack);
+            }
+          }
+          var potTe = nmb_BlockFlowerPot_getTileEntity(block, world, pos);
+          if ($rt_suspending()) return null;
+          if (potTe != null && potTe.$flowerPotItem != null) {
+            var plantStack = new nmi_ItemStack;
+            nmi_ItemStack__init_0(plantStack, potTe.$flowerPotItem, 1, potTe.$flowerPotData);
+            ju_ArrayList_add(potDrops, plantStack);
+          }
+          return potDrops;
         }
         return null;
       } catch (error) {
@@ -2728,6 +2792,17 @@
         failure('isFertile', error);
         return undefined;
       }
+    };
+    /* Forge's Block.isAir: mod blocks may answer; undefined hands the call
+     * site back its own vanilla material read. */
+    C.isAir = function (state, world, pos) {
+      try {
+        var airBlock = state.$block;
+        if (airBlock && typeof airBlock.$isAir === 'function') return !!airBlock.$isAir(state, world, pos);
+      } catch (error) {
+        failure('isAir', error);
+      }
+      return undefined;
     };
     /* Leaves: Forge's default answers with the vanilla constants, and mods
      * may attach $canSustainLeaves / $isLeaves / $beginLeavesDecay. */

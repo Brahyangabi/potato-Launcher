@@ -1134,6 +1134,154 @@ function forgeJsBlockCallSites(text) {
          '        case 0:\n            nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, 1, $fortune);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;']
     ]);
 
+    patch('nmb_BlockTallGrass_canBlockStay', [
+        ['        var var$4, $ptr, $tmp;',
+         '        var var$4, $origWorld, $origPos, $ptr, $tmp;'],
+        ['        case 0:\n            $pos = nmum_BlockPos_down($pos);',
+         '        case 0:\n            $origWorld = $worldIn;\n            $origPos = $pos;\n            $pos = nmum_BlockPos_down($pos);'],
+        ['        case 2:\n            $tmp = nmb_BlockBush_canSustainBush($this, $worldIn);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$4 = $tmp;\n            return var$4;',
+         '        case 2:\n            $tmp = nmb_BlockBush_canBlockStay($this, $origWorld, $origPos, $state);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return $tmp;'],
+        ['        $ptr = $thread.pop();var$4 = $thread.pop();$state = $thread.pop();$pos = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();',
+         '        $ptr = $thread.pop();var$4 = $thread.pop();$origPos = $thread.pop();$origWorld = $thread.pop();$state = $thread.pop();$pos = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();'],
+        ['        $rt_nativeThread().push($this, $worldIn, $pos, $state, var$4, $ptr);',
+         '        $rt_nativeThread().push($this, $worldIn, $pos, $state, $origWorld, $origPos, var$4, $ptr);']
+    ]);
+    patch('nmb_BlockTallGrass_getItemDropped', [
+        ['        case 0:\n            $fortune = 8;\n            $ptr = 1;\n        case 1:\n            $tmp = nle_EaglercraftRandom_nextInt($rand, $fortune);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $fortune = $tmp;\n            return $fortune ? nmi_Items_AIR : nmi_Items_WHEAT_SEEDS;',
+         '        case 0:\n            return null;']
+    ]);
+    patch('nmb_BlockDoublePlant_checkAndDropBlock', [
+        ['          $blockpos = !$flag ? nmum_BlockPos_up($blockpos1) : $blockpos1;\n            if ($flag)\n                $blockpos1 = nmum_BlockPos_down($blockpos1);\n            if (!$flag) {\n                $ptr = 3;\n                continue main;\n            }',
+         '          $blockpos = !$flag ? nmum_BlockPos_up($blockpos1) : $blockpos1;\n            if ($flag)\n                $blockpos1 = nmum_BlockPos_down($blockpos1);\n            if (!$flag) {\n                nmb_Block_dropBlockAsItem($this, $worldIn, $blockpos1, $state, 0);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $ptr = 3;\n                continue main;\n            }'],
+        ['            if ($flag)\n                return;\n            $flag = 0;\n            $ptr = 7;\n        case 7:\n            nmb_Block_dropBlockAsItem($this, $worldIn, $blockpos1, $state, $flag);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
+         '            if ($flag)\n                return;\n            return;']
+    ]);
+    patch('nmb_BlockDoublePlant_canBlockStay', [
+        ['        case 0:\n            $ptr = 1;\n        case 1:\n            nmb_BlockDoublePlant_$callClinit();',
+         '        case 0:\n            if ($state.$block !== $this) {\n                $tmp = nmb_BlockBush_canBlockStay($this, $worldIn, $pos, $state);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                return $tmp;\n            }\n            $ptr = 1;\n        case 1:\n            nmb_BlockDoublePlant_$callClinit();']
+    ]);
+    patch('nmb_BlockDoublePlant_harvestBlock', [
+        ['        case 0:\n            if ($worldIn.$isRemote) {\n                $ptr = 1;\n                continue main;\n            }\n            $ptr = 2;\n            continue main;\n        case 1:',
+         '        case 0:\n            $ptr = 1;\n            continue main;\n        case 1:']
+    ]);
+    patch('nmb_BlockDoublePlant_onHarvest', [
+        ['            if ($blockdoubleplant$enumplanttype !== nmb_BlockDoublePlant$EnumPlantType_GRASS) {\n                nmb_BlockTallGrass$EnumType_$callClinit();\n                $state = nmb_BlockTallGrass$EnumType_FERN;\n            } else {\n                nmb_BlockTallGrass$EnumType_$callClinit();\n                $state = nmb_BlockTallGrass$EnumType_GRASS;\n            }\n            $i = $state.$meta5;\n            $state = new nmi_ItemStack;\n            $player = nmi_Blocks_TALLGRASS;\n            var$7 = 2;\n            $ptr = 5;\n        case 5:\n            nmi_ItemStack__init_8($state, $player, var$7, $i);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 6;\n        case 6:\n            nmb_Block_spawnAsEntity($worldIn, $pos, $state);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return 1;',
+         '            return 1;']
+    ]);
+    patch('nmb_BlockSnow_canPlaceBlockAt', [
+        ['        var $iblockstate, $block, $blockfaceshape, var$6, $ptr, $tmp;',
+         '        var $iblockstate, $block, $blockfaceshape, $origWorld, $origPos, var$6, $ptr, $tmp;'],
+        ['        case 0:\n            $iblockstate = nmum_BlockPos_down($pos);',
+         '        case 0:\n            $origWorld = $worldIn;\n            $origPos = $pos;\n            $iblockstate = nmum_BlockPos_down($pos);'],
+        ['            if ($worldIn === nmbm_Material_LEAVES)\n                var$6 = 1;\n            else {',
+         '            var $leafy = forgejsBlockBridge()?.isLeaves($iblockstate, $origWorld, nmum_BlockPos_down($origPos));\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($leafy === undefined)\n                $leafy = ($worldIn === nmbm_Material_LEAVES);\n            if ($leafy)\n                var$6 = 1;\n            else {'],
+        ['        $ptr = $thread.pop();var$6 = $thread.pop();$blockfaceshape = $thread.pop();$block = $thread.pop();$iblockstate = $thread.pop();$pos = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();',
+         '        $ptr = $thread.pop();var$6 = $thread.pop();$origPos = $thread.pop();$origWorld = $thread.pop();$blockfaceshape = $thread.pop();$block = $thread.pop();$iblockstate = $thread.pop();$pos = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();'],
+        ['        $rt_nativeThread().push($this, $worldIn, $pos, $iblockstate, $block, $blockfaceshape, var$6, $ptr);',
+         '        $rt_nativeThread().push($this, $worldIn, $pos, $iblockstate, $block, $blockfaceshape, $origWorld, $origPos, var$6, $ptr);']
+    ]);
+    patch('nmb_BlockSnow_harvestBlock', [
+        ['        case 0:\n            $te = new nmi_ItemStack;\n            $stack = nmi_Items_SNOWBALL;\n            $ptr = 1;\n        case 1:\n            nmb_BlockSnow_$callClinit();\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$7 = nmb_BlockSnow_LAYERS;\n            $ptr = 2;\n        case 2:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_getValue($state, var$7);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $state = $tmp;\n            var$8 = $state.$value + 1 | 0;\n            var$9 = 0;\n            $ptr = 3;\n        case 3:\n            nmi_ItemStack__init_0($te, $stack, var$8, var$9);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 4;\n        case 4:\n            nmb_Block_spawnAsEntity($worldIn, $pos, $te);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 5;',
+         '        case 0:\n            nmb_Block_harvestBlock($this, $worldIn, $player, $pos, $state, $te, $stack);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 5;\n            continue main;'],
+        ['case 5:\n            nmw_World_setBlockToAir($worldIn, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 6;',
+         'case 5:\n            nmw_World_setBlockToAir($worldIn, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;']
+    ]);
+    patch('nmb_BlockSnow_updateTick', [
+        ['        case 3:\n            nmb_Block_dropBlockAsItem($this, $worldIn, $pos, $state, var$5);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 4;',
+         '        case 3:\n            $ptr = 4;']
+    ]);
+    patch('nmb_BlockCactus_updateTick', [
+        ['        var $blockpos, var$6, $i, $j, $iblockstate, $ptr, $tmp;',
+         '        var $blockpos, var$6, $i, $j, $iblockstate, $origState, $ptr, $tmp;'],
+        ['        case 0:\n            $blockpos = nmum_BlockPos_up($pos);\n            $ptr = 1;',
+         '        case 0:\n            var $loaded = nmw_World_isAreaLoaded0($worldIn, $pos, 1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (!$loaded)\n                return;\n            $blockpos = nmum_BlockPos_up($pos);\n            $ptr = 1;'],
+        ['            $rand = $tmp;\n            $j = $rand.$value;\n            if ($j == 15) {',
+         '            $rand = $tmp;\n            $j = $rand.$value;\n            var $origState = $state;\n            var $grow = forgejsBlockBridge()?.cropsGrowPre($worldIn, $blockpos, $state, 1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($grow === undefined)\n                $grow = 1;\n            if (!$grow)\n                return;\n            if ($j == 15) {'],
+        ['        case 6:\n            $worldIn.$setBlockState($pos, $state, var$6);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
+         '        case 6:\n            $worldIn.$setBlockState($pos, $state, var$6);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $newSt = nmw_World_getBlockState($worldIn, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            forgejsBlockBridge()?.cropsGrowPost($worldIn, $pos, $origState, $newSt);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;'],
+        ['        case 10:\n            nmbs_BlockStateContainer$StateImplementation_neighborChanged($iblockstate, $worldIn, $blockpos, $this, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
+         '        case 10:\n            nmbs_BlockStateContainer$StateImplementation_neighborChanged($iblockstate, $worldIn, $blockpos, $this, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $newSt = nmw_World_getBlockState($worldIn, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            forgejsBlockBridge()?.cropsGrowPost($worldIn, $pos, $origState, $newSt);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;'],
+        ['        $ptr = $thread.pop();$iblockstate = $thread.pop();$j = $thread.pop();$i = $thread.pop();var$6 = $thread.pop();$blockpos = $thread.pop();$rand = $thread.pop();$state = $thread.pop();$pos = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();',
+         '        $ptr = $thread.pop();$iblockstate = $thread.pop();$j = $thread.pop();$i = $thread.pop();var$6 = $thread.pop();$blockpos = $thread.pop();$rand = $thread.pop();$origState = $thread.pop();$state = $thread.pop();$pos = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();'],
+        ['        $rt_nativeThread().push($this, $worldIn, $pos, $state, $rand, $blockpos, var$6, $i, $j, $iblockstate, $ptr);',
+         '        $rt_nativeThread().push($this, $worldIn, $pos, $state, $rand, $origState, $blockpos, var$6, $i, $j, $iblockstate, $ptr);']
+    ]);
+    patch('nmb_BlockCactus_canBlockStay', [
+        ['        case 1:\n            $tmp = nmw_World_getBlockState($worldIn, $enumfacing);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $enumfacing = $tmp;\n            $block = $enumfacing.$block;\n            if ($block === nmi_Blocks_CACTUS)\n                $i = 1;\n            else {\n                if ($block === nmi_Blocks_SAND) {\n                    $pos = nmum_BlockPos_up($pos);\n                    $ptr = 5;\n                    continue main;\n                }\n                $i = 0;\n            }\n            return $i;',
+         '        case 1:\n            $tmp = nmw_World_getBlockState($worldIn, $enumfacing);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $enumfacing = $tmp;\n            $block = $enumfacing.$block;\n            nmu_EnumFacing_$callClinit();\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $sust = forgejsBlockBridge()?.canSustainPlant($enumfacing, $worldIn, nmum_BlockPos_down($pos), nmu_EnumFacing_UP, $this);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($sust !== undefined) {\n                if (!$sust)\n                    return 0;\n                $pos = nmum_BlockPos_up($pos);\n                $ptr = 5;\n                continue main;\n            }\n            if ($block === nmi_Blocks_CACTUS)\n                $i = 1;\n            else {\n                if ($block === nmi_Blocks_SAND) {\n                    $pos = nmum_BlockPos_up($pos);\n                    $ptr = 5;\n                    continue main;\n                }\n                $i = 0;\n            }\n            return $i;']
+    ]);
+    patch('nmb_BlockReed_updateTick', [
+        ['        var var$5, $i, $j, var$8, $ptr, $tmp;',
+         '        var var$5, $i, $j, var$8, $origState, $ptr, $tmp;'],
+        ['            $rand = $tmp;\n            $j = $rand.$value;\n            if ($j == 15) {',
+         '            $rand = $tmp;\n            $j = $rand.$value;\n            var $origState = $state;\n            var $grow = forgejsBlockBridge()?.cropsGrowPre($worldIn, $pos, $state, 1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($grow === undefined)\n                $grow = 1;\n            if (!$grow)\n                return;\n            if ($j == 15) {'],
+        ['        case 8:\n            $worldIn.$setBlockState($pos, $state, var$5);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
+         '        case 8:\n            $worldIn.$setBlockState($pos, $state, var$5);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $newSt = nmw_World_getBlockState($worldIn, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            forgejsBlockBridge()?.cropsGrowPost($worldIn, $pos, $origState, $newSt);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;'],
+        ['        case 11:\n            $worldIn.$setBlockState($pos, $state, var$5);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
+         '        case 11:\n            $worldIn.$setBlockState($pos, $state, var$5);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $newSt = nmw_World_getBlockState($worldIn, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            forgejsBlockBridge()?.cropsGrowPost($worldIn, $pos, $origState, $newSt);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;'],
+        ['        $ptr = $thread.pop();var$8 = $thread.pop();$j = $thread.pop();$i = $thread.pop();var$5 = $thread.pop();$rand = $thread.pop();$state = $thread.pop();$pos = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();',
+         '        $ptr = $thread.pop();var$8 = $thread.pop();$j = $thread.pop();$i = $thread.pop();var$5 = $thread.pop();$rand = $thread.pop();$origState = $thread.pop();$state = $thread.pop();$pos = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();'],
+        ['        $rt_nativeThread().push($this, $worldIn, $pos, $state, $rand, var$5, $i, $j, var$8, $ptr);',
+         '        $rt_nativeThread().push($this, $worldIn, $pos, $state, $rand, $origState, var$5, $i, $j, var$8, $ptr);']
+    ]);
+    patch('nmb_BlockReed_canPlaceBlockAt', [
+        ['        case 1:\n            $tmp = nmw_World_getBlockState($worldIn, $block);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $block = $tmp;\n            $block = $block.$block;\n            if ($block === $this)\n                return 1;\n            if ($block !== nmi_Blocks_GRASS && $block !== nmi_Blocks_DIRT && $block !== nmi_Blocks_SAND)\n                return 0;',
+         '        case 1:\n            $tmp = nmw_World_getBlockState($worldIn, $block);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $soilState = $tmp;\n            $block = $soilState.$block;\n            nmu_EnumFacing_$callClinit();\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $sust = forgejsBlockBridge()?.canSustainPlant($soilState, $worldIn, nmum_BlockPos_down($pos), nmu_EnumFacing_UP, $this);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($sust !== undefined && $sust)\n                return 1;\n            if ($block === $this)\n                return 1;\n            if ($block !== nmi_Blocks_GRASS && $block !== nmi_Blocks_DIRT && $block !== nmi_Blocks_SAND)\n                return 0;']
+    ]);
+    patch('nmb_BlockVine_updateTick', [
+        ['            $flag1 = $tmp;\n            if ($flag1)\n                return;\n            $j = 5;',
+         '          $flag1 = $tmp;\n            if ($flag1)\n                return;\n            var $loaded = nmw_World_isAreaLoaded0($worldIn, $pos, 4);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (!$loaded)\n                return;\n            $j = 5;'],
+        ['        case 14:\n            nmbm_Material_$callClinit();\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($rand !== nmbm_Material_AIR) {\n                $ptr = 18;\n                continue main;\n            }\n            $ptr = 19;\n            continue main;',
+         '        case 14:\n            nmbm_Material_$callClinit();\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $air = forgejsBlockBridge()?.isAir($iblockstate3, $worldIn, $blockpos4);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($air === undefined)\n                $air = ($rand === nmbm_Material_AIR);\n            if (!$air) {\n                $ptr = 18;\n                continue main;\n            }\n            $ptr = 19;\n            continue main;']
+    ]);
+    patch('nmb_BlockFenceGate_getActualState', [
+        ['if (var$4.$block === nmi_Blocks_COBBLESTONE_WALL) {',
+         'if (var$4.$block instanceof nmb_BlockWall) {', 4],
+        ['if ($worldIn.$block !== nmi_Blocks_COBBLESTONE_WALL)',
+         'if (!($worldIn.$block instanceof nmb_BlockWall))']
+    ]);
+    patch('nmb_BlockDoor_canPlaceBlockAt', [
+        ['        case 0:\n            if ($pos.$y0 >= 255)\n                return 0;',
+         '        case 0:\n            if ($pos.$y0 >= nmw_World_getHeight1($worldIn) - 1)\n                return 0;'],
+        ['case 2:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque(var$3);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$4 = $tmp;\n            if (!var$4)\n                return 0;',
+         'case 2:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque(var$3);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$4 = $tmp;\n            if (!var$4) {\n                nmu_EnumFacing_$callClinit();\n                if ($rt_suspending()) {\n                    break main;\n                }\n                nmbs_BlockFaceShape_$callClinit();\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $tmp = nmbs_BlockStateContainer$StateImplementation_func_193401_d(var$3, $worldIn, nmum_BlockPos_down($pos), nmu_EnumFacing_UP);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                var$4 = ($tmp === nmbs_BlockFaceShape_SOLID);\n            }\n            if (!var$4)\n                return 0;']
+    ]);
+    patch('nmb_BlockFlowerPot_canPlaceBlockAt', [
+        ['        var var$3, $ptr, $tmp;',
+         '        var var$3, $origWorld, $ptr, $tmp;'],
+        ['        case 0:\n            $ptr = 1;',
+         '        case 0:\n            $origWorld = $worldIn;\n            $ptr = 1;'],
+        ['case 3:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($worldIn);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$3 = $tmp;\n            return !var$3 ? 0 : 1;',
+         'case 3:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($worldIn);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$3 = $tmp;\n            if (!var$3) {\n                nmu_EnumFacing_$callClinit();\n                if ($rt_suspending()) {\n                    break main;\n                }\n                nmbs_BlockFaceShape_$callClinit();\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $tmp = nmbs_BlockStateContainer$StateImplementation_func_193401_d($worldIn, $origWorld, $pos, nmu_EnumFacing_UP);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                var$3 = ($tmp === nmbs_BlockFaceShape_SOLID);\n            }\n            return !var$3 ? 0 : 1;'],
+        ['        $ptr = $thread.pop();var$3 = $thread.pop();$pos = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();',
+         '        $ptr = $thread.pop();var$3 = $thread.pop();$origWorld = $thread.pop();$pos = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();'],
+        ['        $rt_nativeThread().push($this, $worldIn, $pos, var$3, $ptr);',
+         '        $rt_nativeThread().push($this, $worldIn, $pos, $origWorld, var$3, $ptr);']
+    ]);
+    patch('nmb_BlockFlowerPot_neighborChanged', [
+        ['            var$6 = $tmp;\n            if (var$6)\n                return;',
+         '          var$6 = $tmp;\n            if (!var$6) {\n                nmu_EnumFacing_$callClinit();\n                if ($rt_suspending()) {\n                    break main;\n                }\n                nmbs_BlockFaceShape_$callClinit();\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $tmp = nmbs_BlockStateContainer$StateImplementation_func_193401_d($blockIn, $worldIn, nmum_BlockPos_down($pos), nmu_EnumFacing_UP);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                var$6 = ($tmp === nmbs_BlockFaceShape_SOLID);\n            }\n            if (var$6)\n                return;']
+    ]);
+    patch('nmb_BlockFlowerPot_breakBlock', [
+        ['        case 1:\n            $tmp = nmb_BlockFlowerPot_getTileEntity($this, $worldIn, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $tileentityflowerpot = $tmp;\n            if ($tileentityflowerpot !== null) {\n                var$5 = $tileentityflowerpot.$flowerPotItem;\n                if (var$5 !== null) {\n                    var$6 = new nmi_ItemStack;\n                    var$7 = 1;\n                    var$8 = $tileentityflowerpot.$flowerPotData;\n                    $ptr = 3;\n                    continue main;\n                }\n            }\n            $ptr = 2;',
+         '        case 1:\n            $tmp = nmb_BlockFlowerPot_getTileEntity($this, $worldIn, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $tileentityflowerpot = $tmp;\n            $ptr = 2;']
+    ]);
+    patch('nmb_BlockIce_harvestBlock', [
+        ['        var var$7, $i, $material, $ptr, $tmp;',
+         '        var var$7, $i, $material, $origPlayer, $silkDrops, $fired, $silkIdx, $ptr, $tmp;'],
+        ['        case 0:\n            $ptr = 1;',
+         '        case 0:\n            $origPlayer = $player;\n            $ptr = 1;'],
+        ['            $tmp = nmb_Block_canSilkHarvest($this);',
+         '          $tmp = forgejsBlockBridge()?.canSilkHarvest($this, $worldIn, $pos, $state, $player);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp === undefined)\n                $tmp = nmb_Block_canSilkHarvest($this);'],
+        ['        case 7:\n            nmb_Block_dropBlockAsItem($this, $worldIn, $pos, $state, $i);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $player = nmum_BlockPos_down($pos);',
+         '        case 7:\n            forgejsBlockBridge()?.setHarvester($origPlayer);\n            nmb_Block_dropBlockAsItem($this, $worldIn, $pos, $state, $i);\n            if ($rt_suspending()) {\n                break main;\n            }\n            forgejsBlockBridge()?.setHarvester(null);\n            $player = nmum_BlockPos_down($pos);'],
+        ['        case 12:\n            $tmp = nmb_Block_getSilkTouchDrop($this, $state);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $player = $tmp;\n            $ptr = 13;\n        case 13:\n            nmb_Block_spawnAsEntity($worldIn, $pos, $player);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
+         '        case 12:\n            $tmp = nmb_Block_getSilkTouchDrop($this, $state);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $silkDrops = ju_ArrayList__init_();\n            ju_ArrayList_add($silkDrops, $tmp);\n            $fired = forgejsBlockBridge()?.fireHarvesting($silkDrops, $worldIn, $pos, $state, 0, 1, 1, $origPlayer);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($fired !== undefined)\n                $silkDrops = $fired;\n            $silkIdx = 0;\n            $ptr = 16;\n            continue main;\n        case 16:\n            if ($silkIdx >= $silkDrops.$size0)\n                return;\n            $player = ju_ArrayList_get($silkDrops, $silkIdx);\n            $ptr = 17;\n            continue main;\n        case 17:\n            nmb_Block_spawnAsEntity($worldIn, $pos, $player);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $silkIdx = $silkIdx + 1 | 0;\n            $ptr = 16;\n            continue main;'],
+        ['        $ptr = $thread.pop();$material = $thread.pop();$i = $thread.pop();var$7 = $thread.pop();$stack = $thread.pop();$te = $thread.pop();$state = $thread.pop();$pos = $thread.pop();$player = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();',
+         '        $ptr = $thread.pop();$material = $thread.pop();$i = $thread.pop();var$7 = $thread.pop();$silkIdx = $thread.pop();$fired = $thread.pop();$silkDrops = $thread.pop();$origPlayer = $thread.pop();$stack = $thread.pop();$te = $thread.pop();$state = $thread.pop();$pos = $thread.pop();$player = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();'],
+        ['        $rt_nativeThread().push($this, $worldIn, $player, $pos, $state, $te, $stack, var$7, $i, $material, $ptr);',
+         '        $rt_nativeThread().push($this, $worldIn, $player, $pos, $state, $te, $stack, $origPlayer, $silkDrops, $fired, $silkIdx, var$7, $i, $material, $ptr);']
+    ]);
     /* Resolved through window-or-self like the other bridges: the integrated
      * server runs block methods inside a worker, and a missing bridge must
      * read as undefined so the vanilla path continues. */

@@ -509,38 +509,38 @@ group('the real client carries every native call site Forge patches', () => {
   check('block hooks: harvest flow, drop capture and the silk path',
     nativeCount('forgejsBlockBridge()?.prepareHarvest') === 1 &&
     nativeCount('forgejsBlockBridge()?.captureSpawn') === 1 &&
-    nativeCount('forgejsBlockBridge()?.canSilkHarvest') === 1 &&
+    nativeCount('forgejsBlockBridge()?.canSilkHarvest') === 2 &&
     nativeCount('forgejsBlockBridge()?.silkHarvest') === 1 &&
-    nativeCount('forgejsBlockBridge()?.setHarvester') === 2,
+    nativeCount('forgejsBlockBridge()?.setHarvester') === 4,
     [nativeCount('forgejsBlockBridge()?.prepareHarvest'), nativeCount('forgejsBlockBridge()?.captureSpawn'),
       nativeCount('forgejsBlockBridge()?.canSilkHarvest'), nativeCount('forgejsBlockBridge()?.silkHarvest'),
       nativeCount('forgejsBlockBridge()?.setHarvester')].join('/'));
   check('block hooks: trample, crop growth on both sides and portal spawn',
     nativeCount('forgejsBlockBridge()?.farmlandTrampleCanceled') === 1 &&
-    nativeCount('forgejsBlockBridge()?.cropsGrowPre') === 3 &&
-    nativeCount('forgejsBlockBridge()?.cropsGrowPost') === 4 &&
+    nativeCount('forgejsBlockBridge()?.cropsGrowPre') === 5 &&
+    nativeCount('forgejsBlockBridge()?.cropsGrowPost') === 8 &&
     nativeCount('forgejsBlockBridge()?.portalSpawnCanceled') === 2,
     [nativeCount('forgejsBlockBridge()?.farmlandTrampleCanceled'), nativeCount('forgejsBlockBridge()?.cropsGrowPre'),
       nativeCount('forgejsBlockBridge()?.cropsGrowPost'), nativeCount('forgejsBlockBridge()?.portalSpawnCanceled')].join('/'));
   check('block hooks: fluid source and place, plus the soil API',
     nativeCount('forgejsBlockBridge()?.createFluidSource') === 1 &&
     nativeCount('forgejsBlockBridge()?.fluidPlaceState') === 5 &&
-    nativeCount('forgejsBlockBridge()?.canSustainPlant') === 7 &&
+    nativeCount('forgejsBlockBridge()?.canSustainPlant') === 9 &&
     nativeCount('forgejsBlockBridge()?.soilFertile') === 1,
     [nativeCount('forgejsBlockBridge()?.createFluidSource'), nativeCount('forgejsBlockBridge()?.fluidPlaceState'),
       nativeCount('forgejsBlockBridge()?.canSustainPlant'), nativeCount('forgejsBlockBridge()?.soilFertile')].join('/'));
   check('block hooks: leaves decay API and Forge\'s material replaceable',
     nativeCount('forgejsBlockBridge()?.canSustainLeaves') === 1 &&
-    nativeCount('forgejsBlockBridge()?.isLeaves') === 2 &&
+    nativeCount('forgejsBlockBridge()?.isLeaves') === 3 &&
     nativeCount('forgejsBlockBridge()?.beginLeavesDecay') === 1 &&
     nativeCount('return nmbm_Material_isReplaceable(') === 1,
     [nativeCount('forgejsBlockBridge()?.canSustainLeaves'), nativeCount('forgejsBlockBridge()?.isLeaves'),
       nativeCount('forgejsBlockBridge()?.beginLeavesDecay'), nativeCount('return nmbm_Material_isReplaceable(')].join('/'));
   check('block batch 2: growth guards, CropGrow on stems and wart, fluid place',
     nativeCount('nmw_World_isAreaLoaded0($worldIn, $pos, 3)') === 1 &&
-    nativeCount('nmw_World_isAreaLoaded0($worldIn, $pos, 1)') === 4 &&
+    nativeCount('nmw_World_isAreaLoaded0($worldIn, $pos, 1)') === 5 &&
     nativeCount('nmw_World_isAirBlock($worldIn, var$8)') === 2 &&
-    nativeCount('nmw_World_getHeight1($worldIn)') === 1 &&
+    nativeCount('nmw_World_getHeight1($worldIn)') === 2 &&
     nativeCount('if (!($blockpos instanceof nmb_BlockSnow))') === 1 &&
     nativeCount('nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, 1, $fortune)') === 1,
     [nativeCount('nmw_World_isAreaLoaded0($worldIn, $pos, 3)'),
@@ -549,6 +549,21 @@ group('the real client carries every native call site Forge patches', () => {
       nativeCount('nmw_World_getHeight1($worldIn)'),
       nativeCount('if (!($blockpos instanceof nmb_BlockSnow))'),
       nativeCount('nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, 1, $fortune)')].join('/'));
+  check('block batch 3: vine guards, wall connect, pot drops and ice harvest',
+    nativeCount('nmw_World_isAreaLoaded0($worldIn, $pos, 4)') === 1 &&
+    nativeCount('forgejsBlockBridge()?.fireHarvesting') === 1 &&
+    nativeCount('forgejsBlockBridge()?.isAir') === 1 &&
+    nativeCount('if (var$4.$block instanceof nmb_BlockWall)') === 3 &&
+    nativeCount('nmb_Block_dropBlockAsItem($this, $worldIn, $blockpos1, $state, 0)') === 1 &&
+    nativeCount('ju_ArrayList_add($silkDrops, $tmp)') === 1 &&
+    nativeCount('nmb_BlockBush_canBlockStay($this, $origWorld, $origPos, $state)') === 1,
+    [nativeCount('nmw_World_isAreaLoaded0($worldIn, $pos, 4)'),
+      nativeCount('forgejsBlockBridge()?.fireHarvesting'),
+      nativeCount('forgejsBlockBridge()?.isAir'),
+      nativeCount('if (var$4.$block instanceof nmb_BlockWall)'),
+      nativeCount('nmb_Block_dropBlockAsItem($this, $worldIn, $blockpos1, $state, 0)'),
+      nativeCount('ju_ArrayList_add($silkDrops, $tmp)'),
+      nativeCount('nmb_BlockBush_canBlockStay($this, $origWorld, $origPos, $state)')].join('/'));
   check('the block bridge resolver ships with them',
     nativeCount('function forgejsBlockBridge()') === 1,
     String(nativeCount('function forgejsBlockBridge()')));
