@@ -122,7 +122,11 @@ vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'packs.js'), 'utf8'),
 const P = vm.runInContext('EaglerPacks', sandbox);
 
 const DEFAULT_DB = P._defaultDatabase;
-const PLATFORM_1122_DB = '_net_lax1dude_eaglercraft_v1_8_internal_PlatformFilesystem_1_12_2_resourcePacks';
+/* the 1.12.2 client opens the unsuffixed platform filesystem — the running
+   client only ever calls indexedDB.open on this exact name */
+const PLATFORM_1122_DB = '_net_lax1dude_eaglercraft_v1_8_internal_PlatformFilesystem_1_12_2_';
+/* where installs landed before that was known; ensureForLaunch copies across */
+const LEGACY_1122_DB = '_net_lax1dude_eaglercraft_v1_8_internal_PlatformFilesystem_1_12_2_resourcePacks';
 const FORK_DB = '_net_eymnemswmc_eaglercraft_v1_8_internal_PlatformFilesystem_1_8_8_resourcePacks';
 
 const openDb = name => new Promise((res, rej) => {
@@ -151,7 +155,12 @@ const manifestOf = db => new Promise((res, rej) => {
 });
 const optsText = key => {
   const raw = store.get(key);
-  return raw ? zlib.gunzipSync(Buffer.from(raw, 'base64')).toString('utf8') : '';
+  if (!raw) return '';
+  const buf = Buffer.from(raw, 'base64');
+  /* both formats are legal: gzip from older writers, plain from the 1.12.2
+     client, which stores its options as plain base64 text */
+  if (buf.length > 1 && buf[0] === 0x1f && buf[1] === 0x8b) return zlib.gunzipSync(buf).toString('utf8');
+  return buf.toString('utf8');
 };
 const writeOpts = (key, text) => store.set(key, zlib.gzipSync(Buffer.from(text, 'utf8')).toString('base64'));
 
@@ -383,12 +392,34 @@ const writeOpts = (key, text) => store.set(key, zlib.gzipSync(Buffer.from(text, 
     on12.indexOf('"Only For One Twelve"') !== -1 && on12.indexOf('"file/Only For One Twelve.zip"') !== -1 &&
     on12.indexOf('incompatibleResourcePacks:["Only For One Twelve","file/Only For One Twelve.zip"]') !== -1,
     on12.replace(/\n/g, ' ⏎ '));
+  const raw12 = Buffer.from(store.get('_eaglercraft_1.12.g'), 'base64');
+  check('the 1.12.2 options blob is written plain — that client reads plain base64 and parses nothing from gzip',
+    !(raw12[0] === 0x1f && raw12[1] === 0x8b), raw12.slice(0, 4).toString('hex'));
 
   /* ---- removing ---- */
   await P.removePack(DEFAULT_DB, 'Only For One Twelve');
   const afterRemove = await rowsOf(storeDb);
   check('removing a pack takes its zip copy too', !afterRemove.some(r => r.path === 'resourcepacks/Only For One Twelve.zip'));
   check('and forgets who owned it', P.ownedBy('1.12.2').indexOf('Only For One Twelve') === -1, JSON.stringify(P.ownedBy('1.12.2')));
+
+  /* ---- a pack left behind in the old 1.12.2 database ---- */
+  const legacyDb = await openDb(LEGACY_1122_DB);
+  await new Promise((res, rej) => {
+    const t = legacyDb.transaction('filesystem', 'readwrite');
+    t.objectStore('filesystem').put({
+      path: 'resourcepacks/Old Home/pack.mcmeta',
+      data: new TextEncoder().encode('{"pack":{"pack_format":3,"description":"from the old database"}}').buffer
+    });
+    t.oncomplete = res;
+    t.onerror = () => rej(t.error);
+  });
+  legacyDb.close();
+  await P.ensureForLaunch('1.12.2');
+  const canonDb = await openDb(PLATFORM_1122_DB);
+  const migrated = (await rowsOf(canonDb)).map(r => r.path);
+  canonDb.close();
+  check('a pack left in the old 1.12.2 database is copied where that client reads',
+    migrated.indexOf('resourcepacks/Old Home/pack.mcmeta') !== -1, migrated.join(','));
 
   /* ---- junk ---- */
   let err = null;
