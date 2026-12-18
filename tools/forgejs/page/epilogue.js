@@ -2466,27 +2466,94 @@
     C.prepareHarvest = function (block, world, pos, state, fortune, chance) {
       try {
         var rand = world.$rand;
-        var drops = ju_ArrayList__init_();
-        var count = block.$quantityDroppedWithBonus(fortune, rand);
-        if ($rt_suspending()) return null;
-        for (var i = 0; i < count; i++) {
-          var item = block.$getItemDropped(state, rand, fortune);
+        /* Forge's PistonMoving.getDrops resolves through the pushed block's
+         * TE; the event then runs over that block's list. No TE, no drops. */
+        var target = block, tstate = state;
+        if (block instanceof nmb_BlockPistonMoving) {
+          var te = nmb_BlockPistonMoving_getTilePistonAt(block, world, pos);
           if ($rt_suspending()) return null;
-          if (item !== nmi_Items_AIR) {
-            var stack = new nmi_ItemStack;
-            nmi_ItemStack__init_0(stack, item, 1, block.$damageDropped(state));
+          if (!te) return null;
+          tstate = te.$pistonState;
+          if (!tstate) return null;
+          target = tstate.$block;
+        }
+        var override = C.getDropsOverride(target, world, pos, tstate, fortune);
+        if ($rt_suspending()) return null;
+        var drops = override || ju_ArrayList__init_();
+        var count = 0;
+        if (override) {
+          count = drops.$size0;
+        } else {
+          count = target.$quantityDroppedWithBonus(fortune, rand);
+          if ($rt_suspending()) return null;
+          for (var i = 0; i < count; i++) {
+            var item = target.$getItemDropped(tstate, rand, fortune);
             if ($rt_suspending()) return null;
-            ju_ArrayList_add(drops, stack);
+            if (item !== nmi_Items_AIR) {
+              var stack = new nmi_ItemStack;
+              nmi_ItemStack__init_0(stack, item, 1, target.$damageDropped(tstate));
+              if ($rt_suspending()) return null;
+              ju_ArrayList_add(drops, stack);
+            }
           }
         }
         var event = runtime.makeEvent(BLOCK + 'HarvestDropsEvent', {
-          world: world, pos: pos, state: state, fortune: fortune, chance: chance,
+          world: world, pos: pos, state: tstate, fortune: fortune, chance: chance,
           drops: drops, harvester: C.__blockHarvester || null, silk: false
         });
         runtime.bus.postFromClient(event);
         return { drops: drops, chance: event.getDropChance ? event.getDropChance() : chance };
       } catch (error) {
         failure('HarvestDropsEvent', error);
+        return null;
+      }
+    };
+    /* Forge's per-block getDrops overrides: nether wart's age/fortune
+     * formula and melon stems' seed rolls, spec'd from the block patches.
+     * null hands the vanilla quantityDropped/item loop back to prepareHarvest. */
+    C.getDropsOverride = function (block, world, pos, state, fortune) {
+      try {
+        var rand = world.$rand;
+        if (block instanceof nmb_BlockNetherWart) {
+          nmb_BlockNetherWart_$callClinit();
+          if ($rt_suspending()) return null;
+          var ageState = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockNetherWart_AGE);
+          if ($rt_suspending()) return null;
+          var count = 1;
+          if (ageState.$value >= 3) {
+            count = 2 + nle_EaglercraftRandom_nextInt(rand, 3);
+            if (fortune > 0) count = count + nle_EaglercraftRandom_nextInt(rand, fortune + 1);
+          }
+          var wartDrops = ju_ArrayList__init_();
+          for (var i = 0; i < count; i++) {
+            var stack = new nmi_ItemStack;
+            nmi_ItemStack__init_(stack, nmi_Items_NETHER_WART);
+            ju_ArrayList_add(wartDrops, stack);
+          }
+          return wartDrops;
+        }
+        if (block instanceof nmb_BlockStem) {
+          nmb_BlockStem_$callClinit();
+          if ($rt_suspending()) return null;
+          var stemAge = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockStem_AGE);
+          if ($rt_suspending()) return null;
+          var seed = nmb_BlockStem_getSeedItem(block);
+          if ($rt_suspending()) return null;
+          var seedDrops = ju_ArrayList__init_();
+          if (seed !== null) {
+            for (var j = 0; j < 3; j++) {
+              if (nle_EaglercraftRandom_nextInt(rand, 15) <= stemAge.$value) {
+                var seedStack = new nmi_ItemStack;
+                nmi_ItemStack__init_(seedStack, seed);
+                ju_ArrayList_add(seedDrops, seedStack);
+              }
+            }
+          }
+          return seedDrops;
+        }
+        return null;
+      } catch (error) {
+        failure('getDropsOverride', error);
         return null;
       }
     };
