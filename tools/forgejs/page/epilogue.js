@@ -2253,6 +2253,32 @@
         return false;
       }
     };
+    /* LivingSpawn hooks the spawner calls: CheckSpawn carries the Result
+     * verdict, returned as 0/1/2 (DEFAULT/ALLOW/DENY) so the call site can
+     * keep vanilla's two spawn checks on DEFAULT and short-circuit on the
+     * others; SpecialSpawn is cancel-shaped — canceled means the special
+     * spawn took the mob and onInitialSpawn must be skipped. */
+    C.canEntitySpawn = function (entity, world, x, y, z) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.living.LivingSpawnEvent$CheckSpawn', {
+          entity: entity, world: world, x: x, y: y, z: z, spawner: null
+        });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        if (name === 'DENY') return 2;
+        if (name === 'ALLOW') return 1;
+        return 0;
+      } catch (error) {
+        failure('LivingSpawnEvent$CheckSpawn', error);
+        return 0;
+      }
+    };
+    C.doSpecialSpawn = function (entity, world, x, y, z) {
+      return post('net.minecraftforge.event.entity.living.LivingSpawnEvent$SpecialSpawn', {
+        entity: entity, world: world, x: x, y: y, z: z
+      });
+    };
     function collisionEvent(world, entity, aabb, boxes) {
       return post('net.minecraftforge.event.world.GetCollisionBoxesEvent', {
         world: world, entity: entity, aabb: aabb, boxes: boxes
