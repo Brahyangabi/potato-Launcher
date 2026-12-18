@@ -601,6 +601,18 @@ function forgeJsWorldCallSites(text) {
         '            var$6 = $tmp;\n            if (var$6)\n                return 0;',
         '            var$6 = $tmp;\n            if (!var$6)\n                return 0;'
     ]]);
+    /* Weak-change notifier: Forge replaced updateComparatorOutputLevel's
+     * isSameDiode gate with Block.onNeighborChange on every loaded horizontal
+     * neighbor and Block.getWeakChanges on the block beyond a normal cube.
+     * The defaults and the comparator overrides live in the epilogue. */
+    patch('nmw_World_updateComparatorOutputLevel', [
+        ['        case 3:\n            $tmp = nmb_BlockRedstoneDiode_isSameDiode(var$10, $iblockstate1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$8 = $tmp;\n            if (!var$8) {\n                $ptr = 4;\n                continue main;\n            }\n            $ptr = 5;\n            continue main;',
+         '        case 3:\n            $iblockstate1.$block.$onNeighborChange($this, $blockpos1, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 4;'],
+        ['        case 7:\n            $tmp = nmb_BlockRedstoneDiode_isSameDiode($iblockstate1, $blockpos1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$8 = $tmp;\n            if (var$8) {\n                $ptr = 8;\n                continue main;\n            }',
+         '        case 7:\n            $tmp = $blockpos1.$block.$getWeakChanges($this, $enumfacing);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$8 = $tmp;\n            if (var$8) {\n                $ptr = 8;\n                continue main;\n            }'],
+        ['        case 8:\n            nmbs_BlockStateContainer$StateImplementation_neighborChanged($blockpos1, $this, $enumfacing, $blockIn, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }',
+         '        case 8:\n            $blockpos1.$block.$onNeighborChange($this, $enumfacing, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }']
+    ]);
     return text;
 }
 

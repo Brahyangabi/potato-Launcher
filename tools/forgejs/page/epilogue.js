@@ -6521,6 +6521,53 @@
    * the pictures were written into the atlas, and not one face was ever asked about,
    * because the code that asks them was not there. A wrapper is a page-level assignment;
    * there is nothing here that needs the client to have started. */
+  /* Forge's weak-change notifier, installed on the Block prototypes the way
+   * the Block patch adds the methods. World.updateComparatorOutputLevel calls
+   * $onNeighborChange on every loaded horizontal neighbor and $getWeakChanges
+   * on the block beyond a normal cube; the vanilla path used an isSameDiode
+   * gate instead. The defaults are Forge's no-op / false, and the comparator
+   * overrides keep vanilla's behavior: same-Y neighbors (and anything past a
+   * solid block, which is what getWeakChanges === true restores) still get
+   * neighborChanged. Compiled callers may suspend, so the override carries the
+   * state machine and the call sites guard on $rt_suspending(). */
+  nmb_Block.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {};
+  nmb_Block.prototype.$getWeakChanges = function ($world, $pos) { return false; };
+  nmb_BlockRedstoneComparator.prototype.$getWeakChanges = function ($world, $pos) { return true; };
+  nmb_BlockRedstoneComparator.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {
+    var $ptr, $tmp, $state, $state2;
+    $ptr = 0;
+    if ($rt_resuming()) {
+      var $thread = $rt_nativeThread();
+      $ptr = $thread.pop();$state2 = $thread.pop();$state = $thread.pop();$neighbor = $thread.pop();$pos = $thread.pop();$world = $thread.pop();$this = $thread.pop();
+    }
+    main: while (true) { switch ($ptr) {
+    case 0:
+      if ($pos.$y0 !== $neighbor.$y0)
+        return;
+      if (!($world instanceof nmw_World))
+        return;
+      if ($world.$isRemote)
+        return;
+      $ptr = 1;
+    case 1:
+      $tmp = nmw_World_getBlockState($world, $pos);
+      if ($rt_suspending()) { break main; }
+      $state = $tmp;
+      $ptr = 2;
+    case 2:
+      $tmp = nmw_World_getBlockState($world, $neighbor);
+      if ($rt_suspending()) { break main; }
+      $state2 = $tmp;
+      $ptr = 3;
+    case 3:
+      nmb_BlockRedstoneDiode_neighborChanged($this, $state, $world, $pos, $state2.$block, $neighbor);
+      if ($rt_suspending()) { break main; }
+      return;
+    default: $rt_invalidPointer();
+    }}
+    $rt_nativeThread().push($this, $world, $pos, $neighbor, $state, $state2, $ptr);
+  };
+
   if (C.only('ctm')) { try { installCtm(); } catch (e4) { /* reported below */ } }
 
   if (window.console) window.console.log('[forgejs] epilogue live inside the client');
