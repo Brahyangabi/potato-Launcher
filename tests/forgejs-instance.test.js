@@ -475,6 +475,34 @@ group('the real client carries every native call site Forge patches', () => {
   check('restoringBlockSnapshots: field initialized, dupe guard at spawn',
     nativeCount('$restoringBlockSnapshots') === 2,
     String(nativeCount('$restoringBlockSnapshots')));
+  /* Entity call sites: every hook carries the bridge prefix or its local
+   * result variable — the decoded client is full of its own $onLivingUpdate
+   * overrides, so a bare event name would count those too. */
+  check('entity hooks: attack, heal, fall and knockback where ForgeHooks posts them',
+    nativeCount('forgejsEntityBridge()?.onLivingAttack') === 1 &&
+    nativeCount('$healBridge.onLivingHeal') === 1 &&
+    nativeCount('$fallBridge.onLivingFall') === 1 &&
+    nativeCount('$kbBridge.onLivingKnockBack') === 1,
+    [nativeCount('forgejsEntityBridge()?.onLivingAttack'), nativeCount('$healBridge.onLivingHeal'),
+      nativeCount('$fallBridge.onLivingFall'), nativeCount('$kbBridge.onLivingKnockBack')].join('/'));
+  check('entity hooks: death, hurt, damage, update and jump',
+    nativeCount('forgejsEntityBridge()?.onLivingDeath') === 1 &&
+    nativeCount('$hurtBridge.onLivingHurt') === 1 &&
+    nativeCount('$damageBridge.onLivingDamage') === 1 &&
+    nativeCount('forgejsEntityBridge()?.onLivingUpdate') === 1 &&
+    nativeCount('forgejsEntityBridge()?.onLivingJump') === 1,
+    [nativeCount('forgejsEntityBridge()?.onLivingDeath'), nativeCount('$hurtBridge.onLivingHurt'),
+      nativeCount('$damageBridge.onLivingDamage'), nativeCount('forgejsEntityBridge()?.onLivingUpdate'),
+      nativeCount('forgejsEntityBridge()?.onLivingJump')].join('/'));
+  check('entity hooks: lightning, the player swing and the item pickup',
+    nativeCount('forgejsEntityBridge()?.onStruckByLightning') === 1 &&
+    nativeCount('forgejsEntityBridge()?.onAttackEntity') === 1 &&
+    nativeCount('forgejsEntityBridge()?.onItemPickup') === 1,
+    [nativeCount('forgejsEntityBridge()?.onStruckByLightning'), nativeCount('forgejsEntityBridge()?.onAttackEntity'),
+      nativeCount('forgejsEntityBridge()?.onItemPickup')].join('/'));
+  check('the entity bridge resolver ships with them',
+    nativeCount('function forgejsEntityBridge()') === 1,
+    String(nativeCount('function forgejsEntityBridge()')));
 });
 
 group('with no epilogue source the page is still loadable and says what is missing', () => {

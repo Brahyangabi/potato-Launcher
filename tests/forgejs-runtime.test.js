@@ -251,6 +251,25 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
     check('entity updates can be allowed without an event-result contract', !canUpdate.getCanUpdate() && !canUpdate.hasResult());
     canUpdate.setCanUpdate(true);
     assert.equal(canUpdate.getCanUpdate(), true);
+    /* The entity call sites build their events field-style (makeEvent), the
+     * way the epilogue bridges do — these keys are what the spliced call
+     * sites pass, so they must answer the same getters the constructor path
+     * checks above. */
+    const fieldAttacker = {};
+    const fieldHeal = runtime.makeEvent(livingPrefix + 'LivingHealEvent', { entity: entity, amount: 4 });
+    const fieldFall = runtime.makeEvent(livingPrefix + 'LivingFallEvent', { entity: entity, distance: 3, damageMultiplier: 0.5 });
+    const fieldKnock = runtime.makeEvent(livingPrefix + 'LivingKnockBackEvent', {
+        entity: entity, Attacker: fieldAttacker, Strength: 4, RatioX: 0.5, RatioZ: 0.25,
+        originalStrength: 4, originalRatioX: 0.5, originalRatioZ: 0.25
+    });
+    const fieldHurt = runtime.makeEvent(livingPrefix + 'LivingHurtEvent', { entity: entity, source: cause, amount: 7 });
+    fieldKnock.setStrength(2);
+    check('the field-style entity posts answer the getters the call sites rely on',
+        fieldHeal.getAmount() === 4 && fieldHeal.isCancelable() === true &&
+        fieldFall.getDistance() === 3 && fieldFall.getDamageMultiplier() === 0.5 &&
+        fieldKnock.getAttacker() === fieldAttacker && fieldKnock.getStrength() === 2 &&
+        fieldKnock.getOriginalStrength() === 4 && fieldHurt.getAmount() === 7 &&
+        fieldHurt.getSource() === cause && fieldHurt.isCancelable() === true);
     const pp = 'net.minecraftforge.event.entity.player.', pe = pp + 'PlayerEvent';
     const pl = 'Lnet/minecraft/entity/player/EntityPlayer;', itemStack = 'Lnet/minecraft/item/ItemStack;';
     const hand = 'Lnet/minecraft/util/EnumHand;', entityRef = 'Lnet/minecraft/entity/Entity;';

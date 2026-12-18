@@ -3456,6 +3456,7 @@
       installTick(runtime);
       run.guiEvents = window.forgejsClient?.installForgeGuiEvents?.(runtime);
       run.worldEvents = window.forgejsClient?.installForgeWorldEvents?.(runtime);
+      run.entityEvents = window.forgejsClient?.installForgeEntityEvents?.(runtime);
       probeHud(runtime, 0);
       }
       return run;

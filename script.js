@@ -557,10 +557,217 @@ function forgeJsWorldCallSites(text) {
     return text;
 }
 
+/* Entity-side call sites, spec'd from Forge's Entity/EntityLivingBase/
+ * EntityPlayer/EntityItem patches: every post below sits exactly where the
+ * patch writes it — at the top of the method for the ForgeHooks posts, at the
+ * single tail return for jump. The bridge answers only the patch's own
+ * decision (a cancel boolean, a replacement value) and a missing bridge —
+ * the installer has not run yet — reads as undefined so the vanilla path
+ * continues unchanged. */
+function forgeJsEntityCallSites(text) {
+    text = text.replace(/\r\n/g, '\n');
+    function patch(name, edits) {
+        const start = text.indexOf('function ' + name + '(');
+        if (start < 0) return;
+        const end = text.indexOf('\n    function ', start);
+        if (end < 0) return;
+        let body = text.slice(start, end);
+        for (const [needle, replacement, count = 2] of edits) {
+            if (body.split(needle).length !== count) return;
+        }
+        for (const [needle, replacement] of edits) {
+            body = body.split(needle).join(replacement);
+        }
+        text = text.slice(0, start) + body + text.slice(end);
+        changed = true;
+    }
+    const bridge = 'forgejsEntityBridge()';
+    let changed = false;
+    const guard = 'if ($rt_suspending()) {\n                break main;\n            }';
+
+    /* LivingHealEvent: Forge rewrites the amount before any health is read and
+     * lets the event zero it out; a non-positive amount skips the heal. */
+    patch('nme_EntityLivingBase_heal', [[
+        '        case 0:\n            $ptr = 1;\n        case 1:\n            $tmp = nme_EntityLivingBase_getHealth($this);',
+        '        case 0:\n'
+      + '            var $healBridge = ' + bridge + ';\n'
+      + '            if ($healBridge) {\n'
+      + '                $healAmount = $healBridge.onLivingHeal($this, $healAmount);\n'
+      + '                ' + guard + '\n'
+      + '                if (!($healAmount > 0))\n'
+      + '                    return;\n'
+      + '            }\n'
+      + '            $ptr = 1;\n'
+      + '        case 1:\n            $tmp = nme_EntityLivingBase_getHealth($this);'
+    ]]);
+
+    /* LivingAttackEvent: the very first line of attackEntityFrom, before the
+     * invulnerable check, exactly as ForgeHooks.onLivingAttack writes it. */
+    patch('nme_EntityLivingBase_attackEntityFrom', [[
+        '        case 0:\n            $ptr = 1;\n        case 1:\n            $tmp = $this.$isEntityInvulnerable($source);',
+        '        case 0:\n'
+      + '            if (' + bridge + '?.onLivingAttack($this, $source, $amount))\n'
+      + '                return 0;\n'
+      + '            $ptr = 1;\n'
+      + '        case 1:\n            $tmp = $this.$isEntityInvulnerable($source);'
+    ]]);
+
+    /* LivingDeathEvent: onDeath returns before the vanilla dead-flag is set. */
+    patch('nme_EntityLivingBase_onDeath', [[
+        '        case 0:\n            if ($this.$dead)\n                return;\n            $entity = $cause.$getEntity();',
+        '        case 0:\n'
+      + '            if (' + bridge + '?.onLivingDeath($this, $cause))\n'
+      + '                return;\n'
+      + '            if ($this.$dead)\n'
+      + '                return;\n'
+      + '            $entity = $cause.$getEntity();'
+    ]]);
+
+    /* LivingFallEvent: Forge replaces the distance and the multiplier (or
+     * cancels the whole fall) before super.fall runs. */
+    patch('nme_EntityLivingBase_fall', [[
+        '        case 0:\n            $ptr = 1;\n        case 1:\n            nme_Entity_fall($this, $distance, $damageMultiplier);',
+        '        case 0:\n'
+      + '            var $fallBridge = ' + bridge + ';\n'
+      + '            if ($fallBridge) {\n'
+      + '                var $fallRet = $fallBridge.onLivingFall($this, $distance, $damageMultiplier);\n'
+      + '                ' + guard + '\n'
+      + '                if ($fallRet === null)\n'
+      + '                    return;\n'
+      + '                if ($fallRet !== undefined) {\n'
+      + '                    $distance = $fallRet[0];\n'
+      + '                    $damageMultiplier = $fallRet[1];\n'
+      + '                }\n'
+      + '            }\n'
+      + '            $ptr = 1;\n'
+      + '        case 1:\n            nme_Entity_fall($this, $distance, $damageMultiplier);'
+    ]]);
+
+    /* LivingJumpEvent fires after isAirBorne is set, on the single return the
+     * patch wraps; the event is not cancelable, so the call is fire-and-forget. */
+    patch('nme_EntityLivingBase_jump', [[
+        '            $this.$isAirBorne = 1;\n            return;\n        default: $rt_invalidPointer();',
+        '            $this.$isAirBorne = 1;\n'
+      + '            ' + bridge + '?.onLivingJump($this);\n'
+      + '            return;\n        default: $rt_invalidPointer();'
+    ]]);
+
+    /* LivingUpdateEvent replaces the first statement of onLivingUpdate; a
+     * cancel skips the whole vanilla update for this tick. */
+    patch('nme_EntityLivingBase_onLivingUpdate', [[
+        '        case 0:\n            var$1 = $this.$jumpTicks;',
+        '        case 0:\n'
+      + '            if (' + bridge + '?.onLivingUpdate($this))\n'
+      + '                return;\n'
+      + '            var$1 = $this.$jumpTicks;'
+    ]]);
+
+    /* damageEntity carries two posts: LivingHurtEvent on the amount before the
+     * armor pass, LivingDamageEvent on the final amount after absorption —
+     * both cancel by driving the amount to zero, which is what skips the rest
+     * of the vanilla method. */
+    patch('nme_EntityLivingBase_damageEntity', [
+        ['        case 1:\n            $tmp = $this.$isEntityInvulnerable($damageSrc);\n'
+         + '            if ($rt_suspending()) {\n                break main;\n            }\n'
+         + '            var$3 = $tmp;\n            if (var$3)\n                return;\n            $ptr = 2;',
+         '        case 1:\n            $tmp = $this.$isEntityInvulnerable($damageSrc);\n'
+         + '            if ($rt_suspending()) {\n                break main;\n            }\n'
+         + '            var$3 = $tmp;\n            if (var$3)\n                return;\n'
+         + '            var $hurtBridge = ' + bridge + ';\n'
+         + '            if ($hurtBridge) {\n'
+         + '                $damageAmount = $hurtBridge.onLivingHurt($this, $damageSrc, $damageAmount);\n'
+         + '                ' + guard + '\n'
+         + '                if (!($damageAmount > 0))\n'
+         + '                    return;\n'
+         + '            }\n'
+         + '            $ptr = 2;'],
+        ['        case 6:\n            $this.$setAbsorptionAmount($damageAmount);\n'
+         + '            if ($rt_suspending()) {\n                break main;\n            }\n'
+         + '            if (var$4 === 0.0)\n                return;',
+         '        case 6:\n            $this.$setAbsorptionAmount($damageAmount);\n'
+         + '            if ($rt_suspending()) {\n                break main;\n            }\n'
+         + '            var $damageBridge = ' + bridge + ';\n'
+         + '            if ($damageBridge) {\n'
+         + '                var$4 = $damageBridge.onLivingDamage($this, $damageSrc, var$4);\n'
+         + '                ' + guard + '\n'
+         + '            }\n'
+         + '            if (var$4 === 0.0)\n                return;']
+    ]);
+
+    /* LivingKnockBackEvent: Forge posts before the resistance roll and hands
+     * back the (possibly edited) strength and ratios. The bridge answers with
+     * null on cancel and the three replacement values otherwise. */
+    patch('nme_EntityLivingBase_knockBack', [[
+        '        case 0:\n            var$5 = nle_EaglercraftRandom_nextDouble($this.$rand0);',
+        '        case 0:\n'
+      + '            var $kbBridge = ' + bridge + ';\n'
+      + '            if ($kbBridge) {\n'
+      + '                var $kbRet = $kbBridge.onLivingKnockBack($this, $entityIn, $strength, $xRatio, $zRatio);\n'
+      + '                ' + guard + '\n'
+      + '                if ($kbRet === null)\n'
+      + '                    return;\n'
+      + '                if ($kbRet !== undefined) {\n'
+      + '                    $strength = $kbRet[0];\n'
+      + '                    $xRatio = $kbRet[1];\n'
+      + '                    $zRatio = $kbRet[2];\n'
+      + '                }\n'
+      + '            }\n'
+      + '            var$5 = nle_EaglercraftRandom_nextDouble($this.$rand0);'
+    ]]);
+
+    /* EntityStruckByLightningEvent posts with the original bolt, before the
+     * method reuses the parameter slot for the lightning DamageSource. */
+    patch('nme_Entity_onStruckByLightning', [[
+        '        case 0:\n            nmu_DamageSource_$callClinit();\n            $lightningBolt = nmu_DamageSource_lightningBolt;',
+        '        case 0:\n'
+      + '            if (' + bridge + '?.onStruckByLightning($this, $lightningBolt))\n'
+      + '                return;\n'
+      + '            nmu_DamageSource_$callClinit();\n'
+      + '            $lightningBolt = nmu_DamageSource_lightningBolt;'
+    ]]);
+
+    /* AttackEntityEvent: the first line of the player's melee swing. */
+    patch('nmep_EntityPlayer_attackTargetEntityWithCurrentItem', [[
+        '        case 0:\n            $ptr = 1;\n        case 1:\n            $tmp = $targetEntity.$canBeAttackedWithItem();',
+        '        case 0:\n'
+      + '            if (' + bridge + '?.onAttackEntity($this, $targetEntity))\n'
+      + '                return;\n'
+      + '            $ptr = 1;\n'
+      + '        case 1:\n            $tmp = $targetEntity.$canBeAttackedWithItem();'
+    ]]);
+
+    /* EntityItemPickupEvent: after the pickup-delay gate and before any owner
+     * or inventory check, so a cancel stops the pickup itself. */
+    patch('nmei_EntityItem_onCollideWithPlayer', [[
+        '            if ($this.$delayBeforeCanPickup)\n                return;\n            var$5 = $this.$owner1;',
+        '            if ($this.$delayBeforeCanPickup)\n                return;\n'
+      + '            if (' + bridge + '?.onItemPickup($this, $entityIn))\n'
+      + '                return;\n'
+      + '            var$5 = $this.$owner1;'
+    ]]);
+
+    /* Resolved through window-or-self like the world bridge: the integrated
+     * server runs these entity methods inside a worker where there is no
+     * window, and a missing bridge must read as undefined (vanilla path),
+     * never throw out of an entity tick. */
+    if (changed && text.indexOf('function forgejsEntityBridge()') < 0) {
+        text = 'function forgejsEntityBridge() {\n'
+             + '  try {\n'
+             + '    var scope = typeof window !== \'undefined\' ? window : (typeof self !== \'undefined\' ? self : null);\n'
+             + '    var client = scope && scope.forgejsClient;\n'
+             + '    return (client && client.__forgejsEntityEvents === 1) ? client : null;\n'
+             + '  } catch (error) {\n'
+             + '    return null;\n'
+             + '  }\n'
+             + '}\n' + text;
+    }
+    return text;
+}
+
 const FORGEJS_SPLICE_FN =
     'function __forgejsSplice(id,t){try{if(id==="eagler-js-0"){'
   + 'var e=document.getElementById("forgejs-epilogue");'
-  + 'if(e&&e.textContent){t=(' + forgeJsGuiCallSites.toString() + ')(t);t=(' + forgeJsWorldCallSites.toString() + ')(t);var k=t.lastIndexOf("}))");if(k<0)k=t.length;'
+  + 'if(e&&e.textContent){t=(' + forgeJsGuiCallSites.toString() + ')(t);t=(' + forgeJsWorldCallSites.toString() + ')(t);t=(' + forgeJsEntityCallSites.toString() + ')(t);var k=t.lastIndexOf("}))");if(k<0)k=t.length;'
   + 'if(window.__forgejsNativeStartupGate===true){var needle="ju_HashMap_clear($this.$mapRegisteredSprites);";'
   + 'var parts=t.split(needle);if(parts.length===3){t=parts.join(needle+"window.forgejsClient.fireTextureStitch(\\"Pre\\",$this);");k=t.lastIndexOf("}))");if(k<0)k=t.length;}}'
   + 'return t.slice(0,k)+String.fromCharCode(10)+e.textContent+String.fromCharCode(10)+t.slice(k)}}}'
@@ -744,7 +951,7 @@ async function forgejsMods() {
 
 /* Both page files, fetched once per launch so they can be carried inline: a
  * patched client must not depend on a second request from inside a blob page. */
-const FORGEJS_PAGE_REVISION = '?v=238';
+const FORGEJS_PAGE_REVISION = '?v=239';
 async function forgeJsPageSource() {
     const get = async function (path) {
         try {

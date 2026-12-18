@@ -2294,6 +2294,129 @@
     };
   };
 
+  /* Entity-side events, spec'd from Forge's Entity/EntityLivingBase/
+   * EntityPlayer/EntityItem patches: each bridge answers only what the patch's
+   * own line does with the event — a cancel boolean, or the replacement
+   * values ForgeHooks writes back into the method's arguments. A listener
+   * that throws is recorded on the run report instead of thrown, and the
+   * fallback on error is the vanilla value, so a bad handler can never cancel
+   * or zero out a tick it did not decide about. */
+  C.installForgeEntityEvents = function (runtime) {
+    C.__forgejsEntityEvents = 1;
+    var LIVING = 'net.minecraftforge.event.entity.living.';
+    function failure(type, error) {
+      var report = window.__forgejsRun;
+      if (report) {
+        report.worldEventErrors = report.worldEventErrors || {};
+        report.worldEventErrors[type] = String((error && error.message) || error);
+      }
+    }
+    function canceled(type, fields) {
+      try {
+        return runtime.bus.postFromClient(runtime.makeEvent(type, fields));
+      } catch (error) {
+        failure(type, error);
+        return false;
+      }
+    }
+    C.onLivingAttack = function (entity, source, amount) {
+      return canceled(LIVING + 'LivingAttackEvent', { entity: entity, source: source, amount: amount });
+    };
+    C.onLivingDeath = function (entity, source) {
+      return canceled(LIVING + 'LivingDeathEvent', { entity: entity, source: source });
+    };
+    C.onLivingUpdate = function (entity) {
+      return canceled(LIVING + 'LivingUpdateEvent', { entity: entity });
+    };
+    C.onLivingHeal = function (entity, amount) {
+      try {
+        var event = runtime.makeEvent(LIVING + 'LivingHealEvent', { entity: entity, amount: amount });
+        if (runtime.bus.postFromClient(event)) return 0;
+        return event.getAmount();
+      } catch (error) {
+        failure('LivingHealEvent', error);
+        return amount;
+      }
+    };
+    C.onLivingHurt = function (entity, source, amount) {
+      try {
+        var event = runtime.makeEvent(LIVING + 'LivingHurtEvent', { entity: entity, source: source, amount: amount });
+        if (runtime.bus.postFromClient(event)) return 0;
+        return event.getAmount();
+      } catch (error) {
+        failure('LivingHurtEvent', error);
+        return amount;
+      }
+    };
+    C.onLivingDamage = function (entity, source, amount) {
+      try {
+        var event = runtime.makeEvent(LIVING + 'LivingDamageEvent', { entity: entity, source: source, amount: amount });
+        if (runtime.bus.postFromClient(event)) return 0;
+        return event.getAmount();
+      } catch (error) {
+        failure('LivingDamageEvent', error);
+        return amount;
+      }
+    };
+    /* null means the event canceled the fall / the knockback — the call site
+     * returns without touching the vanilla arguments; anything else carries
+     * the two or three values ForgeHooks writes back. */
+    C.onLivingFall = function (entity, distance, multiplier) {
+      try {
+        var event = runtime.makeEvent(LIVING + 'LivingFallEvent', {
+          entity: entity, distance: distance, damageMultiplier: multiplier
+        });
+        if (runtime.bus.postFromClient(event)) return null;
+        return [event.getDistance(), event.getDamageMultiplier()];
+      } catch (error) {
+        failure('LivingFallEvent', error);
+        return [distance, multiplier];
+      }
+    };
+    C.onLivingKnockBack = function (entity, attacker, strength, ratioX, ratioZ) {
+      try {
+        var event = runtime.makeEvent(LIVING + 'LivingKnockBackEvent', {
+          entity: entity, Attacker: attacker, Strength: strength, RatioX: ratioX, RatioZ: ratioZ,
+          originalStrength: strength, originalRatioX: ratioX, originalRatioZ: ratioZ
+        });
+        if (runtime.bus.postFromClient(event)) return null;
+        return [event.getStrength(), event.getRatioX(), event.getRatioZ()];
+      } catch (error) {
+        failure('LivingKnockBackEvent', error);
+        return [strength, ratioX, ratioZ];
+      }
+    };
+    /* not cancelable: the post is all the patch does */
+    C.onLivingJump = function (entity) {
+      try {
+        runtime.bus.postFromClient(runtime.makeEvent(LIVING + 'LivingJumpEvent', { entity: entity }));
+      } catch (error) {
+        failure('LivingJumpEvent', error);
+      }
+    };
+    C.onStruckByLightning = function (entity, lightning) {
+      return canceled('net.minecraftforge.event.entity.EntityStruckByLightningEvent', {
+        entity: entity, lightning: lightning
+      });
+    };
+    C.onAttackEntity = function (player, target) {
+      return canceled('net.minecraftforge.event.entity.player.AttackEntityEvent', {
+        entity: player, target: target
+      });
+    };
+    C.onItemPickup = function (item, player) {
+      return canceled('net.minecraftforge.event.entity.player.EntityItemPickupEvent', {
+        entity: player, item: item
+      });
+    };
+    return {
+      attack: 'LivingAttackEvent', hurt: 'LivingHurtEvent', damage: 'LivingDamageEvent',
+      heal: 'LivingHealEvent', death: 'LivingDeathEvent', fall: 'LivingFallEvent',
+      jump: 'LivingJumpEvent', update: 'LivingUpdateEvent', knockBack: 'LivingKnockBackEvent',
+      struck: 'EntityStruckByLightningEvent', swing: 'AttackEntityEvent', pickup: 'EntityItemPickupEvent'
+    };
+  };
+
   C.installForgeGuiEvents = function (runtime) {
     var prefix = 'net.minecraftforge.client.event.GuiScreenEvent$';
     var wrapped = new WeakSet();
