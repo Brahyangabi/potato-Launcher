@@ -1478,6 +1478,24 @@ function forgeJsBlockCallSites(text) {
         ['        $rt_nativeThread().push($this, $worldIn, $pos, var$3, $block, $flag, $flag1, $ptr);',
          '        $rt_nativeThread().push($this, $worldIn, $pos, var$3, $block, $flag, $flag1, $origWorld, $ptr);']
     ]);
+    patch('nmb_BlockLeaves_dropBlockAsItemWithChance', [
+        ['        case 0:\n            if ($worldIn.$isRemote)\n                return;\n            $ptr = 1;',
+         '        case 0:\n            nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, $chance, $fortune);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;']
+    ]);
+    patch('nmb_BlockSkull_breakBlock', [
+        ['        case 0:\n            if ($worldIn.$isRemote)\n                return;\n            $ptr = 1;',
+         '        case 0:\n            nmb_BlockContainer_breakBlock($this, $worldIn, $pos, $state);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;']
+    ]);
+    patch('nmb_BlockSkull_dropBlockAsItemWithChance', [
+        ['        case 0:\n            return;',
+         '        case 0:\n            nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, $chance, $fortune);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;']
+    ]);
+    patch('nmb_BlockSkull_onBlockHarvested', [
+        ['        case 0:\n            if (!$player.$capabilities.$isCreativeMode)\n                return;\n            $ptr = 1;',
+         '        case 0:\n            if (!$player.$capabilities.$isCreativeMode) {\n                nmb_Block_dropBlockAsItem($this, $worldIn, $pos, $state, 0);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                return;\n            }\n            $ptr = 1;'],
+        ['        case 3:\n            $worldIn.$setBlockState($pos, $state, var$6);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
+         '        case 3:\n            $worldIn.$setBlockState($pos, $state, var$6);\n            if ($rt_suspending()) {\n                break main;\n            }\n            nmb_Block_dropBlockAsItem($this, $worldIn, $pos, $state, 0);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;']
+    ]);
     /* Resolved through window-or-self like the other bridges: the integrated
      * server runs block methods inside a worker, and a missing bridge must
      * read as undefined so the vanilla path continues. */

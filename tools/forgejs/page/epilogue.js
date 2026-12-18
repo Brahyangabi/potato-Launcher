@@ -2707,6 +2707,73 @@
           }
           return banDrops;
         }
+        /* Forge's BlockLeaves.getDrops: the sapling roll at the leaf type's
+         * chance plus the dropApple roll captured into the list — the body
+         * the dropBlockAsItemWithChance override used to run inline. */
+        if (block instanceof nmb_BlockLeaves) {
+          var leafDrops = ju_ArrayList__init_();
+          var leafChance = block.$getSaplingDropChance(state);
+          if ($rt_suspending()) return null;
+          if (fortune > 0) {
+            leafChance = leafChance - (2 << fortune) | 0;
+            if (leafChance < 10) leafChance = 10;
+          }
+          if (nle_EaglercraftRandom_nextInt(rand, leafChance) === 0) {
+            var sapItem = block.$getItemDropped(state, rand, fortune);
+            if ($rt_suspending()) return null;
+            if (sapItem != null && sapItem !== nmi_Items_AIR) {
+              var sapStack = new nmi_ItemStack;
+              nmi_ItemStack__init_0(sapStack, sapItem, 1, block.$damageDropped(state));
+              if ($rt_suspending()) return null;
+              ju_ArrayList_add(leafDrops, sapStack);
+            }
+          }
+          var appleChance = 200;
+          if (fortune > 0) {
+            appleChance = appleChance - (10 << fortune) | 0;
+            if (appleChance < 40) appleChance = 40;
+          }
+          C.beginCaptureDrops();
+          block.$dropApple(world, pos, state, appleChance);
+          if ($rt_suspending()) return null;
+          var appleDrops = C.endCaptureDrops();
+          var appleN = ju_ArrayList_size(appleDrops);
+          for (var leafI = 0; leafI < appleN; leafI++)
+            ju_ArrayList_add(leafDrops, ju_ArrayList_get(appleDrops, leafI));
+          return leafDrops;
+        }
+        /* Forge's BlockSkull.getDrops: the skull the tile entity carries with
+         * its player profile — breakBlock's inline drop moved here, gated by
+         * NODROP. No tile entity (broken and already removed) yields nothing,
+         * which is what keeps the later harvest pass from double-dropping. */
+        if (block instanceof nmb_BlockSkull) {
+          nmb_BlockSkull_$callClinit();
+          if ($rt_suspending()) return null;
+          var skullNodrop = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockSkull_NODROP);
+          if ($rt_suspending()) return null;
+          if (skullNodrop.$value1) return ju_ArrayList__init_();
+          var skullTe = nmw_World_getTileEntity(world, pos);
+          if ($rt_suspending()) return null;
+          if (!(skullTe instanceof nmt_TileEntitySkull)) return ju_ArrayList__init_();
+          var skullDrops = ju_ArrayList__init_();
+          var skullStack = nmb_BlockSkull_getItem(block, world, pos, state);
+          if ($rt_suspending()) return null;
+          if (skullTe.$skullType === 3 && skullTe.$playerProfile !== null) {
+            var skullTag = new nmn_NBTTagCompound;
+            nmn_NBTTagCompound__init_(skullTag);
+            if ($rt_suspending()) return null;
+            skullStack.$stackTagCompound = skullTag;
+            var ownerTag = new nmn_NBTTagCompound;
+            nmn_NBTTagCompound__init_(ownerTag);
+            if ($rt_suspending()) return null;
+            nmn_NBTUtil_writeGameProfile(ownerTag, skullTe.$playerProfile);
+            if ($rt_suspending()) return null;
+            nmn_NBTTagCompound_setTag(skullTag, 'SkullOwner', ownerTag);
+            if ($rt_suspending()) return null;
+          }
+          ju_ArrayList_add(skullDrops, skullStack);
+          return skullDrops;
+        }
         return null;
       } catch (error) {
         failure('getDropsOverride', error);

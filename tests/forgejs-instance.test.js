@@ -600,6 +600,18 @@ group('the real client carries every native call site Forge patches', () => {
     nativeCount('$rt_nativeThread().push($this, $worldIn, $pos, var$3, var$4, $origWorld, $ptr);') === 1 &&
     nativeCount('$ptr = $thread.pop();$origWorld = $thread.pop();$flag1 = $thread.pop();') === 1 &&
     nativeCount('$rt_nativeThread().push($this, $worldIn, $pos, var$3, $block, $flag, $flag1, $origWorld, $ptr);') === 1);
+  check('block batch 6: leaves and skull drops ride getDrops',
+    nativeCount('case 0:\n            nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, $chance, $fortune);') === 3 &&
+    nativeCount('case 0:\n            nmb_BlockContainer_breakBlock($this, $worldIn, $pos, $state);') === 1 &&
+    nativeCount('nmb_Block_dropBlockAsItem($this, $worldIn, $pos, $state, 0);') === 2 &&
+    nativeCount('nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, $chance, $fortune);') === 10 &&
+    EPILOGUE_SRC.includes('var leafChance = block.$getSaplingDropChance(state);') &&
+    EPILOGUE_SRC.includes('var skullNodrop = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockSkull_NODROP);') &&
+    EPILOGUE_SRC.includes('C.beginCaptureDrops();'),
+    [nativeCount('case 0:\n            nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, $chance, $fortune);'),
+      nativeCount('case 0:\n            nmb_BlockContainer_breakBlock($this, $worldIn, $pos, $state);'),
+      nativeCount('nmb_Block_dropBlockAsItem($this, $worldIn, $pos, $state, 0);'),
+      nativeCount('nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, $chance, $fortune);')].join('/'));
   check('the block bridge resolver ships with them',
     nativeCount('function forgejsBlockBridge()') === 1,
     String(nativeCount('function forgejsBlockBridge()')));
