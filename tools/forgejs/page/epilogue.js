@@ -6558,6 +6558,58 @@
    * state machine and the call sites guard on $rt_suspending(). */
   nmb_Block.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {};
   nmb_Block.prototype.$getWeakChanges = function ($world, $pos) { return false; };
+  /* Forge's Block.isSideSolid default: the vanilla-equivalent short
+   * circuit (fully-opaque + UP) plus the slab / farmland / stairs / snow /
+   * hopper / compressed-power branches Forge added, falling back to
+   * isNormalCube. canCreatureSpawn is Forge's spawn-hook default and
+   * resolves to isSideSolid(UP) — vanilla only checked the ground
+   * block's isFullyOpaque, so mods that override either hook get their
+   * verdict where vanilla would have used the plain opacity test. */
+  nmb_Block.prototype.$isSideSolid = function ($base_state, $world, $pos, $side) {
+    if (nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($base_state) && $side === nmu_EnumFacing_UP) {
+      return true;
+    }
+    if ($this instanceof nmb_BlockSlab) {
+      var $state = $this.$getActualState0($base_state, $world, $pos);
+      return !!nmbs_BlockStateContainer$StateImplementation_isFullCube($base_state)
+        || (nmbs_BlockStateContainer$StateImplementation_getValue($state, nmb_BlockSlab_HALF) === nmb_BlockSlab$EnumBlockHalf_TOP && $side === nmu_EnumFacing_UP)
+        || (nmbs_BlockStateContainer$StateImplementation_getValue($state, nmb_BlockSlab_HALF) === nmb_BlockSlab$EnumBlockHalf_BOTTOM && $side === nmu_EnumFacing_DOWN);
+    }
+    if ($this instanceof nmb_BlockFarmland) {
+      return $side !== nmu_EnumFacing_DOWN && $side !== nmu_EnumFacing_UP;
+    }
+    if ($this instanceof nmb_BlockStairs) {
+      var $state1 = $this.$getActualState0($base_state, $world, $pos);
+      var $flipped = nmbs_BlockStateContainer$StateImplementation_getValue($state1, nmb_BlockStairs_HALF) === nmb_BlockStairs$EnumHalf_TOP;
+      var $shape = nmbs_BlockStateContainer$StateImplementation_getValue($state1, nmb_BlockStairs_SHAPE);
+      var $facing = nmbs_BlockStateContainer$StateImplementation_getValue($state1, nmb_BlockStairs_FACING);
+      if ($side === nmu_EnumFacing_UP) return $flipped;
+      if ($side === nmu_EnumFacing_DOWN) return !$flipped;
+      if ($facing === $side) return true;
+      if ($flipped) {
+        if ($shape === nmb_BlockStairs$EnumShape_INNER_LEFT) return $side === nmu_EnumFacing_rotateYCCW($facing);
+        if ($shape === nmb_BlockStairs$EnumShape_INNER_RIGHT) return $side === nmu_EnumFacing_rotateY($facing);
+      } else {
+        if ($shape === nmb_BlockStairs$EnumShape_INNER_LEFT) return $side === nmu_EnumFacing_rotateY($facing);
+        if ($shape === nmb_BlockStairs$EnumShape_INNER_RIGHT) return $side === nmu_EnumFacing_rotateYCCW($facing);
+      }
+      return false;
+    }
+    if ($this instanceof nmb_BlockSnow) {
+      var $state2 = $this.$getActualState0($base_state, $world, $pos);
+      return nmbs_BlockStateContainer$StateImplementation_getValue($state2, nmb_BlockSnow_LAYERS) >= 8;
+    }
+    if ($this instanceof nmb_BlockHopper && $side === nmu_EnumFacing_UP) {
+      return true;
+    }
+    if ($this instanceof nmb_BlockCompressedPowered) {
+      return true;
+    }
+    return !!nmbs_BlockStateContainer$StateImplementation_isNormalCube($base_state);
+  };
+  nmb_Block.prototype.$canCreatureSpawn = function ($state, $world, $pos, $type) {
+    return this.$isSideSolid($state, $world, $pos, nmu_EnumFacing_UP);
+  };
   nmb_BlockRedstoneComparator.prototype.$getWeakChanges = function ($world, $pos) { return true; };
   nmb_BlockRedstoneComparator.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {
     var $ptr, $tmp, $state, $state2;

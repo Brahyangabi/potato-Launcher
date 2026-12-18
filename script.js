@@ -632,6 +632,16 @@ function forgeJsWorldCallSites(text) {
         '        case 16:\n            nme_Entity_setLocationAndAngles($entityliving, var$27, var$28, var$29, var$13, var$14);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 17;',
         '        case 16:\n            nme_Entity_setLocationAndAngles($entityliving, var$27, var$28, var$29, var$13, var$14);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 25;\n        case 25:\n            $tmp = forgejsWorldBridge()?.canEntitySpawn($entityliving, $worldIn, var$27, var$28, var$29);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp === 2) {\n                var$10 = 5;\n                $ptr = 11;\n                continue main;\n            }\n            $ptr = 17;'
     ]]);
+    /* WorldEntitySpawner: the ground-block spawn check goes through
+     * Block.canCreatureSpawn (Forge's hook) instead of the bare
+     * isFullyOpaque test; the placement type is stashed in $block before
+     * case 3 clobbers the parameter. */
+    patch('nmw_WorldEntitySpawner_canCreatureTypeSpawnAtLocation', [
+        ['            if ($spawnPlacementTypeIn === nme_EntityLiving$SpawnPlacementType_IN_WATER) {\n                $ptr = 5;\n                continue main;\n            }\n            $blockpos = nmum_BlockPos_down($pos);',
+         '            if ($spawnPlacementTypeIn === nme_EntityLiving$SpawnPlacementType_IN_WATER) {\n                $ptr = 5;\n                continue main;\n            }\n            $block = $spawnPlacementTypeIn;\n            $blockpos = nmum_BlockPos_down($pos);'],
+        ['        case 4:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($spawnPlacementTypeIn);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = $tmp;',
+         '        case 4:\n            $tmp = $spawnPlacementTypeIn.$block.$canCreatureSpawn($spawnPlacementTypeIn, $worldIn, $blockpos, $block);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = $tmp;']
+    ]);
     return text;
 }
 
