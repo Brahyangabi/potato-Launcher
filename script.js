@@ -554,6 +554,53 @@ function forgeJsWorldCallSites(text) {
         ['                    $tileentity1.$update();\n                    if ($rt_suspending()) {\n                        break main;\n                    }\n                    break a;',
          '                    ' + bridge + "?.trackTick('TILE_ENTITY_UPDATE', 'start', $tileentity1);\n                    $tileentity1.$update();\n                    if ($rt_suspending()) {\n                        break main;\n                    }\n                    " + bridge + "?.trackTick('TILE_ENTITY_UPDATE', 'end', $tileentity1);\n                    break a;"]
     ]);
+    /* World.java: Forge's behavioral fixes — MC-103516 in
+     * checkNoEntityCollision, the client TE extra-tick gate and the set/remove
+     * desync in updateEntities, setWorld-early plus deferred adds in the
+     * tile-entity lifecycle, the immutable-pos copy in setTileEntity, and the
+     * neighbor notify removeTileEntity ends with. */
+    patch('nmw_World_updateEntities', [
+        ['        case 39:\n            $tmp = nmw_World_isBlockLoaded($this, $blockpos);',
+         '        case 39:\n            $tmp = nmw_World_isBlockLoaded0($this, $blockpos, 0);'],
+        ['        case 45:\n            $tileentity1.$removeTileEntity($chunk);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 23;\n            continue main;',
+         '        case 45:\n            $tmp = nmwc_Chunk_getTileEntity($tileentity1, $chunk, nmwc_Chunk$EnumCreateEntityType_CHECK);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp === $tileentity) {\n                $tileentity1.$removeTileEntity($chunk);\n            }\n            $ptr = 23;\n            continue main;']
+    ]);
+    patch('nmw_World_addTileEntity', [[
+        'function nmw_World_addTileEntity($this, $tile) {\n        var $flag;\n        $flag = iudfo_ObjectArrayList_add($this.$loadedTileEntityList, $tile);',
+        'function nmw_World_addTileEntity($this, $tile) {\n        var $flag;\n        if ($tile.$world1 !== $this)\n            $tile.$world1 = $this;\n        if ($this.$processingLoadedTiles)\n            return iudfo_ObjectArrayList_add($this.$addedTileEntityList, $tile);\n        $flag = iudfo_ObjectArrayList_add($this.$loadedTileEntityList, $tile);'
+    ]]);
+    patch('nmw_World_addTileEntities', [[
+        '        case 2:\n            iudfo_AbstractObjectList_addAll($tileentity2, $tileEntityCollection);',
+        '        case 2:\n            $tmp = iudfo_Object2ObjectOpenHashMap$1_iterator($tileEntityCollection);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$3 = $tmp;\n            $ptr = 12;\n        case 12:\n            $tmp = iudfo_Object2ObjectOpenHashMap$MapIterator_hasNext(var$3);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (!$tmp) {\n                $ptr = 13;\n                continue main;\n            }\n            $tmp = iudfo_Object2ObjectOpenHashMap$ValueIterator_next(var$3);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp.$world1 !== $this)\n                $tmp.$world1 = $this;\n            $ptr = 12;\n            continue main;\n        case 13:\n            iudfo_AbstractObjectList_addAll($tileentity2, $tileEntityCollection);'
+    ]]);
+    patch('nmw_World_setTileEntity', [
+        ['var $tileentity2, $iterator1, var$5, var$6, $ptr, $tmp;',
+         'var $tileentity2, $iterator1, var$5, var$6, $toInv, $ptr, $tmp;'],
+        ['$ptr = $thread.pop();var$6 = $thread.pop();var$5 = $thread.pop();$iterator1 = $thread.pop();$tileentity2 = $thread.pop();$tileEntityIn = $thread.pop();$pos = $thread.pop();$this = $thread.pop();',
+         '$ptr = $thread.pop();$toInv = $thread.pop();var$6 = $thread.pop();var$5 = $thread.pop();$iterator1 = $thread.pop();$tileentity2 = $thread.pop();$tileEntityIn = $thread.pop();$pos = $thread.pop();$this = $thread.pop();'],
+        ['$rt_nativeThread().push($this, $pos, $tileEntityIn, $tileentity2, $iterator1, var$5, var$6, $ptr);',
+         '$rt_nativeThread().push($this, $pos, $tileEntityIn, $tileentity2, $iterator1, var$5, var$6, $toInv, $ptr);'],
+        ['        case 0:\n            if (!nmw_World_isOutsideBuildHeight($this, $pos) &&',
+         '        case 0:\n            var $posI = new nmum_BlockPos;\n            nmum_Vec3i__init_($posI, $pos.$x0, $pos.$y0, $pos.$z0);\n            $pos = $posI;\n            if (!nmw_World_isOutsideBuildHeight($this, $pos) &&'],
+        ['        case 3:\n            nmt_TileEntity_setPos($tileEntityIn, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $tileentity2 = $this.$addedTileEntityList;',
+         '        case 3:\n            nmt_TileEntity_setPos($tileEntityIn, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tileEntityIn.$world1 !== $this)\n                $tileEntityIn.$world1 = $this;\n            $toInv = [];\n            $tileentity2 = $this.$addedTileEntityList;'],
+        ['        case 9:\n            $tileentity2.$invalidate0();\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 10;\n        case 10:\n            iudfo_ObjectArrayList$1_remove($iterator1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 5;\n            continue main;',
+         '        case 9:\n            iudfo_ObjectArrayList$1_remove($iterator1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 10;\n        case 10:\n            $toInv.push($tileentity2);\n            $ptr = 5;\n            continue main;'],
+        ['            $pos = $this.$addedTileEntityList;\n            $ptr = 6;',
+         '            $pos = $this.$addedTileEntityList;\n            $ptr = 14;\n        case 14:\n            if ($toInv.length === 0) {\n                $ptr = 6;\n                continue main;\n            }\n            $toInv.pop().$invalidate0();\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 14;\n            continue main;'],
+        ['        case 2:\n            $tileentity2.$addTileEntity($pos, $tileEntityIn);\n            if ($rt_suspending()) {\n                break main;\n            }\n            nmw_World_addTileEntity($this, $tileEntityIn);\n            return;',
+         '        case 2:\n            if ($tileentity2 !== null) {\n                $tileentity2.$addTileEntity($pos, $tileEntityIn);\n                if ($rt_suspending()) {\n                    break main;\n                }\n            }\n            nmw_World_addTileEntity($this, $tileEntityIn);\n            return;']
+    ]);
+    patch('nmw_World_removeTileEntity', [
+        ['        case 3:\n            $tileentity2.$removeTileEntity($pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
+         '        case 3:\n            $tileentity2.$removeTileEntity($pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 15;\n            continue main;'],
+        ['        case 8:\n            iudfo_ObjectArrayList_remove($pos, $tileentity2);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
+         '        case 8:\n            iudfo_ObjectArrayList_remove($pos, $tileentity2);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (!$rt_isInstance($tileentity2, nmu_ITickable))\n                iudfo_ObjectArrayList_remove($this.$loadedTileEntityList, $tileentity2);\n            $ptr = 15;\n            continue main;\n        case 15:\n            $tmp = nmw_World_getBlockState($this, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$3 = $tmp.$block;\n            $ptr = 16;\n        case 16:\n            nmw_World_updateComparatorOutputLevel($this, $pos, var$3);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;']
+    ]);
+    patch('nmw_World_checkNoEntityCollision', [[
+        '            var$6 = $tmp;\n            if (var$6)\n                return 0;',
+        '            var$6 = $tmp;\n            if (!var$6)\n                return 0;'
+    ]]);
     return text;
 }
 
