@@ -649,6 +649,30 @@ function forgeJsWorldCallSites(text) {
         '        case 8:\n            $tmp = nmw_World_getEntitiesWithinAABBExcludingEntity($set, $entity, $entityplayer);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $list = $tmp;\n            $vec3d = nmum_Vec3d__init_($this.$explosionX, $this.$explosionY, $this.$explosionZ);',
         '        case 8:\n            $tmp = nmw_World_getEntitiesWithinAABBExcludingEntity($set, $entity, $entityplayer);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $list = $tmp;\n            $tmp = forgejsWorldBridge()?.onExplosionDetonate($set, $this, $list);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $vec3d = nmum_Vec3d__init_($this.$explosionX, $this.$explosionY, $this.$explosionZ);'
     ]]);
+    /* WorldServer: the two spawn-list entry points route through Forge's
+     * PotentialSpawns event, createSpawnPosition honors the cancellable
+     * CreateSpawnPosition event, scheduleBlockUpdate refuses null blocks,
+     * and the ice/snow roll only runs when the neighborhood is loaded. */
+    patch('nmw_WorldServer_getSpawnListEntryForTypeAt', [[
+        '        case 2:\n            $tmp = nmwg_ChunkProviderServer_getPossibleCreatures($list, $creatureType, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $list = $tmp;\n            if ($list === null)\n                return null;',
+        '        case 2:\n            $tmp = nmwg_ChunkProviderServer_getPossibleCreatures($list, $creatureType, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $list = $tmp;\n            $tmp = forgejsWorldBridge()?.getPotentialSpawns($this, $creatureType, $pos, $list);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp !== undefined)\n                $list = $tmp;\n            if ($list === null)\n                return null;'
+    ]]);
+    patch('nmw_WorldServer_canCreatureTypeSpawnHere', [[
+        '        case 2:\n            $tmp = nmwg_ChunkProviderServer_getPossibleCreatures($list, $creatureType, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $list = $tmp;\n            if ($list === null)\n                return 0;',
+        '        case 2:\n            $tmp = nmwg_ChunkProviderServer_getPossibleCreatures($list, $creatureType, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $list = $tmp;\n            $tmp = forgejsWorldBridge()?.getPotentialSpawns($this, $creatureType, $pos, $list);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp !== undefined)\n                $list = $tmp;\n            if ($list === null)\n                return 0;'
+    ]]);
+    patch('nmw_WorldServer_createSpawnPosition', [[
+        '                if ($list !== nmw_WorldType_DEBUG_WORLD) {\n                    $this.$findingSpawnPoint = 1;',
+        '                if ($list !== nmw_WorldType_DEBUG_WORLD) {\n                    $tmp = forgejsWorldBridge()?.onCreateWorldSpawn($this, $settings);\n                    if ($rt_suspending()) {\n                        break main;\n                    }\n                    if ($tmp)\n                        return;\n                    $this.$findingSpawnPoint = 1;'
+    ]]);
+    patch('nmw_WorldServer_scheduleBlockUpdate', [[
+        '        case 0:\n            $nextticklistentry = nmw_NextTickListEntry__init_0($pos, $blockIn);',
+        '        case 0:\n            if ($blockIn === null)\n                return;\n            $nextticklistentry = nmw_NextTickListEntry__init_0($pos, $blockIn);'
+    ]]);
+    patch('nmw_WorldServer_updateBlocks', [[
+        '            $blockpos1 = $tmp;\n            $blockpos2 = nmum_BlockPos_down($blockpos1);\n            $ptr = 12;',
+        '            $blockpos1 = $tmp;\n            $blockpos2 = nmum_BlockPos_down($blockpos1);\n            $ptr = 40;\n        case 40:\n            $tmp = nmw_World_isAreaLoaded0($this, $blockpos2, 1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (!$tmp) {\n                $n = $n + 1 | 0;\n                if ($n >= $o)\n                    return;\n                $ptr = 5;\n                continue main;\n            }\n            $ptr = 12;'
+    ]]);
     return text;
 }
 

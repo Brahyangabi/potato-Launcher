@@ -2284,6 +2284,23 @@
         entity: entity, world: world, x: x, y: y, z: z
       });
     };
+    C.getPotentialSpawns = function (world, type, pos, list) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.world.WorldEvent$PotentialSpawns', {
+          world: world, type: type, pos: pos, list: list
+        });
+        runtime.bus.postFromClient(event);
+        return event.getList();
+      } catch (error) {
+        failure('WorldEvent$PotentialSpawns', error);
+        return list;
+      }
+    };
+    C.onCreateWorldSpawn = function (world, settings) {
+      return post('net.minecraftforge.event.world.WorldEvent$CreateSpawnPosition', {
+        world: world, settings: settings
+      });
+    };
     function collisionEvent(world, entity, aabb, boxes) {
       return post('net.minecraftforge.event.world.GetCollisionBoxesEvent', {
         world: world, entity: entity, aabb: aabb, boxes: boxes
