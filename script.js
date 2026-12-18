@@ -1446,6 +1446,38 @@ function forgeJsBlockCallSites(text) {
         ['        case 0:\n            $ptr = 1;',
          '        case 0:\n            $ptr = 4;']
     ]);
+    patch('nmb_BlockDoor_neighborChanged', [
+        ['        case 8:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($p_189540_5_);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = $tmp;',
+         '        case 8:\n            nmu_EnumFacing_$callClinit();\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = forgejsBlockBridge()?.isSideSolid($p_189540_5_, $worldIn, nmum_BlockPos_down($pos), nmu_EnumFacing_UP);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($flag === undefined) {\n                $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($p_189540_5_);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $flag = $tmp;\n            }']
+    ]);
+    patch('nmb_BlockButton_canPlaceBlock', [
+        ['            if ($block === nmi_Blocks_HOPPER)\n                return 1;',
+         '            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($iblockstate);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp)\n                return 1;']
+    ]);
+    patch('nmb_BlockPumpkin_canPlaceBlockAt', [
+        ['        var var$3, var$4, $ptr, $tmp;',
+         '        var var$3, var$4, $origWorld, $ptr, $tmp;'],
+        ['        case 0:\n            $ptr = 1;\n        case 1:',
+         '        case 0:\n            $origWorld = $worldIn;\n            $ptr = 1;\n        case 1:'],
+        ['        case 3:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($worldIn);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$4 = $tmp;\n            return !var$4 ? 0 : 1;',
+         '        case 3:\n            nmu_EnumFacing_$callClinit();\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$4 = forgejsBlockBridge()?.isSideSolid($worldIn, $origWorld, $pos, nmu_EnumFacing_UP);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (var$4 === undefined) {\n                $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($worldIn);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                var$4 = $tmp;\n            }\n            return !var$4 ? 0 : 1;'],
+        ['            $ptr = $thread.pop();var$4 = $thread.pop();var$3 = $thread.pop();$pos = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();',
+         '            $ptr = $thread.pop();$origWorld = $thread.pop();var$4 = $thread.pop();var$3 = $thread.pop();$pos = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();'],
+        ['        $rt_nativeThread().push($this, $worldIn, $pos, var$3, var$4, $ptr);',
+         '        $rt_nativeThread().push($this, $worldIn, $pos, var$3, var$4, $origWorld, $ptr);']
+    ]);
+    patch('nmb_BlockTorch_canPlaceOn', [
+        ['        var var$3, $block, $flag, $flag1, $ptr, $tmp;',
+         '        var var$3, $block, $flag, $flag1, $origWorld, $ptr, $tmp;'],
+        ['        case 0:\n            $ptr = 1;\n        case 1:',
+         '        case 0:\n            $origWorld = $worldIn;\n            $ptr = 1;\n        case 1:'],
+        ['        case 3:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($worldIn);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag1 = $tmp;\n            if ($flag1)\n                return $flag ? 0 : 1;\n            $flag1 = !($block instanceof nmb_BlockFence) && $block !== nmi_Blocks_GLASS && $block !== nmi_Blocks_COBBLESTONE_WALL && $block !== nmi_Blocks_STAINED_GLASS ? 0 : 1;\n            return $flag1 && !$flag ? 1 : 0;',
+         '        case 3:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($worldIn);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag1 = $tmp;\n            if ($flag)\n                return 0;\n            if ($flag1)\n                return 1;\n            $flag1 = !($block instanceof nmb_BlockFence) && $block !== nmi_Blocks_GLASS && $block !== nmi_Blocks_COBBLESTONE_WALL && $block !== nmi_Blocks_STAINED_GLASS ? 0 : 1;\n            if ($flag1)\n                return 1;\n            $ptr = 4;\n            continue main;\n        case 4:\n            nmu_EnumFacing_$callClinit();\n            if ($rt_suspending()) {\n                break main;\n            }\n            $tmp = nmbs_BlockStateContainer$StateImplementation_func_193401_d($worldIn, $origWorld, $pos, nmu_EnumFacing_UP);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag1 = $tmp;\n            if ($flag1 === nmbs_BlockFaceShape_SOLID || $flag1 === nmbs_BlockFaceShape_CENTER || $flag1 === nmbs_BlockFaceShape_CENTER_BIG) {\n                $tmp = nmb_Block_func_193384_b($block);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                return $tmp ? 0 : 1;\n            }\n            return 0;'],
+        ['            $ptr = $thread.pop();$flag1 = $thread.pop();$flag = $thread.pop();$block = $thread.pop();var$3 = $thread.pop();$pos = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();',
+         '            $ptr = $thread.pop();$origWorld = $thread.pop();$flag1 = $thread.pop();$flag = $thread.pop();$block = $thread.pop();var$3 = $thread.pop();$pos = $thread.pop();$worldIn = $thread.pop();$this = $thread.pop();'],
+        ['        $rt_nativeThread().push($this, $worldIn, $pos, var$3, $block, $flag, $flag1, $ptr);',
+         '        $rt_nativeThread().push($this, $worldIn, $pos, var$3, $block, $flag, $flag1, $origWorld, $ptr);']
+    ]);
     /* Resolved through window-or-self like the other bridges: the integrated
      * server runs block methods inside a worker, and a missing bridge must
      * read as undefined so the vanilla path continues. */

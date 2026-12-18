@@ -571,7 +571,7 @@ group('the real client carries every native call site Forge patches', () => {
     nativeCount('$flag = forgejsBlockBridge()?.isSideSolid($pos, $worldIn, $blockpos, nmu_EnumFacing_UP);') === 1 &&
     nativeCount('func_193401_d(var$3, $worldIn, nmum_BlockPos_down($pos), nmu_EnumFacing_UP)') === 3 &&
     nativeCount('if (var$3 === undefined) {') === 1 &&
-    nativeCount('if ($flag === undefined) {') === 1 &&
+    nativeCount('if ($flag === undefined) {') === 2 &&
     nativeCount('if ($nn)') === 1 &&
     nativeCount('if ($play === null)') === 1 &&
     nativeCount('$old = $tileentitynote.$note;') === 1 &&
@@ -585,6 +585,21 @@ group('the real client carries every native call site Forge patches', () => {
     nativeCount('if ($pre !== undefined ? !$pre : !var$5)') === 1 &&
     nativeCount('if ($pre !== undefined ? !$pre : !!$flag)') === 1 &&
     nativeCount('forgejsBlockBridge()?.cropsGrowPost($worldIn, $pos, $origState, $tmp)') === 4);
+  check('block batch 5: door/button/pumpkin support checks and torch tops',
+    nativeCount('$flag = forgejsBlockBridge()?.isSideSolid($p_189540_5_, $worldIn, nmum_BlockPos_down($pos), nmu_EnumFacing_UP);') === 1 &&
+    nativeCount('if ($block === nmi_Blocks_HOPPER)') === 0 &&
+    nativeCount('if ($tmp)\n                return 1;') === 1 &&
+    nativeCount('var$4 = forgejsBlockBridge()?.isSideSolid($worldIn, $origWorld, $pos, nmu_EnumFacing_UP);') === 1 &&
+    nativeCount('if (var$4 === undefined) {') === 1 &&
+    nativeCount('if ($flag)\n                return 0;\n            if ($flag1)\n                return 1;') === 1 &&
+    nativeCount('$ptr = 4;\n            continue main;\n        case 4:') === 1 &&
+    nativeCount('$flag1 === nmbs_BlockFaceShape_SOLID || $flag1 === nmbs_BlockFaceShape_CENTER || $flag1 === nmbs_BlockFaceShape_CENTER_BIG') === 1 &&
+    nativeCount('var var$3, var$4, $origWorld, $ptr, $tmp;') === 1 &&
+    nativeCount('var var$3, $block, $flag, $flag1, $origWorld, $ptr, $tmp;') === 1 &&
+    nativeCount('$ptr = $thread.pop();$origWorld = $thread.pop();var$4 = $thread.pop();') === 1 &&
+    nativeCount('$rt_nativeThread().push($this, $worldIn, $pos, var$3, var$4, $origWorld, $ptr);') === 1 &&
+    nativeCount('$ptr = $thread.pop();$origWorld = $thread.pop();$flag1 = $thread.pop();') === 1 &&
+    nativeCount('$rt_nativeThread().push($this, $worldIn, $pos, var$3, $block, $flag, $flag1, $origWorld, $ptr);') === 1);
   check('the block bridge resolver ships with them',
     nativeCount('function forgejsBlockBridge()') === 1,
     String(nativeCount('function forgejsBlockBridge()')));
