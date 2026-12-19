@@ -3162,6 +3162,25 @@
         return undefined;
       }
     };
+    /* Forge's canBeReplacedByLeaves default chains isAir || isLeaves; with no
+     * hooks the caller's vanilla material check (AIR || LEAVES) answers the
+     * same thing, so an absent isAir hook returns undefined and lets it. */
+    C.canBeReplacedByLeaves = function (state, world, pos) {
+      try {
+        var block = state.$block;
+        if (typeof block.$canBeReplacedByLeaves === 'function') return !!block.$canBeReplacedByLeaves(state, world, pos);
+        var air = C.isAir(state, world, pos);
+        if (air === undefined) {
+          nmbm_Material_$callClinit();
+          if ($rt_suspending()) return undefined;
+          air = block.$blockMaterial === nmbm_Material_AIR;
+        }
+        return air || !!C.isLeaves(state, world, pos);
+      } catch (error) {
+        failure('canBeReplacedByLeaves', error);
+        return undefined;
+      }
+    };
     C.beginLeavesDecay = function (state, world, pos) {
       try {
         var block = state.$block;
