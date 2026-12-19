@@ -839,6 +839,32 @@ function forgeJsWorldCallSites(text) {
         ['        case 14:\n            $tmp = nmw_World_getBiome($worldIn, var$8);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            $ptr = 15;\n        case 15:\n            $tmp = $pos.$pickRandomFlower($rand, var$8);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $blockflower$enumflowertype = $tmp;\n            $blockflower = nmb_BlockFlower$EnumFlowerColor_getBlock($blockflower$enumflowertype.$blockType0);\n            $state = $blockflower.$defaultBlockState;\n            $ptr = 16;\n        case 16:\n            $tmp = nmb_BlockFlower_getTypeProperty($blockflower);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            $ptr = 17;\n        case 17:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_withProperty($state, $pos, $blockflower$enumflowertype);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $iblockstate = $tmp;\n            $ptr = 18;\n        case 18:\n            $tmp = nmb_BlockBush_canBlockStay($blockflower, $worldIn, var$8, $iblockstate);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$9 = $tmp;\n            if (var$9) {\n                var$9 = 3;\n                $ptr = 20;\n                continue main;\n            }\n            $i = $i + 1 | 0;\n            if ($i >= 128)\n                return;\n            $j = 0;\n            var$8 = $blockpos;\n            if ($j >= ($i / 16 | 0)) {\n                $ptr = 6;\n                continue main;\n            }\n            var$9 = 3;\n            $ptr = 1;\n            continue main;\n',
          '        case 14:\n            $tmp = nmw_World_getBiome($worldIn, var$8);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            $pos.$plantFlower($worldIn, $rand, var$8);\n            $i = $i + 1 | 0;\n            if ($i >= 128)\n                return;\n            $j = 0;\n            var$8 = $blockpos;\n            if ($j >= ($i / 16 | 0)) {\n                $ptr = 6;\n                continue main;\n            }\n            var$9 = 3;\n            $ptr = 1;\n            continue main;\n        ', 2]
     ]);
+
+/* ================ world7: BiomeHills ore pass + InitBiomeGens ================ */
+    /* BiomeHills decorate gains Forge's ORE_GEN Pre/Post around the local
+     * emerald + silverfish pass: the emerald loop becomes one gated
+     * TerrainGen.generateOre(EMERALD) with isReplaceableOreGen + flags 16|2,
+     * and each silverfish iteration gates on SILVERFISH with Forge's own
+     * (j1,k1,l1) gate position. BiomeProvider posts InitBiomeGens after the
+     * GenLayer array is built so world types can swap generators. */
+    patch('nmwb_BiomeHills_decorate', [
+        ['            nmwb_Biome_decorate($this, $worldIn, $rand, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $j = 3;',
+         '            nmwb_Biome_decorate($this, $worldIn, $rand, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            bridge?.oreGenPhase($worldIn, $rand, $pos, \'Pre\');\n            $j = 3;', 2],
+        ['        case 2:\n            $tmp = nle_EaglercraftRandom_nextInt($rand, $j1);',
+         '        case 2:\n            if (bridge?.canGenerateOre($worldIn, $rand, $pos, {}, \'EMERALD\') === false) {\n                $j1 = 0;\n                $j = 16;\n                $ptr = 8;\n                continue main;\n            }\n            $tmp = nle_EaglercraftRandom_nextInt($rand, $j1);', 2],
+        ['            if (var$11.$block === nmi_Blocks_STONE) {',
+         '            if (var$11.$block.$isReplaceableOreGen(var$11, $worldIn, $blockpos, nmbsp_BlockMatcher_forBlock(nmi_Blocks_STONE))) {', 2],
+        ['                var$11 = nmi_Blocks_EMERALD_ORE.$defaultBlockState;\n                $j1 = 2;',
+         '                var$11 = nmi_Blocks_EMERALD_ORE.$defaultBlockState;\n                $j1 = 18;', 2],
+        ['        case 11:\n            nmwgf_WorldGenMinable_generate($blockpos, $worldIn, $rand, var$11);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $j1 = $j1 + 1 | 0;',
+         '        case 11:\n            if (bridge?.canGenerateOre($worldIn, $rand, nmum_BlockPos_add($pos, $j1, $k1, $l1), $blockpos, \'SILVERFISH\') !== false) {\n                nmwgf_WorldGenMinable_generate($blockpos, $worldIn, $rand, var$11);\n                if ($rt_suspending()) {\n                    break main;\n                }\n            }\n            $j1 = $j1 + 1 | 0;', 2],
+        ['            $j1 = $j1 + 1 | 0;\n            if ($j1 >= 7)\n                return;',
+         '            $j1 = $j1 + 1 | 0;\n            if ($j1 >= 7) {\n                bridge?.oreGenPhase($worldIn, $rand, $pos, \'Post\');\n                return;\n            }', 2]
+    ]);
+    patch('nmwb_BiomeProvider__init_', [
+        ['            var$4 = $tmp;\n            var$4 = var$4.data;',
+         '            var$4 = $tmp;\n            var$4 = bridge?.initBiomeGens(var$3, var$2, var$4) ?? var$4;\n            var$4 = var$4.data;', 2]
+    ]);
     return text;
 }
 

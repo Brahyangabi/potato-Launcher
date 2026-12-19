@@ -480,6 +480,22 @@
         return true;
       }
     };
+    /* OreGenEvent.Pre/Post around a decorate-local ore pass (BiomeHills
+     * emeralds + silverfish run outside BiomeDecorator.generateOres), plus
+     * the per-ore TerrainGen.generateOre gate for the same call sites. */
+    bridge.oreGenPhase = function (world, rand, pos, phase) {
+      generation('Ore' + phase, world, rand, pos);
+    };
+    bridge.canGenerateOre = function (world, rand, pos, generator, kind) {
+      if ($rt_resuming()) return true;
+      if (!runtime || !world || world.$isRemote) return true;
+      try {
+        return runtime.nativeOre(world, rand, pos, generator, kind);
+      } catch (error) {
+        global.console.error('[forgejs] ore hook failed', error);
+        return true;
+      }
+    };
     if (typeof nmb_BlockSapling_generateTree === 'function') {
       var growTree = nmb_BlockSapling_generateTree;
       nmb_BlockSapling_generateTree = function (block, world, pos, state, rand) {
@@ -2329,6 +2345,20 @@
         return event.getNewColor();
       } catch (error) {
         failure('BiomeEvent$Get' + kind + 'Color', error);
+        return original;
+      }
+    };
+    /* WorldTypeEvent.InitBiomeGens — the payload copies the incoming
+     * GenLayer[] and a mod may swap in replacements; the result is handed
+     * back in the array shape the ctor unpacks (.data indexing). */
+    C.initBiomeGens = function (worldType, seed, original) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.terraingen.WorldTypeEvent$InitBiomeGens', { worldType: worldType, seed: seed, original: original });
+        runtime.bus.postFromClient(event);
+        var layers = event.getNewBiomeGens();
+        return layers && layers.data !== undefined ? layers : { data: layers };
+      } catch (error) {
+        failure('WorldTypeEvent$InitBiomeGens', error);
         return original;
       }
     };
@@ -6750,6 +6780,12 @@
         $type = nmb_BlockFlower$EnumFlowerType_POPPY;
       this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, $type), 10);
     }
+  };
+  /* Forge Block.isReplaceableOreGen — the default target test (a matcher
+   * against the position's state) that ore generators consult; mods override
+   * it per block to widen or narrow what their ores replace. */
+  nmb_Block.prototype.$isReplaceableOreGen = function ($state, $world, $pos, $target) {
+    return !!($target && $target.$apply($state));
   };
   /* ChunkCache implements IBlockAccess.isSideSolid with the same bounds
    * discipline as its other reads: out-of-height or outside the cached
