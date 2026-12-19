@@ -2414,9 +2414,21 @@
     C.initBiomeGens = function (worldType, seed, original) {
       try {
         var event = runtime.makeEvent('net.minecraftforge.event.terraingen.WorldTypeEvent$InitBiomeGens', { worldType: worldType, seed: seed, original: original });
+        /* makeEvent copies init fields onto a no-arg instance, so the payload
+         * ctor layers derivation never runs — provide the same default the
+         * ctor would (a shallow copy of the incoming GenLayer[]) before mods
+         * post, and keep the array shape the BiomeProvider ctor unpacks. */
+        if (event.layers === undefined) {
+          var src = original && original.data !== undefined ? original.data : original;
+          var layers = src && typeof src.slice === 'function' ? src.slice() : src;
+          try {
+            Object.defineProperty(layers, '$javaClass', { value: 'net.minecraft.world.gen.layer.GenLayer[]' });
+          } catch (e5) { /* frozen or primitive — skip */ }
+          event.layers = layers;
+        }
         runtime.bus.postFromClient(event);
-        var layers = event.getNewBiomeGens();
-        return layers && layers.data !== undefined ? layers : { data: layers };
+        var out = event.getNewBiomeGens();
+        return out && out.data !== undefined ? out : { data: out };
       } catch (error) {
         failure('WorldTypeEvent$InitBiomeGens', error);
         return original;
@@ -3178,6 +3190,29 @@
         return air || !!C.isLeaves(state, world, pos);
       } catch (error) {
         failure('canBeReplacedByLeaves', error);
+        return undefined;
+      }
+    };
+    /* Forge's AbstractTree.isReplaceable = isAir || isLeaves || isWood ||
+     * canGrowInto. The first three terms answer from hooks (Block defaults:
+     * isAir/isLeaves fall through to material, isWood to false); a null
+     * verdict means no Forge delta and the caller's vanilla canGrowInto run
+     * decides, exactly as the fourth OR term would. */
+    C.isReplaceable = function (state, world, pos) {
+      try {
+        var block = state.$block;
+        var air = C.isAir(state, world, pos);
+        if (air === undefined) {
+          nmbm_Material_$callClinit();
+          if ($rt_suspending()) return undefined;
+          air = block.$blockMaterial === nmbm_Material_AIR;
+        }
+        if (air) return true;
+        if (C.isLeaves(state, world, pos)) return true;
+        if (typeof block.$isWood === 'function' && block.$isWood(world, pos)) return true;
+        return undefined;
+      } catch (error) {
+        failure('isReplaceable', error);
         return undefined;
       }
     };

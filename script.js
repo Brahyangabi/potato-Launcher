@@ -640,7 +640,7 @@ function forgeJsWorldCallSites(text) {
         ['            if ($spawnPlacementTypeIn === nme_EntityLiving$SpawnPlacementType_IN_WATER) {\n                $ptr = 5;\n                continue main;\n            }\n            $blockpos = nmum_BlockPos_down($pos);',
          '            if ($spawnPlacementTypeIn === nme_EntityLiving$SpawnPlacementType_IN_WATER) {\n                $ptr = 5;\n                continue main;\n            }\n            $block = $spawnPlacementTypeIn;\n            $blockpos = nmum_BlockPos_down($pos);'],
         ['        case 4:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($spawnPlacementTypeIn);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = $tmp;',
-         '        case 4:\n            $tmp = $spawnPlacementTypeIn.$block.$canCreatureSpawn($spawnPlacementTypeIn, $worldIn, $blockpos, $block);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = $tmp;']
+         '        case 4:\n            if (typeof $spawnPlacementTypeIn.$block.$canCreatureSpawn !== \'function\') {\n                $tmp = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($spawnPlacementTypeIn);\n            } else {\n                $tmp = $spawnPlacementTypeIn.$block.$canCreatureSpawn($spawnPlacementTypeIn, $worldIn, $blockpos, $block);\n            }\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = $tmp;']
     ]);
     /* Explosion: Forge posts Detonate with the gathered entity list so mods
      * can strip blast victims before the damage loop; radius and the
@@ -707,83 +707,83 @@ function forgeJsWorldCallSites(text) {
      * draws Forge skips. Jungle's nextInt(0) height crash is clamped. */
     patch('nmwb_BiomeDecorator_genDecorations', [
         ['if ($i < $this.$sandPerChunk2) {',
-         'if ($i < $this.$sandPerChunk2 && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'SAND\') !== false) {', 3],
+         'if ($i < $this.$sandPerChunk2 && forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'SAND\') !== false) {', 3],
         ['if ($i1 < $this.$clayPerChunk) {',
-         'if ($i1 < $this.$clayPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'CLAY\') !== false) {', 4],
+         'if ($i1 < $this.$clayPerChunk && forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'CLAY\') !== false) {', 4],
         ['if ($j1 < $this.$sandPerChunk) {',
-         'if ($j1 < $this.$sandPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'SAND_PASS2\') !== false) {', 5],
+         'if ($j1 < $this.$sandPerChunk && forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'SAND_PASS2\') !== false) {', 5],
         ['if ($j2 < $k1) {',
-         'if ($j2 < $k1 && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'TREE\') !== false) {', 7],
+         'if ($j2 < $k1 && forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'TREE\') !== false) {', 7],
         ['if ($k2 < $this.$bigMushroomsPerChunk) {',
-         'if ($k2 < $this.$bigMushroomsPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'BIG_SHROOM\') !== false) {', 8],
+         'if ($k2 < $this.$bigMushroomsPerChunk && forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'BIG_SHROOM\') !== false) {', 8],
         ['if ($l2 < $this.$flowersPerChunk) {',
-         'if ($l2 < $this.$flowersPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'FLOWERS\') !== false) {', 11],
+         'if ($l2 < $this.$flowersPerChunk && forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'FLOWERS\') !== false) {', 11],
         ['if ($i3 < $this.$grassPerChunk) {',
-         'if ($i3 < $this.$grassPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'GRASS\') !== false) {', 13],
+         'if ($i3 < $this.$grassPerChunk && forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'GRASS\') !== false) {', 13],
         ['if ($j3 < $this.$deadBushPerChunk) {',
-         'if ($j3 < $this.$deadBushPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'DEAD_BUSH\') !== false) {', 15],
+         'if ($j3 < $this.$deadBushPerChunk && forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'DEAD_BUSH\') !== false) {', 15],
         ['if ($k3 < $this.$waterlilyPerChunk) {',
-         'if ($k3 < $this.$waterlilyPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'LILYPAD\') !== false) {', 17],
+         'if ($k3 < $this.$waterlilyPerChunk && forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'LILYPAD\') !== false) {', 17],
         ['if ($l3 >= $this.$mushroomsPerChunk) {',
-         'if ($l3 >= $this.$mushroomsPerChunk || bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'SHROOM\') === false) {', 20],
+         'if ($l3 >= $this.$mushroomsPerChunk || forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'SHROOM\') === false) {', 20],
         ['if ($k4 < $this.$reedsPerChunk) {',
-         'if ($k4 < $this.$reedsPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'REED\') !== false) {', 6],
+         'if ($k4 < $this.$reedsPerChunk && forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'REED\') !== false) {', 6],
         ['if ($j5 < $this.$cactiPerChunk) {',
-         'if ($j5 < $this.$cactiPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'CACTUS\') !== false) {', 6],
+         'if ($j5 < $this.$cactiPerChunk && forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'CACTUS\') !== false) {', 6],
         ['if (!$k7) {\n                $k7 = 16;\n                $ptr = 84;',
-         'if (!$k7 && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'PUMPKIN\') !== false) {\n                $k7 = 16;\n                $ptr = 84;', 2],
+         'if (!$k7 && forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'PUMPKIN\') !== false) {\n                $k7 = 16;\n                $ptr = 84;', 2],
         ['if ($k5 < 50) {',
-         'if ($k5 < 50 && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'LAKE_WATER\') !== false) {', 8],
+         'if ($k5 < 50 && forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'LAKE_WATER\') !== false) {', 8],
         ['if ($l5 < 20) {',
-         'if ($l5 < 20 && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'LAKE_LAVA\') !== false) {', 6]
+         'if ($l5 < 20 && forgejsWorldBridge()?.canDecorate($worldIn, $random, $this.$chunkPos, \'LAKE_LAVA\') !== false) {', 6]
     ]);
     patch('nmwb_BiomeSavanna_decorate', [
         ['$i = 0;\n            if ($i >= 7) {\n                $ptr = 2;',
-         '$i = 0;\n            if ($i >= 7 || bridge?.canDecorate($worldIn, $rand, $pos, \'GRASS\') === false) {\n                $ptr = 2;', 2]
+         '$i = 0;\n            if ($i >= 7 || forgejsWorldBridge()?.canDecorate($worldIn, $rand, $pos, \'GRASS\') === false) {\n                $ptr = 2;', 2]
     ]);
     patch('nmwb_BiomeSnow_decorate', [
         ['if ($this.$superIcy) {',
-         'if ($this.$superIcy && bridge?.canDecorate($worldIn, $rand, $pos, \'ICE\') !== false) {', 2]
+         'if ($this.$superIcy && forgejsWorldBridge()?.canDecorate($worldIn, $rand, $pos, \'ICE\') !== false) {', 2]
     ]);
     patch('nmwb_BiomeJungle_decorate', [
         ['$k = $worldgenvines.$y0 * 2 | 0;\n            $ptr = 5;',
          '$k = $worldgenvines.$y0 * 2 | 0;\n            if ($k < 1) $k = 1;\n            $ptr = 5;', 2],
         ['$k = $tmp;\n            nmwgf_WorldGenerator__init_(new nmwgf_WorldGenMelon);',
-         '$k = $tmp;\n            if (bridge?.canDecorate($worldIn, $rand, $pos, \'PUMPKIN\') === false) {\n                nmwgf_WorldGenerator__init_(new nmwgf_WorldGenVines);\n                $j1 = 0;\n                if ($j1 >= 50 || bridge?.canDecorate($worldIn, $rand, $pos, \'GRASS\') === false)\n                    return;\n                $j = 16;\n                $ptr = 14;\n                continue main;\n            }\n            nmwgf_WorldGenerator__init_(new nmwgf_WorldGenMelon);', 2],
+         '$k = $tmp;\n            if (forgejsWorldBridge()?.canDecorate($worldIn, $rand, $pos, \'PUMPKIN\') === false) {\n                nmwgf_WorldGenerator__init_(new nmwgf_WorldGenVines);\n                $j1 = 0;\n                if ($j1 >= 50 || forgejsWorldBridge()?.canDecorate($worldIn, $rand, $pos, \'GRASS\') === false)\n                    return;\n                $j = 16;\n                $ptr = 14;\n                continue main;\n            }\n            nmwgf_WorldGenerator__init_(new nmwgf_WorldGenMelon);', 2],
         ['nmwgf_WorldGenerator__init_(new nmwgf_WorldGenVines);\n            $j1 = 0;\n            if ($j1 >= 50)\n                return;',
-         'nmwgf_WorldGenerator__init_(new nmwgf_WorldGenVines);\n            $j1 = 0;\n            if ($j1 >= 50 || bridge?.canDecorate($worldIn, $rand, $pos, \'GRASS\') === false)\n                return;', 5]
+         'nmwgf_WorldGenerator__init_(new nmwgf_WorldGenVines);\n            $j1 = 0;\n            if ($j1 >= 50 || forgejsWorldBridge()?.canDecorate($worldIn, $rand, $pos, \'GRASS\') === false)\n                return;', 5]
     ]);
     patch('nmwb_BiomeDesert_decorate', [
         ['$i = 16;\n            $ptr = 4;',
-         'if (bridge?.canDecorate($worldIn, $rand, $pos, \'DESERT_WELL\') === false) {\n                $i = 64;\n                $ptr = 3;\n                continue main;\n            }\n            $i = 16;\n            $ptr = 4;', 2],
+         'if (forgejsWorldBridge()?.canDecorate($worldIn, $rand, $pos, \'DESERT_WELL\') === false) {\n                $i = 64;\n                $ptr = 3;\n                continue main;\n            }\n            $i = 16;\n            $ptr = 4;', 2],
         ['if ($i)\n                return;',
-         'if ($i || bridge?.canDecorate($worldIn, $rand, $pos, \'FOSSIL\') === false)\n                return;', 2]
+         'if ($i || forgejsWorldBridge()?.canDecorate($worldIn, $rand, $pos, \'FOSSIL\') === false)\n                return;', 2]
     ]);
     patch('nmwb_BiomeSwamp_decorate', [
         ['if (var$4)\n                return;',
-         'if (var$4 || bridge?.canDecorate($worldIn, $rand, $pos, \'FOSSIL\') === false)\n                return;', 2]
+         'if (var$4 || forgejsWorldBridge()?.canDecorate($worldIn, $rand, $pos, \'FOSSIL\') === false)\n                return;', 2]
     ]);
     patch('nmwb_BiomeTaiga_decorate', [
         ['$i = 3;\n            $ptr = 1;',
-         'if (bridge?.canDecorate($worldIn, $rand, $pos, \'ROCK\') === false) {\n                $ptr = 2;\n                continue main;\n            }\n            $i = 3;\n            $ptr = 1;', 2],
+         'if (forgejsWorldBridge()?.canDecorate($worldIn, $rand, $pos, \'ROCK\') === false) {\n                $ptr = 2;\n                continue main;\n            }\n            $i = 3;\n            $ptr = 1;', 2],
         ['$i1 = 0;\n            if ($i1 >= 7) {\n                $ptr = 7;',
-         '$i1 = 0;\n            if ($i1 >= 7 || bridge?.canDecorate($worldIn, $rand, $pos, \'FLOWERS\') === false) {\n                $ptr = 7;', 2]
+         '$i1 = 0;\n            if ($i1 >= 7 || forgejsWorldBridge()?.canDecorate($worldIn, $rand, $pos, \'FLOWERS\') === false) {\n                $ptr = 7;', 2]
     ]);
     patch('nmwb_BiomePlains_decorate', [
         ['$i = 0;\n                if ($i < 7) {\n                    $j = 16;',
-         '$i = 0;\n                if ($i < 7 && bridge?.canDecorate($worldIn, $rand, $pos, \'GRASS\') !== false) {\n                    $j = 16;', 2],
+         '$i = 0;\n                if ($i < 7 && forgejsWorldBridge()?.canDecorate($worldIn, $rand, $pos, \'GRASS\') !== false) {\n                    $j = 16;', 2],
         ['$i1 = 0;\n                if ($i1 < 10) {\n                    $i = 16;',
-         '$i1 = 0;\n                if ($i1 < 10 && bridge?.canDecorate($worldIn, $rand, $pos, \'FLOWERS\') !== false) {\n                    $i = 16;', 3]
+         '$i1 = 0;\n                if ($i1 < 10 && forgejsWorldBridge()?.canDecorate($worldIn, $rand, $pos, \'FLOWERS\') !== false) {\n                    $i = 16;', 3]
     ]);
     patch('nmwb_BiomeForest_decorate', [
         ['case 1:\n            $tmp = nle_EaglercraftRandom_nextInt($rand, $i);',
-         'case 1:\n            if (bridge?.canDecorate($worldIn, $rand, $pos, \'FLOWERS\') === false) {\n                $ptr = 4;\n                continue main;\n            }\n            $tmp = nle_EaglercraftRandom_nextInt($rand, $i);', 2]
+         'case 1:\n            if (forgejsWorldBridge()?.canDecorate($worldIn, $rand, $pos, \'FLOWERS\') === false) {\n                $ptr = 4;\n                continue main;\n            }\n            $tmp = nle_EaglercraftRandom_nextInt($rand, $i);', 2]
     ]);
     patch('nmwb_BiomeForest_addMushrooms', [
         ['$worldgenbigmushroom = nmwgf_WorldGenBigMushroom__init_2();\n            $ptr = 7;\n            continue main;',
-         'if (bridge?.canDecorate($p_185379_1_, $p_185379_2_, $p_185379_3_, \'BIG_SHROOM\') === false) {\n                $ptr = 5;\n                continue main;\n            }\n            $worldgenbigmushroom = nmwgf_WorldGenBigMushroom__init_2();\n            $ptr = 7;\n            continue main;', 2],
+         'if (forgejsWorldBridge()?.canDecorate($p_185379_1_, $p_185379_2_, $p_185379_3_, \'BIG_SHROOM\') === false) {\n                $ptr = 5;\n                continue main;\n            }\n            $worldgenbigmushroom = nmwgf_WorldGenBigMushroom__init_2();\n            $ptr = 7;\n            continue main;', 2],
         ['case 5:\n            $tmp = $this.$genBigTreeChance($p_185379_2_);',
-         'case 5:\n            if (bridge?.canDecorate($p_185379_1_, $p_185379_2_, $p_185379_3_, \'TREE\') === false) {\n                $j = $j + 1 | 0;\n                while (true) {\n                    if ($j < 4) {\n                        $k = (($i * 4 | 0) + 1 | 0) + 8 | 0;\n                        var$7 = 3;\n                        $ptr = 1;\n                        continue main;\n                    }\n                    $i = $i + 1 | 0;\n                    if ($i >= 4)\n                        break;\n                    $j = 0;\n                }\n                return;\n            }\n            $tmp = $this.$genBigTreeChance($p_185379_2_);', 2]
+         'case 5:\n            if (forgejsWorldBridge()?.canDecorate($p_185379_1_, $p_185379_2_, $p_185379_3_, \'TREE\') === false) {\n                $j = $j + 1 | 0;\n                while (true) {\n                    if ($j < 4) {\n                        $k = (($i * 4 | 0) + 1 | 0) + 8 | 0;\n                        var$7 = 3;\n                        $ptr = 1;\n                        continue main;\n                    }\n                    $i = $i + 1 | 0;\n                    if ($i >= 4)\n                        break;\n                    $j = 0;\n                }\n                return;\n            }\n            $tmp = $this.$genBigTreeChance($p_185379_2_);', 2]
     ]);
 
 
@@ -797,7 +797,7 @@ function forgeJsWorldCallSites(text) {
      * collapses to the biome-level weighted pick + canBlockStay + place. */
     patch('nmwb_Biome__init_', [
         ['        case 16:\n            ju_ArrayList_add($properties, var$2);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
-         '        case 16:\n            ju_ArrayList_add($properties, var$2);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $this.$modSpawnableLists = ju_HashMap__init_();\n            $this.$addDefaultFlowers();\n            return;', 2]
+         '        case 16:\n            ju_ArrayList_add($properties, var$2);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $this.$modSpawnableLists = ju_HashMap__init_();\n            if (typeof $this.$addDefaultFlowers === \'function\')\n                $this.$addDefaultFlowers();\n            return;', 2]
     ]);
     patch('nmwb_Biome_getSpawnableList', [
         ['                default:\n                    return ju_Collections_EMPTY_LIST;',
@@ -805,39 +805,39 @@ function forgeJsWorldCallSites(text) {
     ]);
     patch('nmwb_Biome_getGrassColorAtPos', [
         ['            var$4 = $tmp;\n            return nmw_ColorizerGrass_getGrassColor($d0, var$4);',
-         '            var$4 = $tmp;\n            var$2 = nmw_ColorizerGrass_getGrassColor($d0, var$4);\n            return bridge?.biomeColor($this, \'Grass\', var$2) ?? var$2;', 2]
+         '            var$4 = $tmp;\n            var$2 = nmw_ColorizerGrass_getGrassColor($d0, var$4);\n            return forgejsWorldBridge()?.biomeColor($this, \'Grass\', var$2) ?? var$2;', 2]
     ]);
     patch('nmwb_Biome_getFoliageColorAtPos', [
         ['            return nmw_ColorizerFoliage_foliageBuffer.data[var$8 << 8 | var$7];',
-         '            var$2 = nmw_ColorizerFoliage_foliageBuffer.data[var$8 << 8 | var$7];\n            return bridge?.biomeColor($this, \'Foliage\', var$2) ?? var$2;', 2]
+         '            var$2 = nmw_ColorizerFoliage_foliageBuffer.data[var$8 << 8 | var$7];\n            return forgejsWorldBridge()?.biomeColor($this, \'Foliage\', var$2) ?? var$2;', 2]
     ]);
     patch('nmwb_Biome_getWaterColor', [
         ['            return $this.$waterColor;',
-         '            return bridge?.biomeColor($this, \'Water\', $this.$waterColor) ?? $this.$waterColor;', 2]
+         '            return forgejsWorldBridge()?.biomeColor($this, \'Water\', $this.$waterColor) ?? $this.$waterColor;', 2]
     ]);
     patch('nmwb_BiomeMesa_getFoliageColorAtPos', [
         ['            return 10387789;',
-         '            return bridge?.biomeColor($this, \'Foliage\', 10387789) ?? 10387789;', 2]
+         '            return forgejsWorldBridge()?.biomeColor($this, \'Foliage\', 10387789) ?? 10387789;', 2]
     ]);
     patch('nmwb_BiomeMesa_getGrassColorAtPos', [
         ['            return 9470285;',
-         '            return bridge?.biomeColor($this, \'Grass\', 9470285) ?? 9470285;', 2]
+         '            return forgejsWorldBridge()?.biomeColor($this, \'Grass\', 9470285) ?? 9470285;', 2]
     ]);
     patch('nmwb_BiomeSwamp_getGrassColorAtPos', [
         ['            return nmwg_NoiseGeneratorPerlin_getValue(nmwb_Biome_GRASS_COLOR_NOISE, $pos.$x0 * 0.0225, $pos.$z0 * 0.0225) >= (-0.1) ? 6975545 : 5011004;',
-         '            $tmp = nmwg_NoiseGeneratorPerlin_getValue(nmwb_Biome_GRASS_COLOR_NOISE, $pos.$x0 * 0.0225, $pos.$z0 * 0.0225) >= (-0.1) ? 6975545 : 5011004;\n            return bridge?.biomeColor($this, \'Grass\', $tmp) ?? $tmp;', 2]
+         '            $tmp = nmwg_NoiseGeneratorPerlin_getValue(nmwb_Biome_GRASS_COLOR_NOISE, $pos.$x0 * 0.0225, $pos.$z0 * 0.0225) >= (-0.1) ? 6975545 : 5011004;\n            return forgejsWorldBridge()?.biomeColor($this, \'Grass\', $tmp) ?? $tmp;', 2]
     ]);
     patch('nmwb_BiomeSwamp_getFoliageColorAtPos', [
         ['            return 6975545;',
-         '            return bridge?.biomeColor($this, \'Foliage\', 6975545) ?? 6975545;', 2]
+         '            return forgejsWorldBridge()?.biomeColor($this, \'Foliage\', 6975545) ?? 6975545;', 2]
     ]);
     patch('nmwb_BiomeForest__init_', [
         ['                    $this.$theBiomeDecorator.$treesPerChunk = (-999);\n                return;',
-         '                    $this.$theBiomeDecorator.$treesPerChunk = (-999);\n                if ($this.$type8 === nmwb_BiomeForest$Type_FLOWER)\n                    $this.$initFlowerForestFlowers();\n                return;', 3]
+         '                    $this.$theBiomeDecorator.$treesPerChunk = (-999);\n                if ($this.$type8 === nmwb_BiomeForest$Type_FLOWER)\n                    if (typeof $this.$initFlowerForestFlowers === \'function\')\n                        $this.$initFlowerForestFlowers();\n                return;', 3]
     ]);
     patch('nmb_BlockGrass_grow', [
         ['        case 14:\n            $tmp = nmw_World_getBiome($worldIn, var$8);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            $ptr = 15;\n        case 15:\n            $tmp = $pos.$pickRandomFlower($rand, var$8);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $blockflower$enumflowertype = $tmp;\n            $blockflower = nmb_BlockFlower$EnumFlowerColor_getBlock($blockflower$enumflowertype.$blockType0);\n            $state = $blockflower.$defaultBlockState;\n            $ptr = 16;\n        case 16:\n            $tmp = nmb_BlockFlower_getTypeProperty($blockflower);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            $ptr = 17;\n        case 17:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_withProperty($state, $pos, $blockflower$enumflowertype);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $iblockstate = $tmp;\n            $ptr = 18;\n        case 18:\n            $tmp = nmb_BlockBush_canBlockStay($blockflower, $worldIn, var$8, $iblockstate);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$9 = $tmp;\n            if (var$9) {\n                var$9 = 3;\n                $ptr = 20;\n                continue main;\n            }\n            $i = $i + 1 | 0;\n            if ($i >= 128)\n                return;\n            $j = 0;\n            var$8 = $blockpos;\n            if ($j >= ($i / 16 | 0)) {\n                $ptr = 6;\n                continue main;\n            }\n            var$9 = 3;\n            $ptr = 1;\n            continue main;\n',
-         '        case 14:\n            $tmp = nmw_World_getBiome($worldIn, var$8);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            $pos.$plantFlower($worldIn, $rand, var$8);\n            $i = $i + 1 | 0;\n            if ($i >= 128)\n                return;\n            $j = 0;\n            var$8 = $blockpos;\n            if ($j >= ($i / 16 | 0)) {\n                $ptr = 6;\n                continue main;\n            }\n            var$9 = 3;\n            $ptr = 1;\n            continue main;\n        ', 2]
+         '        case 14:\n            $tmp = nmw_World_getBiome($worldIn, var$8);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            if (typeof $pos.$plantFlower !== \'function\') {\n                $ptr = 15;\n                continue main;\n            }\n            $pos.$plantFlower($worldIn, $rand, var$8);\n            $i = $i + 1 | 0;\n            if ($i >= 128)\n                return;\n            $j = 0;\n            var$8 = $blockpos;\n            if ($j >= ($i / 16 | 0)) {\n                $ptr = 6;\n                continue main;\n            }\n            var$9 = 3;\n            $ptr = 1;\n            continue main;\n        case 15:\n            $tmp = $pos.$pickRandomFlower($rand, var$8);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $blockflower$enumflowertype = $tmp;\n            $blockflower = nmb_BlockFlower$EnumFlowerColor_getBlock($blockflower$enumflowertype.$blockType0);\n            $state = $blockflower.$defaultBlockState;\n            $ptr = 16;\n        case 16:\n            $tmp = nmb_BlockFlower_getTypeProperty($blockflower);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            $ptr = 17;\n        case 17:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_withProperty($state, $pos, $blockflower$enumflowertype);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $iblockstate = $tmp;\n            $ptr = 18;\n        case 18:\n            $tmp = nmb_BlockBush_canBlockStay($blockflower, $worldIn, var$8, $iblockstate);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$9 = $tmp;\n            if (var$9) {\n                var$9 = 3;\n                $ptr = 20;\n                continue main;\n            }\n            $i = $i + 1 | 0;\n            if ($i >= 128)\n                return;\n            $j = 0;\n            var$8 = $blockpos;\n            if ($j >= ($i / 16 | 0)) {\n                $ptr = 6;\n                continue main;\n            }\n            var$9 = 3;\n            $ptr = 1;\n            continue main;\n        ', 2]
     ]);
 
 /* ================ world7: BiomeHills ore pass + InitBiomeGens ================ */
@@ -849,21 +849,21 @@ function forgeJsWorldCallSites(text) {
      * GenLayer array is built so world types can swap generators. */
     patch('nmwb_BiomeHills_decorate', [
         ['            nmwb_Biome_decorate($this, $worldIn, $rand, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $j = 3;',
-         '            nmwb_Biome_decorate($this, $worldIn, $rand, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            bridge?.oreGenPhase($worldIn, $rand, $pos, \'Pre\');\n            $j = 3;', 2],
+         '            nmwb_Biome_decorate($this, $worldIn, $rand, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            forgejsWorldBridge()?.oreGenPhase($worldIn, $rand, $pos, \'Pre\');\n            $j = 3;', 2],
         ['        case 2:\n            $tmp = nle_EaglercraftRandom_nextInt($rand, $j1);',
-         '        case 2:\n            if (bridge?.canGenerateOre($worldIn, $rand, $pos, {}, \'EMERALD\') === false) {\n                $j1 = 0;\n                $j = 16;\n                $ptr = 8;\n                continue main;\n            }\n            $tmp = nle_EaglercraftRandom_nextInt($rand, $j1);', 2],
+         '        case 2:\n            if (forgejsWorldBridge()?.canGenerateOre($worldIn, $rand, $pos, {}, \'EMERALD\') === false) {\n                $j1 = 0;\n                $j = 16;\n                $ptr = 8;\n                continue main;\n            }\n            $tmp = nle_EaglercraftRandom_nextInt($rand, $j1);', 2],
         ['            if (var$11.$block === nmi_Blocks_STONE) {',
          '            if (var$11.$block.$isReplaceableOreGen(var$11, $worldIn, $blockpos, nmbsp_BlockMatcher_forBlock(nmi_Blocks_STONE))) {', 2],
         ['                var$11 = nmi_Blocks_EMERALD_ORE.$defaultBlockState;\n                $j1 = 2;',
          '                var$11 = nmi_Blocks_EMERALD_ORE.$defaultBlockState;\n                $j1 = 18;', 2],
         ['        case 11:\n            nmwgf_WorldGenMinable_generate($blockpos, $worldIn, $rand, var$11);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $j1 = $j1 + 1 | 0;',
-         '        case 11:\n            if (bridge?.canGenerateOre($worldIn, $rand, nmum_BlockPos_add($pos, $j1, $k1, $l1), $blockpos, \'SILVERFISH\') !== false) {\n                nmwgf_WorldGenMinable_generate($blockpos, $worldIn, $rand, var$11);\n                if ($rt_suspending()) {\n                    break main;\n                }\n            }\n            $j1 = $j1 + 1 | 0;', 2],
+         '        case 11:\n            if (forgejsWorldBridge()?.canGenerateOre($worldIn, $rand, nmum_BlockPos_add($pos, $j1, $k1, $l1), $blockpos, \'SILVERFISH\') !== false) {\n                nmwgf_WorldGenMinable_generate($blockpos, $worldIn, $rand, var$11);\n                if ($rt_suspending()) {\n                    break main;\n                }\n            }\n            $j1 = $j1 + 1 | 0;', 2],
         ['            $j1 = $j1 + 1 | 0;\n            if ($j1 >= 7)\n                return;',
-         '            $j1 = $j1 + 1 | 0;\n            if ($j1 >= 7) {\n                bridge?.oreGenPhase($worldIn, $rand, $pos, \'Post\');\n                return;\n            }', 2]
+         '            $j1 = $j1 + 1 | 0;\n            if ($j1 >= 7) {\n                forgejsWorldBridge()?.oreGenPhase($worldIn, $rand, $pos, \'Post\');\n                return;\n            }', 2]
     ]);
     patch('nmwb_BiomeProvider__init_', [
         ['            var$4 = $tmp;\n            var$4 = var$4.data;',
-         '            var$4 = $tmp;\n            var$4 = bridge?.initBiomeGens(var$3, var$2, var$4) ?? var$4;\n            var$4 = var$4.data;', 2]
+         '            var$4 = $tmp;\n            var$4 = forgejsWorldBridge()?.initBiomeGens(var$3, var$2, var$4) ?? var$4;\n            var$4 = var$4.data;', 2]
     ]);
 /* CHUNK batch: AnvilChunkLoader TE fixes + RegionFile extended save + chunk TE/pos semantics (spec /tmp/wspec2/chunk/) */
 patch('nmwc_BlockStateContainer_setBits', ['function nmwc_BlockStateContainer_setBits($this, $bitsIn) {', 'function nmwc_BlockStateContainer_setBits($this, $bitsIn, $forceBits) {', 2]);
@@ -971,6 +971,18 @@ patch('nmwgf_WorldGeneratorBonusChest_generate', ['        case 31:\n           
 patch('nmwgf_WorldGenBigMushroom_generate', ['        case 12:\n            nmbm_Material_$callClinit();\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($material !== nmbm_Material_AIR && $material !== nmbm_Material_LEAVES)\n                $flag = 0;', '        case 12:\n            nmbm_Material_$callClinit();\n            if ($rt_suspending()) {\n                break main;\n            }\n            $tmp = forgejsWorldBridge()?.isAir($rand, $worldIn, $this.$tempBlockPos9);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp === undefined)\n                $tmp = $material === nmbm_Material_AIR;\n            if (!$tmp) {\n                $tmp = forgejsWorldBridge()?.isLeaves($rand, $worldIn, $this.$tempBlockPos9);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($tmp === undefined)\n                    $tmp = $material === nmbm_Material_LEAVES;\n                if (!$tmp)\n                    $flag = 0;\n            }', 2]);
 patch('nmwgf_WorldGenBigMushroom_generate', ['        case 5:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullBlock($iblockstate);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = $tmp;\n            if (!$flag) {\n                $material = $this.$tempBlockPos9;', '        case 5:\n            $tmp = forgejsWorldBridge()?.canBeReplacedByLeaves($iblockstate, $worldIn, $rand);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp === undefined) {\n                $tmp = nmbs_BlockStateContainer$StateImplementation_isFullBlock($iblockstate);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $flag = $tmp;\n            } else {\n                $flag = !$tmp;\n            }\n            if (!$flag) {\n                $material = $this.$tempBlockPos9;', 2]);
 patch('nmwgf_WorldGenBigMushroom_generate', ['        case 14:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullBlock($rand);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = $tmp;\n            if (!$flag) {\n                $rand = $this.$tempBlockPos9;', '        case 14:\n            $tmp = forgejsWorldBridge()?.canBeReplacedByLeaves($rand, $worldIn, $this.$tempBlockPos9);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp === undefined) {\n                $tmp = nmbs_BlockStateContainer$StateImplementation_isFullBlock($rand);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $flag = $tmp;\n            } else {\n                $flag = !$tmp;\n            }\n            if (!$flag) {\n                $rand = $this.$tempBlockPos9;', 2]);
+
+/* GEN batch3d: isReplaceable family — AbstractTree.isReplaceable
+   (isAir || isLeaves || isWood || canGrowInto) via epilogue bridge at the
+   7 spec call sites; bridge answers the first three terms, null verdict
+   falls through to the original canGrowInto (the fourth OR term). */
+patch('nmwgf_WorldGenBirchTree_generate', ['        case 16:\n            $tmp = nmw_World_getBlockState($worldIn, $material1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $material1 = $tmp;\n            $material1 = $material1.$block;\n            $ptr = 17;\n        case 17:\n            $tmp = nmwgf_WorldGenAbstractTree_canGrowInto($this, $material1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $i2 = $tmp;\n            if (!$i2)\n                $flag = 0;\n', '        case 16:\n            $tmp = nmw_World_getBlockState($worldIn, $material1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $rep = forgejsWorldBridge()?.isReplaceable($tmp, $worldIn, $material1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $material1 = $tmp;\n            $material1 = $material1.$block;\n            $ptr = 17;\n        case 17:\n            if ($rep === undefined) {\n                $tmp = nmwgf_WorldGenAbstractTree_canGrowInto($this, $material1);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $i2 = $tmp;\n            } else {\n                $i2 = $rep;\n            }\n            if (!$i2)\n                $flag = 0;\n', 2]);
+patch('nmwgf_WorldGenTrees_generate', ['        case 21:\n            $tmp = nmw_World_getBlockState($worldIn, $block);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $block = $tmp;\n            $block = nmbs_BlockStateContainer$StateImplementation_getBlock($block);\n            $ptr = 22;\n        case 22:\n            $tmp = nmwgf_WorldGenAbstractTree_canGrowInto($this, $block);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $i3 = $tmp;\n            if (!$i3)\n                $flag = 0;\n', '        case 21:\n            $tmp = nmw_World_getBlockState($worldIn, $block);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $rep = forgejsWorldBridge()?.isReplaceable($tmp, $worldIn, $block);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $block = $tmp;\n            $block = nmbs_BlockStateContainer$StateImplementation_getBlock($block);\n            $ptr = 22;\n        case 22:\n            if ($rep === undefined) {\n                $tmp = nmwgf_WorldGenAbstractTree_canGrowInto($this, $block);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $i3 = $tmp;\n            } else {\n                $i3 = $rep;\n            }\n            if (!$i3)\n                $flag = 0;\n', 2]);
+patch('nmwgf_WorldGenSavannaTree_generate', ['        case 21:\n            $tmp = nmw_World_getBlockState($worldIn, $block);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $block = $tmp;\n            $block = nmbs_BlockStateContainer$StateImplementation_getBlock($block);\n            $ptr = 22;\n        case 22:\n            $tmp = nmwgf_WorldGenAbstractTree_canGrowInto($this, $block);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $k2 = $tmp;\n            if (!$k2)\n                $flag = 0;\n', '        case 21:\n            $tmp = nmw_World_getBlockState($worldIn, $block);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $rep = forgejsWorldBridge()?.isReplaceable($tmp, $worldIn, $block);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $block = $tmp;\n            $block = nmbs_BlockStateContainer$StateImplementation_getBlock($block);\n            $ptr = 22;\n        case 22:\n            if ($rep === undefined) {\n                $tmp = nmwgf_WorldGenAbstractTree_canGrowInto($this, $block);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $k2 = $tmp;\n            } else {\n                $k2 = $rep;\n            }\n            if (!$k2)\n                $flag = 0;\n', 2]);
+patch('nmwgf_WorldGenTaiga1_generate', ['        case 15:\n            $tmp = nmw_World_getBlockState($worldIn, $rand);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $rand = $tmp;\n            $rand = $rand.$block;\n            $ptr = 16;\n        case 16:\n            $tmp = nmwgf_WorldGenAbstractTree_canGrowInto($this, $rand);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $i2 = $tmp;\n            if (!$i2)\n                $flag = 0;\n', '        case 15:\n            $tmp = nmw_World_getBlockState($worldIn, $rand);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $rep = forgejsWorldBridge()?.isReplaceable($tmp, $worldIn, $rand);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $rand = $tmp;\n            $rand = $rand.$block;\n            $ptr = 16;\n        case 16:\n            if ($rep === undefined) {\n                $tmp = nmwgf_WorldGenAbstractTree_canGrowInto($this, $rand);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $i2 = $tmp;\n            } else {\n                $i2 = $rep;\n            }\n            if (!$i2)\n                $flag = 0;\n', 2]);
+patch('nmwgf_WorldGenCanopyTree_placeTreeOfHeight', ['        case 1:\n            $tmp = nmw_World_getBlockState($worldIn, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            $pos = $pos.$block;\n            $ptr = 2;\n        case 2:\n            $tmp = nmwgf_WorldGenAbstractTree_canGrowInto($this, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $height = $tmp;\n            if (!$height)\n                return 0;\n', '        case 1:\n            $tmp = nmw_World_getBlockState($worldIn, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $rep = forgejsWorldBridge()?.isReplaceable($tmp, $worldIn, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            $pos = $pos.$block;\n            $ptr = 2;\n        case 2:\n            if ($rep === undefined) {\n                $tmp = nmwgf_WorldGenAbstractTree_canGrowInto($this, $pos);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $height = $tmp;\n            } else {\n                $height = $rep;\n            }\n            if (!$height)\n                return 0;\n', 2]);
+patch('nmwgf_WorldGenHugeTrees_ensureGrowable', ['        case 6:\n            $tmp = nmw_World_getBlockState($worldIn, $rand);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $rand = $tmp;\n            $rand = $rand.$block;\n            $ptr = 7;\n        case 7:\n            $tmp = nmwgf_WorldGenAbstractTree_canGrowInto($this, $rand);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$12 = $tmp;\n            if (!var$12)\n                var$5 = 0;\n', '        case 6:\n            $tmp = nmw_World_getBlockState($worldIn, $rand);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $rep = forgejsWorldBridge()?.isReplaceable($tmp, $worldIn, $rand);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $rand = $tmp;\n            $rand = $rand.$block;\n            $ptr = 7;\n        case 7:\n            if ($rep === undefined) {\n                $tmp = nmwgf_WorldGenAbstractTree_canGrowInto($this, $rand);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                var$12 = $tmp;\n            } else {\n                var$12 = $rep;\n            }\n            if (!var$12)\n                var$5 = 0;\n', 2]);
+patch('nmwgf_WorldGenBigTree_checkBlockLine', ['        case 3:\n            $tmp = nmw_World_getBlockState(var$9, $posTwo);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $posTwo = $tmp;\n            $posTwo = $posTwo.$block;\n            $ptr = 4;\n        case 4:\n            $tmp = nmwgf_WorldGenAbstractTree_canGrowInto($this, $posTwo);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$14 = $tmp;\n            if (!var$14)\n                return $j;\n', '        case 3:\n            $tmp = nmw_World_getBlockState(var$9, $posTwo);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $rep = forgejsWorldBridge()?.isReplaceable($tmp, var$9, $posTwo);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $posTwo = $tmp;\n            $posTwo = $posTwo.$block;\n            $ptr = 4;\n        case 4:\n            if ($rep === undefined) {\n                $tmp = nmwgf_WorldGenAbstractTree_canGrowInto($this, $posTwo);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                var$14 = $tmp;\n            } else {\n                var$14 = $rep;\n            }\n            if (!var$14)\n                return $j;\n', 2]);
 
     return text;
 }
