@@ -2297,6 +2297,40 @@
         return false;
       }
     };
+    /* ChunkGeneratorEvent family fires from the generators' biome-surface and
+     * noise-field seams. ReplaceBiomeBlocks carries a Result verdict — only
+     * DENY skips vanilla's replacement pass (a handler error proceeds, so a
+     * broken mod cannot blank the world); InitNoiseField is Result-shaped too,
+     * DENY hands the event's noise array back to the caller as the result. */
+    C.replaceBiomeBlocks = function (generator, x, z, primer, world) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.terraingen.ChunkGeneratorEvent$ReplaceBiomeBlocks', {
+          gen: generator, x: x, z: z, primer: primer, world: world
+        });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        return name !== 'DENY';
+      } catch (error) {
+        failure('ChunkGeneratorEvent$ReplaceBiomeBlocks', error);
+        return true;
+      }
+    };
+    C.initNoiseField = function (generator, noise, x, y, z, sizeX, sizeY, sizeZ) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.terraingen.ChunkGeneratorEvent$InitNoiseField', {
+          gen: generator, noise: noise, x: x, y: y, z: z, sizeX: sizeX, sizeY: sizeY, sizeZ: sizeZ
+        });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        if (name === 'DENY') return event.getNoisefield();
+        return null;
+      } catch (error) {
+        failure('ChunkGeneratorEvent$InitNoiseField', error);
+        return null;
+      }
+    };
     /* LivingSpawn hooks the spawner calls: CheckSpawn carries the Result
      * verdict, returned as 0/1/2 (DEFAULT/ALLOW/DENY) so the call site can
      * keep vanilla's two spawn checks on DEFAULT and short-circuit on the
