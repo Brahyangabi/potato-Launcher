@@ -689,6 +689,17 @@ function forgeJsWorldCallSites(text) {
         '        case 0:\n            $i = ($pos.$x0 >> 4) - $this.$chunkX1 | 0;\n            $j = ($pos.$z0 >> 4) - $this.$chunkZ1 | 0;\n            var$4 = $this.$chunkArray.data[$i].data[$j];\n            var$5 = nmw_World_getBiomeProvider($this.$worldObj19);',
         '        case 0:\n            $i = ($pos.$x0 >> 4) - $this.$chunkX1 | 0;\n            $j = ($pos.$z0 >> 4) - $this.$chunkZ1 | 0;\n            if ($i < 0 || $i >= $this.$chunkArray.data.length || $j < 0 || $j >= $this.$chunkArray.data[$i].data.length || $this.$chunkArray.data[$i].data[$j] === null)\n                return nmi_Biomes_PLAINS;\n            var$4 = $this.$chunkArray.data[$i].data[$j];\n            var$5 = nmw_World_getBiomeProvider($this.$worldObj19);'
     ]]);
+    /* WorldServerMulti: keep a reference to the overworld-border
+     * listener this world registers, and unlink it when the world is
+     * saved at shutdown so the derived world can be collected. */
+    patch('nless_EaglerMinecraftServer_startServer', [[
+        '            var$4 = new nmw_WorldServerMulti$1;\n            var$4.$this$025 = var$11;\n            nmwb_WorldBorder_addListener(var$3, var$4);',
+        '            var$4 = new nmw_WorldServerMulti$1;\n            var$4.$this$025 = var$11;\n            nmwb_WorldBorder_addListener(var$3, var$4);\n            var$11.$borderListener = var$4;'
+    ]]);
+    patch('nmw_WorldServerMulti_saveLevel', [[
+        'function nmw_WorldServerMulti_saveLevel($this) {}',
+        'function nmw_WorldServerMulti_saveLevel($this) {\n        var $border, $listeners, $arr, $k;\n        if ($this.$borderListener !== null && $this.$borderListener !== undefined && $this.$delegate !== null) {\n            $border = $this.$delegate.$worldBorder;\n            if ($border !== null) {\n                $listeners = $border.$listeners1;\n                $arr = $listeners.$array1.data;\n                for ($k = 0; $k < $listeners.$size0; $k++) {\n                    if ($arr[$k] === $this.$borderListener) {\n                        ju_ArrayList_remove($listeners, $k);\n                        break;\n                    }\n                }\n            }\n        }\n        $this.$borderListener = null;\n    }'
+    ]]);
     return text;
 }
 
