@@ -2319,7 +2319,21 @@
         return list;
       }
     };
+    /* BiomeEvent.Get{Grass,Foliage,Water}Color — result events: a listener
+     * may replace the color via setNewColor, otherwise the original passes
+     * through, and a listener failure stays on the vanilla color. */
+    C.biomeColor = function (biome, kind, original) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.terraingen.BiomeEvent$Get' + kind + 'Color', { biome: biome, original: original });
+        runtime.bus.postFromClient(event);
+        return event.getNewColor();
+      } catch (error) {
+        failure('BiomeEvent$Get' + kind + 'Color', error);
+        return original;
+      }
+    };
     C.onCreateWorldSpawn = function (world, settings) {
+
       return post('net.minecraftforge.event.world.WorldEvent$CreateSpawnPosition', {
         world: world, settings: settings
       });
@@ -6654,6 +6668,88 @@
   };
   nmb_Block.prototype.$canCreatureSpawn = function ($state, $world, $pos, $type) {
     return this.$isSideSolid($state, $world, $pos, nmu_EnumFacing_UP);
+  };
+  /* Biome flower registry (Forge Biome.addFlower / addDefaultFlowers /
+   * plantFlower): bonemeal on grass reads the weighted $flowers list, and
+   * the base Biome ctor calls $addDefaultFlowers so subclass overrides
+   * dispatch virtually. States are built against the per-block TYPE
+   * property (BlockFlower caches getTypeProperty per instance). */
+  nmwb_Biome.prototype.$addFlower = function ($state, $weight) {
+    if (!this.$flowers)
+      this.$flowers = [];
+    this.$flowers.push({ state: $state, weight: $weight });
+  };
+  nmwb_Biome.prototype.$addDefaultFlowers = function () {
+    nmb_BlockFlower$EnumFlowerType_$callClinit();
+    var $yellowProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_YELLOW_FLOWER);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty(nmi_Blocks_YELLOW_FLOWER.$defaultBlockState, $yellowProp, nmb_BlockFlower$EnumFlowerType_DANDELION), 20);
+    var $redProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_RED_FLOWER);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty(nmi_Blocks_RED_FLOWER.$defaultBlockState, $redProp, nmb_BlockFlower$EnumFlowerType_POPPY), 10);
+  };
+  /* Weighted pick + canBlockStay + place, replacing BlockGrass' bonemeal
+   * flower path (no ju_WeightedRandom helper in the client — the roll and
+   * subtraction loop is Forge's WeightedRandom.getTotalWeight semantics). */
+  nmwb_Biome.prototype.$plantFlower = function ($world, $rand, $pos) {
+    var $flowers = this.$flowers;
+    if (!$flowers || !$flowers.length)
+      return;
+    var $total = 0, $i;
+    for ($i = 0; $i < $flowers.length; $i++)
+      $total += $flowers[$i].weight;
+    if ($total <= 0)
+      return;
+    var $roll = nle_EaglercraftRandom_nextInt($rand, $total);
+    var $entry = null;
+    for ($i = 0; $i < $flowers.length; $i++) {
+      $roll -= $flowers[$i].weight;
+      if ($roll < 0) {
+        $entry = $flowers[$i];
+        break;
+      }
+    }
+    if ($entry === null || $entry.state === null)
+      return;
+    var $block = $entry.state.$block;
+    if ($block instanceof nmb_BlockBush && !$block.$canBlockStay($world, $pos, $entry.state))
+      return;
+    $world.$setBlockState($pos, $entry.state, 3);
+  };
+  nmwb_BiomePlains.prototype.$addDefaultFlowers = function () {
+    nmb_BlockFlower$EnumFlowerType_$callClinit();
+    var $red = nmi_Blocks_RED_FLOWER, $yel = nmi_Blocks_YELLOW_FLOWER;
+    var $redProp = nmb_BlockFlower_getTypeProperty($red);
+    var $yellowProp = nmb_BlockFlower_getTypeProperty($yel);
+    var $redState = $red.$defaultBlockState;
+    var $tulips = [nmb_BlockFlower$EnumFlowerType_ORANGE_TULIP, nmb_BlockFlower$EnumFlowerType_RED_TULIP, nmb_BlockFlower$EnumFlowerType_PINK_TULIP, nmb_BlockFlower$EnumFlowerType_WHITE_TULIP];
+    for (var $i = 0; $i < 4; $i++)
+      this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, $tulips[$i]), 3);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, nmb_BlockFlower$EnumFlowerType_POPPY), 20);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, nmb_BlockFlower$EnumFlowerType_HOUSTONIA), 20);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, nmb_BlockFlower$EnumFlowerType_OXEYE_DAISY), 20);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($yel.$defaultBlockState, $yellowProp, nmb_BlockFlower$EnumFlowerType_DANDELION), 30);
+  };
+  nmwb_BiomeSwamp.prototype.$addDefaultFlowers = function () {
+    nmb_BlockFlower$EnumFlowerType_$callClinit();
+    var $redProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_RED_FLOWER);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty(nmi_Blocks_RED_FLOWER.$defaultBlockState, $redProp, nmb_BlockFlower$EnumFlowerType_BLUE_ORCHID), 10);
+  };
+  nmwb_BiomeForest.prototype.$initFlowerForestFlowers = function () {
+    nmb_BlockFlower$EnumFlowerType_$callClinit();
+    var $values = nmb_BlockFlower$EnumFlowerType_values();
+    if (this.$flowers)
+      this.$flowers.length = 0;
+    else
+      this.$flowers = [];
+    var $redProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_RED_FLOWER);
+    var $redState = nmi_Blocks_RED_FLOWER.$defaultBlockState;
+    for (var $i = 0; $i < $values.length; $i++) {
+      var $type = $values[$i];
+      if ($type.$blockType0 === nmb_BlockFlower$EnumFlowerColor_YELLOW)
+        continue;
+      if ($type === nmb_BlockFlower$EnumFlowerType_BLUE_ORCHID)
+        $type = nmb_BlockFlower$EnumFlowerType_POPPY;
+      this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, $type), 10);
+    }
   };
   /* ChunkCache implements IBlockAccess.isSideSolid with the same bounds
    * discipline as its other reads: out-of-height or outside the cached

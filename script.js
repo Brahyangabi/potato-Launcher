@@ -785,6 +785,60 @@ function forgeJsWorldCallSites(text) {
         ['case 5:\n            $tmp = $this.$genBigTreeChance($p_185379_2_);',
          'case 5:\n            if (bridge?.canDecorate($p_185379_1_, $p_185379_2_, $p_185379_3_, \'TREE\') === false) {\n                $j = $j + 1 | 0;\n                while (true) {\n                    if ($j < 4) {\n                        $k = (($i * 4 | 0) + 1 | 0) + 8 | 0;\n                        var$7 = 3;\n                        $ptr = 1;\n                        continue main;\n                    }\n                    $i = $i + 1 | 0;\n                    if ($i >= 4)\n                        break;\n                    $j = 0;\n                }\n                return;\n            }\n            $tmp = $this.$genBigTreeChance($p_185379_2_);', 2]
     ]);
+
+
+/* ================ world7: BiomeEvent color + flower system ================ */
+    /* Biome flowers (Forge Biome.addFlower / addDefaultFlowers / plantFlower):
+     * the Biome ctor now seeds the default weighted list (subclass overrides
+     * dispatch virtually), getSpawnableList grows the modSpawnableLists map
+     * for the CreatureType not covered by the four vanilla lists, and
+     * Get{Grass,Foliage,Water}Color result events wrap every color return
+     * (base Biome + Mesa/Swamp overrides). BlockGrass' bonemeal flower path
+     * collapses to the biome-level weighted pick + canBlockStay + place. */
+    patch('nmwb_Biome__init_', [
+        ['        case 16:\n            ju_ArrayList_add($properties, var$2);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
+         '        case 16:\n            ju_ArrayList_add($properties, var$2);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $this.$modSpawnableLists = ju_HashMap__init_();\n            $this.$addDefaultFlowers();\n            return;', 2]
+    ]);
+    patch('nmwb_Biome_getSpawnableList', [
+        ['                default:\n                    return ju_Collections_EMPTY_LIST;',
+         '                default:\n                    if ($this.$modSpawnableLists === undefined || $this.$modSpawnableLists === null)\n                        $this.$modSpawnableLists = ju_HashMap__init_();\n                    if (!ju_HashMap_containsKey($this.$modSpawnableLists, $creatureType))\n                        ju_HashMap_put($this.$modSpawnableLists, $creatureType, ju_ArrayList__init_());\n                    return ju_HashMap_get($this.$modSpawnableLists, $creatureType);', 2]
+    ]);
+    patch('nmwb_Biome_getGrassColorAtPos', [
+        ['            var$4 = $tmp;\n            return nmw_ColorizerGrass_getGrassColor($d0, var$4);',
+         '            var$4 = $tmp;\n            var$2 = nmw_ColorizerGrass_getGrassColor($d0, var$4);\n            return bridge?.biomeColor($this, \'Grass\', var$2) ?? var$2;', 2]
+    ]);
+    patch('nmwb_Biome_getFoliageColorAtPos', [
+        ['            return nmw_ColorizerFoliage_foliageBuffer.data[var$8 << 8 | var$7];',
+         '            var$2 = nmw_ColorizerFoliage_foliageBuffer.data[var$8 << 8 | var$7];\n            return bridge?.biomeColor($this, \'Foliage\', var$2) ?? var$2;', 2]
+    ]);
+    patch('nmwb_Biome_getWaterColor', [
+        ['            return $this.$waterColor;',
+         '            return bridge?.biomeColor($this, \'Water\', $this.$waterColor) ?? $this.$waterColor;', 2]
+    ]);
+    patch('nmwb_BiomeMesa_getFoliageColorAtPos', [
+        ['            return 10387789;',
+         '            return bridge?.biomeColor($this, \'Foliage\', 10387789) ?? 10387789;', 2]
+    ]);
+    patch('nmwb_BiomeMesa_getGrassColorAtPos', [
+        ['            return 9470285;',
+         '            return bridge?.biomeColor($this, \'Grass\', 9470285) ?? 9470285;', 2]
+    ]);
+    patch('nmwb_BiomeSwamp_getGrassColorAtPos', [
+        ['            return nmwg_NoiseGeneratorPerlin_getValue(nmwb_Biome_GRASS_COLOR_NOISE, $pos.$x0 * 0.0225, $pos.$z0 * 0.0225) >= (-0.1) ? 6975545 : 5011004;',
+         '            $tmp = nmwg_NoiseGeneratorPerlin_getValue(nmwb_Biome_GRASS_COLOR_NOISE, $pos.$x0 * 0.0225, $pos.$z0 * 0.0225) >= (-0.1) ? 6975545 : 5011004;\n            return bridge?.biomeColor($this, \'Grass\', $tmp) ?? $tmp;', 2]
+    ]);
+    patch('nmwb_BiomeSwamp_getFoliageColorAtPos', [
+        ['            return 6975545;',
+         '            return bridge?.biomeColor($this, \'Foliage\', 6975545) ?? 6975545;', 2]
+    ]);
+    patch('nmwb_BiomeForest__init_', [
+        ['                    $this.$theBiomeDecorator.$treesPerChunk = (-999);\n                return;',
+         '                    $this.$theBiomeDecorator.$treesPerChunk = (-999);\n                if ($this.$type8 === nmwb_BiomeForest$Type_FLOWER)\n                    $this.$initFlowerForestFlowers();\n                return;', 3]
+    ]);
+    patch('nmb_BlockGrass_grow', [
+        ['        case 14:\n            $tmp = nmw_World_getBiome($worldIn, var$8);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            $ptr = 15;\n        case 15:\n            $tmp = $pos.$pickRandomFlower($rand, var$8);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $blockflower$enumflowertype = $tmp;\n            $blockflower = nmb_BlockFlower$EnumFlowerColor_getBlock($blockflower$enumflowertype.$blockType0);\n            $state = $blockflower.$defaultBlockState;\n            $ptr = 16;\n        case 16:\n            $tmp = nmb_BlockFlower_getTypeProperty($blockflower);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            $ptr = 17;\n        case 17:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_withProperty($state, $pos, $blockflower$enumflowertype);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $iblockstate = $tmp;\n            $ptr = 18;\n        case 18:\n            $tmp = nmb_BlockBush_canBlockStay($blockflower, $worldIn, var$8, $iblockstate);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$9 = $tmp;\n            if (var$9) {\n                var$9 = 3;\n                $ptr = 20;\n                continue main;\n            }\n            $i = $i + 1 | 0;\n            if ($i >= 128)\n                return;\n            $j = 0;\n            var$8 = $blockpos;\n            if ($j >= ($i / 16 | 0)) {\n                $ptr = 6;\n                continue main;\n            }\n            var$9 = 3;\n            $ptr = 1;\n            continue main;\n',
+         '        case 14:\n            $tmp = nmw_World_getBiome($worldIn, var$8);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            $pos.$plantFlower($worldIn, $rand, var$8);\n            $i = $i + 1 | 0;\n            if ($i >= 128)\n                return;\n            $j = 0;\n            var$8 = $blockpos;\n            if ($j >= ($i / 16 | 0)) {\n                $ptr = 6;\n                continue main;\n            }\n            var$9 = 3;\n            $ptr = 1;\n            continue main;\n        ', 2]
+    ]);
     return text;
 }
 
