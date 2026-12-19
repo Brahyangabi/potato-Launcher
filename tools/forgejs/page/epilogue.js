@@ -2331,6 +2331,32 @@
         return null;
       }
     };
+    /* Forge's Block.onPlantGrow: the soil hook trees fire after a successful
+     * plant. BlockGrass's override turns grass to dirt (what vanilla's tree
+     * setDirtAt did inline — and farmland, which setDirtAt also converted,
+     * deliberately keeps its farmland under Forge); mod blocks may attach
+     * $onPlantGrow. The state is fetched here so call sites stay on pooled
+     * vars; true means handled, undefined means the call site runs its vanilla
+     * setDirtAt fallback. */
+    C.onPlantGrow = function (world, pos, source) {
+      try {
+        var state = nmw_World_getBlockState(world, pos);
+        if ($rt_suspending()) return undefined;
+        var block = state && state.$block;
+        if (block && typeof block.$onPlantGrow === 'function') {
+          block.$onPlantGrow(state, world, pos, source);
+          return true;
+        }
+        if (block === nmi_Blocks_GRASS) {
+          nmw_World_setBlockState(world, pos, nmi_Blocks_DIRT.$defaultBlockState, 3);
+          if ($rt_suspending()) return undefined;
+        }
+        return true;
+      } catch (error) {
+        failure('onPlantGrow', error);
+        return undefined;
+      }
+    };
     /* LivingSpawn hooks the spawner calls: CheckSpawn carries the Result
      * verdict, returned as 0/1/2 (DEFAULT/ALLOW/DENY) so the call site can
      * keep vanilla's two spawn checks on DEFAULT and short-circuit on the
