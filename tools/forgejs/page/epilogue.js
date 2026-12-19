@@ -6787,6 +6787,20 @@
   nmb_Block.prototype.$isReplaceableOreGen = function ($state, $world, $pos, $target) {
     return !!($target && $target.$apply($state));
   };
+  /* Forge WorldBorder.removeListener — WorldServerMulti.saveLevel already
+   * unlinks its border listener inline (the client lacked this method);
+   * expose the same removal to world code and mods that add listeners. */
+  nmwb_WorldBorder.prototype.removeListener = function ($listener) {
+    var $listeners = this.$listeners1;
+    if (!$listeners) return;
+    var $arr = $listeners.$array1.data;
+    for (var $k = 0; $k < $listeners.$size0; $k++) {
+      if ($arr[$k] === $listener) {
+        ju_ArrayList_remove($listeners, $k);
+        return;
+      }
+    }
+  };
   /* ChunkCache implements IBlockAccess.isSideSolid with the same bounds
    * discipline as its other reads: out-of-height or outside the cached
    * region falls back to the caller's default instead of touching the
