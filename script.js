@@ -700,6 +700,91 @@ function forgeJsWorldCallSites(text) {
         'function nmw_WorldServerMulti_saveLevel($this) {}',
         'function nmw_WorldServerMulti_saveLevel($this) {\n        var $border, $listeners, $arr, $k;\n        if ($this.$borderListener !== null && $this.$borderListener !== undefined && $this.$delegate !== null) {\n            $border = $this.$delegate.$worldBorder;\n            if ($border !== null) {\n                $listeners = $border.$listeners1;\n                $arr = $listeners.$array1.data;\n                for ($k = 0; $k < $listeners.$size0; $k++) {\n                    if ($arr[$k] === $this.$borderListener) {\n                        ju_ArrayList_remove($listeners, $k);\n                        break;\n                    }\n                }\n            }\n        }\n        $this.$borderListener = null;\n    }'
     ]]);
+    /* TerrainGen.decorate gates: the decorator's dispatch chain is gated
+     * at every copy (one path executes per chunk; the genDecorations
+     * window's allow-cache dedupes per kind), and biome-subclass features
+     * are gated at their entry so a canceled event also skips the random
+     * draws Forge skips. Jungle's nextInt(0) height crash is clamped. */
+    patch('nmwb_BiomeDecorator_genDecorations', [
+        ['if ($i < $this.$sandPerChunk2) {',
+         'if ($i < $this.$sandPerChunk2 && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'SAND\') !== false) {', 3],
+        ['if ($i1 < $this.$clayPerChunk) {',
+         'if ($i1 < $this.$clayPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'CLAY\') !== false) {', 4],
+        ['if ($j1 < $this.$sandPerChunk) {',
+         'if ($j1 < $this.$sandPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'SAND_PASS2\') !== false) {', 5],
+        ['if ($j2 < $k1) {',
+         'if ($j2 < $k1 && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'TREE\') !== false) {', 7],
+        ['if ($k2 < $this.$bigMushroomsPerChunk) {',
+         'if ($k2 < $this.$bigMushroomsPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'BIG_SHROOM\') !== false) {', 8],
+        ['if ($l2 < $this.$flowersPerChunk) {',
+         'if ($l2 < $this.$flowersPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'FLOWERS\') !== false) {', 11],
+        ['if ($i3 < $this.$grassPerChunk) {',
+         'if ($i3 < $this.$grassPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'GRASS\') !== false) {', 13],
+        ['if ($j3 < $this.$deadBushPerChunk) {',
+         'if ($j3 < $this.$deadBushPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'DEAD_BUSH\') !== false) {', 15],
+        ['if ($k3 < $this.$waterlilyPerChunk) {',
+         'if ($k3 < $this.$waterlilyPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'LILYPAD\') !== false) {', 17],
+        ['if ($l3 >= $this.$mushroomsPerChunk) {',
+         'if ($l3 >= $this.$mushroomsPerChunk || bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'SHROOM\') === false) {', 20],
+        ['if ($k4 < $this.$reedsPerChunk) {',
+         'if ($k4 < $this.$reedsPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'REED\') !== false) {', 6],
+        ['if ($j5 < $this.$cactiPerChunk) {',
+         'if ($j5 < $this.$cactiPerChunk && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'CACTUS\') !== false) {', 6],
+        ['if (!$k7) {\n                $k7 = 16;\n                $ptr = 84;',
+         'if (!$k7 && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'PUMPKIN\') !== false) {\n                $k7 = 16;\n                $ptr = 84;', 2],
+        ['if ($k5 < 50) {',
+         'if ($k5 < 50 && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'LAKE_WATER\') !== false) {', 8],
+        ['if ($l5 < 20) {',
+         'if ($l5 < 20 && bridge?.canDecorate($worldIn, $random, $this.$chunkPos, \'LAKE_LAVA\') !== false) {', 6]
+    ]);
+    patch('nmwb_BiomeSavanna_decorate', [
+        ['$i = 0;\n            if ($i >= 7) {\n                $ptr = 2;',
+         '$i = 0;\n            if ($i >= 7 || bridge?.canDecorate($worldIn, $rand, $pos, \'GRASS\') === false) {\n                $ptr = 2;', 2]
+    ]);
+    patch('nmwb_BiomeSnow_decorate', [
+        ['if ($this.$superIcy) {',
+         'if ($this.$superIcy && bridge?.canDecorate($worldIn, $rand, $pos, \'ICE\') !== false) {', 2]
+    ]);
+    patch('nmwb_BiomeJungle_decorate', [
+        ['$k = $worldgenvines.$y0 * 2 | 0;\n            $ptr = 5;',
+         '$k = $worldgenvines.$y0 * 2 | 0;\n            if ($k < 1) $k = 1;\n            $ptr = 5;', 2],
+        ['$k = $tmp;\n            nmwgf_WorldGenerator__init_(new nmwgf_WorldGenMelon);',
+         '$k = $tmp;\n            if (bridge?.canDecorate($worldIn, $rand, $pos, \'PUMPKIN\') === false) {\n                nmwgf_WorldGenerator__init_(new nmwgf_WorldGenVines);\n                $j1 = 0;\n                if ($j1 >= 50 || bridge?.canDecorate($worldIn, $rand, $pos, \'GRASS\') === false)\n                    return;\n                $j = 16;\n                $ptr = 14;\n                continue main;\n            }\n            nmwgf_WorldGenerator__init_(new nmwgf_WorldGenMelon);', 2],
+        ['nmwgf_WorldGenerator__init_(new nmwgf_WorldGenVines);\n            $j1 = 0;\n            if ($j1 >= 50)\n                return;',
+         'nmwgf_WorldGenerator__init_(new nmwgf_WorldGenVines);\n            $j1 = 0;\n            if ($j1 >= 50 || bridge?.canDecorate($worldIn, $rand, $pos, \'GRASS\') === false)\n                return;', 5]
+    ]);
+    patch('nmwb_BiomeDesert_decorate', [
+        ['$i = 16;\n            $ptr = 4;',
+         'if (bridge?.canDecorate($worldIn, $rand, $pos, \'DESERT_WELL\') === false) {\n                $i = 64;\n                $ptr = 3;\n                continue main;\n            }\n            $i = 16;\n            $ptr = 4;', 2],
+        ['if ($i)\n                return;',
+         'if ($i || bridge?.canDecorate($worldIn, $rand, $pos, \'FOSSIL\') === false)\n                return;', 2]
+    ]);
+    patch('nmwb_BiomeSwamp_decorate', [
+        ['if (var$4)\n                return;',
+         'if (var$4 || bridge?.canDecorate($worldIn, $rand, $pos, \'FOSSIL\') === false)\n                return;', 2]
+    ]);
+    patch('nmwb_BiomeTaiga_decorate', [
+        ['$i = 3;\n            $ptr = 1;',
+         'if (bridge?.canDecorate($worldIn, $rand, $pos, \'ROCK\') === false) {\n                $ptr = 2;\n                continue main;\n            }\n            $i = 3;\n            $ptr = 1;', 2],
+        ['$i1 = 0;\n            if ($i1 >= 7) {\n                $ptr = 7;',
+         '$i1 = 0;\n            if ($i1 >= 7 || bridge?.canDecorate($worldIn, $rand, $pos, \'FLOWERS\') === false) {\n                $ptr = 7;', 2]
+    ]);
+    patch('nmwb_BiomePlains_decorate', [
+        ['$i = 0;\n                if ($i < 7) {\n                    $j = 16;',
+         '$i = 0;\n                if ($i < 7 && bridge?.canDecorate($worldIn, $rand, $pos, \'GRASS\') !== false) {\n                    $j = 16;', 2],
+        ['$i1 = 0;\n                if ($i1 < 10) {\n                    $i = 16;',
+         '$i1 = 0;\n                if ($i1 < 10 && bridge?.canDecorate($worldIn, $rand, $pos, \'FLOWERS\') !== false) {\n                    $i = 16;', 3]
+    ]);
+    patch('nmwb_BiomeForest_decorate', [
+        ['case 1:\n            $tmp = nle_EaglercraftRandom_nextInt($rand, $i);',
+         'case 1:\n            if (bridge?.canDecorate($worldIn, $rand, $pos, \'FLOWERS\') === false) {\n                $ptr = 4;\n                continue main;\n            }\n            $tmp = nle_EaglercraftRandom_nextInt($rand, $i);', 2]
+    ]);
+    patch('nmwb_BiomeForest_addMushrooms', [
+        ['$worldgenbigmushroom = nmwgf_WorldGenBigMushroom__init_2();\n            $ptr = 7;\n            continue main;',
+         'if (bridge?.canDecorate($p_185379_1_, $p_185379_2_, $p_185379_3_, \'BIG_SHROOM\') === false) {\n                $ptr = 5;\n                continue main;\n            }\n            $worldgenbigmushroom = nmwgf_WorldGenBigMushroom__init_2();\n            $ptr = 7;\n            continue main;', 2],
+        ['case 5:\n            $tmp = $this.$genBigTreeChance($p_185379_2_);',
+         'case 5:\n            if (bridge?.canDecorate($p_185379_1_, $p_185379_2_, $p_185379_3_, \'TREE\') === false) {\n                $j = $j + 1 | 0;\n                while (true) {\n                    if ($j < 4) {\n                        $k = (($i * 4 | 0) + 1 | 0) + 8 | 0;\n                        var$7 = 3;\n                        $ptr = 1;\n                        continue main;\n                    }\n                    $i = $i + 1 | 0;\n                    if ($i >= 4)\n                        break;\n                    $j = 0;\n                }\n                return;\n            }\n            $tmp = $this.$genBigTreeChance($p_185379_2_);', 2]
+    ]);
     return text;
 }
 

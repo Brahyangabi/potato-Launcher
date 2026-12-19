@@ -457,6 +457,29 @@
     }
     if (typeof nmwb_BiomeDecorator_genStandardOre1 === 'function') nmwb_BiomeDecorator_genStandardOre1 = standardOre(nmwb_BiomeDecorator_genStandardOre1);
     if (typeof nmwb_BiomeDecorator_genStandardOre2 === 'function') nmwb_BiomeDecorator_genStandardOre2 = standardOre(nmwb_BiomeDecorator_genStandardOre2);
+    /* Per-feature TerrainGen.decorate gate for call sites the WorldGen
+     * wrappers cannot see: biome-subclass features that run outside the
+     * genDecorations window, and decorator dispatches that skip whole loops.
+     * Inside the window the shared allow-cache keeps one event per kind per
+     * chunk; a resume re-entry returns the prior decision instead of
+     * re-posting. No bridge or a remote world stays on the vanilla path. */
+    bridge.canDecorate = function (world, rand, pos, kind) {
+      if ($rt_resuming()) return true;
+      if (!runtime || !world || world.$isRemote) return true;
+      try {
+        var state = decorationThreads.get($rt_nativeThread());
+        var active = state && state.world === world ? state : null;
+        if (active && kind in active.allow) return active.allow[kind];
+        var origin = active ? active.pos : pos;
+        var chunk = active ? active.chunk : nmum_ChunkPos__init_1(pos.$x0 >> 4, pos.$z0 >> 4);
+        var allowed = runtime.nativeDecoration(world, rand, origin, chunk, pos, kind);
+        if (active) active.allow[kind] = allowed;
+        return allowed;
+      } catch (error) {
+        global.console.error('[forgejs] decorate gate failed', error);
+        return true;
+      }
+    };
     if (typeof nmb_BlockSapling_generateTree === 'function') {
       var growTree = nmb_BlockSapling_generateTree;
       nmb_BlockSapling_generateTree = function (block, world, pos, state, rand) {
