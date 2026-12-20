@@ -2613,6 +2613,51 @@
         return undefined;
       }
     };
+    /* PlayerDropsEvent — runs after the death-drop capture window: a
+     * canceled post destroys the captured items, otherwise they are
+     * re-spawned through dropItemAndGetStack like ForgeEventFactory.
+     * On failure returns undefined so the call site falls back to the
+     * vanilla re-spawn loop (items are never lost). */
+    C.onPlayerDrops = function (player, cause, drops, recentlyHit) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerDropsEvent', {
+          entity: player, source: cause, drops: drops, recentlyHit: recentlyHit ? true : false
+        });
+        if (runtime.bus.postFromClient(event)) return 0;
+        for (var i = 0; i < drops.length; i++) {
+          player.$dropItemAndGetStack(drops[i]);
+        }
+        return 0;
+      } catch (error) {
+        failure('PlayerDropsEvent', error);
+        return undefined;
+      }
+    };
+    /* ItemTossEvent — ForgeHooks.onPlayerTossEvent: the toss runs with
+     * captureDrops on (so nothing spawns yet), the event may cancel it
+     * (return null), otherwise the EntityItem is spawned server-side.
+     * Returns undefined when the event class is missing so the call site
+     * keeps the vanilla dropItem path. */
+    C.onPlayerToss = function (player, item, includeName) {
+      try {
+        player.$captureDrops = 1;
+        player.$capturedDrops = [];
+        var ret = player.$dropItem(item, 0, includeName ? 1 : 0);
+        player.$captureDrops = 0;
+        player.$capturedDrops = [];
+        if (ret === undefined || ret === null) return null;
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.item.ItemTossEvent', {
+          entity: player, entityItem: ret
+        });
+        if (runtime.bus.postFromClient(event)) return null;
+        var drop = typeof event.getEntityItem === 'function' ? event.getEntityItem() : event.$entityItem;
+        if (!player.$world0.$isRemote) player.$world0.$spawnEntityInWorld(drop);
+        return drop;
+      } catch (error) {
+        failure('ItemTossEvent', error);
+        return undefined;
+      }
+    };
     /* WorldTypeEvent.InitBiomeGens — the payload copies the incoming
      * GenLayer[] and a mod may swap in replacements; the result is handed
      * back in the array shape the ctor unpacks (.data indexing). */

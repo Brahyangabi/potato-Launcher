@@ -1384,6 +1384,22 @@ function forgeJsEntityCallSites(text) {
          '        case 0:\n            if ($this.$persistenceRequired) {\n                $this.$entityAge = 0;\n                return;\n            }\n            if (($this.$entityAge & 31) === 31) {\n                $tmp = forgejsWorldBridge()?.canEntityDespawn($this);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($tmp === \'DENY\') {\n                    $this.$entityAge = 0;\n                    return;\n                }\n                if ($tmp === \'ALLOW\') {\n                    $this.$setDead();\n                    if ($rt_suspending()) {\n                        break main;\n                    }\n                    return;\n                }\n            }\n            $entity = $this.$world0;']
     ]);
 
+    /* batch7: captureDrops machinery + PlayerDropsEvent + ItemTossEvent.
+     * onDeath opens a capture window (fresh array at motionY), the join at
+     * case14 closes it: bridge present -> C.onPlayerDrops (event + respawn,
+     * canceled destroys), bridge missing -> local while-pop respawn so
+     * items are never lost. dropItemAndGetStack gains the capture branch
+     * (captureDrops set -> queue instead of spawn). ItemToss rides
+     * dropItem0 (func_71040_bB) and dropItem1 (func_71019_a) through
+     * C.onPlayerToss, which emulates ForgeHooks (capture around dropItem,
+     * event, spawn). onDroppedByPlayer gate skipped (mod-Item method,
+     * EQUIV-true). */
+    patch('nmep_EntityPlayer_onDeath', [['$this.$motionY = 0.10000000149011612;\n            var$7 = $rt_s(3581);', '$this.$motionY = 0.10000000149011612;\n            $this.$captureDrops = 1;\n            $this.$capturedDrops = [];\n            var$7 = $rt_s(3581);', 2]]);
+    patch('nmep_EntityPlayer_onDeath', [['case 14:\n            nms_StatList_$callClinit();', 'case 14:\n            if ($this.$captureDrops) {\n                $this.$captureDrops = 0;\n                $tmp = forgejsWorldBridge()?.onPlayerDrops($this, $cause, $this.$capturedDrops, $this.$recentlyHit > 0);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($tmp !== undefined) {\n                    $this.$capturedDrops = [];\n                }\n            }\n            while ($this.$capturedDrops && $this.$capturedDrops.length) {\n                $tmp = $this.$dropItemAndGetStack($this.$capturedDrops.pop());\n                if ($rt_suspending()) {\n                    break main;\n                }\n            }\n            nms_StatList_$callClinit();', 2]]);
+    patch('nmep_EntityPlayer_dropItemAndGetStack', [['case 0:\n            var$2 = $this.$world0;', 'case 0:\n            if ($this.$captureDrops) {\n                if ($this.$capturedDrops === undefined || $this.$capturedDrops === null)\n                    $this.$capturedDrops = [];\n                $this.$capturedDrops.push($p_184816_1_);\n                $tmp = nmei_EntityItem_getEntityItem($p_184816_1_);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                return $tmp;\n            }\n            var$2 = $this.$world0;', 2]]);
+    patch('nmep_EntityPlayer_dropItem0', [['case 4:\n            $tmp = nmep_EntityPlayer_dropItem($this, var$2, $dropAll, var$3);', 'case 4:\n            $tmp = forgejsWorldBridge()?.onPlayerToss($this, var$2, 1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp === undefined)\n                $tmp = nmep_EntityPlayer_dropItem($this, var$2, $dropAll, var$3);\n            if ($rt_suspending()) {\n                break main;\n            }', 2]]);
+    patch('nmep_EntityPlayer_dropItem1', [['case 1:\n            $tmp = nmep_EntityPlayer_dropItem($this, $itemStackIn, var$3, $unused);', 'case 1:\n            $tmp = forgejsWorldBridge()?.onPlayerToss($this, $itemStackIn, 0);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp === undefined)\n                $tmp = nmep_EntityPlayer_dropItem($this, $itemStackIn, var$3, $unused);\n            if ($rt_suspending()) {\n                break main;\n            }', 2]]);
+
     /* batch6: EntityItem surface — lifespan field plumbing (init 6000,
      * NBT Lifespan r/w; getEntityLifespan absent client-side keeps 6000),
      * ItemExpireEvent at the age roll, EntityItemPickupEvent gate in
