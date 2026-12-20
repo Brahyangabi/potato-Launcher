@@ -2606,6 +2606,35 @@
     C.travelToDimension = function (entity, dimension) {
       return !canceled('net.minecraftforge.event.entity.EntityTravelToDimensionEvent', { entity: entity, dimension: dimension });
     };
+    /* batch24: ITeleporter.isVanilla for the changeDimension hardcode gates.
+     * Probes both realms ($isVanilla on the payload Teleporter, isVanilla on
+     * a jar ITeleporter); an unanswerable target reads as vanilla so the
+     * default (bridge-less) flow matches Forge's own teleporter. */
+    C.isVanillaTeleporter = function (teleporter) {
+      try {
+        if (!teleporter) return true;
+        var fn = typeof teleporter.$isVanilla === 'function' ? teleporter.$isVanilla
+          : (typeof teleporter.isVanilla === 'function' ? teleporter.isVanilla : null);
+        return fn ? !!fn.call(teleporter) : true;
+      } catch (error) { failure('isVanillaTeleporter', error); return true; }
+    };
+    /* batch24: origin/destination movement-factor ratio for changeDimension's
+     * coordinate scaling (Forge's moveFactor line). Probes both provider
+     * realms; a missing factor or a broken provider reads as 1.0, which is
+     * Forge's overworld default. Non-suspending (pure double reads). */
+    C.dimensionMoveFactor = function (from, to) {
+      var factor = function (world) {
+        var provider = world && (world.$provider || world.provider);
+        if (!provider) return 1.0;
+        var fn = typeof provider.$getMovementFactor === 'function' ? provider.$getMovementFactor
+          : (typeof provider.getMovementFactor === 'function' ? provider.getMovementFactor : null);
+        var value = fn ? fn.call(provider) : 1.0;
+        return value > 0 ? value : 1.0;
+      };
+      try {
+        return factor(from) / factor(to);
+      } catch (error) { failure('dimensionMoveFactor', error); return 1.0; }
+    };
     /* PlayerSleepInBedEvent — a listener may answer with a SleepResult that
      * replaces the sleep attempt; null/undefined keeps the vanilla flow. */
     C.onPlayerSleepInBed = function (player, pos) {
@@ -7870,6 +7899,26 @@
    * vanilla command-block/inventory paths; a mod cart overrides it to expose a
    * comparator level. Non-suspending by contract (pure int read). */
   nmei_EntityMinecart.prototype.$getComparatorLevel = function () { return -1; };
+
+  /* batch24: ITeleporter surface. Teleporter.placeEntity (Forge
+   * Teleporter.java.patch :431) routes players to the player-specific
+   * placement and everything else to the generic one - the decoded Teleporter
+   * merged both bodies into placeInExistingPortal (the only placement fn it
+   * ships), so both branches run that; a jar teleporter overrides placeEntity
+   * and keeps the split. isVanilla answers true for the payload Teleporter so
+   * changeDimension's vanilla hardcodes keep firing; jar ITeleporter
+   * implementations inherit the interface default (getClass() == Teleporter
+   * class) on their own side. Placement suspends (portal block writes), so
+   * call sites must carry a suspend check. */
+  nmw_Teleporter.prototype.$placeEntity = function (world, entity, yaw) {
+    nmw_Teleporter_placeInExistingPortal(this, entity, yaw);
+  };
+  nmw_Teleporter.prototype.$isVanilla = function () { return true; };
+  /* Forge's WorldProvider.getMovementFactor (WorldProvider.java.patch :112):
+   * overworld 1, nether 8 - the changeDimension coordinate scaling multiplies
+   * by origin/destination. Pure double read, non-suspending. */
+  nmw_WorldProvider.prototype.$getMovementFactor = function () { return 1.0; };
+  nmw_WorldProviderHell.prototype.$getMovementFactor = function () { return 8.0; };
   nmb_BlockRedstoneComparator.prototype.$getWeakChanges = function ($world, $pos) { return true; };
   nmb_BlockRedstoneComparator.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {
     var $ptr, $tmp, $state, $state2;
