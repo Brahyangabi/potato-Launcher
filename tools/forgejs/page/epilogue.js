@@ -8025,6 +8025,19 @@
    * used onBlockHarvested + setBlockToAir directly, which this preserves.
    * willHarvest only matters to overrides; the default ignores it. The call
    * site in tryHarvestBlock suspends on this, so payload calls may suspend. */
+  /* Forge PlayerInteractionManager.getBlockReachDistance / setBlockReachDistance
+   * (PlayerInteractionManager.java.patch @@453). The payload stripped the
+   * EntityPlayer REACH_DISTANCE attribute, so the value lives on the manager
+   * instance with vanilla's 5.0 default; attribute modifiers cannot apply
+   * (noted deviation). */
+  if (typeof nmsm_PlayerInteractionManager === 'function' && nmsm_PlayerInteractionManager.prototype) {
+    nmsm_PlayerInteractionManager.prototype.$getBlockReachDistance = function () {
+      return typeof this.$blockReachDistance === 'number' ? this.$blockReachDistance : 5.0;
+    };
+    nmsm_PlayerInteractionManager.prototype.$setBlockReachDistance = function (distance) {
+      this.$blockReachDistance = distance;
+    };
+  }
   if (typeof nmb_Block === 'function' && nmb_Block.prototype) {
     /* Forge Block.isAir (Block.java.patch): state.getMaterial() == Material.AIR.
      * Sync body (getMaterial is a plain field read) so call sites may use it
