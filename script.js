@@ -399,6 +399,21 @@ function forgeJsGuiCallSites(text) {
         '$this.$actionPerformed($guibutton);\n            if ($rt_suspending()) {\n                break main;\n            }',
         '$this.$actionPerformed($guibutton);\n            if ($rt_suspending()) {\n                break main;\n            }\n            ' + bridge + '?.afterGuiAction?.($this, $guibutton);'
     ]]);
+    /* batch10: GuiScreen remainder. ClientChatEvent runs at
+     * sendChatMessage0 entry before the addToChat split: canceled (empty
+     * string) drops the message, a rewritten string replaces it; the
+     * ClientCommandHandler dispatch line is skipped (no client command
+     * infra, vanilla fall-through). getItemToolTip gains the guarded
+     * getForgeRarity override for the first-line color. */
+    patch('nmcg_GuiScreen_sendChatMessage0', [[
+        '        case 0:\n            if (!$addToChat) {',
+        '        case 0:\n            if (window.forgejsClient?.onClientSendMessage) {\n                $tmp = window.forgejsClient.onClientSendMessage($msg);\n                if (typeof $tmp === \'string\') {\n                    if ($tmp === \'\')\n                        return;\n                    $msg = $tmp;\n                }\n            }\n            if (!$addToChat) {'
+    ]]);
+    patch('nmcg_GuiScreen_func_191927_a', [[
+        '            var$3 = $tmp;\n            var$3 = var$3.$rarityColor;',
+        '            var$3 = $tmp;\n            $tmp = nmi_ItemStack_getItem($p_191927_1_);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (typeof $tmp.$getForgeRarity === \'function\') {\n                $tmp = $tmp.$getForgeRarity($p_191927_1_);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($tmp !== undefined && $tmp !== null)\n                    var$3 = $tmp;\n            }\n            var$3 = var$3.$rarityColor;'
+    ]]);
+
     /* Forge's Minecraft.displayGuiScreen patch: GuiOpenEvent is posted after
      * the null->MainMenu/GameOver substitution and before the old screen is
      * closed. The native early close is removed and re-added at every

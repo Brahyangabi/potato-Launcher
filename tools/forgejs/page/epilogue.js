@@ -3715,6 +3715,23 @@
     C.afterGuiAction = function (screen, button) {
       if (screen.$mc1?.$currentScreen === screen) action('Post', screen, button);
     };
+    /* ClientChatEvent: canceled -> '' drops the message, otherwise the
+     * (possibly rewritten) message replaces the outgoing text. */
+    C.onClientSendMessage = function (message) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.ClientChatEvent', { message: message });
+        if (runtime.bus.postFromClient(event)) return '';
+        var out = typeof event.getMessage === 'function' ? event.getMessage() : event.$message;
+        return typeof out === 'string' ? out : message;
+      } catch (error) {
+        var report = window.__forgejsRun;
+        if (report) {
+          report.guiEventErrors = report.guiEventErrors || {};
+          report.guiEventErrors.ClientChatEvent = String((error && error.message) || error);
+        }
+        return undefined;
+      }
+    };
     C.beforeGuiShow = function (game, screen) {
       var event;
       try {
@@ -3730,19 +3747,26 @@
         return screen;
       }
     };
-    function input(original, type, screenOf) {
+    function input(original, type, screenOf, handledKey) {
       var native = lifecycle(original, null, function (_, args) {
         var screen = screenOf(args);
+        /* Forge: a listener may set keyHandled/mouseHandled during the
+         * input pass to suppress this Post (the fields are Forge-added, so
+         * undefined keeps vanilla behavior). */
+        if (handledKey && screen[handledKey]) return;
         if (screen.$mc1 && screen.$mc1.$currentScreen === screen) post(type + '$Post', { gui: screen });
       });
       return function () {
         var screen = screenOf(arguments);
-        if (!$rt_resuming() && post(type + '$Pre', { gui: screen })) return;
+        if (!$rt_resuming()) {
+          if (handledKey) screen[handledKey] = false;
+          if (post(type + '$Pre', { gui: screen })) return;
+        }
         return native.apply(this, arguments);
       };
     }
     var keyboard = C.wrap('nmcg_GuiScreen_handleKeyboardInput', function (original) {
-      return input(original, 'KeyboardInputEvent', function (args) { return args[0]; });
+      return input(original, 'KeyboardInputEvent', function (args) { return args[0]; }, 'keyHandled');
     });
     var init = C.wrap('nmcg_GuiScreen_setWorldAndResolution', function (original) {
       return lifecycle(original, function (screen) {
@@ -3762,7 +3786,7 @@
             return draw(x, y, ticks, canceled);
           };
           if (typeof screen.$handleMouseInput === 'function') {
-            screen.$handleMouseInput = input(screen.$handleMouseInput, 'MouseInputEvent', function () { return screen; });
+            screen.$handleMouseInput = input(screen.$handleMouseInput, 'MouseInputEvent', function () { return screen; }, 'mouseHandled');
           }
           wrapped.add(screen);
         }
