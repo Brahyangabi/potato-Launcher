@@ -7957,6 +7957,18 @@
    * willHarvest only matters to overrides; the default ignores it. The call
    * site in tryHarvestBlock suspends on this, so payload calls may suspend. */
   if (typeof nmb_Block === 'function' && nmb_Block.prototype) {
+    /* Forge Block.isAir (Block.java.patch): state.getMaterial() == Material.AIR.
+     * Sync body (getMaterial is a plain field read) so call sites may use it
+     * inside guards or straight-line code; returns 1/0 for the payload's int. */
+    nmb_Block.prototype.$isAir = function (state, world, pos) {
+      try {
+        nmbm_Material_$callClinit();
+        if ($rt_suspending()) return 0;
+        var s = state && state.$block ? state : this;
+        if (!s || !s.$block) return 0;
+        return s.$block.$blockMaterial === nmbm_Material_AIR ? 1 : 0;
+      } catch (e) { return 0; }
+    };
     nmb_Block.prototype.$removedByPlayer = function (state, world, pos, player, willHarvest) {
       if (typeof this.$onBlockHarvested === 'function')
         this.$onBlockHarvested(world, pos, state, player);

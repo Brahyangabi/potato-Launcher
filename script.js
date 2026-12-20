@@ -1559,6 +1559,24 @@ patch('nmw_World_getNearestAttackablePlayer0', [        ['            $maxYDista
         ["            if ($flag1 && $flag) {\n                $block = $iblockstate.$block;\n                $itemstack = $this.$theWorld1;\n                var$6 = $this.$thisPlayerMP;\n                $ptr = 27;\n                continue main;\n            }\n                        if (!nmsm_PlayerInteractionManager_isCreative($this) && $flag1 && $exp > 0) {\n                nmb_Block_dropXpOnBlockBreak($iblockstate.$block, $this.$theWorld1, $pos, $exp);\n                if ($rt_suspending()) {\n                    break main;\n                }\n            }\n            return $flag1;", "            $itemstack = $this.$theWorld1;\n            $ptr = 11;\n            continue main;", 2],
         ["        case 24:\n            $tmp = nmep_EntityPlayer_canHarvestBlock($itemstack, $iblockstate);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = $tmp;\n            $ptr = 25;", "        case 24:\n            $tmp = $iblockstate.$block.$canHarvestBlock($iblockstate, $this.$theWorld1, $pos, $this.$thisPlayerMP);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = $tmp;\n            $ptr = 25;"],
         ["        case 1:\n            $tmp = nmw_World_getBlockState($iblockstate, $pos);", "        case 1:\n            $tmp = nme_EntityLivingBase_getHeldItemMainhand($this.$thisPlayerMP);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = nmi_ItemStack_func_190926_b($tmp);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (!$flag) {\n                $itemstack = $tmp;\n                $tmp = nmi_ItemStack_getItem($itemstack);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if (typeof $tmp.$onBlockStartBreak === 'function') {\n                    $flag = $tmp.$onBlockStartBreak($itemstack, $pos, $this.$thisPlayerMP);\n                    if ($rt_suspending()) {\n                        break main;\n                    }\n                    if ($flag)\n                        return 0;\n                }\n            }\n            $tmp = nmw_World_getBlockState($iblockstate, $pos);"]]);
+    patch('nmep_EntityPlayerMP_onUpdate', [
+        ['        case 2:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_getMaterial($iterator);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$4 = $tmp;\n            $ptr = 3;\n',
+         '        case 2:\n            $tmp = $iterator.$block.$isAir($iterator, $entity.$theWorld1, var$4);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$4 = $tmp;\n            $ptr = 3;\n'],
+        ['            if (var$4 !== nmbm_Material_AIR) {',
+         '            if (!var$4) {'],
+        ['        case 5:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_getMaterial($iterator);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$4 = $tmp;\n            $ptr = 6;\n',
+         '        case 5:\n            $tmp = $iterator.$block.$isAir($iterator, $entity.$theWorld1, var$4);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$4 = $tmp;\n            $ptr = 6;\n'],
+        ['            if (var$4 === nmbm_Material_AIR) {',
+         '            if (var$4) {'],
+        ['            var$6 = $entity.$delayedDestroyPos;\n            $ptr = 9;',
+         '            var$6 = $entity.$destroyPos;\n            $ptr = 9;']
+]);
+    patch('nmn_NetHandlerPlayServer_processPlayerDigging', [
+        ['        case 22:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_getMaterial($itemstack);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$7 = $tmp;\n            $ptr = 23;\n',
+         '        case 22:\n            $tmp = $itemstack.$block.$isAir($itemstack, $worldserver.$theWorld1, $blockpos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$7 = $tmp;\n            $ptr = 23;\n'],
+        ['            if (var$7 === nmbm_Material_AIR) {',
+         '            if (var$7) {']
+]);
     patch('nmb_BlockOre_dropBlockAsItemWithChance', [['            nmb_Block_dropXpOnBlockBreak($this, $worldIn, $pos, $i);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
         '            return;']]);
     patch('nmb_BlockRedstoneOre_dropBlockAsItemWithChance', [['            nmb_Block_dropXpOnBlockBreak($this, $worldIn, $pos, $i);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
