@@ -485,10 +485,12 @@ group('the real client carries every native call site Forge patches', () => {
     nativeCount('$kbBridge.onLivingKnockBack') === 1,
     [nativeCount('forgejsEntityBridge()?.onLivingAttack'), nativeCount('$healBridge.onLivingHeal'),
       nativeCount('$fallBridge.onLivingFall'), nativeCount('$kbBridge.onLivingKnockBack')].join('/'));
+  /* hurt/damage post from both damageEntity paths: EntityLivingBase's and the
+   * player's own override (Forge patches each), so those two count 2. */
   check('entity hooks: death, hurt, damage, update and jump',
     nativeCount('forgejsEntityBridge()?.onLivingDeath') === 1 &&
-    nativeCount('$hurtBridge.onLivingHurt') === 1 &&
-    nativeCount('$damageBridge.onLivingDamage') === 1 &&
+    nativeCount('$hurtBridge.onLivingHurt') === 2 &&
+    nativeCount('$damageBridge.onLivingDamage') === 2 &&
     nativeCount('forgejsEntityBridge()?.onLivingUpdate') === 1 &&
     nativeCount('forgejsEntityBridge()?.onLivingJump') === 1,
     [nativeCount('forgejsEntityBridge()?.onLivingDeath'), nativeCount('$hurtBridge.onLivingHurt'),

@@ -2790,6 +2790,65 @@
         entity: entity, slot: slot, from: from, to: to
       });
     };
+
+    /* PlayerTickEvent: posted at EntityPlayer tick entry / exit (non-cancelable). */
+    C.firePlayerTick = function (phase, player) {
+        try {
+            var TICK = 'net.minecraftforge.fml.common.gameevent.TickEvent$';
+            return runtime.bus.postFromClient(runtime.makeEvent(TICK + 'PlayerTickEvent', {
+                type: runtime.ENUMS[TICK + 'Type'].PLAYER,
+                side: runtime.SIDE.CLIENT,
+                phase: runtime.ENUMS[TICK + 'Phase'][phase],
+                player: player
+            }));
+        } catch (error) {
+            failure('PlayerTickEvent', error);
+            return false;
+        }
+    };
+    /* PlayerDestroyItemEvent: posted just before the stack is destroyed. */
+    C.onPlayerDestroyItem = function (player, stack, hand) {
+        return canceled('net.minecraftforge.event.entity.player.PlayerDestroyItemEvent', {
+            entity: player, original: stack, hand: hand
+        });
+    };
+    /* EntityInteractSpecific first, then EntityInteract; returns the
+     * cancellation result when either event cancels, null to proceed. */
+    C.onInteractEntity = function (player, entity, hand) {
+        try {
+            var pass = {
+                entity: player, player: player, hand: hand, face: null,
+                pos: entity ? nmum_BlockPos__init_0(entity.$posX, entity.$posY, entity.$posZ) : null,
+                target: entity, local: null,
+                cancellation: typeof nmu_EnumActionResult_PASS !== 'undefined' ? nmu_EnumActionResult_PASS : null
+            };
+            var specific = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerInteractEvent$EntityInteractSpecific', pass);
+            if (runtime.bus.postFromClient(specific))
+                return typeof specific.getCancellationResult === 'function' ? specific.getCancellationResult() : specific.cancellation;
+            var interact = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerInteractEvent$EntityInteract', pass);
+            if (runtime.bus.postFromClient(interact))
+                return typeof interact.getCancellationResult === 'function' ? interact.getCancellationResult() : interact.cancellation;
+            return null;
+        } catch (error) {
+            failure('EntityInteract', error);
+            return null;
+        }
+    };
+    /* PlayerEvent$NameFormat: returns the replacement username, or undefined
+     * so the call site keeps the vanilla string. */
+    C.getPlayerDisplayName = function (player, username) {
+        try {
+            var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerEvent$NameFormat', {
+                entity: player, username: username, displayname: username
+            });
+            runtime.bus.postFromClient(event);
+            var out = typeof event.getDisplayname === 'function' ? event.getDisplayname() : event.displayname;
+            return typeof out === 'string' ? out : username;
+        } catch (error) {
+            failure('PlayerEvent$NameFormat', error);
+            return undefined;
+        }
+    };
     C.onLivingHeal = function (entity, amount) {
       try {
         var event = runtime.makeEvent(LIVING + 'LivingHealEvent', { entity: entity, amount: amount });

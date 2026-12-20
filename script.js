@@ -1541,6 +1541,104 @@ function forgeJsEntityCallSites(text) {
         '        case 19:\n            nme_EntityTracker_sendToAllTrackingEntity(var$16, $this, var$17);\n            if ($rt_suspending()) {\n                break main;\n            }\n            forgejsEntityBridge()?.onLivingEquipmentChange($this, $entityequipmentslot, $itemstack, $itemstack1);\n            $ptr = 20;'
     ]]);
 
+
+    /* batch13: EntityPlayer (PlayerTick, sleeping gate, shield, interact,
+     * damage hooks, bed, NameFormat). */
+
+patch('nmep_EntityPlayer_onUpdate', [
+        ['        case 0:\n            $ptr = 1;\n        case 1:\n            $tmp = $this.$isSpectator();',
+         '        case 0:\n            forgejsEntityBridge()?.firePlayerTick(\'START\', $this);\n            $ptr = 1;\n        case 1:\n            $tmp = $this.$isSpectator();'],
+        ['            nmep_EntityPlayer_updateSize($this);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
+         '            nmep_EntityPlayer_updateSize($this);\n            if ($rt_suspending()) {\n                break main;\n            }\n            forgejsEntityBridge()?.firePlayerTick(\'END\', $this);\n            return;'],
+        ['            if (!nmw_World_isDaytime($this.$world0)) {\n                $ptr = 3;\n                continue main;\n            }',
+         '            $tmp = forgejsWorldBridge()?.fireSleepingTimeCheck($this, $this.$bedLocation);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp === undefined ? !nmw_World_isDaytime($this.$world0) : $tmp) {\n                $ptr = 3;\n                continue main;\n            }']
+    ]);
+
+patch('nmep_EntityPlayer_updateRidden', [
+        ['if (var$7 instanceof nmep_EntityPig) {\n                    $this.$rotationPitch = $f1;',
+         'if (var$7 instanceof nme_EntityLivingBase && (typeof var$7.$shouldRiderFaceForward === \'function\' ? var$7.$shouldRiderFaceForward($this) : (var$7 instanceof nmep_EntityPig))) {\n                    $this.$rotationPitch = $f1;', 2],
+        ['if (var$7 instanceof nmep_EntityPig) {\n                $this.$rotationPitch = $f1;',
+         'if (var$7 instanceof nme_EntityLivingBase && (typeof var$7.$shouldRiderFaceForward === \'function\' ? var$7.$shouldRiderFaceForward($this) : (var$7 instanceof nmep_EntityPig))) {\n                $this.$rotationPitch = $f1;', 6]
+    ]);
+
+patch('nmep_EntityPlayer_func_190629_c', [
+        ['        var var$2, $ptr, $tmp;\n',
+         '        var var$2, var$3, $ptr, $tmp;\n'],
+        ['$rt_nativeThread().push($this, $p_190629_1_, var$2, $ptr);',
+         '$rt_nativeThread().push(var$3, $this, $p_190629_1_, var$2, $ptr);'],
+        ['$ptr = $thread.pop();var$2 = $thread.pop();$p_190629_1_ = $thread.pop();$this = $thread.pop();',
+         '$ptr = $thread.pop();var$2 = $thread.pop();$p_190629_1_ = $thread.pop();$this = $thread.pop();var$3 = $thread.pop();'],
+        ['        case 2:\n            $tmp = nme_EntityLivingBase_getHeldItemMainhand($p_190629_1_);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $p_190629_1_ = $tmp;',
+         '        case 2:\n            $tmp = nme_EntityLivingBase_getHeldItemMainhand($p_190629_1_);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$3 = $p_190629_1_;\n            $p_190629_1_ = $tmp;'],
+        ['        case 3:\n            $tmp = nmi_ItemStack_getItem($p_190629_1_);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $p_190629_1_ = $tmp;\n            if (!($p_190629_1_ instanceof nmi_ItemAxe))\n                return;',
+         '        case 3:\n            $tmp = nmi_ItemStack_getItem($p_190629_1_);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$2 = $p_190629_1_;\n            $p_190629_1_ = $tmp;\n            if (!(typeof $p_190629_1_.$canDisableShield === \'function\' ? $p_190629_1_.$canDisableShield(var$2, $this.$activeItemStack, $this, var$3) : ($p_190629_1_ instanceof nmi_ItemAxe)))\n                return;']
+    ]);
+
+patch('nmep_EntityPlayer_damageShield', [
+        ['        var $enumhand, $i, var$4, var$5, var$6, $ptr, $tmp;\n',
+         '        var $enumhand, $i, var$4, var$5, var$6, $copyBefore, $ptr, $tmp;\n'],
+        ['$rt_nativeThread().push($this, $damage, $enumhand, $i, var$4, var$5, var$6, $ptr);',
+         '$rt_nativeThread().push($copyBefore, $this, $damage, $enumhand, $i, var$4, var$5, var$6, $ptr);'],
+        ['$ptr = $thread.pop();var$6 = $thread.pop();var$5 = $thread.pop();var$4 = $thread.pop();$i = $thread.pop();$enumhand = $thread.pop();$damage = $thread.pop();$this = $thread.pop();',
+         '$ptr = $thread.pop();var$6 = $thread.pop();var$5 = $thread.pop();var$4 = $thread.pop();$i = $thread.pop();$enumhand = $thread.pop();$damage = $thread.pop();$this = $thread.pop();$copyBefore = $thread.pop();'],
+        ['            if ($enumhand !== nmi_Items_SHIELD)\n                return;',
+         '            if (!(typeof $enumhand.$isShield === \'function\' ? $enumhand.$isShield($this.$activeItemStack, $this) : ($enumhand === nmi_Items_SHIELD)))\n                return;'],
+        ['        case 3:\n            nmi_ItemStack_damageItem($enumhand, $i, $this);',
+         '        case 3:\n            $copyBefore = nmi_ItemStack_copy($this.$activeItemStack);\n            if ($rt_suspending()) {\n                break main;\n            }\n            nmi_ItemStack_damageItem($enumhand, $i, $this);'],
+        ['            $enumhand = $tmp;\n            nmu_EnumHand_$callClinit();',
+         '            $enumhand = $tmp;\n            forgejsEntityBridge()?.onPlayerDestroyItem($this, $copyBefore, $enumhand);\n            nmu_EnumHand_$callClinit();']
+    ]);
+
+patch('nmep_EntityPlayer_damageEntity', [
+        ['        case 1:\n            $tmp = $this.$isEntityInvulnerable($damageSrc);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$3 = $tmp;\n            if (var$3)\n                return;\n            $ptr = 2;',
+         '        case 1:\n            $tmp = $this.$isEntityInvulnerable($damageSrc);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$3 = $tmp;\n            if (var$3)\n                return;\n            var $hurtBridge = forgejsEntityBridge();\n            if ($hurtBridge) {\n                $damageAmount = $hurtBridge.onLivingHurt($this, $damageSrc, $damageAmount);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if (!($damageAmount > 0))\n                    return;\n            }\n            $ptr = 2;'],
+        ['        case 6:\n            nmep_EntityPlayer_setAbsorptionAmount($this, $damageAmount);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (var$4 === 0.0)\n                return;',
+         '        case 6:\n            nmep_EntityPlayer_setAbsorptionAmount($this, $damageAmount);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $damageBridge = forgejsEntityBridge();\n            if ($damageBridge) {\n                var$4 = $damageBridge.onLivingDamage($this, $damageSrc, var$4);\n                if ($rt_suspending()) {\n                    break main;\n                }\n            }\n            if (var$4 === 0.0)\n                return;']
+    ]);
+
+patch('nmep_EntityPlayer_func_190775_a', [
+        ['        case 2:\n            $tmp = nme_EntityLivingBase_getHeldItem($this, $p_190775_2_);',
+         '        case 2:\n            $tmp = forgejsEntityBridge()?.onInteractEntity($this, $p_190775_1_, $p_190775_2_);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp !== undefined && $tmp !== null)\n                return $tmp;\n            $tmp = nme_EntityLivingBase_getHeldItem($this, $p_190775_2_);'],
+        ['        case 12:\n            nmi_ItemStack_func_190920_e($itemstack, var$3);\n            if ($rt_suspending()) {\n                break main;\n            }\n            nmu_EnumActionResult_$callClinit();\n            return nmu_EnumActionResult_SUCCESS;',
+         '        case 12:\n            nmi_ItemStack_func_190920_e($itemstack, var$3);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $tmp = nmi_ItemStack_func_190926_b($itemstack);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (!$this.$capabilities.$isCreativeMode && $tmp)\n                forgejsEntityBridge()?.onPlayerDestroyItem($this, $itemstack1, $p_190775_2_);\n            nmu_EnumActionResult_$callClinit();\n            return nmu_EnumActionResult_SUCCESS;'],
+        ['        case 15:\n            nme_EntityLivingBase_setHeldItem($this, $p_190775_2_, $p_190775_1_);',
+         '        case 15:\n            forgejsEntityBridge()?.onPlayerDestroyItem($this, $itemstack1, $p_190775_2_);\n            nme_EntityLivingBase_setHeldItem($this, $p_190775_2_, $p_190775_1_);']
+    ]);
+
+patch('nmep_EntityPlayer_attackTargetEntityWithCurrentItem', [
+        ['        var $j, $itemstack, var$4, $f, $k, $entitylivingbase, $f1, $f5, $f2, $f3, $flag, $flag1, $i, $d0, var$16, $flag2, $flag3, $f4, $flag4, $itemstack1, $ientitymultipart, $d1, $d2, $d3, $flag5, var$27, var$28, $ptr, $tmp;\n',
+         '        var $j, $itemstack, var$4, $f, $k, $entitylivingbase, $f1, $f5, $f2, $f3, $flag, $flag1, $i, $d0, var$16, $flag2, $flag3, $f4, $flag4, $itemstack1, $ientitymultipart, $d1, $d2, $d3, $flag5, var$27, var$28, $beforeCopy, $ptr, $tmp;\n'],
+        ['$rt_nativeThread().push($this, $targetEntity, $j, $itemstack, var$4, $f, $k, $entitylivingbase,',
+         '$rt_nativeThread().push($beforeCopy, $this, $targetEntity, $j, $itemstack, var$4, $f, $k, $entitylivingbase,'],
+        ['$targetEntity = $thread.pop();$this = $thread.pop();',
+         '$targetEntity = $thread.pop();$this = $thread.pop();$beforeCopy = $thread.pop();'],
+        ['        case 80:\n            nmi_ItemStack_hitEntity($itemstack1, $itemstack, $this);',
+         '        case 80:\n            $beforeCopy = nmi_ItemStack_copy($itemstack1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            nmi_ItemStack_hitEntity($itemstack1, $itemstack, $this);'],
+        ['            nmu_EnumHand_$callClinit();\n            $itemstack = nmu_EnumHand_MAIN_HAND;\n            $entitylivingbase = nmi_ItemStack_field_190927_a;\n            $ptr = 83;',
+         '            nmu_EnumHand_$callClinit();\n            $itemstack = nmu_EnumHand_MAIN_HAND;\n            $entitylivingbase = nmi_ItemStack_field_190927_a;\n            forgejsEntityBridge()?.onPlayerDestroyItem($this, $beforeCopy, nmu_EnumHand_MAIN_HAND);\n            $ptr = 83;']
+    ]);
+
+patch('nmep_EntityPlayer_func_190777_m', [
+        ['            var$4 = $this.$cooldownTracker;\n            var$5 = nmi_Items_SHIELD;',
+         '            var$4 = $this.$cooldownTracker;\n            $tmp = nmi_ItemStack_getItem($this.$activeItemStack);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$5 = $tmp;']
+    ]);
+
+patch('nmep_EntityPlayer_getBedSpawnLocation', [
+        ['            if ($block === nmi_Blocks_BED) {',
+         '            if ((typeof $block.$isBed === \'function\' ? $block.$isBed(var$4, $worldIn, $bedLocation, null) : ($block === nmi_Blocks_BED))) {'],
+        ['            $tmp = nmb_BlockBed_getSafeExitLocation($worldIn, $bedLocation, $forceSpawn);',
+         '            $tmp = typeof $block.$getBedSpawnPosition === \'function\' ? $block.$getBedSpawnPosition(var$4, $worldIn, $bedLocation, null) : nmb_BlockBed_getSafeExitLocation($worldIn, $bedLocation, $forceSpawn);']
+    ]);
+
+patch('nmep_EntityPlayer_getBedOrientationInDegrees', [
+        ['        case 2:\n            nmb_BlockHorizontal_$callClinit();\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$2 = nmb_BlockHorizontal_FACING;\n            $ptr = 3;\n        case 3:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_getValue($enumfacing, var$2);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $enumfacing = $tmp;\n            $enumfacing = $enumfacing;\n            $ptr = 4;',
+         '        case 2:\n            nmb_BlockHorizontal_$callClinit();\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$2 = $enumfacing.$block;\n            if (typeof var$2.$isBed === \'function\') {\n                if (!var$2.$isBed($enumfacing, $this.$world0, $this.$bedLocation, $this))\n                    return 0.0;\n            } else if (var$2 !== nmi_Blocks_BED) {\n                return 0.0;\n            }\n            if (typeof var$2.$getBedDirection === \'function\') {\n                $tmp = var$2.$getBedDirection($enumfacing, $this.$world0, $this.$bedLocation);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $enumfacing = $tmp;\n            } else {\n                $tmp = nmbs_BlockStateContainer$StateImplementation_getValue($enumfacing, nmb_BlockHorizontal_FACING);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $enumfacing = $tmp;\n            }\n            $ptr = 4;']
+    ]);
+
+patch('nmep_EntityPlayer_getDisplayName', [
+        ['            var$3 = $tmp;\n            $ptr = 3;',
+         '            var$3 = $tmp;\n            $tmp = forgejsEntityBridge()?.getPlayerDisplayName($this, var$3);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp !== undefined)\n                var$3 = $tmp;\n            $ptr = 3;']
+    ]);
     /* Resolved through window-or-self like the world bridge: the integrated
      * server runs these entity methods inside a worker where there is no
      * window, and a missing bridge must read as undefined (vanilla path),
