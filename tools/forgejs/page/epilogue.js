@@ -7951,6 +7951,71 @@
     if ($rt_suspending()) return 0;
     return result;
   };
+  /* Forge Block.removedByPlayer (Block.java.patch): onBlockHarvested first,
+   * then destroy the block without drops - the payload's inlined PIM remove
+   * used onBlockHarvested + setBlockToAir directly, which this preserves.
+   * willHarvest only matters to overrides; the default ignores it. The call
+   * site in tryHarvestBlock suspends on this, so payload calls may suspend. */
+  if (typeof nmb_Block === 'function' && nmb_Block.prototype) {
+    nmb_Block.prototype.$removedByPlayer = function (state, world, pos, player, willHarvest) {
+      if (typeof this.$onBlockHarvested === 'function')
+        this.$onBlockHarvested(world, pos, state, player);
+      return nmw_World_setBlockToAir(world, pos);
+    };
+    /* Forge Block.canHarvestBlock(world, pos, player) -> ForgeHooks.
+     * The payload never decodes getHarvestTool, so tool is null and the hook
+     * falls through to player.canHarvestBlock(state) after the material check
+     * - exactly vanilla behaviour; a mod that sets harvest levels still wins
+     * through the guarded $getHarvestLevel/$getHarvestLevel paths. */
+    nmb_Block.prototype.$canHarvestBlock = function (state, world, pos, player) {
+      try {
+        var s = state;
+        if (typeof this.$getActualState === 'function') {
+          var actual = this.$getActualState(state, world, pos);
+          if ($rt_suspending()) return 0;
+          if (actual) s = actual;
+        }
+        var material = typeof nmbs_BlockStateContainer$StateImplementation_getMaterial === 'function'
+          ? nmbs_BlockStateContainer$StateImplementation_getMaterial(s) : null;
+        if (material && typeof material.$isToolNotRequired === 'function' && material.$isToolNotRequired())
+          return 1;
+        var held = nme_EntityLivingBase_getHeldItemMainhand(player);
+        if ($rt_suspending()) return 0;
+        var tool = typeof this.$getHarvestTool === 'function' ? this.$getHarvestTool(s) : null;
+        var empty = typeof nmi_ItemStack_func_190926_b === 'function' && nmi_ItemStack_func_190926_b(held);
+        if ($rt_suspending()) return 0;
+        if (empty || tool == null)
+          return nmep_EntityPlayer_canHarvestBlock(player, s) ? 1 : 0;
+        var item = nmi_ItemStack_getItem(held);
+        var toolLevel = -1;
+        if (item && typeof item.$getHarvestLevel === 'function')
+          toolLevel = item.$getHarvestLevel(held, tool, player, s);
+        if ($rt_suspending()) return 0;
+        if (toolLevel < 0)
+          return nmep_EntityPlayer_canHarvestBlock(player, s) ? 1 : 0;
+        var blockLevel = typeof this.$getHarvestLevel === 'function' ? this.$getHarvestLevel(s) : -1;
+        if ($rt_suspending()) return 0;
+        return toolLevel >= blockLevel ? 1 : 0;
+      } catch (error) {
+        var report = window.__forgejsRun;
+        if (report) {
+          report.worldEventErrors = report.worldEventErrors || {};
+          report.worldEventErrors['Block.canHarvestBlock'] = String((error && error.message) || error);
+        }
+        try {
+          return typeof nmep_EntityPlayer_canHarvestBlock === 'function' && nmep_EntityPlayer_canHarvestBlock(player, state) ? 1 : 0;
+        } catch (ignored) {
+          return 0;
+        }
+      }
+    };
+  }
+  /* Forge Item.onBlockStartBreak: default false keeps the break; an item
+   * (e.g. a mod's drill) returns true to veto it. tryHarvestBlock suspends
+   * on the call, so payload methods inside may suspend. */
+  if (typeof nmi_Item === 'function' && nmi_Item.prototype) {
+    nmi_Item.prototype.$onBlockStartBreak = function (stack, pos, player) { return false; };
+  }
   nmb_BlockRedstoneComparator.prototype.$getWeakChanges = function ($world, $pos) { return true; };
   nmb_BlockRedstoneComparator.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {
     var $ptr, $tmp, $state, $state2;
