@@ -3815,6 +3815,89 @@
       try { runtime.nativeWorld(phase, value); }
       catch (error) { fail('client world ' + phase, error); }
     }
+    /* batch11: the client-loop events Forge posts from Minecraft's own
+     * methods. ClientTick and WorldEvent.Unload already ride the wraps
+     * below; these cover the render tick, the raw-input loops and the
+     * empty-hand clicks. Fields are seeded explicitly because makeEvent
+     * never runs a gameplay constructor - a throw is recorded by fail()
+     * and the caller falls back to vanilla. */
+    C.fireRenderTick = function (phase, partialTicks) {
+      try {
+        var TICK = 'net.minecraftforge.fml.common.gameevent.TickEvent$';
+        return runtime.bus.postFromClient(runtime.makeEvent(TICK + 'RenderTickEvent', {
+          type: runtime.ENUMS[TICK + 'Type'].RENDER,
+          side: runtime.SIDE.CLIENT,
+          phase: runtime.ENUMS[TICK + 'Phase'][phase],
+          renderTickTime: partialTicks
+        }));
+      } catch (error) {
+        fail('render tick ' + phase, error);
+        return false;
+      }
+    };
+    C.fireKeyInput = function () {
+      try {
+        return runtime.bus.postFromClient(runtime.makeEvent(
+          'net.minecraftforge.fml.common.gameevent.InputEvent$KeyInputEvent', {}));
+      } catch (error) {
+        fail('key input', error);
+        return false;
+      }
+    };
+    C.fireMouseInput = function () {
+      try {
+        return runtime.bus.postFromClient(runtime.makeEvent(
+          'net.minecraftforge.fml.common.gameevent.InputEvent$MouseInputEvent', {}));
+      } catch (error) {
+        fail('mouse input', error);
+        return false;
+      }
+    };
+    /* The MouseEvent class fills X/Y/Button from the live LWJGL event, but
+     * makeEvent skips that constructor - seed the fields here from the same
+     * getters while the event is still current. */
+    C.fireMouseEvent = function () {
+      try {
+        return runtime.bus.postFromClient(runtime.makeEvent('net.minecraftforge.client.event.MouseEvent', {
+          X: 0, Y: 0, DX: 0, DY: 0,
+          DWheel: nle_Mouse_getEventDWheel(),
+          Button: nle_Mouse_getEventButton(),
+          ButtonState: nle_Mouse_getEventButtonState(),
+          Nanoseconds: 0
+        }));
+      } catch (error) {
+        fail('mouse event', error);
+        return false;
+      }
+    };
+    C.onEmptyClick = function (player, hand) {
+      try {
+        var pos = player ? nmum_BlockPos__init_0(player.$posX, player.$posY, player.$posZ) : null;
+        return runtime.bus.postFromClient(runtime.makeEvent(
+          'net.minecraftforge.event.entity.player.PlayerInteractEvent$RightClickEmpty', {
+            entity: player, player: player, hand: hand, pos: pos, face: null,
+            cancellation: typeof nmu_EnumActionResult_PASS !== 'undefined' ? nmu_EnumActionResult_PASS : null
+          }));
+      } catch (error) {
+        fail('right click empty', error);
+        return false;
+      }
+    };
+    C.onEmptyLeftClick = function (player) {
+      try {
+        var pos = player ? nmum_BlockPos__init_0(player.$posX, player.$posY, player.$posZ) : null;
+        return runtime.bus.postFromClient(runtime.makeEvent(
+          'net.minecraftforge.event.entity.player.PlayerInteractEvent$LeftClickEmpty', {
+            entity: player, player: player,
+            hand: typeof nmu_EnumHand_MAIN_HAND !== 'undefined' ? nmu_EnumHand_MAIN_HAND : null,
+            pos: pos, face: null,
+            cancellation: typeof nmu_EnumActionResult_PASS !== 'undefined' ? nmu_EnumActionResult_PASS : null
+          }));
+      } catch (error) {
+        fail('left click empty', error);
+        return false;
+      }
+    };
     var worldLoadSymbol = C.lookup('nmc_Minecraft_loadWorld0') ? 'nmc_Minecraft_loadWorld0' : 'nmc_Minecraft_loadWorld';
     C.wrap(worldLoadSymbol, function (original) {
       return lifecycle(original, function (game, next) {

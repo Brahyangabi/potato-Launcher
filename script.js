@@ -1492,6 +1492,36 @@ function forgeJsEntityCallSites(text) {
     patch('nmep_EntityPlayer_trySleep', [['            if (nmw_World_isDaytime($this.$world0)) {\n                nmep_EntityPlayer$SleepResult_$callClinit();\n                return nmep_EntityPlayer$SleepResult_NOT_POSSIBLE_NOW;\n            }', '            $tmp = forgejsWorldBridge()?.fireSleepingTimeCheck($this, $bedLocation);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp === undefined ? nmw_World_isDaytime($this.$world0) : !$tmp) {\n                nmep_EntityPlayer$SleepResult_$callClinit();\n                return nmep_EntityPlayer$SleepResult_NOT_POSSIBLE_NOW;\n            }', 2]]);
     patch('nmep_EntityPlayer_wakeUpPlayer', [['case 0:\n            var$4 = 0.6000000238418579;', 'case 0:\n            $tmp = forgejsWorldBridge()?.onPlayerWakeup($this, $immediately, $updateWorldFlag, $setSpawn);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$4 = 0.6000000238418579;', 2]]);
 
+    /* batch11: Minecraft's own client-loop events. ClientTick and
+     * WorldEvent.Unload already ride installForgeLifecycle's runTick and
+     * loadWorld wraps; these are the remaining surfaces: RenderTick around
+     * updateCameraAndRender, Key/MouseInput at the raw-input loops, the
+     * MouseEvent cancel gate before button handling, and the two empty-hand
+     * interact events. setListener switches to getRenderViewEntity (MC-46445). */
+    patch('nmc_Minecraft_runGameLoop', [[
+        '        case 26:\n            nmcr_EntityRenderer_updateCameraAndRender(var$1, var$3, $i1);\n            if ($rt_suspending()) {\n                break main;\n            }',
+        '        case 26:\n            window.forgejsClient?.fireRenderTick?.(\'START\', var$3);\n            nmcr_EntityRenderer_updateCameraAndRender(var$1, var$3, $i1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            window.forgejsClient?.fireRenderTick?.(\'END\', var$3);'
+    ], [
+        '            var$1 = $this.$mcSoundHandler;\n            var$5 = $this.$player;\n            var$3 = $this.$timer.$field_194147_b;\n            var$1 = var$1.$sndManager;',
+        '            var$1 = $this.$mcSoundHandler;\n            var$5 = nmc_Minecraft_getRenderViewEntity($this);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$3 = $this.$timer.$field_194147_b;\n            var$1 = var$1.$sndManager;'
+    ]]);
+    patch('nmc_Minecraft_runTickKeyboard', [[
+        '        case 2:\n            nmc_Minecraft_processKeyBinds($this);',
+        '        case 2:\n            window.forgejsClient?.fireKeyInput?.();\n            nmc_Minecraft_processKeyBinds($this);'
+    ]]);
+    patch('nmc_Minecraft_runTickMouse', [[
+        '            $k = $tmp;\n            if (!$k)\n                return;',
+        '            $k = $tmp;\n            if (!$k) {\n                window.forgejsClient?.fireMouseInput?.();\n                return;\n            }\n            if (window.forgejsClient?.fireMouseEvent?.()) {\n                $ptr = 1;\n                continue main;\n            }'
+    ]]);
+    patch('nmc_Minecraft_rightClickMouse', [[
+        '                $ptr = 6;\n                continue main;\n            }\n            $ii = $ii + 1 | 0;',
+        '                $ptr = 6;\n                continue main;\n            }\n            window.forgejsClient?.onEmptyClick?.($this.$player, $enumhand);\n            $ii = $ii + 1 | 0;'
+    ]]);
+    patch('nmc_Minecraft_clickMouse', [[
+        '        case 10:\n            nmep_EntityPlayer_resetCooldown(var$1);\n            if ($rt_suspending()) {\n                break main;\n            }',
+        '        case 10:\n            nmep_EntityPlayer_resetCooldown(var$1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            window.forgejsClient?.onEmptyLeftClick?.($this.$player);'
+    ]]);
+
     /* Resolved through window-or-self like the world bridge: the integrated
      * server runs these entity methods inside a worker where there is no
      * window, and a missing bridge must read as undefined (vanilla path),
