@@ -7632,6 +7632,29 @@
     var $state = this.$chunkArray.data[$i].data[$j].$getBlockState($pos);
     return !!$state.$block.$isSideSolid($state, this, $pos, $side);
   };
+  /* World implements the pulled-up IBlockAccess.isSideSolid (World.patch):
+   * unloaded or empty chunk answers the caller's default, otherwise the
+   * state's block decides. isBlockLoaded is checked first, so the chunk and
+   * state reads below always hit loaded storage and never suspend; a bare
+   * two-argument JS call normalizes the default to false like Forge's
+   * isSideSolid(pos, side) overload. */
+  nmw_World.prototype.$isSideSolid = function ($pos, $side, $default) {
+    if ($default === undefined) $default = false;
+    if (!nmw_World_isBlockLoaded(this, $pos)) return $default;
+    var $chunk = nmw_World_getChunkFromBlockCoords(this, $pos);
+    if ($chunk === null || nmwc_Chunk_isEmpty($chunk)) return $default;
+    var $state = nmw_World_getBlockState(this, $pos);
+    if ($state && $state.$block && typeof $state.$block.$isSideSolid === 'function')
+      return !!$state.$block.$isSideSolid($state, this, $pos, $side);
+    return $default;
+  };
+  /* IBlockProperties.isSideSolid on the state (BlockStateContainer.patch):
+   * the implementation forwards straight to the block it wraps. */
+  nmbs_BlockStateContainer$StateImplementation.prototype.$isSideSolid = function ($world, $pos, $side) {
+    if (this.$block && typeof this.$block.$isSideSolid === 'function')
+      return !!this.$block.$isSideSolid(this, $world, $pos, $side);
+    return false;
+  };
   nmb_BlockRedstoneComparator.prototype.$getWeakChanges = function ($world, $pos) { return true; };
   nmb_BlockRedstoneComparator.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {
     var $ptr, $tmp, $state, $state2;
