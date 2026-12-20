@@ -2789,6 +2789,21 @@ function forgeJsBlockCallSites(text) {
         ['        case 3:\n            $worldIn.$setBlockState($pos, $state, var$6);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
          '        case 3:\n            $worldIn.$setBlockState($pos, $state, var$6);\n            if ($rt_suspending()) {\n                break main;\n            }\n            nmb_Block_dropBlockAsItem($this, $worldIn, $pos, $state, 0);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;']
     ]);
+    /* batch21: Entity ForgeData/ForgeCaps NBT (Forge Entity.java.patch :119/:131).
+     * customEntityData (ForgeData) rides the compound once a mod materialised it
+     * through getEntityData(); ForgeCaps serialises the runtime dispatcher for
+     * the same entity - the bridge attaches lazily (WeakMap-cached) and writes
+     * no key when no caps were gathered, which is Forge's capabilities == null
+     * branch. Both hooks are plain (non-suspending) tag calls, so they slot
+     * between state-machine steps without touching the thread push. */
+    patch('nme_Entity_writeToNBTOptional', [[
+        '        case 4:\n            nme_Entity_writeToNBT($this, $compound);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return 1;',
+        '        case 4:\n            nme_Entity_writeToNBT($this, $compound);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($this.$customEntityData !== undefined && $this.$customEntityData !== null) {\n                nmn_NBTTagCompound_setTag($compound, \'ForgeData\', $this.$customEntityData);\n            }\n            forgejsEntityBridge()?.writeEntityCaps($this, $compound);\n            return 1;', 2
+    ]]);
+    patch('nme_Entity_readFromNBT', [[
+        '        case 0:\n            try {\n                $nbttaglist = $rt_s(3234);',
+        '        case 0:\n            if (nmn_NBTTagCompound_hasKey($compound, \'ForgeData\')) {\n                $this.$customEntityData = nmn_NBTTagCompound_getTag($compound, \'ForgeData\');\n            }\n            forgejsEntityBridge()?.readEntityCaps($this, $compound);\n            try {\n                $nbttaglist = $rt_s(3234);', 2
+    ]]);
     /* Resolved through window-or-self like the other bridges: the integrated
      * server runs block methods inside a worker, and a missing bridge must
      * read as undefined so the vanilla path continues. */

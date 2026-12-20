@@ -3764,6 +3764,10 @@ function createRuntime(opts = {}) {
     },
     serverLifecycleEvent(name, server) { return createHosted('net.minecraftforge.fml.common.event.' + name, '([Ljava/lang/Object;)V', [[server]]); },
     nativeAttachEntity(entity) { attachCapabilities(entity, 'net.minecraft.entity.Entity'); },
+    /* batch21: expose the generic attach/query so the payload-side
+     * ICapabilityProvider methods (Entity/World has/get, ForgeCaps NBT) can
+     * reach the same WeakMap-cached dispatcher the interop interceptor uses. */
+    capabilityDispatcher(target, hint) { return attachCapabilities(target, hint); },
     nativeWorld(phase, world) {
       if (phase === 'Load') attachCapabilities(world, 'net.minecraft.world.World');
       bus.postFromClient(makeEvent('net.minecraftforge.event.world.WorldEvent$' + phase, { world }));

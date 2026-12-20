@@ -3204,6 +3204,40 @@
         return undefined;
       }
     };
+    /* batch21: capability surface for the decoded Entity/World provider
+     * methods. The runtime posts AttachCapabilitiesEvent once per target
+     * (WeakMap-cached) and answers from its dispatcher; a null dispatcher
+     * reads as Forge's capabilities == null branch (false / null). */
+    C.capabilityAttach = function (target, hint) {
+      try {
+        return runtime.capabilityDispatcher(target, hint);
+      } catch (error) { failure('attachCapabilities', error); return null; }
+    };
+    C.capabilityHas = function (target, hint, cap, side) {
+      try {
+        var dispatcher = C.capabilityAttach(target, hint);
+        return !!dispatcher && dispatcher.hasCapability(cap, side);
+      } catch (error) { failure('hasCapability', error); return false; }
+    };
+    C.capabilityGet = function (target, hint, cap, side) {
+      try {
+        var dispatcher = C.capabilityAttach(target, hint);
+        return dispatcher ? dispatcher.getCapability(cap, side) : null;
+      } catch (error) { failure('getCapability', error); return null; }
+    };
+    C.writeEntityCaps = function (entity, compound) {
+      try {
+        var dispatcher = C.capabilityAttach(entity, 'net.minecraft.entity.Entity');
+        if (dispatcher) nmn_NBTTagCompound_setTag(compound, 'ForgeCaps', dispatcher.serializeNBT());
+      } catch (error) { failure('ForgeCaps.write', error); }
+    };
+    C.readEntityCaps = function (entity, compound) {
+      try {
+        if (typeof nmn_NBTTagCompound_hasKey !== 'function' || !nmn_NBTTagCompound_hasKey(compound, 'ForgeCaps')) return;
+        var dispatcher = C.capabilityAttach(entity, 'net.minecraft.entity.Entity');
+        if (dispatcher) dispatcher.deserializeNBT(nmn_NBTTagCompound_getTag(compound, 'ForgeCaps'));
+      } catch (error) { failure('ForgeCaps.read', error); }
+    };
     return {
       attack: 'LivingAttackEvent', hurt: 'LivingHurtEvent', damage: 'LivingDamageEvent',
       heal: 'LivingHealEvent', death: 'LivingDeathEvent', fall: 'LivingFallEvent',
@@ -7654,6 +7688,54 @@
     if (this.$block && typeof this.$block.$isSideSolid === 'function')
       return !!this.$block.$isSideSolid(this, $world, $pos, $side);
     return false;
+  };
+
+  /* batch21: the decoded Entity/World ICapabilityProvider methods (Forge's
+   * Entity/World capability patches). Every query routes through the client
+   * bridge so the runtime can post AttachCapabilitiesEvent lazily — its
+   * WeakMap caches one dispatcher per target, matching Forge's gather-once
+   * ctor behaviour — and a bridge-less build answers with Forge's null
+   * capability branch (false / null) instead of throwing. */
+  function forgejsPayloadCapHas(target, hint, cap, side) {
+    var bridge = typeof forgejsEntityBridge === 'function' ? forgejsEntityBridge() : null;
+    return bridge ? !!bridge.capabilityHas(target, hint, cap, side) : false;
+  }
+  function forgejsPayloadCapGet(target, hint, cap, side) {
+    var bridge = typeof forgejsEntityBridge === 'function' ? forgejsEntityBridge() : null;
+    return bridge ? bridge.capabilityGet(target, hint, cap, side) : null;
+  }
+  nme_Entity.prototype.$hasCapability = function (capability, side) {
+    return forgejsPayloadCapHas(this, 'net.minecraft.entity.Entity', capability, side);
+  };
+  nme_Entity.prototype.$getCapability = function (capability, side) {
+    return forgejsPayloadCapGet(this, 'net.minecraft.entity.Entity', capability, side);
+  };
+  /* Forge's Entity.getEntityData(): lazily materialises the ForgeData tag
+   * compound that readFromNBT/writeToNBTOptional persist. */
+  nme_Entity.prototype.$getEntityData = function () {
+    if (this.$customEntityData === undefined || this.$customEntityData === null)
+      this.$customEntityData = nmn_NBTTagCompound__init_0();
+    return this.$customEntityData;
+  };
+  nmw_World.prototype.$hasCapability = function (capability, side) {
+    return forgejsPayloadCapHas(this, 'net.minecraft.world.World', capability, side);
+  };
+  nmw_World.prototype.$getCapability = function (capability, side) {
+    return forgejsPayloadCapGet(this, 'net.minecraft.world.World', capability, side);
+  };
+  /* Forge's World.initCapabilities(): the runtime attaches world caps at the
+   * Load phase; this explicit hook (which subclass ctors may call through)
+   * triggers the same cached gather on demand. */
+  nmw_World.prototype.$initCapabilities = function () {
+    var bridge = typeof forgejsEntityBridge === 'function' ? forgejsEntityBridge() : null;
+    if (bridge) bridge.capabilityAttach(this, 'net.minecraft.world.World');
+  };
+  /* Forge's perWorldStorage: a MapStorage over a null save handler, created
+   * once, for WorldSavedData a mod keeps on the dimension itself. */
+  nmw_World.prototype.$getPerWorldStorage = function () {
+    if (this.$perWorldStorage === undefined || this.$perWorldStorage === null)
+      this.$perWorldStorage = nmws_MapStorage__init_0(null);
+    return this.$perWorldStorage;
   };
   nmb_BlockRedstoneComparator.prototype.$getWeakChanges = function ($world, $pos) { return true; };
   nmb_BlockRedstoneComparator.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {
