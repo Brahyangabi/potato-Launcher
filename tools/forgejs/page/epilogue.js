@@ -7864,6 +7864,12 @@
     nmem_EntitySnowman_setPumpkinEquipped(this, false);
     return forgejsShearList();
   };
+
+  /* batch23: EntityMinecart.getComparatorLevel (Forge EntityMinecart.java.patch
+   * :485) - the base answer is -1 so the detector rail falls through to the
+   * vanilla command-block/inventory paths; a mod cart overrides it to expose a
+   * comparator level. Non-suspending by contract (pure int read). */
+  nmei_EntityMinecart.prototype.$getComparatorLevel = function () { return -1; };
   nmb_BlockRedstoneComparator.prototype.$getWeakChanges = function ($world, $pos) { return true; };
   nmb_BlockRedstoneComparator.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {
     var $ptr, $tmp, $state, $state2;

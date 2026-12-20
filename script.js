@@ -2813,6 +2813,17 @@ function forgeJsBlockCallSites(text) {
         'function nmi_ItemShears_canHarvestBlock($this, $blockIn) {\n        var $block;\n        $block = $blockIn.$block;\n        return',
         'function nmi_ItemShears_canHarvestBlock($this, $blockIn) {\n        var $block;\n        $block = $blockIn.$block;\n        if (forgejsEntityBridge()?.isShearableBlock($block))\n            return 1;\n        return', 2
     ]]);
+    /* batch23: BlockRailDetector.getComparatorInputOverride (Forge
+     * BlockRailDetector.java.patch :166): any minecart in the detector box
+     * answers through getComparatorLevel() first (base -1, mod carts can
+     * override), then the vanilla command-block/inventory paths run.
+     * Reuses the case2 locals ($list/$tmp/var$6) already in the thread
+     * push, so no state-machine layout changes; every call carries a
+     * suspend check and the pre-insert steps are idempotent on re-entry. */
+    patch('nmb_BlockRailDetector_getComparatorInputOverride', [[
+        '            if (!$blockState.$value1)\n                return 0;\n            $blockState = $rt_cls(nmei_EntityMinecartCommandBlock);',
+        '            if (!$blockState.$value1)\n                return 0;\n            $list = nmb_BlockRailDetector_findMinecarts($this, $worldIn, $pos, $rt_cls(nmei_EntityMinecart), $rt_createArray(cgcb_Predicate, 0));\n            if ($rt_suspending()) {\n                break main;\n            }\n            $tmp = iudfo_ObjectArrayList_isEmpty($list);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (!$tmp) {\n                $tmp = iudfo_ObjectArrayList_get($list, 0);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                var$6 = $tmp.$getComparatorLevel();\n                if (var$6 > -1)\n                    return var$6;\n            }\n            $blockState = $rt_cls(nmei_EntityMinecartCommandBlock);', 2
+    ]]);
     /* Resolved through window-or-self like the other bridges: the integrated
      * server runs block methods inside a worker, and a missing bridge must
      * read as undefined so the vanilla path continues. */
