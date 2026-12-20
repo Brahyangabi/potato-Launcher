@@ -2578,6 +2578,41 @@
         updateWorldFlag: updateWorldFlag ? true : false, setSpawn: setSpawn ? true : false
       });
     };
+    /* ItemExpireEvent — the vanilla age>=lifespan roll consults the
+     * listener: a canceled post keeps the item alive for getExtraLife() more
+     * ticks, an uncanceled post maps to -1 (setDead), like
+     * ForgeEventFactory.onItemExpire. */
+    C.onItemExpire = function (entity) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.item.ItemExpireEvent', {
+          entity: entity, extraLife: 0
+        });
+        var canceled = runtime.bus.postFromClient(event);
+        if (!canceled) return -1;
+        return typeof event.getExtraLife === 'function' ? event.getExtraLife() : (event.$extraLife || 0);
+      } catch (error) {
+        failure('ItemExpireEvent', error);
+        return undefined;
+      }
+    };
+    /* EntityItemPickupEvent — canceled blocks the pickup (-1). Forge's
+     * ALLOW==1 force-pickup branch (bypass the inventory-full check) is not
+     * threaded here; ALLOW behaves as DEFAULT. */
+    C.onItemPickup = function (itemEntity, player) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.EntityItemPickupEvent', {
+          entity: player, item: itemEntity
+        });
+        var canceled = runtime.bus.postFromClient(event);
+        if (canceled) return -1;
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        return name === 'ALLOW' ? 1 : 0;
+      } catch (error) {
+        failure('EntityItemPickupEvent', error);
+        return undefined;
+      }
+    };
     /* WorldTypeEvent.InitBiomeGens — the payload copies the incoming
      * GenLayer[] and a mod may swap in replacements; the result is handed
      * back in the array shape the ctor unpacks (.data indexing). */
