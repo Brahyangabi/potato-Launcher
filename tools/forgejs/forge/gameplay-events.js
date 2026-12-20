@@ -418,6 +418,14 @@ interaction('CriticalHitEvent', [E, F, Z], function ([entity, target, damage, va
 }, { getTarget: 'target', getOldDamageModifier: 'oldDamage', getDamageModifier: 'damage', isVanillaCritical: 'vanilla' }, result,
 { setDamageModifier: ['damage', Math.fround] });
 interaction('EntityItemPickupEvent', [itemEntity], ['item'], { getItem: 'item' }, cancel);
+/* FML gameevent PlayerEvent.ItemPickupEvent: the notice FMLCommonHandler posts
+ * from firePlayerItemPickupEvent after EntityItem has shrunk its clone to the
+ * amount the player actually received. Not cancelable — the pickup happened. */
+const fmlGamePlayer = define('net.minecraftforge.fml.common.gameevent.PlayerEvent', ROOT, [player],
+  fields(['entity']), get('getEntityPlayer', 'entity'));
+payload('net.minecraftforge.fml.common.gameevent.PlayerEvent$ItemPickupEvent', fmlGamePlayer,
+  [player, itemEntity, stack], ['entity', 'pickedUp', 'stack'],
+  { getStack: 'stack', getOriginalEntity: 'pickedUp' }, {});
 interaction('FillBucketEvent', [stack, W, ray], function ([entity, current, world, target]) {
   Object.assign(this, { entity, current, world, target, filled: null });
 }, { getEmptyBucket: 'current', getWorld: 'world', getTarget: 'target', getFilledBucket: 'filled' }, actionResult, { setFilledBucket: ['filled'] });

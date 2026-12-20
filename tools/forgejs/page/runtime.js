@@ -9591,6 +9591,29 @@
           if(desc==='('+ref(LIVING)+SOURCE+'I)I')return ()=>lootingEvent(...args);
           if(desc==='('+mc('entity.Entity').repeat(2)+SOURCE+')I')return ()=>looting(...args);
         }
+        if(owner===HOOK && name==='canContinueUsing' && desc==='('+ST+ST+')Z') return () => {
+          const [a, b] = args;
+          if (!a || !b) return false;
+          try {
+            const empty = invoke(a, 'net.minecraft.item.ItemStack', 'func_190926_b', '()Z');
+            if (empty) return false;
+            if (invoke(b, 'net.minecraft.item.ItemStack', 'func_190926_b', '()Z')) return false;
+            const itemType = 'net.minecraft.item.Item';
+            const itemA = invoke(a, 'net.minecraft.item.ItemStack', 'func_77973_b', '()'+ref(itemType));
+            const itemB = invoke(b, 'net.minecraft.item.ItemStack', 'func_77973_b', '()'+ref(itemType));
+            if (itemA && typeof itemA.$canContinueUsing === 'function')
+              return !!itemA.$canContinueUsing(a, b);
+            if (itemA !== itemB) return false;
+            if (invoke(a, 'net.minecraft.item.ItemStack', 'func_190916_E', '()I') !==
+                invoke(b, 'net.minecraft.item.ItemStack', 'func_190916_E', '()I')) return false;
+            if (invoke(a, 'net.minecraft.item.ItemStack', 'func_77960_j', '()I') !==
+                invoke(b, 'net.minecraft.item.ItemStack', 'func_77960_j', '()I')) return false;
+            const tagsA = invoke(a, 'net.minecraft.item.ItemStack', 'func_77978_p', '()'+NB);
+            const tagsB = invoke(b, 'net.minecraft.item.ItemStack', 'func_77978_p', '()'+NB);
+            if (tagsA !== tagsB) return false;
+            return true;
+          } catch (error) { return false; }
+        };
         return null;
       }
     };
@@ -10533,6 +10556,14 @@
   }, { getTarget: 'target', getOldDamageModifier: 'oldDamage', getDamageModifier: 'damage', isVanillaCritical: 'vanilla' }, result,
   { setDamageModifier: ['damage', Math.fround] });
   interaction('EntityItemPickupEvent', [itemEntity], ['item'], { getItem: 'item' }, cancel);
+  /* FML gameevent PlayerEvent.ItemPickupEvent: the notice FMLCommonHandler posts
+   * from firePlayerItemPickupEvent after EntityItem has shrunk its clone to the
+   * amount the player actually received. Not cancelable — the pickup happened. */
+  const fmlGamePlayer = define('net.minecraftforge.fml.common.gameevent.PlayerEvent', ROOT, [player],
+    fields(['entity']), get('getEntityPlayer', 'entity'));
+  payload('net.minecraftforge.fml.common.gameevent.PlayerEvent$ItemPickupEvent', fmlGamePlayer,
+    [player, itemEntity, stack], ['entity', 'pickedUp', 'stack'],
+    { getStack: 'stack', getOriginalEntity: 'pickedUp' }, {});
   interaction('FillBucketEvent', [stack, W, ray], function ([entity, current, world, target]) {
     Object.assign(this, { entity, current, world, target, filled: null });
   }, { getEmptyBucket: 'current', getWorld: 'world', getTarget: 'target', getFilledBucket: 'filled' }, actionResult, { setFilledBucket: ['filled'] });

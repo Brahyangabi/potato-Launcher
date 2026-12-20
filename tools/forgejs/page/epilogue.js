@@ -2859,6 +2859,63 @@
       });
     };
 
+    /* LivingEntityUseItemEvent$Tick: posted from updateActiveHand's use tick
+     * with the running duration. A cancel returns -1 so the method stops the
+     * use, and a listener's setDuration rewrites the count it decrements
+     * next — the payload assigns the returned number back. */
+    C.onItemUseTick = function (entity, stack, count) {
+        try {
+            var event = runtime.makeEvent(LIVING + 'LivingEntityUseItemEvent$Tick', {
+                entity: entity, item: stack, duration: count
+            });
+            if (runtime.bus.postFromClient(event)) return -1;
+            return typeof event.getDuration === 'function' ? event.getDuration() : count;
+        } catch (error) {
+            failure('LivingEntityUseItemEvent$Tick', error);
+            return count;
+        }
+    };
+    /* PlayerEvent.ItemPickupEvent (fml gameevent): posted after the clone is
+     * shrunk to the amount actually added. The pickup already happened, so a
+     * listener can only observe — posting errors are recorded, never thrown. */
+    C.onPlayerItemPickup = function (player, itemEntity, clone) {
+        try {
+            runtime.bus.postFromClient(runtime.makeEvent(
+                'net.minecraftforge.fml.common.gameevent.PlayerEvent$ItemPickupEvent', {
+                    entity: player, pickedUp: itemEntity, stack: clone
+                }));
+        } catch (error) {
+            failure('PlayerEvent$ItemPickupEvent', error);
+        }
+    };
+    /* ForgeHooks.canContinueUsing: updateActiveHand replaces the active stack
+     * with the held stack when the item says the use may continue. The default
+     * matches Item.canContinueUsing (oldStack.equals(newStack)): same item,
+     * size, damage and tag reference — pure accessors, so this never suspends. */
+    C.canContinueUsing = function (from, to) {
+        if (!from || !to) return false;
+        try {
+            var empty = nmi_ItemStack_func_190926_b;
+            if (typeof empty === 'function' && (empty(from) || empty(to))) return false;
+            var getItem = nmi_ItemStack_getItem;
+            var itemFrom = typeof getItem === 'function' ? getItem(from) : null;
+            var itemTo = typeof getItem === 'function' ? getItem(to) : null;
+            if (itemFrom && typeof itemFrom.$canContinueUsing === 'function')
+                return !!itemFrom.$canContinueUsing(from, to);
+            if (itemFrom !== itemTo) return false;
+            var size = nmi_ItemStack_func_190916_E;
+            var meta = nmi_ItemStack_getItemDamage;
+            if (typeof size === 'function' && size(from) !== size(to)) return false;
+            if (typeof meta === 'function' && meta(from) !== meta(to)) return false;
+            var tags = nmi_ItemStack_getTagCompound;
+            if (typeof tags === 'function' && tags(from) !== tags(to)) return false;
+            return true;
+        } catch (error) {
+            failure('ForgeHooks.canContinueUsing', error);
+            return false;
+        }
+    };
+
     /* PlayerTickEvent: posted at EntityPlayer tick entry / exit (non-cancelable). */
     C.firePlayerTick = function (phase, player) {
         try {
