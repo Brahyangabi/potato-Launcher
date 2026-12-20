@@ -2490,6 +2490,94 @@
         return undefined;
       }
     };
+    /* AttackEntityEvent — a canceled post stops the attack before the
+     * vanilla canBeAttackedWithItem/hitByEntity chain. The onLeftClickEntity
+     * half of Forge's hook is a mod-Item override and stays vanilla here. */
+    C.attackEntity = function (player, target) {
+      return !canceled('net.minecraftforge.event.entity.player.AttackEntityEvent', { entity: player, target: target });
+    };
+    /* CriticalHitEvent — mirrors ForgeHooks.getCriticalHit: ALLOW always
+     * crits, DEFAULT crits only when the vanilla conditions held, DENY never
+     * does. Returns the damage modifier, null (no crit), or undefined when
+     * the event class is missing so the call site keeps the vanilla roll. */
+    C.getCriticalHit = function (player, target, vanillaCritical, damageModifier) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.CriticalHitEvent', {
+          entity: player, target: target, damageModifier: damageModifier,
+          vanillaCritical: vanillaCritical ? true : false
+        });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        if (name === 'DENY') return null;
+        var mod = typeof event.getDamageModifier === 'function' ? event.getDamageModifier() : event.$damageModifier;
+        if (name === 'ALLOW') return mod;
+        return vanillaCritical ? mod : null;
+      } catch (error) {
+        failure('CriticalHitEvent', error);
+        return undefined;
+      }
+    };
+    /* LootingLevelEvent — the death-drop looting roll: listeners may raise or
+     * lower the killer's enchantment level; undefined keeps the base value
+     * the call site computed. */
+    C.getLootingLevel = function (target, cause, level) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.living.LootingLevelEvent', {
+          entity: target, damageSource: cause, lootingLevel: level
+        });
+        runtime.bus.postFromClient(event);
+        return event.getLootingLevel();
+      } catch (error) {
+        failure('LootingLevelEvent', error);
+        return undefined;
+      }
+    };
+    /* EntityTravelToDimensionEvent — a canceled post returns null from
+     * changeDimension before any repositioning. */
+    C.travelToDimension = function (entity, dimension) {
+      return !canceled('net.minecraftforge.event.entity.EntityTravelToDimensionEvent', { entity: entity, dimension: dimension });
+    };
+    /* PlayerSleepInBedEvent — a listener may answer with a SleepResult that
+     * replaces the sleep attempt; null/undefined keeps the vanilla flow. */
+    C.onPlayerSleepInBed = function (player, pos) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerSleepInBedEvent', {
+          entity: player, pos: pos
+        });
+        runtime.bus.postFromClient(event);
+        return event.getResultStatus ? event.getResultStatus() : null;
+      } catch (error) {
+        failure('PlayerSleepInBedEvent', error);
+        return undefined;
+      }
+    };
+    /* SleepingTimeCheckEvent — ALLOW lets the sleeper stay past daytime,
+     * DENY rejects with NOT_POSSIBLE_NOW, DEFAULT hands undefined back so
+     * the call site runs the vanilla isDaytime check. */
+    C.fireSleepingTimeCheck = function (player, pos) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.SleepingTimeCheckEvent', {
+          entity: player, pos: pos
+        });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        if (name === 'ALLOW') return true;
+        if (name === 'DENY') return false;
+        return undefined;
+      } catch (error) {
+        failure('SleepingTimeCheckEvent', error);
+        return undefined;
+      }
+    };
+    /* PlayerWakeUpEvent — informational post at the top of wakeUpPlayer. */
+    C.onPlayerWakeup = function (player, immediately, updateWorldFlag, setSpawn) {
+      return canceled('net.minecraftforge.event.entity.player.PlayerWakeUpEvent', {
+        entity: player, wakeImmediately: immediately ? true : false,
+        updateWorldFlag: updateWorldFlag ? true : false, setSpawn: setSpawn ? true : false
+      });
+    };
     /* WorldTypeEvent.InitBiomeGens — the payload copies the incoming
      * GenLayer[] and a mod may swap in replacements; the result is handed
      * back in the array shape the ctor unpacks (.data indexing). */
