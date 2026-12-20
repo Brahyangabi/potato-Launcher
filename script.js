@@ -1522,6 +1522,25 @@ function forgeJsEntityCallSites(text) {
         '        case 10:\n            nmep_EntityPlayer_resetCooldown(var$1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            window.forgejsClient?.onEmptyLeftClick?.($this.$player);'
     ]]);
 
+    /* batch12: the three EntityLivingBase leftovers. shouldDismountInWater
+     * replaces the riding instanceof check with the Entity hook (default
+     * rides exactly the vanilla condition); onEntitySwing runs before the
+     * swing-progress gate and a true return skips the swing; the equipment
+     * change event posts after the tracking packet on the not-equal path.
+     * Both instance hooks are typeof-guarded with the vanilla default. */
+    patch('nme_EntityLivingBase_onEntityUpdate', [[
+        '        case 20:\n            $tmp = nme_Entity_isRiding($this);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = $tmp;\n            if ($flag && $this.$ridingEntity instanceof nme_EntityLivingBase) {',
+        '        case 20:\n            $tmp = nme_Entity_isRiding($this);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $flag = $tmp;\n            if ($flag && $this.$ridingEntity !== null && (typeof $this.$ridingEntity.$shouldDismountInWater === \'function\' ? $this.$ridingEntity.$shouldDismountInWater($this) : ($this.$ridingEntity instanceof nme_EntityLivingBase))) {'
+    ]]);
+    patch('nme_EntityLivingBase_swingArm', [[
+        '        case 0:\n            if ($this.$isSwingInProgress) {\n                var$2 = $this.$swingProgressInt;',
+        '        case 0:\n            $tmp = nme_EntityLivingBase_getHeldItem($this, $hand);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$2 = $tmp;\n            $tmp = nmi_ItemStack_func_190926_b(var$2);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (!$tmp) {\n                $tmp = nmi_ItemStack_getItem(var$2);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if (typeof $tmp.$onEntitySwing === \'function\') {\n                    $tmp = $tmp.$onEntitySwing($this, var$2);\n                    if ($rt_suspending()) {\n                        break main;\n                    }\n                    if ($tmp)\n                        return;\n                }\n            }\n            if ($this.$isSwingInProgress) {\n                var$2 = $this.$swingProgressInt;'
+    ]]);
+    patch('nme_EntityLivingBase_onUpdate', [[
+        '        case 19:\n            nme_EntityTracker_sendToAllTrackingEntity(var$16, $this, var$17);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 20;',
+        '        case 19:\n            nme_EntityTracker_sendToAllTrackingEntity(var$16, $this, var$17);\n            if ($rt_suspending()) {\n                break main;\n            }\n            forgejsEntityBridge()?.onLivingEquipmentChange($this, $entityequipmentslot, $itemstack, $itemstack1);\n            $ptr = 20;'
+    ]]);
+
     /* Resolved through window-or-self like the world bridge: the integrated
      * server runs these entity methods inside a worker where there is no
      * window, and a missing bridge must read as undefined (vanilla path),

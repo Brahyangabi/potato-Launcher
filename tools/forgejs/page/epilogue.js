@@ -2782,6 +2782,14 @@
     C.onLivingUpdate = function (entity) {
       return canceled(LIVING + 'LivingUpdateEvent', { entity: entity });
     };
+    /* LivingEquipmentChangeEvent: fired from the equipment-sync path after
+     * the tracking packet; fields match the live() spec (entity, slot,
+     * from, to) and the event is not cancelable. */
+    C.onLivingEquipmentChange = function (entity, slot, from, to) {
+      return canceled(LIVING + 'LivingEquipmentChangeEvent', {
+        entity: entity, slot: slot, from: from, to: to
+      });
+    };
     C.onLivingHeal = function (entity, amount) {
       try {
         var event = runtime.makeEvent(LIVING + 'LivingHealEvent', { entity: entity, amount: amount });
