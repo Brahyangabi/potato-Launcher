@@ -7919,6 +7919,38 @@
    * by origin/destination. Pure double read, non-suspending. */
   nmw_WorldProvider.prototype.$getMovementFactor = function () { return 1.0; };
   nmw_WorldProviderHell.prototype.$getMovementFactor = function () { return 8.0; };
+
+  /* batch25: DimensionType.shouldLoadSpawn/setLoadSpawn (Forge
+   * DimensionType.java.patch :23/:80). The flag defaults the way Forge's ctor
+   * sets it - only dimension 0 loads spawn - and lives in $loadSpawnFlag so
+   * it never collides with the method name. setLoadSpawn returns this, per
+   * the interface. Pure field reads/writes, non-suspending. */
+  nmw_DimensionType.prototype.$shouldLoadSpawn = function () {
+    if (this.$loadSpawnFlag === undefined) {
+      var id = typeof this.$getId === 'function' ? this.$getId() : -1;
+      this.$loadSpawnFlag = id === 0;
+    }
+    return !!this.$loadSpawnFlag;
+  };
+  nmw_DimensionType.prototype.$setLoadSpawn = function (value) {
+    this.$loadSpawnFlag = !!value;
+    return this;
+  };
+  /* WorldProviderSurface.canCoordinateBeSpawn (Forge
+   * WorldProviderSurface.java.patch :12): the decoded Surface inherits the
+   * base biome/grass check (its vanilla !canSeeCoordinates override was never
+   * decoded), and Forge's addition is the shouldLoadSpawn escape hatch -
+   * which with the default flag (true on the overworld) is a no-op, so spawn
+   * finding behaves exactly as it did before. The base check can suspend on
+   * biome reads; a suspend propagates as a throwaway 0 that the caller's own
+   * suspend check discards before re-entering. */
+  nmw_WorldProviderSurface.prototype.$canCoordinateBeSpawn = function (x, z) {
+    var type = typeof this.$getDimensionType === 'function' ? this.$getDimensionType() : null;
+    if (type && typeof type.$shouldLoadSpawn === 'function' && !type.$shouldLoadSpawn()) return 1;
+    var result = nmw_WorldProvider_canCoordinateBeSpawn(this, x, z);
+    if ($rt_suspending()) return 0;
+    return result;
+  };
   nmb_BlockRedstoneComparator.prototype.$getWeakChanges = function ($world, $pos) { return true; };
   nmb_BlockRedstoneComparator.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {
     var $ptr, $tmp, $state, $state2;
