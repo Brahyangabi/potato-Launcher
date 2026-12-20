@@ -2976,6 +2976,49 @@
             return { canceled: false, useBlockDenied: false, useItemDenied: false };
         }
     };
+    /* Forge ForgeHooks.onRightClickItem(player, stack, hand) — RightClickItem is
+     * cancelable only; a cancel returns the event's cancellationResult (PASS). */
+    C.onRightClickItem = function (player, hand) {
+        try {
+            var PASS = typeof nmu_EnumActionResult_PASS !== 'undefined' ? nmu_EnumActionResult_PASS : null;
+            var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerInteractEvent$RightClickItem', {
+                entity: player, hand: hand, pos: null, face: null, cancellation: PASS
+            });
+            var canceled = runtime.bus.postFromClient(event);
+            return { canceled: !!canceled, cancellationResult: event.cancellation || PASS };
+        } catch (error) {
+            failure('RightClickItem', error);
+            return { canceled: false, cancellationResult: null };
+        }
+    };
+    /* Forge ForgeHooks.onRightClickBlock(player, hand, pos, face, hitVec). hit is
+     * null (no reach attribute yet); Result identity comes from runtime.ENUMS. */
+    C.onRightClickBlock = function (player, hand, pos, face, hit) {
+        try {
+            var RESULT = runtime.ENUMS && runtime.ENUMS['net.minecraftforge.fml.common.eventhandler.Event$Result'];
+            var DEF = RESULT ? RESULT.DEFAULT : null;
+            var DENY = RESULT ? RESULT.DENY : null;
+            var ALLOW = RESULT ? RESULT.ALLOW : null;
+            var PASS = typeof nmu_EnumActionResult_PASS !== 'undefined' ? nmu_EnumActionResult_PASS : null;
+            var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerInteractEvent$RightClickBlock', {
+                entity: player, hand: hand, pos: pos, face: face, hit: hit,
+                useBlock: DEF, useItem: DEF, deny: DENY, cancellation: PASS
+            });
+            var canceled = runtime.bus.postFromClient(event);
+            return {
+                canceled: !!canceled,
+                cancellationResult: event.cancellation || PASS,
+                useBlockDenied: DENY !== null && event.useBlock === DENY,
+                useBlockAllowed: ALLOW !== null && event.useBlock === ALLOW,
+                useItemDenied: DENY !== null && event.useItem === DENY,
+                useItemAllowed: ALLOW !== null && event.useItem === ALLOW
+            };
+        } catch (error) {
+            failure('RightClickBlock', error);
+            return { canceled: false, cancellationResult: null, useBlockDenied: false,
+                useBlockAllowed: false, useItemDenied: false, useItemAllowed: false };
+        }
+    };
     C.onBlockBreakEvent = function (world, gameType, player, pos, state) {
         try {
             var held = nme_EntityLivingBase_getHeldItemMainhand(player);
