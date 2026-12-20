@@ -2931,6 +2931,42 @@
         return undefined;
       }
     };
+    /* Entity-side posts from the Entity patch: EntityConstructing is
+     * fire-and-forget at ctor end, EntityMountEvent answers canceled for
+     * both mount directions, LivingDropsEvent re-spawns the captured
+     * items unless a listener cancels — returning undefined (bridge
+     * missing or listener error) lets the call site's local while-pop
+     * loop re-spawn, so a drop is never lost. */
+    C.onEntityConstructing = function (entity) {
+      try {
+        runtime.bus.postFromClient(runtime.makeEvent('net.minecraftforge.event.entity.EntityEvent$EntityConstructing', {
+          entity: entity
+        }));
+      } catch (error) {
+        failure('EntityConstructing', error);
+      }
+    };
+    C.canMountEntity = function (entity, mount, isMount) {
+      return canceled('net.minecraftforge.event.entity.EntityMountEvent', {
+        entity: entity, mount: mount, isMount: isMount ? true : false
+      });
+    };
+    C.onLivingDrops = function (entity, source, drops, lootingLevel, recentlyHit) {
+      try {
+        var event = runtime.makeEvent(LIVING + 'LivingDropsEvent', {
+          entity: entity, source: source, drops: drops, lootingLevel: lootingLevel,
+          recentlyHit: recentlyHit ? true : false
+        });
+        if (runtime.bus.postFromClient(event)) return 0;
+        for (var i = 0; i < drops.length; i++) {
+          entity.$world0.$spawnEntityInWorld(drops[i]);
+        }
+        return 0;
+      } catch (error) {
+        failure('LivingDropsEvent', error);
+        return undefined;
+      }
+    };
     return {
       attack: 'LivingAttackEvent', hurt: 'LivingHurtEvent', damage: 'LivingDamageEvent',
       heal: 'LivingHealEvent', death: 'LivingDeathEvent', fall: 'LivingFallEvent',
@@ -2938,7 +2974,8 @@
       struck: 'EntityStruckByLightningEvent', swing: 'AttackEntityEvent', pickup: 'EntityItemPickupEvent',
       potionAdded: 'PotionEvent$PotionAddedEvent', potionRemove: 'PotionEvent$PotionRemoveEvent',
       potionApplicable: 'PotionEvent$PotionApplicableEvent', potionExpiry: 'PotionEvent$PotionExpiryEvent',
-      potionColor: 'PotionColorCalculationEvent'
+      potionColor: 'PotionColorCalculationEvent', constructing: 'EntityEvent$EntityConstructing',
+      mount: 'EntityMountEvent', drops: 'LivingDropsEvent'
     };
   };
 
