@@ -2804,6 +2804,15 @@ function forgeJsBlockCallSites(text) {
         '        case 0:\n            try {\n                $nbttaglist = $rt_s(3234);',
         '        case 0:\n            if (nmn_NBTTagCompound_hasKey($compound, \'ForgeData\')) {\n                $this.$customEntityData = nmn_NBTTagCompound_getTag($compound, \'ForgeData\');\n            }\n            forgejsEntityBridge()?.readEntityCaps($this, $compound);\n            try {\n                $nbttaglist = $rt_s(3234);', 2
     ]]);
+    /* batch22: ItemShears.canHarvestBlock (Forge ItemShears.java.patch :29):
+     * any IShearable block harvests with shears. The instanceof becomes a
+     * bridge duck-type (jar mods expose isShearable, payload installs use
+     * $isShearable) so no Forge interface class has to exist in the payload.
+     * Non-suspending bridge call slotted before the vanilla material test. */
+    patch('nmi_ItemShears_canHarvestBlock', [[
+        'function nmi_ItemShears_canHarvestBlock($this, $blockIn) {\n        var $block;\n        $block = $blockIn.$block;\n        return',
+        'function nmi_ItemShears_canHarvestBlock($this, $blockIn) {\n        var $block;\n        $block = $blockIn.$block;\n        if (forgejsEntityBridge()?.isShearableBlock($block))\n            return 1;\n        return', 2
+    ]]);
     /* Resolved through window-or-self like the other bridges: the integrated
      * server runs block methods inside a worker, and a missing bridge must
      * read as undefined so the vanilla path continues. */

@@ -3238,6 +3238,15 @@
         if (dispatcher) dispatcher.deserializeNBT(nmn_NBTTagCompound_getTag(compound, 'ForgeCaps'));
       } catch (error) { failure('ForgeCaps.read', error); }
     };
+    /* batch22: the instanceof IShearable test from ItemShears, as a duck-type
+     * so neither realm needs the interface class in the payload: jar blocks
+     * expose isShearable, payload installs expose $isShearable. */
+    C.isShearableBlock = function (block) {
+      try {
+        if (!block) return false;
+        return typeof block.isShearable === 'function' || typeof block.$isShearable === 'function';
+      } catch (error) { failure('isShearable', error); return false; }
+    };
     return {
       attack: 'LivingAttackEvent', hurt: 'LivingHurtEvent', damage: 'LivingDamageEvent',
       heal: 'LivingHealEvent', death: 'LivingDeathEvent', fall: 'LivingFallEvent',
@@ -7736,6 +7745,124 @@
     if (this.$perWorldStorage === undefined || this.$perWorldStorage === null)
       this.$perWorldStorage = nmws_MapStorage__init_0(null);
     return this.$perWorldStorage;
+  };
+
+  /* batch22: IShearable - the vanilla blocks and entities Forge marks
+   * shearable (BlockLeaves/TallGrass/Vine/DeadBush/DoublePlant/Web, Sheep/
+   * Mooshroom/Snowman). onSheared only computes and returns the drop list;
+   * spawning stays with the caller (the item-side shear path), exactly as
+   * Forge's contract reads. Every call here is plain, non-suspending work:
+   * state reads, list building, flag setters. Forge also plays a shear sound
+   * from onSheared - skipped as cosmetic. */
+  function forgejsShearList() { return ju_ArrayList__init_(); }
+  function forgejsShearStack(block, count, meta) {
+    var stack = new nmi_ItemStack;
+    nmi_ItemStack__init_8(stack, block, count, meta);
+    return stack;
+  }
+  nmb_BlockLeaves.prototype.$isShearable = function () { return true; };
+  nmb_BlockTallGrass.prototype.$isShearable = function () { return true; };
+  nmb_BlockTallGrass.prototype.$onSheared = function (item, world, pos, fortune) {
+    var list = forgejsShearList();
+    var state = world.$getBlockState(pos);
+    var type = state ? nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockTallGrass_TYPE) : null;
+    ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_TALLGRASS, 1, type && type.$meta5 !== undefined ? type.$meta5 : 0));
+    return list;
+  };
+  nmb_BlockVine.prototype.$isShearable = function () { return true; };
+  nmb_BlockVine.prototype.$onSheared = function () {
+    var list = forgejsShearList();
+    ju_ArrayList_add(list, forgejsShearStack(this, 1, 0));
+    return list;
+  };
+  nmb_BlockDeadBush.prototype.$isShearable = function () { return true; };
+  nmb_BlockDeadBush.prototype.$onSheared = function () {
+    var list = forgejsShearList();
+    ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_DEADBUSH, 1, 0));
+    return list;
+  };
+  nmb_BlockWeb.prototype.$isShearable = function () { return true; };
+  nmb_BlockWeb.prototype.$onSheared = function () {
+    var list = forgejsShearList();
+    ju_ArrayList_add(list, forgejsShearStack(this, 1, 0));
+    return list;
+  };
+  nmb_BlockDoublePlant.prototype.$isShearable = function (item, world, pos) {
+    var state = world.$getBlockState(pos);
+    if (!state) return false;
+    var half = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockDoublePlant_HALF);
+    if (half !== nmb_BlockDoublePlant$EnumBlockHalf_LOWER) return false;
+    var type = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockDoublePlant_VARIANT);
+    return type === nmb_BlockDoublePlant$EnumPlantType_FERN || type === nmb_BlockDoublePlant$EnumPlantType_GRASS;
+  };
+  nmb_BlockDoublePlant.prototype.$onSheared = function (item, world, pos, fortune) {
+    var list = forgejsShearList();
+    var state = world.$getBlockState(pos);
+    var type = state ? nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockDoublePlant_VARIANT) : null;
+    if (type === nmb_BlockDoublePlant$EnumPlantType_FERN || type === nmb_BlockDoublePlant$EnumPlantType_GRASS)
+      ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_TALLGRASS, 2,
+        type === nmb_BlockDoublePlant$EnumPlantType_FERN
+          ? nmb_BlockTallGrass$EnumType_FERN.$meta5 : nmb_BlockTallGrass$EnumType_GRASS.$meta5));
+    return list;
+  };
+  nmep_EntitySheep.prototype.$isShearable = function () {
+    return !nmep_EntitySheep_getSheared(this) && !nme_EntityAgeable_isChild(this);
+  };
+  nmep_EntitySheep.prototype.$onSheared = function (item, world, pos, fortune) {
+    nmep_EntitySheep_setSheared(this, true);
+    var rand = this.$rand || (world && world.$rand);
+    var count = 1 + (rand ? nle_EaglercraftRandom_nextInt(rand, 3) : 1);
+    var list = forgejsShearList();
+    var color = nmep_EntitySheep_getFleeceColor(this);
+    var meta = color && color.$meta !== undefined ? color.$meta : 0;
+    for (var i = 0; i < count; i++)
+      ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_WOOL, 1, meta));
+    return list;
+  };
+  nmep_EntityMooshroom.prototype.$isShearable = function () {
+    return nme_EntityAgeable_getGrowingAge(this) >= 0;
+  };
+  nmep_EntityMooshroom.prototype.$onSheared = function (item, world, pos, fortune) {
+    /* Forge turns the mooshroom into a cow plus five red mushrooms. The cow
+     * spawn suspends (EntityJoinWorldEvent), so stage the flow on the entity:
+     * a caller that re-enters after the suspend resumes at the spawn instead
+     * of re-running setDead/cow construction. */
+    var st = this.$shearState;
+    if (!st || st.k !== 'mooshroom') st = this.$shearState = { k: 'mooshroom', stage: 0 };
+    if (st.stage === 0) {
+      nme_Entity_setDead(this);
+      st.cow = new nmep_EntityCow;
+      nmep_EntityCow__init_0(st.cow, world);
+      if ($rt_suspending()) return forgejsShearList();
+      if (typeof st.cow.$setPositionAndRotation === 'function')
+        st.cow.$setPositionAndRotation(this.$posX, this.$posY, this.$posZ, this.$rotationYaw, this.$rotationPitch);
+      if (typeof st.cow.$setHealth === 'function' && typeof this.$getHealth === 'function')
+        st.cow.$setHealth(this.$getHealth());
+      st.cow.$renderYawOffset = this.$renderYawOffset;
+      if (typeof st.cow.$hasCustomName === 'function' && st.cow.$hasCustomName() && typeof this.$getCustomNameTag === 'function')
+        st.cow.$setCustomNameTag(this.$getCustomNameTag());
+      st.stage = 2;
+    }
+    if (st.stage === 2) {
+      world.$spawnEntityInWorld(st.cow);
+      if ($rt_suspending()) return forgejsShearList();
+      st.stage = 3;
+    }
+    if (st.stage === 3) {
+      st.list = forgejsShearList();
+      for (var i = 0; i < 5; i++)
+        ju_ArrayList_add(st.list, forgejsShearStack(nmi_Blocks_RED_MUSHROOM , 1, 0));
+      st.stage = 4;
+    }
+    this.$shearState = null;
+    return st.list;
+  };
+  nmem_EntitySnowman.prototype.$isShearable = function () {
+    return !!nmem_EntitySnowman_isPumpkinEquipped(this);
+  };
+  nmem_EntitySnowman.prototype.$onSheared = function () {
+    nmem_EntitySnowman_setPumpkinEquipped(this, false);
+    return forgejsShearList();
   };
   nmb_BlockRedstoneComparator.prototype.$getWeakChanges = function ($world, $pos) { return true; };
   nmb_BlockRedstoneComparator.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {

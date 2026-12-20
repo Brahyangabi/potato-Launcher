@@ -104,7 +104,15 @@ const IMinecartCollisionHandler = Object.freeze({
   boundingBox(handler, cart, fallback) { return handler ? handler.getBoundingBox(cart) : fallback(cart); }
 });
 const IShearable = Object.freeze({
-  shear(target, tool, world, pos, fortune) { return target.isShearable(tool, world, pos) ? target.onSheared(tool, world, pos, fortune) : []; }
+  /* Probes both realms: jar targets expose isShearable/onSheared, decoded
+   * payload targets carry the $-prefixed install from the client epilogue. */
+  shear(target, tool, world, pos, fortune) {
+    const shearable = target && (target.isShearable || target.$isShearable);
+    if (typeof shearable !== 'function') return [];
+    if (!shearable.call(target, tool, world, pos)) return [];
+    const sheared = target.onSheared || target.$onSheared;
+    return typeof sheared === 'function' ? sheared.call(target, tool, world, pos, fortune) : [];
+  }
 });
 class ArmorProperties {
   constructor(priority, ratio, max) { Object.assign(this, { Priority: priority, AbsorbRatio: ratio, AbsorbMax: max, Armor: 0, Toughness: 0, Slot: 0 }); }
