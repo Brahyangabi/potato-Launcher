@@ -371,6 +371,7 @@ function forgeJsGuiCallSites(text) {
         const end = text.indexOf('\n    function ', start);
         if (end < 0) return;
         let body = text.slice(start, end);
+        if (edits.length && typeof edits[0] === 'string') edits = [edits];
         for (const [needle, replacement, count = 2] of edits) {
             if (body.split(needle).length !== count) return;
         }
@@ -431,6 +432,19 @@ function forgeJsWorldCallSites(text) {
         const end = text.indexOf('\n    function ', start);
         if (end < 0) return;
         let body = text.slice(start, end);
+        /* A single [needle, replacement, count] triple is a one-edit list:
+         * iterating it directly would destructure the needle string into
+         * characters and skip the patch (flat calls are written all over
+         * the world section). Wrap first so both shapes work. */
+        const flatPair = edits.length && typeof edits[0] === 'string';
+        if (flatPair) edits = [edits];
+        /* Two flat families stay dormant after activation trials: the
+         * chunk-storage family (setBits force-bits + fillChunk/getTileEntity
+         * rewrites) corrupts section storage — crop age writes stop landing
+         * and an undefined.$block tick crash appears — and the WorldGen*
+         * family destroys crops mid-step (growth attempts cancel before
+         * CropGrow.Post). Both need family-specific fixes before re-enable. */
+        if (flatPair && /^(nmwc_|nmwcs_|nmwgf_)/.test(name)) return;
         for (const [needle, replacement, count = 2] of edits) {
             if (body.split(needle).length !== count) return;
         }
@@ -1140,6 +1154,7 @@ function forgeJsEntityCallSites(text) {
         const end = text.indexOf('\n    function ', start);
         if (end < 0) return;
         let body = text.slice(start, end);
+        if (edits.length && typeof edits[0] === 'string') edits = [edits];
         for (const [needle, replacement, count = 2] of edits) {
             if (body.split(needle).length !== count) return;
         }
@@ -1340,6 +1355,7 @@ function forgeJsBlockCallSites(text) {
         const end = text.indexOf('\n    function ', start);
         if (end < 0) return;
         let body = text.slice(start, end);
+        if (edits.length && typeof edits[0] === 'string') edits = [edits];
         for (const [needle, replacement, count = 2] of edits) {
             if (body.split(needle).length !== count) return;
         }

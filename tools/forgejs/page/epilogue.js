@@ -2408,6 +2408,88 @@
         return original;
       }
     };
+    /* ForgeEventFactory.getExperienceDrop — the death XP path posts the drop
+     * event so a listener can rewrite the orb count; makeEvent never runs the
+     * ctor, so dropped (the getter mods read) is seeded from the original. */
+    C.getExperienceDrop = function (entity, player, amount) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.living.LivingExperienceDropEvent', {
+          entity: entity, attacker: player, original: amount, dropped: amount
+        });
+        runtime.bus.postFromClient(event);
+        return event.getDroppedExperience();
+      } catch (error) {
+        failure('LivingExperienceDropEvent', error);
+        return amount;
+      }
+    };
+    /* PlayerEvent$BreakSpeed — a canceled post maps to Forge's -1 sentinel,
+     * which the call site clamps to zero; otherwise the listener's new speed
+     * passes through. The client's dig-speed fn no longer threads the block
+     * position, so the event carries a null pos. */
+    C.getBreakSpeed = function (player, state, speed, pos) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerEvent$BreakSpeed', {
+          entity: player, state: state, originalSpeed: speed, newSpeed: speed,
+          pos: pos === undefined ? null : pos
+        });
+        if (runtime.bus.postFromClient(event)) return -1;
+        return event.getNewSpeed();
+      } catch (error) {
+        failure('PlayerEvent$BreakSpeed', error);
+        return speed;
+      }
+    };
+    /* PlayerEvent$HarvestCheck — the listener may flip canHarvest after the
+     * tool/stack check; returns 0/1, or undefined when nothing listened so
+     * the call site keeps the vanilla answer. */
+    C.doPlayerHarvestCheck = function (player, state, success) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerEvent$HarvestCheck', {
+          entity: player, state: state, success: success ? true : false
+        });
+        runtime.bus.postFromClient(event);
+        return event.canHarvest() ? 1 : 0;
+      } catch (error) {
+        failure('PlayerEvent$HarvestCheck', error);
+        return undefined;
+      }
+    };
+    /* LivingSpawnEvent$AllowDespawn — the periodic despawn roll consults the
+     * listener: DENY pins the age, ALLOW kills now, DEFAULT falls through to
+     * the vanilla distance logic. Returns the enum name or undefined. */
+    C.canEntityDespawn = function (entity) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.living.LivingSpawnEvent$AllowDespawn', { entity: entity });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        if (name === 'DENY') return 'DENY';
+        if (name === 'ALLOW') return 'ALLOW';
+        return undefined;
+      } catch (error) {
+        failure('LivingSpawnEvent$AllowDespawn', error);
+        return undefined;
+      }
+    };
+    /* LivingPackSizeEvent — result event: ALLOW hands back the listener's
+     * pack cap (seeded to the ctor's 0), anything else keeps the vanilla
+     * per-species cap via undefined at the call site. */
+    C.getMaxSpawnPackSize = function (entity) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.living.LivingPackSizeEvent', {
+          entity: entity, maxPackSize: 0
+        });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        if (name === 'ALLOW') return event.getMaxPackSize();
+        return undefined;
+      } catch (error) {
+        failure('LivingPackSizeEvent', error);
+        return undefined;
+      }
+    };
     /* WorldTypeEvent.InitBiomeGens — the payload copies the incoming
      * GenLayer[] and a mod may swap in replacements; the result is handed
      * back in the array shape the ctor unpacks (.data indexing). */
