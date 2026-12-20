@@ -1158,6 +1158,89 @@ patch('nmw_WorldEntitySpawner_findChunksForSpawning', [
         ['        case 50:\n            $tmp = $entityliving.$getMaxSpawnedInChunk();\n            if ($rt_suspending()) {\n                break main;\n            }\n            $n = $tmp;',
          '        case 50:\n            $tmp = forgejsWorldBridge()?.getMaxSpawnPackSize($entityliving);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp === undefined || $tmp === null) {\n                $tmp = $entityliving.$getMaxSpawnedInChunk();\n                if ($rt_suspending()) {\n                    break main;\n                }\n            }\n            $n = $tmp;', 2]
 ]);
+
+    /* batch14: World (isAir destroy, observer hook, sky light, updateBlocked,
+     * onChunkUnload, onLoad, liquid/material hooks, normal cube, weak power). */
+
+patch('nmw_World_destroyBlock', [
+        ['            if (var$5 === nmbm_Material_AIR)\n                return 0;',
+         '            if ((typeof $block.$isAir === \'function\' ? $block.$isAir($iblockstate, $this, $pos) : (var$5 === nmbm_Material_AIR)))\n                return 0;']
+    ]);
+
+patch('nmw_World_func_190529_b', [
+        ['            if ($iblockstate.$block !== nmi_Blocks_OBSERVER)\n                return;',
+         '            if ($iblockstate.$block !== nmi_Blocks_OBSERVER && typeof $iblockstate.$block.$observedNeighborChange !== \'function\')\n                return;'],
+        ['                    nmb_BlockObserver_func_190962_b($crashreport, $iblockstate, $this, $p_190529_1_, $p_190529_2_, $p_190529_3_);',
+         '                    if (typeof $crashreport.$observedNeighborChange === \'function\')\n                        $crashreport.$observedNeighborChange($iblockstate, $this, $p_190529_1_, $p_190529_2_, $p_190529_3_);\n                    else\n                        nmb_BlockObserver_func_190962_b($crashreport, $iblockstate, $this, $p_190529_1_, $p_190529_2_, $p_190529_3_);']
+    ]);
+
+patch('nmw_World_canBlockSeeSky', [
+        ['            $tmp = nmbs_BlockStateContainer$StateImplementation_getLightOpacity($iblockstate);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$2 = $tmp;\n            if (var$2 > 0) {',
+         '            if (typeof $iblockstate.$block.$getLightOpacity === \'function\') {\n                $tmp = $iblockstate.$block.$getLightOpacity($iblockstate, $this, $pos);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                var$2 = $tmp;\n            } else {\n                $tmp = nmbs_BlockStateContainer$StateImplementation_getLightOpacity($iblockstate);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                var$2 = $tmp;\n            }\n            if (var$2 > 0) {']
+    ]);
+
+patch('nmw_World_updateEntities', [
+        ['            $entity = $tileentity1;\n            try {\n                $entity.$ticksExisted = $entity.$ticksExisted + 1 | 0;',
+         '            $entity = $tileentity1;\n            if ($entity.$updateBlocked) {\n                $k = $i;\n                $i = $k + 1 | 0;\n                $tileentity1 = $this.$weatherEffects;\n                if ($i < $tileentity1.$size4) {\n                    $ptr = 2;\n                    continue main;\n                }\n                $tileentity1 = $this.$loadedEntityList;\n                $chunk = $this.$unloadedEntityList;\n                $ptr = 1;\n                continue main;\n            }\n            try {\n                $entity.$ticksExisted = $entity.$ticksExisted + 1 | 0;']
+    ]);
+
+patch('nmw_World_updateEntities', [
+        ['            if (!$i) {\n                $tileentity1 = $this.$tickableTileEntities;\n                $chunk = $this.$tileEntitiesToBeRemoved;\n                $ptr = 20;\n                continue main;\n            }',
+         '            if (!$i) {\n                $this.$processingLoadedTiles = 1;\n                for (var $ueI = 0; $ueI < $this.$tileEntitiesToBeRemoved.$size4; $ueI++) {\n                    var $ueTe = iudfo_ObjectArrayList_get($this.$tileEntitiesToBeRemoved, $ueI);\n                    if (typeof $ueTe.$onChunkUnload === \'function\')\n                        $ueTe.$onChunkUnload();\n                }\n                $tileentity1 = $this.$tickableTileEntities;\n                $chunk = $this.$tileEntitiesToBeRemoved;\n                $ptr = 20;\n                continue main;\n            }']
+    ]);
+
+patch('nmw_World_addTileEntity', [
+        ['        if ($flag && $rt_isInstance($tile, nmu_ITickable))\n            iudfo_ObjectArrayList_add($this.$tickableTileEntities, $tile);\n        return $flag;',
+         '        if ($flag && $rt_isInstance($tile, nmu_ITickable))\n            iudfo_ObjectArrayList_add($this.$tickableTileEntities, $tile);\n        if (typeof $tile.$onLoad === \'function\')\n            $tile.$onLoad();\n        return $flag;']
+    ]);
+
+patch('nmw_World_handleMaterialAcceleration', [
+        ['        var $d0, $l3, $k2, $l2, $i3, $j3, $k3, $i4, $flag, $vec3d, $blockpos$pooledmutableblockpos, var$15, $j4, $iblockstate1, $block, var$19, var$20, var$21, $ptr, $tmp;',
+         '        var $d0, $l3, $k2, $l2, $i3, $j3, $k3, $i4, $flag, $vec3d, $blockpos$pooledmutableblockpos, var$15, $j4, $iblockstate1, $block, var$19, var$20, var$21, $bbOrig, $ptr, $tmp;'],
+        ['$rt_nativeThread().push($this, $bb, $materialIn, $entityIn, $d0, $l3, $k2, $l2, $i3, $j3, $k3, $i4, $flag, $vec3d, $blockpos$pooledmutableblockpos, var$15, $j4, $iblockstate1, $block, var$19, var$20, var$21, $ptr);',
+         '$rt_nativeThread().push($bbOrig, $this, $bb, $materialIn, $entityIn, $d0, $l3, $k2, $l2, $i3, $j3, $k3, $i4, $flag, $vec3d, $blockpos$pooledmutableblockpos, var$15, $j4, $iblockstate1, $block, var$19, var$20, var$21, $ptr);'],
+        ['$ptr = $thread.pop();var$21 = $thread.pop();var$20 = $thread.pop();var$19 = $thread.pop();$block = $thread.pop();$iblockstate1 = $thread.pop();$j4 = $thread.pop();var$15 = $thread.pop();$blockpos$pooledmutableblockpos = $thread.pop();$vec3d = $thread.pop();$flag = $thread.pop();$i4 = $thread.pop();$k3 = $thread.pop();$j3 = $thread.pop();$i3 = $thread.pop();$l2 = $thread.pop();$k2 = $thread.pop();$l3 = $thread.pop();$d0 = $thread.pop();$entityIn = $thread.pop();$materialIn = $thread.pop();$bb = $thread.pop();$this\n            = $thread.pop();',
+         '$ptr = $thread.pop();var$21 = $thread.pop();var$20 = $thread.pop();var$19 = $thread.pop();$block = $thread.pop();$iblockstate1 = $thread.pop();$j4 = $thread.pop();var$15 = $thread.pop();$blockpos$pooledmutableblockpos = $thread.pop();$vec3d = $thread.pop();$flag = $thread.pop();$i4 = $thread.pop();$k3 = $thread.pop();$j3 = $thread.pop();$i3 = $thread.pop();$l2 = $thread.pop();$k2 = $thread.pop();$l3 = $thread.pop();$d0 = $thread.pop();$entityIn = $thread.pop();$materialIn = $thread.pop();$bb = $thread.pop();$this\n            = $thread.pop();$bbOrig = $thread.pop();'],
+        ['        case 0:\n            $d0 = $bb.$minX;',
+         '        case 0:\n            $bbOrig = $bb;\n            $d0 = $bb.$minX;'],
+        ['            $bb = $tmp;\n            if ($bb === $materialIn) {\n                var$19 = $i4 + 1 | 0;',
+         '            $bb = $tmp;\n            if (typeof $block.$isAABBInsideLiquid === \'function\') {\n                $tmp = $block.$isAABBInsideLiquid($this, $blockpos$pooledmutableblockpos, $iblockstate1, $bbOrig);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($tmp === true)\n                    return 1;\n                if ($tmp === false)\n                    $bb = null;\n            }\n            if ($bb === $materialIn) {\n                var$19 = $i4 + 1 | 0;'],
+        ['            var$21 = $tmp;\n            if (var$15 >= var$19 - var$21) {\n                $flag = 1;\n                $ptr = 16;\n                continue main;\n            }',
+         '            var$21 = $tmp;\n            if (var$15 >= var$19 - var$21) {\n                $flag = 1;\n                $ptr = 16;\n                continue main;\n            }\n            if (typeof $block.$isBurning === \'function\') {\n                var $burnPos = nmum_BlockPos__init_0($l3, $i4, $j4);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $tmp = $block.$isBurning($this, $burnPos);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($tmp)\n                    return 1;\n            }']
+    ]);
+
+patch('nmw_World_isMaterialInBB', [
+        ['        var var$3, $l3, $k2, $l2, $i3, $j3, $k3, $blockpos$pooledmutableblockpos, $i4, $j4, $ptr, $tmp;',
+         '        var var$3, $l3, $k2, $l2, $i3, $j3, $k3, $blockpos$pooledmutableblockpos, $i4, $j4, $bbOrig, $ptr, $tmp;'],
+        ['$rt_nativeThread().push($this, $bb, $materialIn, var$3, $l3, $k2, $l2, $i3, $j3, $k3, $blockpos$pooledmutableblockpos, $i4, $j4, $ptr);',
+         '$rt_nativeThread().push($bbOrig, $this, $bb, $materialIn, var$3, $l3, $k2, $l2, $i3, $j3, $k3, $blockpos$pooledmutableblockpos, $i4, $j4, $ptr);'],
+        ['$ptr = $thread.pop();$j4 = $thread.pop();$i4 = $thread.pop();$blockpos$pooledmutableblockpos = $thread.pop();$k3 = $thread.pop();$j3 = $thread.pop();$i3 = $thread.pop();$l2 = $thread.pop();$k2 = $thread.pop();$l3 = $thread.pop();var$3 = $thread.pop();$materialIn = $thread.pop();$bb = $thread.pop();$this = $thread.pop();',
+         '$ptr = $thread.pop();$j4 = $thread.pop();$i4 = $thread.pop();$blockpos$pooledmutableblockpos = $thread.pop();$k3 = $thread.pop();$j3 = $thread.pop();$i3 = $thread.pop();$l2 = $thread.pop();$k2 = $thread.pop();$l3 = $thread.pop();var$3 = $thread.pop();$materialIn = $thread.pop();$bb = $thread.pop();$this = $thread.pop();$bbOrig = $thread.pop();'],
+        ['        case 0:\n            var$3 = $bb.$minX;',
+         '        case 0:\n            $bbOrig = $bb;\n            var$3 = $bb.$minX;'],
+        ['        case 8:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_getMaterial($bb);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $bb = $tmp;\n            if ($bb === $materialIn)\n                return 1;',
+         '        case 8:\n            var $st8 = $bb;\n            $tmp = nmbs_BlockStateContainer$StateImplementation_getMaterial($bb);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $bb = $tmp;\n            if (typeof $st8.$block.$isAABBInsideMaterial === \'function\') {\n                $tmp = $st8.$block.$isAABBInsideMaterial($this, $blockpos$pooledmutableblockpos, $st8, $materialIn, $bbOrig);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($tmp === true)\n                    return 1;\n                if ($tmp === false)\n                    $bb = null;\n            }\n            if ($bb === $materialIn)\n                return 1;']
+    ]);
+
+patch('nmw_World_isBlockNormalCube', [
+        ['        var $chunk1, var$4, var$5, $iblockstate1, $ptr, $tmp;',
+         '        var $chunk1, var$4, var$5, $iblockstate1, $posN, $ptr, $tmp;'],
+        ['$rt_nativeThread().push($this, $pos, $_default, $chunk1, var$4, var$5, $iblockstate1, $ptr);',
+         '$rt_nativeThread().push($posN, $this, $pos, $_default, $chunk1, var$4, var$5, $iblockstate1, $ptr);'],
+        ['$ptr = $thread.pop();$iblockstate1 = $thread.pop();var$5 = $thread.pop();var$4 = $thread.pop();$chunk1 = $thread.pop();$_default = $thread.pop();$pos = $thread.pop();$this = $thread.pop();',
+         '$ptr = $thread.pop();$iblockstate1 = $thread.pop();var$5 = $thread.pop();var$4 = $thread.pop();$chunk1 = $thread.pop();$_default = $thread.pop();$pos = $thread.pop();$this = $thread.pop();$posN = $thread.pop();'],
+        ['        case 0:\n            if (nmw_World_isOutsideBuildHeight($this, $pos))',
+         '        case 0:\n            $posN = $pos;\n            if (nmw_World_isOutsideBuildHeight($this, $pos))'],
+        ['            $_default = $tmp;\n            if (!$_default)\n                return 0;\n            $ptr = 5;',
+         '            $_default = $tmp;\n            if (!$_default && typeof $iblockstate1.$block.$isNormalCube !== \'function\')\n                return 0;\n            $ptr = 5;'],
+        ['        case 5:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullCube($iblockstate1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $_default = $tmp;\n            return !$_default ? 0 : 1;',
+         '        case 5:\n            if (typeof $iblockstate1.$block.$isNormalCube === \'function\') {\n                $tmp = $iblockstate1.$block.$isNormalCube($iblockstate1, $this, $posN);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                return $tmp ? 1 : 0;\n            }\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isFullCube($iblockstate1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $_default = $tmp;\n            return !$_default ? 0 : 1;']
+    ]);
+
+patch('nmw_World_getRedstonePower', [
+        ['        case 2:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_isNormalCube($iblockstate1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$4 = $tmp;',
+         '        case 2:\n            if (typeof $iblockstate1.$block.$shouldCheckWeakPower === \'function\') {\n                $tmp = $iblockstate1.$block.$shouldCheckWeakPower($iblockstate1, $this, $pos, $facing);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                var$4 = $tmp;\n            } else {\n                $tmp = nmbs_BlockStateContainer$StateImplementation_isNormalCube($iblockstate1);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                var$4 = $tmp;\n            }']
+    ]);
     return text;
 }
 
