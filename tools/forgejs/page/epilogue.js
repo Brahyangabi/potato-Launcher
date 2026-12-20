@@ -22,6 +22,45 @@
  */
 (function () {
   'use strict';
+  /* batch15 registrations sit at the top: the integrated-server worker
+   * has no window, so anything window-dependent below may throw and skip
+   * the rest of the epilogue — the prototype wiring must run regardless. */
+  try {
+  /* batch15: WorldProvider delegation family — register the moved *Body
+   * methods and the provider defaults so virtual calls resolve after
+   * $rt_metadata has built the prototypes. */
+  if (typeof nmw_World_getBiomeForCoordsBody === 'function') nmw_World.prototype.$getBiomeForCoordsBody = $rt_wrapFunction1(nmw_World_getBiomeForCoordsBody);
+  if (typeof nmw_World_getSunBrightnessBody === 'function') nmw_World.prototype.$getSunBrightnessBody = $rt_wrapFunction1(nmw_World_getSunBrightnessBody);
+  if (typeof nmw_World_getSkyColorBody === 'function') nmw_World.prototype.$getSkyColorBody = $rt_wrapFunction2(nmw_World_getSkyColorBody);
+  if (typeof nmw_World_getCurrentMoonPhaseFactorBody === 'function') nmw_World.prototype.$getCurrentMoonPhaseFactorBody = $rt_wrapFunction0(nmw_World_getCurrentMoonPhaseFactorBody);
+  if (typeof nmw_World_getStarBrightnessBody === 'function') nmw_World.prototype.$getStarBrightnessBody = $rt_wrapFunction1(nmw_World_getStarBrightnessBody);
+  if (typeof nmw_World_calculateInitialWeatherBody === 'function') nmw_World.prototype.$calculateInitialWeatherBody = $rt_wrapFunction0(nmw_World_calculateInitialWeatherBody);
+  if (typeof nmw_World_updateWeatherBody === 'function') nmw_World.prototype.$updateWeatherBody = $rt_wrapFunction0(nmw_World_updateWeatherBody);
+  if (typeof nmw_World_canBlockFreezeBody === 'function') nmw_World.prototype.$canBlockFreezeBody = $rt_wrapFunction2(nmw_World_canBlockFreezeBody);
+  if (typeof nmw_World_canSnowAtBody === 'function') nmw_World.prototype.$canSnowAtBody = $rt_wrapFunction2(nmw_World_canSnowAtBody);
+  if (typeof nmw_World_getSunBrightnessFactor === 'function') nmw_World.prototype.$getSunBrightnessFactor = $rt_wrapFunction1(nmw_World_getSunBrightnessFactor);
+  if (typeof nmw_WorldProvider_isDaytime === 'function') nmw_WorldProvider.prototype.$isDaytime = $rt_wrapFunction0(nmw_WorldProvider_isDaytime);
+  if (typeof nmw_WorldProvider_getSeed === 'function') nmw_WorldProvider.prototype.$getSeed = $rt_wrapFunction0(nmw_WorldProvider_getSeed);
+  if (typeof nmw_WorldProvider_getWorldTime === 'function') nmw_WorldProvider.prototype.$getWorldTime = $rt_wrapFunction0(nmw_WorldProvider_getWorldTime);
+  if (typeof nmw_WorldProvider_setWorldTime === 'function') nmw_WorldProvider.prototype.$setWorldTime = $rt_wrapFunction1(nmw_WorldProvider_setWorldTime);
+  if (typeof nmw_WorldProvider_setSpawnPoint === 'function') nmw_WorldProvider.prototype.$setSpawnPoint = $rt_wrapFunction1(nmw_WorldProvider_setSpawnPoint);
+  if (typeof nmw_WorldProvider_setAllowedSpawnTypes === 'function') nmw_WorldProvider.prototype.$setAllowedSpawnTypes = $rt_wrapFunction2(nmw_WorldProvider_setAllowedSpawnTypes);
+  if (typeof nmw_WorldProvider_getActualHeight === 'function') nmw_WorldProvider.prototype.$getActualHeight = $rt_wrapFunction0(nmw_WorldProvider_getActualHeight);
+  if (typeof nmw_WorldProvider_getHorizon === 'function') nmw_WorldProvider.prototype.$getHorizon = $rt_wrapFunction0(nmw_WorldProvider_getHorizon);
+  if (typeof nmw_WorldProvider_getSpawnPoint === 'function') nmw_WorldProvider.prototype.$getSpawnPoint = $rt_wrapFunction0(nmw_WorldProvider_getSpawnPoint);
+  if (typeof nmw_WorldProvider_calculateInitialWeather === 'function') nmw_WorldProvider.prototype.$calculateInitialWeather = $rt_wrapFunction0(nmw_WorldProvider_calculateInitialWeather);
+  if (typeof nmw_WorldProvider_getCurrentMoonPhaseFactor === 'function') nmw_WorldProvider.prototype.$getCurrentMoonPhaseFactor = $rt_wrapFunction0(nmw_WorldProvider_getCurrentMoonPhaseFactor);
+  if (typeof nmw_WorldProvider_getBiomeForCoords === 'function') nmw_WorldProvider.prototype.$getBiomeForCoords = $rt_wrapFunction1(nmw_WorldProvider_getBiomeForCoords);
+  if (typeof nmw_WorldProvider_getSunBrightnessFactor === 'function') nmw_WorldProvider.prototype.$getSunBrightnessFactor = $rt_wrapFunction1(nmw_WorldProvider_getSunBrightnessFactor);
+  if (typeof nmw_WorldProvider_getSunBrightness === 'function') nmw_WorldProvider.prototype.$getSunBrightness = $rt_wrapFunction1(nmw_WorldProvider_getSunBrightness);
+  if (typeof nmw_WorldProvider_getSkyColor === 'function') nmw_WorldProvider.prototype.$getSkyColor = $rt_wrapFunction2(nmw_WorldProvider_getSkyColor);
+  if (typeof nmw_WorldProvider_getStarBrightness === 'function') nmw_WorldProvider.prototype.$getStarBrightness = $rt_wrapFunction1(nmw_WorldProvider_getStarBrightness);
+  if (typeof nmw_WorldProvider_canBlockFreeze === 'function') nmw_WorldProvider.prototype.$canBlockFreeze = $rt_wrapFunction2(nmw_WorldProvider_canBlockFreeze);
+  if (typeof nmw_WorldProvider_canSnowAt === 'function') nmw_WorldProvider.prototype.$canSnowAt = $rt_wrapFunction2(nmw_WorldProvider_canSnowAt);
+  if (typeof nmw_WorldProvider_updateWeather === 'function') nmw_WorldProvider.prototype.$updateWeather = $rt_wrapFunction0(nmw_WorldProvider_updateWeather);
+  if (typeof nmw_WorldProvider_isBlockHighHumidity === 'function') nmw_WorldProvider.prototype.$isBlockHighHumidity = $rt_wrapFunction1(nmw_WorldProvider_isBlockHighHumidity);
+  if (typeof nmw_World_getWorldTime === 'function') nmw_World.prototype.$getWorldTime = $rt_wrapFunction0(nmw_World_getWorldTime);
+  } catch (e15) { if (typeof console !== 'undefined') console.warn('[forgejs] batch15 registrations', e15); }
 
   // Compiled calls may suspend and reenter; only emit START on entry and END
   // once vanilla finishes. Observers themselves must not suspend.
