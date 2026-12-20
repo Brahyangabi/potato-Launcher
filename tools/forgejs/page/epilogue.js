@@ -2863,11 +2863,82 @@
         entity: player, item: item
       });
     };
+    /* PotionEvent family: the five posts Forge fires from EntityLivingBase.
+     * Expiry and Added are not cancelable, so the post is all the patch
+     * needs; Remove cancels the removal; Applicable answers a Result;
+     * ColorCalculation hands back the (possibly edited) color and flag. */
+    C.onPotionExpiry = function (entity, effect) {
+      try {
+        runtime.bus.postFromClient(runtime.makeEvent(LIVING + 'PotionEvent$PotionExpiryEvent', {
+          entity: entity, effect: effect
+        }));
+      } catch (error) {
+        failure('PotionExpiryEvent', error);
+      }
+    };
+    C.onPotionAdd = function (entity, oldEffect, newEffect) {
+      try {
+        runtime.bus.postFromClient(runtime.makeEvent(LIVING + 'PotionEvent$PotionAddedEvent', {
+          entity: entity, effect: newEffect, oldEffect: oldEffect
+        }));
+      } catch (error) {
+        failure('PotionAddedEvent', error);
+      }
+    };
+    C.onPotionRemove = function (entity, effect, potion) {
+      try {
+        var live = effect;
+        if ((live === undefined || live === null) && potion !== undefined && potion !== null
+            && entity !== undefined && entity !== null && typeof entity.$getActivePotionEffect === 'function')
+          live = entity.$getActivePotionEffect(potion);
+        return canceled(LIVING + 'PotionEvent$PotionRemoveEvent', {
+          entity: entity, effect: live === undefined ? null : live,
+          potion: potion !== undefined && potion !== null ? potion : (live && live.$potion)
+        });
+      } catch (error) {
+        failure('PotionRemoveEvent', error);
+        return false;
+      }
+    };
+    C.onPotionApplicable = function (entity, effect) {
+      try {
+        var event = runtime.makeEvent(LIVING + 'PotionEvent$PotionApplicableEvent', {
+          entity: entity, effect: effect
+        });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        return name === 'ALLOW' ? 'ALLOW' : (name === 'DENY' ? 'DENY' : undefined);
+      } catch (error) {
+        failure('PotionApplicableEvent', error);
+        return undefined;
+      }
+    };
+    C.onPotionColor = function (entity, color, hideParticle, effects) {
+      try {
+        var hidden = hideParticle === true
+          || (hideParticle !== undefined && hideParticle !== null
+              && (hideParticle.$value1 === 1 || hideParticle.$value1 === true));
+        var event = runtime.makeEvent(LIVING + 'PotionColorCalculationEvent', {
+          entity: entity, color: color, hideParticle: hidden, effectList: effects
+        });
+        runtime.bus.postFromClient(event);
+        var newColor = typeof event.getColor === 'function' ? event.getColor() : event.$color;
+        var newHidden = typeof event.areParticlesHidden === 'function' ? event.areParticlesHidden() : event.$hideParticle;
+        return [typeof newColor === 'number' ? newColor : color, !!newHidden];
+      } catch (error) {
+        failure('PotionColorCalculationEvent', error);
+        return undefined;
+      }
+    };
     return {
       attack: 'LivingAttackEvent', hurt: 'LivingHurtEvent', damage: 'LivingDamageEvent',
       heal: 'LivingHealEvent', death: 'LivingDeathEvent', fall: 'LivingFallEvent',
       jump: 'LivingJumpEvent', update: 'LivingUpdateEvent', knockBack: 'LivingKnockBackEvent',
-      struck: 'EntityStruckByLightningEvent', swing: 'AttackEntityEvent', pickup: 'EntityItemPickupEvent'
+      struck: 'EntityStruckByLightningEvent', swing: 'AttackEntityEvent', pickup: 'EntityItemPickupEvent',
+      potionAdded: 'PotionEvent$PotionAddedEvent', potionRemove: 'PotionEvent$PotionRemoveEvent',
+      potionApplicable: 'PotionEvent$PotionApplicableEvent', potionExpiry: 'PotionEvent$PotionExpiryEvent',
+      potionColor: 'PotionColorCalculationEvent'
     };
   };
 
