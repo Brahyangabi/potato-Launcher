@@ -3019,6 +3019,21 @@
                 useBlockAllowed: false, useItemDenied: false, useItemAllowed: false };
         }
     };
+    /* Forge EntityMinecart.func_184230_a (EntityMinecart.java.patch): every
+     * cart type's processInitialInteract opens with a cancellable
+     * MinecartInteractEvent; a true answer means "handled, use the stack". */
+    C.onMinecartInteract = function (minecart, player, hand) {
+        try {
+            var event = runtime.makeEvent('net.minecraftforge.event.entity.minecart.MinecartInteractEvent', {
+                entity: minecart, player: player, hand: hand
+            });
+            var canceled = runtime.bus.postFromClient(event);
+            return !!canceled;
+        } catch (error) {
+            failure('MinecartInteract', error);
+            return false;
+        }
+    };
     C.onBlockBreakEvent = function (world, gameType, player, pos, state) {
         try {
             var held = nme_EntityLivingBase_getHeldItemMainhand(player);
@@ -8049,6 +8064,15 @@
         var s = state && state.$block ? state : this;
         if (!s || !s.$block) return 0;
         return s.$block.$blockMaterial === nmbm_Material_AIR ? 1 : 0;
+      } catch (e) { return 0; }
+    };
+    /* Forge Block.isStickyBlock (Block.java.patch): default = slime block;
+     * blocks override it. Payload has no isStickyBlock of its own, so the
+     * TileEntityPiston slime special-case reads through this shim. */
+    nmb_Block.prototype.$isStickyBlock = function (state) {
+      try {
+        var s = (state && state.$block) ? state : this;
+        return (s && s.$block === nmi_Blocks_SLIME_BLOCK) ? 1 : 0;
       } catch (e) { return 0; }
     };
     nmb_Block.prototype.$removedByPlayer = function (state, world, pos, player, willHarvest) {

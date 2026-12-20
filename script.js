@@ -2117,6 +2117,79 @@ patch('nmep_EntityPlayer_getDisplayName', [
              + '  }\n'
              + '}\n' + text;
     }
+    /* Forge RecipeBookClient.rebuildTable (RecipeBookClient.java.patch):
+     * mods call the static after rebaking recipes; the payload has no such
+     * method, so route it through a fresh clinit (the statics are rebuilt
+     * from CraftingManager, which is exactly what rebuildTable does). Frame
+     * machinery mirrors the payload so a mid-clinit suspend resumes safely. */
+    if (changed && text.indexOf('function nmcu_RecipeBookClient_rebuildTable()') < 0) {
+        text = 'function nmcu_RecipeBookClient_rebuildTable() {\n'
+             + '  var $ptr, $tmp;\n'
+             + '  $ptr = 0;\n'
+             + '  if ($rt_resuming()) {\n'
+             + '    var $thread = $rt_nativeThread();\n'
+             + '    $ptr = $thread.pop();\n'
+             + '  }\n'
+             + '  main: while (true) { switch ($ptr) {\n'
+             + '  case 0:\n'
+             + '    $tmp = nmcu_RecipeBookClient__clinit_();\n'
+             + '    if ($rt_suspending()) { break main; }\n'
+             + '    return;\n'
+             + '  default: $rt_invalidPointer();\n'
+             + '  }}\n'
+             + '  $rt_nativeThread().push($ptr);\n'
+             + '}\n' + text;
+    }
+    /* batch27: EntityMinecart.java.patch — func_184230_a fires a cancellable
+     * MinecartInteractEvent at the top of each cart type's
+     * processInitialInteract. The Forge-added super fn has no payload
+     * counterpart, so each subclass inlines the bridge call directly. */
+    patch('nmei_EntityMinecartEmpty_processInitialInteract', [
+        ['        case 0:\n            $ptr = 1;',
+         '        case 0:\n            $tmp = forgejsEntityBridge()?.onMinecartInteract($this, $player, $stack);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp) {\n                return 1;\n            }\n            $ptr = 1;']
+    ]);
+
+    patch('nmei_EntityMinecartCommandBlock_processInitialInteract', [
+        ['        case 0:\n            $stack = $this.$commandBlockLogic;',
+         '        case 0:\n            $tmp = forgejsEntityBridge()?.onMinecartInteract($this, $player, $stack);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp) {\n                return 1;\n            }\n            $stack = $this.$commandBlockLogic;']
+    ]);
+
+    patch('nmei_EntityMinecartFurnace_processInitialInteract', [
+        ['        case 0:\n            $ptr = 1;',
+         '        case 0:\n            $tmp = forgejsEntityBridge()?.onMinecartInteract($this, $player, $stack);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp) {\n                return 1;\n            }\n            $ptr = 1;']
+    ]);
+
+    patch('nmei_EntityMinecartHopper_processInitialInteract', [
+        ['        case 0:\n            if ($this.$world0.$isRemote)\n                return 1;',
+         '        case 0:\n            $tmp = forgejsEntityBridge()?.onMinecartInteract($this, $player, $stack);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp) {\n                return 1;\n            }\n            if ($this.$world0.$isRemote)\n                return 1;']
+    ]);
+
+    /* ItemFlintAndSteel.java.patch — the AIR test is World.isAirBlock, not a
+     * Material probe (payload var roles: worldIn=world, pos=worldPos). */
+    patch('nmi_ItemFlintAndSteel_onItemUse', [
+        ['        case 4:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_getMaterial($pos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            $ptr = 5;\n        case 5:\n            nmbm_Material_$callClinit();\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($pos === nmbm_Material_AIR) {\n                $ptr = 6;\n                continue main;\n            }',
+         '        case 4:\n            $tmp = nmw_World_isAirBlock($playerIn, $worldIn);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $pos = $tmp;\n            $ptr = 5;\n        case 5:\n            if ($pos) {\n                $ptr = 6;\n                continue main;\n            }']
+    ]);
+
+    /* WorldGenHellLava.java.patch — same isAirBlock swap; case6 re-derives the
+     * block state itself, so the bool result in $iblockstate is safe. */
+    patch('nmwgf_WorldGenHellLava_generate', [
+        ['        case 3:\n            $tmp = nmbs_BlockStateContainer$StateImplementation_getMaterial($iblockstate);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $iblockstate = $tmp;\n            $ptr = 4;\n        case 4:\n            nmbm_Material_$callClinit();\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($iblockstate !== nmbm_Material_AIR) {\n                $ptr = 6;\n                continue main;\n            }',
+         '        case 3:\n            $tmp = nmw_World_isAirBlock($worldIn, $position);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $iblockstate = $tmp;\n            $ptr = 4;\n        case 4:\n            if (!$iblockstate) {\n                $ptr = 6;\n                continue main;\n            }']
+    ]);
+
+    /* TileEntityPiston.java.patch — the slime special-case reads
+     * Block.isStickyBlock through the epilogue shim. */
+    patch('nmt_TileEntityPiston_moveCollidedEntities', [
+        ['                $flag = $this.$pistonState.$block !== nmi_Blocks_SLIME_BLOCK ? 0 : 1;',
+         '                $tmp = $this.$pistonState.$block.$isStickyBlock($this.$pistonState);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $flag = $tmp;']
+    ]);
+
+    /* TileEntitySign.java.patch — the fake command source allows level <= 2. */
+    patch('nmt_TileEntitySign$1_canCommandSenderUseCommand', [
+        ['        return 1;', '        return $permLevel <= 2 ? 1 : 0;']
+    ]);
+
     return text;
 }
 
