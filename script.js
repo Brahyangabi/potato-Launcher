@@ -1136,6 +1136,13 @@ patch('nmwg_ChunkGeneratorHell_populate', [
     ['        case 40:\n            $tmp = nle_EaglercraftRandom_nextInt(var$9, $x);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $x = $tmp;', '        case 40:\n            $tmp = nle_EaglercraftRandom_nextInt(var$9, $x);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $x = $tmp;\n            $x = $x + 8 | 0;', 2],
     ['        case 42:\n            $tmp = nle_EaglercraftRandom_nextInt(var$10, $k1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $k1 = $tmp;\n            var$10 = nmum_BlockPos_add($blockpos, $x, $z, $k1);', '        case 42:\n            $tmp = nle_EaglercraftRandom_nextInt(var$10, $k1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $k1 = $tmp;\n            $k1 = $k1 + 8 | 0;\n            var$10 = nmum_BlockPos_add($blockpos, $x, $z, $k1);', 2]
 ]);
+/* batch4b: LivingPackSizeEvent - the natural-spawn pack loop consults the
+   listener's cap (ALLOW) and otherwise keeps the vanilla per-species
+   getMaxSpawnedInChunk answer via the undefined fallback. */
+patch('nmw_WorldEntitySpawner_findChunksForSpawning', [
+        ['        case 50:\n            $tmp = $entityliving.$getMaxSpawnedInChunk();\n            if ($rt_suspending()) {\n                break main;\n            }\n            $n = $tmp;',
+         '        case 50:\n            $tmp = forgejsWorldBridge()?.getMaxSpawnPackSize($entityliving);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp === undefined || $tmp === null) {\n                $tmp = $entityliving.$getMaxSpawnedInChunk();\n                if ($rt_suspending()) {\n                    break main;\n                }\n            }\n            $n = $tmp;', 2]
+]);
     return text;
 }
 
@@ -1328,6 +1335,54 @@ function forgeJsEntityCallSites(text) {
       + '                return;\n'
       + '            var$5 = $this.$owner1;'
     ]]);
+    /* ForgeEventFactory.getExperienceDrop: the death XP path posts the drop
+     * event with the orb count before the split loop; the bridge answers the
+     * listener's (or the original) count and anything non-number keeps the
+     * vanilla count. var$7 is the attackingPlayer the spec passes. */
+    patch('nme_EntityLivingBase_onDeathUpdate', [
+        ['        case 3:\n            $tmp = $this.$getExperiencePoints(var$7);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $i = $tmp;\n            if ($i <= 0) {',
+         '        case 3:\n            $tmp = $this.$getExperiencePoints(var$7);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $i = $tmp;\n            $tmp = forgejsWorldBridge()?.getExperienceDrop($this, var$7, $i);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (typeof $tmp === \'number\')\n                $i = $tmp;\n            if ($i <= 0) {']
+    ]);
+    /* PlayerEvent$BreakSpeed: both dig-speed exits post the final speed.
+     * The client fn no longer threads the block position, so the event
+     * carries a null pos; a canceled post arrives as -1 and is clamped to
+     * zero like Forge. $state is reused for potion/material values before
+     * the returns, so the block state is stashed into $bstate at case0 and
+     * $bstate joins the thread push/pop lists for resume safety. */
+    patch('nmep_EntityPlayer_getDigSpeed', [
+        ['var $itemstack, $f, var$4, $i, $f1, var$7, $ptr, $tmp;',
+         'var $itemstack, $f, var$4, $i, $f1, var$7, $bstate, $ptr, $tmp;'],
+        ['$ptr = $thread.pop();var$7 = $thread.pop();$f1 = $thread.pop();',
+         '$ptr = $thread.pop();$bstate = $thread.pop();var$7 = $thread.pop();$f1 = $thread.pop();'],
+        ['        case 0:\n            $itemstack = $this.$inventory;\n            $f = 1.0;',
+         '        case 0:\n            $itemstack = $this.$inventory;\n            $bstate = $state;\n            $f = 1.0;'],
+        ['$rt_nativeThread().push($this, $state, $itemstack, $f, var$4, $i, $f1, var$7, $ptr);',
+         '$rt_nativeThread().push($this, $state, $itemstack, $f, var$4, $i, $f1, var$7, $bstate, $ptr);'],
+        ['            if (!$i) {\n                if (!$this.$onGround)\n                    $f = $f / 5.0;\n                return $f;\n            }',
+         '            if (!$i) {\n                if (!$this.$onGround)\n                    $f = $f / 5.0;\n                $tmp = forgejsWorldBridge()?.getBreakSpeed($this, $bstate, $f, null);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if (typeof $tmp === \'number\')\n                    $f = $tmp < 0 ? 0 : $tmp;\n                return $f;\n            }'],
+        ['            if (!($i <= 0 ? 0 : 1))\n                $f = $f / 5.0;\n            if (!$this.$onGround)\n                $f = $f / 5.0;\n            return $f;\n        default: $rt_invalidPointer();',
+         '            if (!($i <= 0 ? 0 : 1))\n                $f = $f / 5.0;\n            if (!$this.$onGround)\n                $f = $f / 5.0;\n            $tmp = forgejsWorldBridge()?.getBreakSpeed($this, $bstate, $f, null);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (typeof $tmp === \'number\')\n                $f = $tmp < 0 ? 0 : $tmp;\n            return $f;\n        default: $rt_invalidPointer();']
+    ]);
+    /* PlayerEvent$HarvestCheck: wraps every exit of the inlined
+     * inventory.canHarvestBlock chain so a listener can flip the answer;
+     * the bridge answers 0/1, or undefined with no listener, in which case
+     * the vanilla return stands. */
+    patch('nmep_EntityPlayer_canHarvestBlock', [
+        ['            if (var$3.$requiresNoTool)\n                return 1;',
+         '            if (var$3.$requiresNoTool) {\n                $tmp = forgejsWorldBridge()?.doPlayerHarvestCheck($this, $state, 1);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($tmp !== undefined)\n                    return $tmp;\n                return 1;\n            }'],
+        ['            if (var$4)\n                return 0;',
+         '            if (var$4) {\n                $tmp = forgejsWorldBridge()?.doPlayerHarvestCheck($this, $state, 0);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($tmp !== undefined)\n                    return $tmp;\n                return 0;\n            }'],
+        ['            var$4 = $tmp;\n            return var$4;',
+         '            var$4 = $tmp;\n            $tmp = forgejsWorldBridge()?.doPlayerHarvestCheck($this, $state, var$4);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp !== undefined)\n                return $tmp;\n            return var$4;']
+    ]);
+    /* LivingSpawnEvent$AllowDespawn: Forge's periodic roll — every 31
+     * ticks the listener may DENY (pin the age) or ALLOW (kill now); a
+     * missing bridge or DEFAULT falls through to the vanilla distance
+     * logic that follows. */
+    patch('nme_EntityLiving_despawnEntity', [
+        ['        case 0:\n            if ($this.$persistenceRequired) {\n                $this.$entityAge = 0;\n                return;\n            }\n            $entity = $this.$world0;',
+         '        case 0:\n            if ($this.$persistenceRequired) {\n                $this.$entityAge = 0;\n                return;\n            }\n            if (($this.$entityAge & 31) === 31) {\n                $tmp = forgejsWorldBridge()?.canEntityDespawn($this);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($tmp === \'DENY\') {\n                    $this.$entityAge = 0;\n                    return;\n                }\n                if ($tmp === \'ALLOW\') {\n                    $this.$setDead();\n                    if ($rt_suspending()) {\n                        break main;\n                    }\n                    return;\n                }\n            }\n            $entity = $this.$world0;']
+    ]);
 
     /* Resolved through window-or-self like the world bridge: the integrated
      * server runs these entity methods inside a worker where there is no
