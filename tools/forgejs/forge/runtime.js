@@ -404,6 +404,7 @@ const gameplayResults = Object.fromEntries(['DENY', 'DEFAULT', 'ALLOW'].map((nam
   $javaClass: resultType, $enumName: name, $ordinal: ordinal, name: () => name, ordinal: () => ordinal, toString: () => name
 })]));
 GAMEPLAY_EVENTS.enums[resultType] = gameplayResults;
+ENUMS[resultType] = gameplayResults;
 
 const EVENT_SPECS = {
   'net.minecraftforge.fml.client.event.ConfigChangedEvent$OnConfigChangedEvent': {

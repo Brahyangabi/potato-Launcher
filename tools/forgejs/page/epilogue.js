@@ -2950,6 +2950,32 @@
      * the BreakEvent constructor (the block's getExpDrop with the held tool's
      * Fortune), and a cancel answers -1 so the harvest stops. getBlockState
      * ran payload-side, so nothing here can suspend. */
+    /* Forge ForgeHooks.onLeftClickBlock(player, pos, face, hitVec). The payload
+     * has no reach attribute or rayTraceEyeHitVec, so hit is null (Forge's own
+     * rayTrace may return null too); Result identity comes from runtime.ENUMS. */
+    C.onLeftClickBlock = function (player, pos, face) {
+        try {
+            var RESULT = runtime.ENUMS && runtime.ENUMS['net.minecraftforge.fml.common.eventhandler.Event$Result'];
+            var DEF = RESULT ? RESULT.DEFAULT : null;
+            var DENY = RESULT ? RESULT.DENY : null;
+            var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerInteractEvent$LeftClickBlock', {
+                entity: player,
+                hand: typeof nmu_EnumHand_MAIN_HAND !== 'undefined' ? nmu_EnumHand_MAIN_HAND : null,
+                pos: pos, face: face, hit: null,
+                useBlock: DEF, useItem: DEF, deny: DENY,
+                cancellation: typeof nmu_EnumActionResult_PASS !== 'undefined' ? nmu_EnumActionResult_PASS : null
+            });
+            var canceled = runtime.bus.postFromClient(event);
+            return {
+                canceled: !!canceled,
+                useBlockDenied: DENY !== null && event.useBlock === DENY,
+                useItemDenied: DENY !== null && event.useItem === DENY
+            };
+        } catch (error) {
+            failure('LeftClickBlock', error);
+            return { canceled: false, useBlockDenied: false, useItemDenied: false };
+        }
+    };
     C.onBlockBreakEvent = function (world, gameType, player, pos, state) {
         try {
             var held = nme_EntityLivingBase_getHeldItemMainhand(player);
