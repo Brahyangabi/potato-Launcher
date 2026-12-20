@@ -2915,6 +2915,51 @@
             return false;
         }
     };
+    /* ForgeHooks.onBlockBreakEvent: tryHarvestBlock posts BreakEvent before it
+     * touches the world. The pre-cancel arms mirror Forge (creative destroy
+     * veto, spectator, deny-edit without a destroying tool), the exp mirrors
+     * the BreakEvent constructor (the block's getExpDrop with the held tool's
+     * Fortune), and a cancel answers -1 so the harvest stops. getBlockState
+     * ran payload-side, so nothing here can suspend. */
+    C.onBlockBreakEvent = function (world, gameType, player, pos, state) {
+        try {
+            var held = nme_EntityLivingBase_getHeldItemMainhand(player);
+            var empty = nmi_ItemStack_func_190926_b(held);
+            var creative = nmw_GameType_isCreative(gameType);
+            var preCancel = false;
+            if (creative && !empty) {
+                var heldItem = nmi_ItemStack_getItem(held);
+                var canDestroyCreative = true;
+                if (heldItem && typeof heldItem.$canDestroyBlockInCreative === 'function')
+                    canDestroyCreative = !!heldItem.$canDestroyBlockInCreative(world, pos, held, player);
+                if (!canDestroyCreative) preCancel = true;
+            }
+            if (gameType === nmw_GameType_ADVENTURE || gameType === nmw_GameType_SPECTATOR) {
+                if (gameType === nmw_GameType_SPECTATOR) preCancel = true;
+                if (!nmep_EntityPlayer_isAllowEdit(player)) {
+                    if (empty || !nmi_ItemStack_canDestroy(held, state.$block)) preCancel = true;
+                }
+            }
+            var fortune = 0;
+            try {
+                fortune = nme_EnchantmentHelper_getEnchantmentLevel(nmi_Enchantments_FORTUNE, held);
+            } catch (error) {
+                failure('BreakEvent.fortune', error);
+            }
+            var exp = 0;
+            if (state && state.$block && typeof state.$block.$getExpDrop === 'function')
+                exp = state.$block.$getExpDrop(state, world, pos, fortune) | 0;
+            var event = runtime.makeEvent('net.minecraftforge.event.world.BlockEvent$BreakEvent', {
+                world: world, pos: pos, state: state, entity: player, exp: exp
+            });
+            if (preCancel) event.setCanceled(true);
+            if (runtime.bus.postFromClient(event)) return -1;
+            return typeof event.getExpToDrop === 'function' ? event.getExpToDrop() : exp;
+        } catch (error) {
+            failure('BlockEvent$BreakEvent', error);
+            return 0;
+        }
+    };
 
     /* PlayerTickEvent: posted at EntityPlayer tick entry / exit (non-cancelable). */
     C.firePlayerTick = function (phase, player) {

@@ -10222,6 +10222,12 @@
   define(blocks + '$NeighborNotifyEvent', blocks, [...block, 'Ljava/util/EnumSet;', Z], fields(['world', 'pos', 'state', 'sides', 'force']), {
     ...get('getNotifiedSides', 'sides'), ...get('getForceRedstoneUpdate', 'force')
   }, { cancelable: true });
+  /* BreakEvent: ForgeHooks.onBlockBreakEvent posts it before the block is
+   * removed; exp arrives precomputed (the block's getExpDrop with the held
+   * tool's Fortune) and a listener may rewrite it or cancel the break. */
+  define(blocks + '$BreakEvent', blocks, [...block, player, I], fields(['world', 'pos', 'state', 'entity', 'exp']), {
+    ...get('getEntityPlayer', 'entity'), ...get('getExpToDrop', 'exp'), ...set('setExpToDrop', 'exp', value => value | 0)
+  }, { cancelable: true });
   same(blocks + '$CreateFluidSourceEvent', blocks, { hasResult: true });
   define(blocks + '$FluidPlaceBlockEvent', blocks, [W, P, P, S], function ([w, pos, liquidPos, state], ctx) {
     Object.assign(this, { world: w, pos, liquidPos, state, newState: state,
