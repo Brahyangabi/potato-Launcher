@@ -155,6 +155,35 @@
       }
     }
     bridge.useSingleplayerRuntime = function (value) { runtime = value; };
+    /* batch17: World.updateEntities' removeErroring branches and
+     * ForgeHooks.getPlayerVisibilityDistance read these through the
+     * forgejsTickBridge — singleplayer() installs them on the page bridge
+     * and on the integrated worker's bridge alike. The flag default is
+     * vanilla false, and a worker without the runtime never sees a true. */
+    bridge.__forgejsTickHooks = 1;
+    bridge.removeErroringTick = function (kind, report) {
+      var flag = false;
+      try { flag = !!runtime.getStatic('net.minecraftforge.common.ForgeModContainer', kind, 'Z'); }
+      catch (error) { flag = false; }
+      if (!flag) return 0;
+      try { (global.console && (global.console.error || global.console.log) || function () {})('[forgejs] ' + kind + ': ' + report); }
+      catch (error) { /* logging must never decide the tick */ }
+      return 1;
+    };
+    bridge.getPlayerVisibilityDistance = function (player, xzDistance, maxXZDistance) {
+      /* ForgeHooks.getPlayerVisibilityDistance: post PlayerEvent.Visibility,
+       * scale by the modifier, clamp to the vanilla maximum. A runtime-less
+       * realm (or a mod that throws) falls back to the modifier of 1. */
+      var value = xzDistance;
+      try {
+        if (runtime) {
+          var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerEvent$Visibility', { entity: player });
+          runtime.bus.postFromClient(event);
+          value = (typeof event.getVisibilityModifier === 'function' ? event.getVisibilityModifier() : 1) * xzDistance;
+        }
+      } catch (error) { value = xzDistance; }
+      return value >= maxXZDistance ? maxXZDistance : value;
+    };
     if (typeof nmn_NetHandlerPlayServer_processCustomPayload === 'function') {
       nmn_NetHandlerPlayServer_processCustomPayload = customPayloadHook(nmn_NetHandlerPlayServer_processCustomPayload,
         nmnpc_CPacketCustomPayload_getChannelName, nmnpc_CPacketCustomPayload_getBufferData,

@@ -573,6 +573,21 @@ function forgeJsWorldCallSites(text) {
              + '  }\n'
              + '}\n' + text;
     }
+    /* batch17: the tick hooks (removeErroring flags, visibility distance)
+     * must answer inside the integrated-server worker too, where the
+     * bridge has no world-events install — gate on the hook set
+     * singleplayer() lays on both realms' forgejsClient instead. */
+    if (changed && text.indexOf('function forgejsTickBridge()') < 0) {
+        text = 'function forgejsTickBridge() {\n'
+             + '  try {\n'
+             + '    var scope = typeof window !== \'undefined\' ? window : (typeof self !== \'undefined\' ? self : null);\n'
+             + '    var client = scope && scope.forgejsClient;\n'
+             + '    return (client && client.__forgejsTickHooks === 1) ? client : null;\n'
+             + '  } catch (error) {\n'
+             + '    return null;\n'
+             + '  }\n'
+             + '}\n' + text;
+    }
     /* batch16: fresh World fns the payload never carried (tree-shaken
      * callers) plus the BlockSnapshot factory setBlockState's capture
      * branch builds — prepended like the world bridge so the
@@ -1427,6 +1442,41 @@ patch('nmw_World_onEntityRemoved', [        ['            $i = 0;\n            v
 
 patch('nmw_World__init_', [        ['function nmw_World__init_($this, $saveHandlerIn, $info, $providerIn, $client) {\n        var var$5, var$6, var$7, var$8, $ptr, $tmp;',
          'function nmw_World__init_($this, $saveHandlerIn, $info, $providerIn, $client) {\n        var var$5, var$6, var$7, var$8, $ptr, $tmp;\n        nmb_Block.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {};\n        nmb_Block.prototype.$getWeakChanges = function ($world, $pos) { return false; };\n        nme_Entity.prototype.$onAddedToWorld = function () { this.$isAddedToWorld0 = true; };\n        nme_Entity.prototype.$onRemovedFromWorld = function () { this.$isAddedToWorld0 = false; };\n        nme_Entity.prototype.$isAddedToWorld = function () { return this.$isAddedToWorld0 === true; };']
+    ]);
+
+    /* batch17: Forge World surface — removeErroringEntities/
+     * removeErroringTileEntities branches in updateEntities\u2019 three
+     * crash paths (@@1587/1708), MAX_ENTITY_RADIUS replacing the eight
+     * AABB literals (@@2791/2847), and ForgeHooks.getPlayerVisibilityDistance
+     * in getNearestAttackablePlayer0 (@@3208); forgejsTickBridge carries
+     * the flag reads and the PlayerEvent.Visibility post into both realms. */
+
+patch('nmw_World_updateEntities', [        ['        case 8:\n            $entity.$addEntityCrashInfo($crashreportcategory);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $rt_throw(nmu_ReportedException__init_($crashreport));\n        case 9:\n            nmc_CrashReportCategory_addCrashSection($crashreportcategory, $tileentity1, $chunk);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $rt_throw(nmu_ReportedException__init_($crashreport));\n',
+         '        case 8:\n            $entity.$addEntityCrashInfo($crashreportcategory);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $tmp = nmc_CrashReport_getCompleteReport($crashreport);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (forgejsTickBridge()?.removeErroringTick(\'removeErroringEntities\', $tmp)) {\n                nmw_World_removeEntity($this, $entity);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($entity.$isDead) {\n                    $tileentity1 = $this.$weatherEffects;\n                    $k = $i + (-1) | 0;\n                    $ptr = 10;\n                    continue main;\n                }\n                $k = $i;\n                $i = $k + 1 | 0;\n                $tileentity1 = $this.$weatherEffects;\n                if ($i < $tileentity1.$size4) {\n                    $ptr = 2;\n                    continue main;\n                }\n                $tileentity1 = $this.$loadedEntityList;\n                $chunk = $this.$unloadedEntityList;\n                $ptr = 1;\n                continue main;\n            } else {\n                $rt_throw(nmu_ReportedException__init_($crashreport));\n            }\n        case 9:\n            nmc_CrashReportCategory_addCrashSection($crashreportcategory, $tileentity1, $chunk);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $tmp = nmc_CrashReport_getCompleteReport($crashreport);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (forgejsTickBridge()?.removeErroringTick(\'removeErroringEntities\', $tmp)) {\n                nmw_World_removeEntity($this, $entity);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($entity.$isDead) {\n                    $tileentity1 = $this.$weatherEffects;\n                    $k = $i + (-1) | 0;\n                    $ptr = 10;\n                    continue main;\n                }\n                $k = $i;\n                $i = $k + 1 | 0;\n                $tileentity1 = $this.$weatherEffects;\n                if ($i < $tileentity1.$size4) {\n                    $ptr = 2;\n                    continue main;\n                }\n                $tileentity1 = $this.$loadedEntityList;\n                $chunk = $this.$unloadedEntityList;\n                $ptr = 1;\n                continue main;\n            } else {\n                $rt_throw(nmu_ReportedException__init_($crashreport));\n            }\n'],
+        ['        case 35:\n            $entity2.$addEntityCrashInfo($crashreportcategory1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $rt_throw(nmu_ReportedException__init_($crashreport1));\n',
+         '        case 35:\n            $entity2.$addEntityCrashInfo($crashreportcategory1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $tmp = nmc_CrashReport_getCompleteReport($crashreport1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (forgejsTickBridge()?.removeErroringTick(\'removeErroringEntities\', $tmp)) {\n                nmw_World_removeEntity($this, $entity2);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($entity2.$isDead) {\n                    $l1 = $entity2.$chunkCoordX;\n                    $i2 = $entity2.$chunkCoordZ;\n                    if ($entity2.$addedToChunk) {\n                        $i = 1;\n                        $ptr = 32;\n                        continue main;\n                    }\n                    $tileentity1 = $this.$loadedEntityList;\n                    $i = $i1 + (-1) | 0;\n                    $ptr = 30;\n                    continue main;\n                }\n                $i1 = $i1 + 1 | 0;\n                $tileentity1 = $this.$loadedEntityList;\n                if ($i1 < $tileentity1.$size4) {\n                    $ptr = 18;\n                    continue main;\n                }\n                $tileentity1 = $this.$tileEntitiesToBeRemoved;\n                $ptr = 17;\n                continue main;\n            } else {\n                $rt_throw(nmu_ReportedException__init_($crashreport1));\n            }\n'],
+        ['        case 52:\n            nmt_TileEntity_addInfoToCrashReport($tileentity, $crashreportcategory2);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $rt_throw(nmu_ReportedException__init_($crashreport2));\n',
+         '        case 52:\n            nmt_TileEntity_addInfoToCrashReport($tileentity, $crashreportcategory2);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $tmp = nmc_CrashReport_getCompleteReport($crashreport2);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (forgejsTickBridge()?.removeErroringTick(\'removeErroringTileEntities\', $tmp)) {\n                nmt_TileEntity_invalidate($tileentity);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                $tmp = nmt_TileEntity_getPos($tileentity);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                nmw_World_removeTileEntity($this, $tmp);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($tileentity.$tileEntityInvalid) {\n                    $ptr = 36;\n                    continue main;\n                }\n                $ptr = 23;\n                continue main;\n            } else {\n                $rt_throw(nmu_ReportedException__init_($crashreport2));\n            }\n']
+    ]);
+
+patch('nmw_World_getEntitiesInAABBexcluding', [        ['- 2.0) / 16.0',
+         '- nmw_World.MAX_ENTITY_RADIUS) / 16.0', 3],
+        ['+ 2.0) / 16.0',
+         '+ nmw_World.MAX_ENTITY_RADIUS) / 16.0', 3]
+    ]);
+
+patch('nmw_World_getEntitiesWithinAABB0', [        ['- 2.0) / 16.0',
+         '- nmw_World.MAX_ENTITY_RADIUS) / 16.0', 3],
+        ['+ 2.0) / 16.0',
+         '+ nmw_World.MAX_ENTITY_RADIUS) / 16.0', 3]
+    ]);
+
+patch('nmw_World__init_', [        ['function nmw_World__init_($this, $saveHandlerIn, $info, $providerIn, $client) {\n        var var$5, var$6, var$7, var$8, $ptr, $tmp;',
+         'function nmw_World__init_($this, $saveHandlerIn, $info, $providerIn, $client) {\n        var var$5, var$6, var$7, var$8, $ptr, $tmp;\n        nmw_World.MAX_ENTITY_RADIUS = 2.0;']
+    ]);
+
+patch('nmw_World_getNearestAttackablePlayer0', [        ['            $maxYDistance = $maxYDistance * (cgcb_MoreObjects_firstNonNull(var$20, jl_Double_valueOf(1.0))).$value17;',
+         '            $maxYDistance = $maxYDistance * (cgcb_MoreObjects_firstNonNull(var$20, jl_Double_valueOf(1.0))).$value17;\n            $maxYDistance = forgejsTickBridge()?.getPlayerVisibilityDistance($entityplayer1, $maxYDistance, var$12 < 0 ? -jl_Math_sqrt(var$13) : jl_Math_sqrt(var$13)) ?? $maxYDistance;']
     ]);
     return text;
 }

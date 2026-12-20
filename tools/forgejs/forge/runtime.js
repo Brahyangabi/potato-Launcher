@@ -3531,6 +3531,16 @@ function createRuntime(opts = {}) {
     if (owner === 'net.minecraftforge.common.ForgeModContainer' && name === 'selectiveResourceReloadEnabled' && desc === 'Z') {
       return statics.get(owner + '.' + name + desc) ?? opts.selectiveResourceReloadEnabled === true;
     }
+    /* batch17: the ForgeModContainer crash-report flags World.updateEntities
+     * reads (removeErroringEntities/removeErroringTileEntities). Vanilla
+     * default false; putStatic can flip them, and the tick-hook bridge in
+     * epilogue's singleplayer() surfaces them as a boolean. */
+    if (owner === 'net.minecraftforge.common.ForgeModContainer' && name === 'removeErroringEntities' && desc === 'Z') {
+      return statics.get(owner + '.' + name + desc) ?? false;
+    }
+    if (owner === 'net.minecraftforge.common.ForgeModContainer' && name === 'removeErroringTileEntities' && desc === 'Z') {
+      return statics.get(owner + '.' + name + desc) ?? false;
+    }
     if (own(REGEX.fields[owner], name) !== undefined) return REGEX.fields[owner][name];
     if (owner === ORE_OWNER && name === 'WILDCARD_VALUE') return ORE_WILDCARD;
     if (own(fluids.fields[owner], name) !== undefined) return fluids.fields[owner][name];
