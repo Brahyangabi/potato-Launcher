@@ -1990,6 +1990,18 @@ function forgeJsEntityCallSites(text) {
         '        case 10:\n            nmep_EntityPlayer_resetCooldown(var$1);\n            if ($rt_suspending()) {\n                break main;\n            }\n            window.forgejsClient?.onEmptyLeftClick?.($this.$player);'
     ]]);
 
+    /* ServerNotificationManager's sorted lists are torn down to null by
+     * Minecraft.loadWorld's unload path, but PlayerControllerMP.updateController
+     * keeps calling runTick on the very next frame (and GuiScreenNotifications
+     * reads the same fields) - null.$size0 crashed the client the first time a
+     * world was actually left. Nothing tests these fields for null; NetHandlerPlay
+     * Client's constructor establishes empty lists, so restore that invariant
+     * instead of nulling. */
+    patch('nmc_Minecraft_loadWorld', [[
+        '            var$5.$sortedNotifList = null;\n            var$5.$sortedDisplayNotifList = null;',
+        '            var$5.$sortedNotifList = ju_ArrayList__init_1(0);\n            var$5.$sortedDisplayNotifList = ju_ArrayList__init_1(0);'
+    ]]);
+
     /* batch12: the three EntityLivingBase leftovers. shouldDismountInWater
      * replaces the riding instanceof check with the Entity hook (default
      * rides exactly the vanilla condition); onEntitySwing runs before the
