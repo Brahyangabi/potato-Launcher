@@ -802,6 +802,591 @@
   }
 
 
+  function installForgeServerShims() {
+  /* Forge's weak-change notifier, installed on the Block prototypes the way
+   * the Block patch adds the methods. World.updateComparatorOutputLevel calls
+   * $onNeighborChange on every loaded horizontal neighbor and $getWeakChanges
+   * on the block beyond a normal cube; the vanilla path used an isSameDiode
+   * gate instead. The defaults are Forge's no-op / false, and the comparator
+   * overrides keep vanilla's behavior: same-Y neighbors (and anything past a
+   * solid block, which is what getWeakChanges === true restores) still get
+   * neighborChanged. Compiled callers may suspend, so the override carries the
+   * state machine and the call sites guard on $rt_suspending(). */
+  nmb_Block.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {};
+  nmb_Block.prototype.$getWeakChanges = function ($world, $pos) { return false; };
+  /* Forge's Block.isSideSolid default: the vanilla-equivalent short
+   * circuit (fully-opaque + UP) plus the slab / farmland / stairs / snow /
+   * hopper / compressed-power branches Forge added, falling back to
+   * isNormalCube. canCreatureSpawn is Forge's spawn-hook default and
+   * resolves to isSideSolid(UP) — vanilla only checked the ground
+   * block's isFullyOpaque, so mods that override either hook get their
+   * verdict where vanilla would have used the plain opacity test. */
+  nmb_Block.prototype.$isSideSolid = function ($base_state, $world, $pos, $side) {
+    if (nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($base_state) && $side === nmu_EnumFacing_UP) {
+      return true;
+    }
+    if ($this instanceof nmb_BlockSlab) {
+      var $state = $this.$getActualState0($base_state, $world, $pos);
+      return !!nmbs_BlockStateContainer$StateImplementation_isFullCube($base_state)
+        || (nmbs_BlockStateContainer$StateImplementation_getValue($state, nmb_BlockSlab_HALF) === nmb_BlockSlab$EnumBlockHalf_TOP && $side === nmu_EnumFacing_UP)
+        || (nmbs_BlockStateContainer$StateImplementation_getValue($state, nmb_BlockSlab_HALF) === nmb_BlockSlab$EnumBlockHalf_BOTTOM && $side === nmu_EnumFacing_DOWN);
+    }
+    if ($this instanceof nmb_BlockFarmland) {
+      return $side !== nmu_EnumFacing_DOWN && $side !== nmu_EnumFacing_UP;
+    }
+    if ($this instanceof nmb_BlockStairs) {
+      var $state1 = $this.$getActualState0($base_state, $world, $pos);
+      var $flipped = nmbs_BlockStateContainer$StateImplementation_getValue($state1, nmb_BlockStairs_HALF) === nmb_BlockStairs$EnumHalf_TOP;
+      var $shape = nmbs_BlockStateContainer$StateImplementation_getValue($state1, nmb_BlockStairs_SHAPE);
+      var $facing = nmbs_BlockStateContainer$StateImplementation_getValue($state1, nmb_BlockStairs_FACING);
+      if ($side === nmu_EnumFacing_UP) return $flipped;
+      if ($side === nmu_EnumFacing_DOWN) return !$flipped;
+      if ($facing === $side) return true;
+      if ($flipped) {
+        if ($shape === nmb_BlockStairs$EnumShape_INNER_LEFT) return $side === nmu_EnumFacing_rotateYCCW($facing);
+        if ($shape === nmb_BlockStairs$EnumShape_INNER_RIGHT) return $side === nmu_EnumFacing_rotateY($facing);
+      } else {
+        if ($shape === nmb_BlockStairs$EnumShape_INNER_LEFT) return $side === nmu_EnumFacing_rotateY($facing);
+        if ($shape === nmb_BlockStairs$EnumShape_INNER_RIGHT) return $side === nmu_EnumFacing_rotateYCCW($facing);
+      }
+      return false;
+    }
+    if ($this instanceof nmb_BlockSnow) {
+      var $state2 = $this.$getActualState0($base_state, $world, $pos);
+      return nmbs_BlockStateContainer$StateImplementation_getValue($state2, nmb_BlockSnow_LAYERS) >= 8;
+    }
+    if ($this instanceof nmb_BlockHopper && $side === nmu_EnumFacing_UP) {
+      return true;
+    }
+    if ($this instanceof nmb_BlockCompressedPowered) {
+      return true;
+    }
+    return !!nmbs_BlockStateContainer$StateImplementation_isNormalCube($base_state);
+  };
+  nmb_Block.prototype.$canCreatureSpawn = function ($state, $world, $pos, $type) {
+    return this.$isSideSolid($state, $world, $pos, nmu_EnumFacing_UP);
+  };
+  /* Biome flower registry (Forge Biome.addFlower / addDefaultFlowers /
+   * plantFlower): bonemeal on grass reads the weighted $flowers list, and
+   * the base Biome ctor calls $addDefaultFlowers so subclass overrides
+   * dispatch virtually. States are built against the per-block TYPE
+   * property (BlockFlower caches getTypeProperty per instance). */
+  nmwb_Biome.prototype.$addFlower = function ($state, $weight) {
+    if (!this.$flowers)
+      this.$flowers = [];
+    this.$flowers.push({ state: $state, weight: $weight });
+  };
+  nmwb_Biome.prototype.$addDefaultFlowers = function () {
+    nmb_BlockFlower$EnumFlowerType_$callClinit();
+    var $yellowProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_YELLOW_FLOWER);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty(nmi_Blocks_YELLOW_FLOWER.$defaultBlockState, $yellowProp, nmb_BlockFlower$EnumFlowerType_DANDELION), 20);
+    var $redProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_RED_FLOWER);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty(nmi_Blocks_RED_FLOWER.$defaultBlockState, $redProp, nmb_BlockFlower$EnumFlowerType_POPPY), 10);
+  };
+  /* Weighted pick + canBlockStay + place, replacing BlockGrass' bonemeal
+   * flower path (no ju_WeightedRandom helper in the client — the roll and
+   * subtraction loop is Forge's WeightedRandom.getTotalWeight semantics). */
+  nmwb_Biome.prototype.$plantFlower = function ($world, $rand, $pos) {
+    var $flowers = this.$flowers;
+    if (!$flowers || !$flowers.length)
+      return;
+    var $total = 0, $i;
+    for ($i = 0; $i < $flowers.length; $i++)
+      $total += $flowers[$i].weight;
+    if ($total <= 0)
+      return;
+    var $roll = nle_EaglercraftRandom_nextInt($rand, $total);
+    var $entry = null;
+    for ($i = 0; $i < $flowers.length; $i++) {
+      $roll -= $flowers[$i].weight;
+      if ($roll < 0) {
+        $entry = $flowers[$i];
+        break;
+      }
+    }
+    if ($entry === null || $entry.state === null)
+      return;
+    var $block = $entry.state.$block;
+    if ($block instanceof nmb_BlockBush && !$block.$canBlockStay($world, $pos, $entry.state))
+      return;
+    $world.$setBlockState($pos, $entry.state, 3);
+  };
+  nmwb_BiomePlains.prototype.$addDefaultFlowers = function () {
+    nmb_BlockFlower$EnumFlowerType_$callClinit();
+    var $red = nmi_Blocks_RED_FLOWER, $yel = nmi_Blocks_YELLOW_FLOWER;
+    var $redProp = nmb_BlockFlower_getTypeProperty($red);
+    var $yellowProp = nmb_BlockFlower_getTypeProperty($yel);
+    var $redState = $red.$defaultBlockState;
+    var $tulips = [nmb_BlockFlower$EnumFlowerType_ORANGE_TULIP, nmb_BlockFlower$EnumFlowerType_RED_TULIP, nmb_BlockFlower$EnumFlowerType_PINK_TULIP, nmb_BlockFlower$EnumFlowerType_WHITE_TULIP];
+    for (var $i = 0; $i < 4; $i++)
+      this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, $tulips[$i]), 3);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, nmb_BlockFlower$EnumFlowerType_POPPY), 20);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, nmb_BlockFlower$EnumFlowerType_HOUSTONIA), 20);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, nmb_BlockFlower$EnumFlowerType_OXEYE_DAISY), 20);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($yel.$defaultBlockState, $yellowProp, nmb_BlockFlower$EnumFlowerType_DANDELION), 30);
+  };
+  nmwb_BiomeSwamp.prototype.$addDefaultFlowers = function () {
+    nmb_BlockFlower$EnumFlowerType_$callClinit();
+    var $redProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_RED_FLOWER);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty(nmi_Blocks_RED_FLOWER.$defaultBlockState, $redProp, nmb_BlockFlower$EnumFlowerType_BLUE_ORCHID), 10);
+  };
+  nmwb_BiomeForest.prototype.$initFlowerForestFlowers = function () {
+    nmb_BlockFlower$EnumFlowerType_$callClinit();
+    var $values = nmb_BlockFlower$EnumFlowerType_values();
+    if (this.$flowers)
+      this.$flowers.length = 0;
+    else
+      this.$flowers = [];
+    var $redProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_RED_FLOWER);
+    var $redState = nmi_Blocks_RED_FLOWER.$defaultBlockState;
+    for (var $i = 0; $i < $values.length; $i++) {
+      var $type = $values[$i];
+      if ($type.$blockType0 === nmb_BlockFlower$EnumFlowerColor_YELLOW)
+        continue;
+      if ($type === nmb_BlockFlower$EnumFlowerType_BLUE_ORCHID)
+        $type = nmb_BlockFlower$EnumFlowerType_POPPY;
+      this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, $type), 10);
+    }
+  };
+  /* Forge Block.isReplaceableOreGen — the default target test (a matcher
+   * against the position's state) that ore generators consult; mods override
+   * it per block to widen or narrow what their ores replace. */
+  nmb_Block.prototype.$isReplaceableOreGen = function ($state, $world, $pos, $target) {
+    return !!($target && $target.$apply($state));
+  };
+  /* Forge WorldBorder.removeListener — WorldServerMulti.saveLevel already
+   * unlinks its border listener inline (the client lacked this method);
+   * expose the same removal to world code and mods that add listeners. */
+  nmwb_WorldBorder.prototype.removeListener = function ($listener) {
+    var $listeners = this.$listeners1;
+    if (!$listeners) return;
+    var $arr = $listeners.$array1.data;
+    for (var $k = 0; $k < $listeners.$size0; $k++) {
+      if ($arr[$k] === $listener) {
+        ju_ArrayList_remove($listeners, $k);
+        return;
+      }
+    }
+  };
+  /* ChunkCache implements IBlockAccess.isSideSolid with the same bounds
+   * discipline as its other reads: out-of-height or outside the cached
+   * region falls back to the caller's default instead of touching the
+   * chunk array. */
+  nmw_ChunkCache.prototype.$isSideSolid = function ($pos, $side, $default) {
+    var $y = $pos.$y0;
+    if ($y < 0 || $y >= 256) return $default;
+    var $i = ($pos.$x0 >> 4) - this.$chunkX1 | 0;
+    var $j = ($pos.$z0 >> 4) - this.$chunkZ1 | 0;
+    if ($i < 0 || $i >= this.$chunkArray.data.length || $j < 0 || $j >= this.$chunkArray.data[$i].data.length || this.$chunkArray.data[$i].data[$j] === null) {
+      return $default;
+    }
+    var $state = this.$chunkArray.data[$i].data[$j].$getBlockState($pos);
+    return !!$state.$block.$isSideSolid($state, this, $pos, $side);
+  };
+  /* World implements the pulled-up IBlockAccess.isSideSolid (World.patch):
+   * unloaded or empty chunk answers the caller's default, otherwise the
+   * state's block decides. isBlockLoaded is checked first, so the chunk and
+   * state reads below always hit loaded storage and never suspend; a bare
+   * two-argument JS call normalizes the default to false like Forge's
+   * isSideSolid(pos, side) overload. */
+  nmw_World.prototype.$isSideSolid = function ($pos, $side, $default) {
+    if ($default === undefined) $default = false;
+    if (!nmw_World_isBlockLoaded(this, $pos)) return $default;
+    var $chunk = nmw_World_getChunkFromBlockCoords(this, $pos);
+    if ($chunk === null || nmwc_Chunk_isEmpty($chunk)) return $default;
+    var $state = nmw_World_getBlockState(this, $pos);
+    if ($state && $state.$block && typeof $state.$block.$isSideSolid === 'function')
+      return !!$state.$block.$isSideSolid($state, this, $pos, $side);
+    return $default;
+  };
+  /* IBlockProperties.isSideSolid on the state (BlockStateContainer.patch):
+   * the implementation forwards straight to the block it wraps. */
+  nmbs_BlockStateContainer$StateImplementation.prototype.$isSideSolid = function ($world, $pos, $side) {
+    if (this.$block && typeof this.$block.$isSideSolid === 'function')
+      return !!this.$block.$isSideSolid(this, $world, $pos, $side);
+    return false;
+  };
+
+  /* batch21: the decoded Entity/World ICapabilityProvider methods (Forge's
+   * Entity/World capability patches). Every query routes through the client
+   * bridge so the runtime can post AttachCapabilitiesEvent lazily — its
+   * WeakMap caches one dispatcher per target, matching Forge's gather-once
+   * ctor behaviour — and a bridge-less build answers with Forge's null
+   * capability branch (false / null) instead of throwing. */
+  function forgejsPayloadCapHas(target, hint, cap, side) {
+    var bridge = typeof forgejsEntityBridge === 'function' ? forgejsEntityBridge() : null;
+    return bridge ? !!bridge.capabilityHas(target, hint, cap, side) : false;
+  }
+  function forgejsPayloadCapGet(target, hint, cap, side) {
+    var bridge = typeof forgejsEntityBridge === 'function' ? forgejsEntityBridge() : null;
+    return bridge ? bridge.capabilityGet(target, hint, cap, side) : null;
+  }
+  nme_Entity.prototype.$hasCapability = function (capability, side) {
+    return forgejsPayloadCapHas(this, 'net.minecraft.entity.Entity', capability, side);
+  };
+  nme_Entity.prototype.$getCapability = function (capability, side) {
+    return forgejsPayloadCapGet(this, 'net.minecraft.entity.Entity', capability, side);
+  };
+  /* Forge's Entity.getEntityData(): lazily materialises the ForgeData tag
+   * compound that readFromNBT/writeToNBTOptional persist. */
+  nme_Entity.prototype.$getEntityData = function () {
+    if (this.$customEntityData === undefined || this.$customEntityData === null)
+      this.$customEntityData = nmn_NBTTagCompound__init_0();
+    return this.$customEntityData;
+  };
+  nmw_World.prototype.$hasCapability = function (capability, side) {
+    return forgejsPayloadCapHas(this, 'net.minecraft.world.World', capability, side);
+  };
+  nmw_World.prototype.$getCapability = function (capability, side) {
+    return forgejsPayloadCapGet(this, 'net.minecraft.world.World', capability, side);
+  };
+  /* Forge's World.initCapabilities(): the runtime attaches world caps at the
+   * Load phase; this explicit hook (which subclass ctors may call through)
+   * triggers the same cached gather on demand. */
+  nmw_World.prototype.$initCapabilities = function () {
+    var bridge = typeof forgejsEntityBridge === 'function' ? forgejsEntityBridge() : null;
+    if (bridge) bridge.capabilityAttach(this, 'net.minecraft.world.World');
+  };
+  /* Forge's perWorldStorage: a MapStorage over a null save handler, created
+   * once, for WorldSavedData a mod keeps on the dimension itself. */
+  nmw_World.prototype.$getPerWorldStorage = function () {
+    if (this.$perWorldStorage === undefined || this.$perWorldStorage === null)
+      this.$perWorldStorage = nmws_MapStorage__init_0(null);
+    return this.$perWorldStorage;
+  };
+
+  /* batch22: IShearable - the vanilla blocks and entities Forge marks
+   * shearable (BlockLeaves/TallGrass/Vine/DeadBush/DoublePlant/Web, Sheep/
+   * Mooshroom/Snowman). onSheared only computes and returns the drop list;
+   * spawning stays with the caller (the item-side shear path), exactly as
+   * Forge's contract reads. Every call here is plain, non-suspending work:
+   * state reads, list building, flag setters. Forge also plays a shear sound
+   * from onSheared - skipped as cosmetic. */
+  function forgejsShearList() { return ju_ArrayList__init_(); }
+  function forgejsShearStack(block, count, meta) {
+    var stack = new nmi_ItemStack;
+    nmi_ItemStack__init_8(stack, block, count, meta);
+    return stack;
+  }
+  nmb_BlockLeaves.prototype.$isShearable = function () { return true; };
+  nmb_BlockTallGrass.prototype.$isShearable = function () { return true; };
+  nmb_BlockTallGrass.prototype.$onSheared = function (item, world, pos, fortune) {
+    var list = forgejsShearList();
+    var state = world.$getBlockState(pos);
+    var type = state ? nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockTallGrass_TYPE) : null;
+    ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_TALLGRASS, 1, type && type.$meta5 !== undefined ? type.$meta5 : 0));
+    return list;
+  };
+  nmb_BlockVine.prototype.$isShearable = function () { return true; };
+  nmb_BlockVine.prototype.$onSheared = function () {
+    var list = forgejsShearList();
+    ju_ArrayList_add(list, forgejsShearStack(this, 1, 0));
+    return list;
+  };
+  nmb_BlockDeadBush.prototype.$isShearable = function () { return true; };
+  nmb_BlockDeadBush.prototype.$onSheared = function () {
+    var list = forgejsShearList();
+    ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_DEADBUSH, 1, 0));
+    return list;
+  };
+  nmb_BlockWeb.prototype.$isShearable = function () { return true; };
+  nmb_BlockWeb.prototype.$onSheared = function () {
+    var list = forgejsShearList();
+    ju_ArrayList_add(list, forgejsShearStack(this, 1, 0));
+    return list;
+  };
+  nmb_BlockDoublePlant.prototype.$isShearable = function (item, world, pos) {
+    var state = world.$getBlockState(pos);
+    if (!state) return false;
+    var half = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockDoublePlant_HALF);
+    if (half !== nmb_BlockDoublePlant$EnumBlockHalf_LOWER) return false;
+    var type = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockDoublePlant_VARIANT);
+    return type === nmb_BlockDoublePlant$EnumPlantType_FERN || type === nmb_BlockDoublePlant$EnumPlantType_GRASS;
+  };
+  nmb_BlockDoublePlant.prototype.$onSheared = function (item, world, pos, fortune) {
+    var list = forgejsShearList();
+    var state = world.$getBlockState(pos);
+    var type = state ? nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockDoublePlant_VARIANT) : null;
+    if (type === nmb_BlockDoublePlant$EnumPlantType_FERN || type === nmb_BlockDoublePlant$EnumPlantType_GRASS)
+      ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_TALLGRASS, 2,
+        type === nmb_BlockDoublePlant$EnumPlantType_FERN
+          ? nmb_BlockTallGrass$EnumType_FERN.$meta5 : nmb_BlockTallGrass$EnumType_GRASS.$meta5));
+    return list;
+  };
+  nmep_EntitySheep.prototype.$isShearable = function () {
+    return !nmep_EntitySheep_getSheared(this) && !nme_EntityAgeable_isChild(this);
+  };
+  nmep_EntitySheep.prototype.$onSheared = function (item, world, pos, fortune) {
+    nmep_EntitySheep_setSheared(this, true);
+    var rand = this.$rand || (world && world.$rand);
+    var count = 1 + (rand ? nle_EaglercraftRandom_nextInt(rand, 3) : 1);
+    var list = forgejsShearList();
+    var color = nmep_EntitySheep_getFleeceColor(this);
+    var meta = color && color.$meta !== undefined ? color.$meta : 0;
+    for (var i = 0; i < count; i++)
+      ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_WOOL, 1, meta));
+    return list;
+  };
+  nmep_EntityMooshroom.prototype.$isShearable = function () {
+    return nme_EntityAgeable_getGrowingAge(this) >= 0;
+  };
+  nmep_EntityMooshroom.prototype.$onSheared = function (item, world, pos, fortune) {
+    /* Forge turns the mooshroom into a cow plus five red mushrooms. The cow
+     * spawn suspends (EntityJoinWorldEvent), so stage the flow on the entity:
+     * a caller that re-enters after the suspend resumes at the spawn instead
+     * of re-running setDead/cow construction. */
+    var st = this.$shearState;
+    if (!st || st.k !== 'mooshroom') st = this.$shearState = { k: 'mooshroom', stage: 0 };
+    if (st.stage === 0) {
+      nme_Entity_setDead(this);
+      st.cow = new nmep_EntityCow;
+      nmep_EntityCow__init_0(st.cow, world);
+      if ($rt_suspending()) return forgejsShearList();
+      if (typeof st.cow.$setPositionAndRotation === 'function')
+        st.cow.$setPositionAndRotation(this.$posX, this.$posY, this.$posZ, this.$rotationYaw, this.$rotationPitch);
+      if (typeof st.cow.$setHealth === 'function' && typeof this.$getHealth === 'function')
+        st.cow.$setHealth(this.$getHealth());
+      st.cow.$renderYawOffset = this.$renderYawOffset;
+      if (typeof st.cow.$hasCustomName === 'function' && st.cow.$hasCustomName() && typeof this.$getCustomNameTag === 'function')
+        st.cow.$setCustomNameTag(this.$getCustomNameTag());
+      st.stage = 2;
+    }
+    if (st.stage === 2) {
+      world.$spawnEntityInWorld(st.cow);
+      if ($rt_suspending()) return forgejsShearList();
+      st.stage = 3;
+    }
+    if (st.stage === 3) {
+      st.list = forgejsShearList();
+      for (var i = 0; i < 5; i++)
+        ju_ArrayList_add(st.list, forgejsShearStack(nmi_Blocks_RED_MUSHROOM , 1, 0));
+      st.stage = 4;
+    }
+    this.$shearState = null;
+    return st.list;
+  };
+  nmem_EntitySnowman.prototype.$isShearable = function () {
+    return !!nmem_EntitySnowman_isPumpkinEquipped(this);
+  };
+  nmem_EntitySnowman.prototype.$onSheared = function () {
+    nmem_EntitySnowman_setPumpkinEquipped(this, false);
+    return forgejsShearList();
+  };
+
+  /* batch23: EntityMinecart.getComparatorLevel (Forge EntityMinecart.java.patch
+   * :485) - the base answer is -1 so the detector rail falls through to the
+   * vanilla command-block/inventory paths; a mod cart overrides it to expose a
+   * comparator level. Non-suspending by contract (pure int read). */
+  nmei_EntityMinecart.prototype.$getComparatorLevel = function () { return -1; };
+
+  /* batch24: ITeleporter surface. Teleporter.placeEntity (Forge
+   * Teleporter.java.patch :431) routes players to the player-specific
+   * placement and everything else to the generic one - the decoded Teleporter
+   * merged both bodies into placeInExistingPortal (the only placement fn it
+   * ships), so both branches run that; a jar teleporter overrides placeEntity
+   * and keeps the split. isVanilla answers true for the payload Teleporter so
+   * changeDimension's vanilla hardcodes keep firing; jar ITeleporter
+   * implementations inherit the interface default (getClass() == Teleporter
+   * class) on their own side. Placement suspends (portal block writes), so
+   * call sites must carry a suspend check. */
+  nmw_Teleporter.prototype.$placeEntity = function (world, entity, yaw) {
+    nmw_Teleporter_placeInExistingPortal(this, entity, yaw);
+  };
+  nmw_Teleporter.prototype.$isVanilla = function () { return true; };
+  /* Forge's WorldProvider.getMovementFactor (WorldProvider.java.patch :112):
+   * overworld 1, nether 8 - the changeDimension coordinate scaling multiplies
+   * by origin/destination. Pure double read, non-suspending. */
+  nmw_WorldProvider.prototype.$getMovementFactor = function () { return 1.0; };
+  nmw_WorldProviderHell.prototype.$getMovementFactor = function () { return 8.0; };
+
+  /* batch25: DimensionType.shouldLoadSpawn/setLoadSpawn (Forge
+   * DimensionType.java.patch :23/:80). The flag defaults the way Forge's ctor
+   * sets it - only dimension 0 loads spawn - and lives in $loadSpawnFlag so
+   * it never collides with the method name. setLoadSpawn returns this, per
+   * the interface. Pure field reads/writes, non-suspending. */
+  nmw_DimensionType.prototype.$shouldLoadSpawn = function () {
+    if (this.$loadSpawnFlag === undefined) {
+      var id = typeof this.$getId === 'function' ? this.$getId() : -1;
+      this.$loadSpawnFlag = id === 0;
+    }
+    return !!this.$loadSpawnFlag;
+  };
+  nmw_DimensionType.prototype.$setLoadSpawn = function (value) {
+    this.$loadSpawnFlag = !!value;
+    return this;
+  };
+  /* WorldProviderSurface.canCoordinateBeSpawn (Forge
+   * WorldProviderSurface.java.patch :12): the decoded Surface inherits the
+   * base biome/grass check (its vanilla !canSeeCoordinates override was never
+   * decoded), and Forge's addition is the shouldLoadSpawn escape hatch -
+   * which with the default flag (true on the overworld) is a no-op, so spawn
+   * finding behaves exactly as it did before. The base check can suspend on
+   * biome reads; a suspend propagates as a throwaway 0 that the caller's own
+   * suspend check discards before re-entering. */
+  nmw_WorldProviderSurface.prototype.$canCoordinateBeSpawn = function (x, z) {
+    var type = typeof this.$getDimensionType === 'function' ? this.$getDimensionType() : null;
+    if (type && typeof type.$shouldLoadSpawn === 'function' && !type.$shouldLoadSpawn()) return 1;
+    var result = nmw_WorldProvider_canCoordinateBeSpawn(this, x, z);
+    if ($rt_suspending()) return 0;
+    return result;
+  };
+  /* Forge Block.removedByPlayer (Block.java.patch): onBlockHarvested first,
+   * then destroy the block without drops - the payload's inlined PIM remove
+   * used onBlockHarvested + setBlockToAir directly, which this preserves.
+   * willHarvest only matters to overrides; the default ignores it. The call
+   * site in tryHarvestBlock suspends on this, so payload calls may suspend. */
+  /* Forge PlayerInteractionManager.getBlockReachDistance / setBlockReachDistance
+   * (PlayerInteractionManager.java.patch @@453). The payload stripped the
+   * EntityPlayer REACH_DISTANCE attribute, so the value lives on the manager
+   * instance with vanilla's 5.0 default; attribute modifiers cannot apply
+   * (noted deviation). */
+  if (typeof nmsm_PlayerInteractionManager === 'function' && nmsm_PlayerInteractionManager.prototype) {
+    nmsm_PlayerInteractionManager.prototype.$getBlockReachDistance = function () {
+      return typeof this.$blockReachDistance === 'number' ? this.$blockReachDistance : 5.0;
+    };
+    nmsm_PlayerInteractionManager.prototype.$setBlockReachDistance = function (distance) {
+      this.$blockReachDistance = distance;
+    };
+  }
+  if (typeof nmb_Block === 'function' && nmb_Block.prototype) {
+    /* Forge Block.isAir (Block.java.patch): state.getMaterial() == Material.AIR.
+     * Sync body (getMaterial is a plain field read) so call sites may use it
+     * inside guards or straight-line code; returns 1/0 for the payload's int. */
+    nmb_Block.prototype.$isAir = function (state, world, pos) {
+      try {
+        nmbm_Material_$callClinit();
+        if ($rt_suspending()) return 0;
+        var s = state && state.$block ? state : this;
+        if (!s || !s.$block) return 0;
+        return s.$block.$blockMaterial === nmbm_Material_AIR ? 1 : 0;
+      } catch (e) { return 0; }
+    };
+    /* Forge Block.isStickyBlock (Block.java.patch): default = slime block;
+     * blocks override it. Payload has no isStickyBlock of its own, so the
+     * TileEntityPiston slime special-case reads through this shim. */
+    nmb_Block.prototype.$isStickyBlock = function (state) {
+      try {
+        var s = (state && state.$block) ? state : this;
+        return (s && s.$block === nmi_Blocks_SLIME_BLOCK) ? 1 : 0;
+      } catch (e) { return 0; }
+    };
+
+    /* Forge EntityMinecart additions (EntityMinecart.java.patch FORGE START):
+     * default-valued so payload behavior is unchanged until a mod overrides. */
+    nmei_EntityMinecart.prototype.$getCollisionHandler = function () { return null; };
+    nmei_EntityMinecart.prototype.$canBeRidden = function () {
+      return nmei_EntityMinecart_getType(this) === nmei_EntityMinecart$Type_RIDEABLE;
+    };
+    nmei_EntityMinecart.prototype.$isPoweredCart = function () {
+      return nmei_EntityMinecart_getType(this) === nmei_EntityMinecart$Type_FURNACE;
+    };
+    nmei_EntityMinecart.prototype.$shouldDoRailFunctions = function () { return 1; };
+    nmei_EntityMinecart.prototype.$getMaxSpeedAirLateral = function () {
+      return nmei_EntityMinecart_getMaximumSpeed(this);
+    };
+    nmei_EntityMinecart.prototype.$getMaxSpeedAirVertical = function () { return 0; };
+    /* Forge EntityMinecart.getDragAir: instance dragAir over the vanilla air
+     * drag literal; a mod-installed $dragAir field is honored, else default. */
+    nmei_EntityMinecart.prototype.$getDragAir = function () {
+      return typeof this.$dragAir === 'number' ? this.$dragAir : 0.94999998807907104;
+    };
+    nmb_BlockRailBase.prototype.$onMinecartPass = function (world, cart, pos) {};
+    nmb_Block.prototype.$removedByPlayer = function (state, world, pos, player, willHarvest) {
+      if (typeof this.$onBlockHarvested === 'function')
+        this.$onBlockHarvested(world, pos, state, player);
+      return nmw_World_setBlockToAir(world, pos);
+    };
+    /* Forge Block.canHarvestBlock(world, pos, player) -> ForgeHooks.
+     * The payload never decodes getHarvestTool, so tool is null and the hook
+     * falls through to player.canHarvestBlock(state) after the material check
+     * - exactly vanilla behaviour; a mod that sets harvest levels still wins
+     * through the guarded $getHarvestLevel/$getHarvestLevel paths. */
+    nmb_Block.prototype.$canHarvestBlock = function (state, world, pos, player) {
+      try {
+        var s = state;
+        if (typeof this.$getActualState === 'function') {
+          var actual = this.$getActualState(state, world, pos);
+          if ($rt_suspending()) return 0;
+          if (actual) s = actual;
+        }
+        var material = typeof nmbs_BlockStateContainer$StateImplementation_getMaterial === 'function'
+          ? nmbs_BlockStateContainer$StateImplementation_getMaterial(s) : null;
+        if (material && typeof material.$isToolNotRequired === 'function' && material.$isToolNotRequired())
+          return 1;
+        var held = nme_EntityLivingBase_getHeldItemMainhand(player);
+        if ($rt_suspending()) return 0;
+        var tool = typeof this.$getHarvestTool === 'function' ? this.$getHarvestTool(s) : null;
+        var empty = typeof nmi_ItemStack_func_190926_b === 'function' && nmi_ItemStack_func_190926_b(held);
+        if ($rt_suspending()) return 0;
+        if (empty || tool == null)
+          return nmep_EntityPlayer_canHarvestBlock(player, s) ? 1 : 0;
+        var item = nmi_ItemStack_getItem(held);
+        var toolLevel = -1;
+        if (item && typeof item.$getHarvestLevel === 'function')
+          toolLevel = item.$getHarvestLevel(held, tool, player, s);
+        if ($rt_suspending()) return 0;
+        if (toolLevel < 0)
+          return nmep_EntityPlayer_canHarvestBlock(player, s) ? 1 : 0;
+        var blockLevel = typeof this.$getHarvestLevel === 'function' ? this.$getHarvestLevel(s) : -1;
+        if ($rt_suspending()) return 0;
+        return toolLevel >= blockLevel ? 1 : 0;
+      } catch (error) {
+        var report = window.__forgejsRun;
+        if (report) {
+          report.worldEventErrors = report.worldEventErrors || {};
+          report.worldEventErrors['Block.canHarvestBlock'] = String((error && error.message) || error);
+        }
+        try {
+          return typeof nmep_EntityPlayer_canHarvestBlock === 'function' && nmep_EntityPlayer_canHarvestBlock(player, state) ? 1 : 0;
+        } catch (ignored) {
+          return 0;
+        }
+      }
+    };
+  }
+  /* Forge Item.onBlockStartBreak: default false keeps the break; an item
+   * (e.g. a mod's drill) returns true to veto it. tryHarvestBlock suspends
+   * on the call, so payload methods inside may suspend. */
+  if (typeof nmi_Item === 'function' && nmi_Item.prototype) {
+    nmi_Item.prototype.$onBlockStartBreak = function (stack, pos, player) { return false; };
+  }
+  nmb_BlockRedstoneComparator.prototype.$getWeakChanges = function ($world, $pos) { return true; };
+  nmb_BlockRedstoneComparator.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {
+    var $ptr, $tmp, $state, $state2;
+    $ptr = 0;
+    if ($rt_resuming()) {
+      var $thread = $rt_nativeThread();
+      $ptr = $thread.pop();$state2 = $thread.pop();$state = $thread.pop();$neighbor = $thread.pop();$pos = $thread.pop();$world = $thread.pop();$this = $thread.pop();
+    }
+    main: while (true) { switch ($ptr) {
+    case 0:
+      if ($pos.$y0 !== $neighbor.$y0)
+        return;
+      if (!($world instanceof nmw_World))
+        return;
+      if ($world.$isRemote)
+        return;
+      $ptr = 1;
+    case 1:
+      $tmp = nmw_World_getBlockState($world, $pos);
+      if ($rt_suspending()) { break main; }
+      $state = $tmp;
+      $ptr = 2;
+    case 2:
+      $tmp = nmw_World_getBlockState($world, $neighbor);
+      if ($rt_suspending()) { break main; }
+      $state2 = $tmp;
+      $ptr = 3;
+    case 3:
+      nmb_BlockRedstoneDiode_neighborChanged($this, $state, $world, $pos, $state2.$block, $neighbor);
+      if ($rt_suspending()) { break main; }
+      return;
+    default: $rt_invalidPointer();
+    }}
+    $rt_nativeThread().push($this, $world, $pos, $neighbor, $state, $state2, $ptr);
+  };
+  }
+
   if (typeof window === 'undefined') {
     if (typeof self !== 'undefined' && self.__forgejsIntegratedWorker) {
       try {
@@ -7650,590 +8235,6 @@
    * because the code that asks them was not there. A wrapper is a page-level assignment;
    * there is nothing here that needs the client to have started. */
 
-  function installForgeServerShims() {
-  /* Forge's weak-change notifier, installed on the Block prototypes the way
-   * the Block patch adds the methods. World.updateComparatorOutputLevel calls
-   * $onNeighborChange on every loaded horizontal neighbor and $getWeakChanges
-   * on the block beyond a normal cube; the vanilla path used an isSameDiode
-   * gate instead. The defaults are Forge's no-op / false, and the comparator
-   * overrides keep vanilla's behavior: same-Y neighbors (and anything past a
-   * solid block, which is what getWeakChanges === true restores) still get
-   * neighborChanged. Compiled callers may suspend, so the override carries the
-   * state machine and the call sites guard on $rt_suspending(). */
-  nmb_Block.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {};
-  nmb_Block.prototype.$getWeakChanges = function ($world, $pos) { return false; };
-  /* Forge's Block.isSideSolid default: the vanilla-equivalent short
-   * circuit (fully-opaque + UP) plus the slab / farmland / stairs / snow /
-   * hopper / compressed-power branches Forge added, falling back to
-   * isNormalCube. canCreatureSpawn is Forge's spawn-hook default and
-   * resolves to isSideSolid(UP) — vanilla only checked the ground
-   * block's isFullyOpaque, so mods that override either hook get their
-   * verdict where vanilla would have used the plain opacity test. */
-  nmb_Block.prototype.$isSideSolid = function ($base_state, $world, $pos, $side) {
-    if (nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($base_state) && $side === nmu_EnumFacing_UP) {
-      return true;
-    }
-    if ($this instanceof nmb_BlockSlab) {
-      var $state = $this.$getActualState0($base_state, $world, $pos);
-      return !!nmbs_BlockStateContainer$StateImplementation_isFullCube($base_state)
-        || (nmbs_BlockStateContainer$StateImplementation_getValue($state, nmb_BlockSlab_HALF) === nmb_BlockSlab$EnumBlockHalf_TOP && $side === nmu_EnumFacing_UP)
-        || (nmbs_BlockStateContainer$StateImplementation_getValue($state, nmb_BlockSlab_HALF) === nmb_BlockSlab$EnumBlockHalf_BOTTOM && $side === nmu_EnumFacing_DOWN);
-    }
-    if ($this instanceof nmb_BlockFarmland) {
-      return $side !== nmu_EnumFacing_DOWN && $side !== nmu_EnumFacing_UP;
-    }
-    if ($this instanceof nmb_BlockStairs) {
-      var $state1 = $this.$getActualState0($base_state, $world, $pos);
-      var $flipped = nmbs_BlockStateContainer$StateImplementation_getValue($state1, nmb_BlockStairs_HALF) === nmb_BlockStairs$EnumHalf_TOP;
-      var $shape = nmbs_BlockStateContainer$StateImplementation_getValue($state1, nmb_BlockStairs_SHAPE);
-      var $facing = nmbs_BlockStateContainer$StateImplementation_getValue($state1, nmb_BlockStairs_FACING);
-      if ($side === nmu_EnumFacing_UP) return $flipped;
-      if ($side === nmu_EnumFacing_DOWN) return !$flipped;
-      if ($facing === $side) return true;
-      if ($flipped) {
-        if ($shape === nmb_BlockStairs$EnumShape_INNER_LEFT) return $side === nmu_EnumFacing_rotateYCCW($facing);
-        if ($shape === nmb_BlockStairs$EnumShape_INNER_RIGHT) return $side === nmu_EnumFacing_rotateY($facing);
-      } else {
-        if ($shape === nmb_BlockStairs$EnumShape_INNER_LEFT) return $side === nmu_EnumFacing_rotateY($facing);
-        if ($shape === nmb_BlockStairs$EnumShape_INNER_RIGHT) return $side === nmu_EnumFacing_rotateYCCW($facing);
-      }
-      return false;
-    }
-    if ($this instanceof nmb_BlockSnow) {
-      var $state2 = $this.$getActualState0($base_state, $world, $pos);
-      return nmbs_BlockStateContainer$StateImplementation_getValue($state2, nmb_BlockSnow_LAYERS) >= 8;
-    }
-    if ($this instanceof nmb_BlockHopper && $side === nmu_EnumFacing_UP) {
-      return true;
-    }
-    if ($this instanceof nmb_BlockCompressedPowered) {
-      return true;
-    }
-    return !!nmbs_BlockStateContainer$StateImplementation_isNormalCube($base_state);
-  };
-  nmb_Block.prototype.$canCreatureSpawn = function ($state, $world, $pos, $type) {
-    return this.$isSideSolid($state, $world, $pos, nmu_EnumFacing_UP);
-  };
-  /* Biome flower registry (Forge Biome.addFlower / addDefaultFlowers /
-   * plantFlower): bonemeal on grass reads the weighted $flowers list, and
-   * the base Biome ctor calls $addDefaultFlowers so subclass overrides
-   * dispatch virtually. States are built against the per-block TYPE
-   * property (BlockFlower caches getTypeProperty per instance). */
-  nmwb_Biome.prototype.$addFlower = function ($state, $weight) {
-    if (!this.$flowers)
-      this.$flowers = [];
-    this.$flowers.push({ state: $state, weight: $weight });
-  };
-  nmwb_Biome.prototype.$addDefaultFlowers = function () {
-    nmb_BlockFlower$EnumFlowerType_$callClinit();
-    var $yellowProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_YELLOW_FLOWER);
-    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty(nmi_Blocks_YELLOW_FLOWER.$defaultBlockState, $yellowProp, nmb_BlockFlower$EnumFlowerType_DANDELION), 20);
-    var $redProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_RED_FLOWER);
-    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty(nmi_Blocks_RED_FLOWER.$defaultBlockState, $redProp, nmb_BlockFlower$EnumFlowerType_POPPY), 10);
-  };
-  /* Weighted pick + canBlockStay + place, replacing BlockGrass' bonemeal
-   * flower path (no ju_WeightedRandom helper in the client — the roll and
-   * subtraction loop is Forge's WeightedRandom.getTotalWeight semantics). */
-  nmwb_Biome.prototype.$plantFlower = function ($world, $rand, $pos) {
-    var $flowers = this.$flowers;
-    if (!$flowers || !$flowers.length)
-      return;
-    var $total = 0, $i;
-    for ($i = 0; $i < $flowers.length; $i++)
-      $total += $flowers[$i].weight;
-    if ($total <= 0)
-      return;
-    var $roll = nle_EaglercraftRandom_nextInt($rand, $total);
-    var $entry = null;
-    for ($i = 0; $i < $flowers.length; $i++) {
-      $roll -= $flowers[$i].weight;
-      if ($roll < 0) {
-        $entry = $flowers[$i];
-        break;
-      }
-    }
-    if ($entry === null || $entry.state === null)
-      return;
-    var $block = $entry.state.$block;
-    if ($block instanceof nmb_BlockBush && !$block.$canBlockStay($world, $pos, $entry.state))
-      return;
-    $world.$setBlockState($pos, $entry.state, 3);
-  };
-  nmwb_BiomePlains.prototype.$addDefaultFlowers = function () {
-    nmb_BlockFlower$EnumFlowerType_$callClinit();
-    var $red = nmi_Blocks_RED_FLOWER, $yel = nmi_Blocks_YELLOW_FLOWER;
-    var $redProp = nmb_BlockFlower_getTypeProperty($red);
-    var $yellowProp = nmb_BlockFlower_getTypeProperty($yel);
-    var $redState = $red.$defaultBlockState;
-    var $tulips = [nmb_BlockFlower$EnumFlowerType_ORANGE_TULIP, nmb_BlockFlower$EnumFlowerType_RED_TULIP, nmb_BlockFlower$EnumFlowerType_PINK_TULIP, nmb_BlockFlower$EnumFlowerType_WHITE_TULIP];
-    for (var $i = 0; $i < 4; $i++)
-      this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, $tulips[$i]), 3);
-    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, nmb_BlockFlower$EnumFlowerType_POPPY), 20);
-    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, nmb_BlockFlower$EnumFlowerType_HOUSTONIA), 20);
-    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, nmb_BlockFlower$EnumFlowerType_OXEYE_DAISY), 20);
-    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($yel.$defaultBlockState, $yellowProp, nmb_BlockFlower$EnumFlowerType_DANDELION), 30);
-  };
-  nmwb_BiomeSwamp.prototype.$addDefaultFlowers = function () {
-    nmb_BlockFlower$EnumFlowerType_$callClinit();
-    var $redProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_RED_FLOWER);
-    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty(nmi_Blocks_RED_FLOWER.$defaultBlockState, $redProp, nmb_BlockFlower$EnumFlowerType_BLUE_ORCHID), 10);
-  };
-  nmwb_BiomeForest.prototype.$initFlowerForestFlowers = function () {
-    nmb_BlockFlower$EnumFlowerType_$callClinit();
-    var $values = nmb_BlockFlower$EnumFlowerType_values();
-    if (this.$flowers)
-      this.$flowers.length = 0;
-    else
-      this.$flowers = [];
-    var $redProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_RED_FLOWER);
-    var $redState = nmi_Blocks_RED_FLOWER.$defaultBlockState;
-    for (var $i = 0; $i < $values.length; $i++) {
-      var $type = $values[$i];
-      if ($type.$blockType0 === nmb_BlockFlower$EnumFlowerColor_YELLOW)
-        continue;
-      if ($type === nmb_BlockFlower$EnumFlowerType_BLUE_ORCHID)
-        $type = nmb_BlockFlower$EnumFlowerType_POPPY;
-      this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, $type), 10);
-    }
-  };
-  /* Forge Block.isReplaceableOreGen — the default target test (a matcher
-   * against the position's state) that ore generators consult; mods override
-   * it per block to widen or narrow what their ores replace. */
-  nmb_Block.prototype.$isReplaceableOreGen = function ($state, $world, $pos, $target) {
-    return !!($target && $target.$apply($state));
-  };
-  /* Forge WorldBorder.removeListener — WorldServerMulti.saveLevel already
-   * unlinks its border listener inline (the client lacked this method);
-   * expose the same removal to world code and mods that add listeners. */
-  nmwb_WorldBorder.prototype.removeListener = function ($listener) {
-    var $listeners = this.$listeners1;
-    if (!$listeners) return;
-    var $arr = $listeners.$array1.data;
-    for (var $k = 0; $k < $listeners.$size0; $k++) {
-      if ($arr[$k] === $listener) {
-        ju_ArrayList_remove($listeners, $k);
-        return;
-      }
-    }
-  };
-  /* ChunkCache implements IBlockAccess.isSideSolid with the same bounds
-   * discipline as its other reads: out-of-height or outside the cached
-   * region falls back to the caller's default instead of touching the
-   * chunk array. */
-  nmw_ChunkCache.prototype.$isSideSolid = function ($pos, $side, $default) {
-    var $y = $pos.$y0;
-    if ($y < 0 || $y >= 256) return $default;
-    var $i = ($pos.$x0 >> 4) - this.$chunkX1 | 0;
-    var $j = ($pos.$z0 >> 4) - this.$chunkZ1 | 0;
-    if ($i < 0 || $i >= this.$chunkArray.data.length || $j < 0 || $j >= this.$chunkArray.data[$i].data.length || this.$chunkArray.data[$i].data[$j] === null) {
-      return $default;
-    }
-    var $state = this.$chunkArray.data[$i].data[$j].$getBlockState($pos);
-    return !!$state.$block.$isSideSolid($state, this, $pos, $side);
-  };
-  /* World implements the pulled-up IBlockAccess.isSideSolid (World.patch):
-   * unloaded or empty chunk answers the caller's default, otherwise the
-   * state's block decides. isBlockLoaded is checked first, so the chunk and
-   * state reads below always hit loaded storage and never suspend; a bare
-   * two-argument JS call normalizes the default to false like Forge's
-   * isSideSolid(pos, side) overload. */
-  nmw_World.prototype.$isSideSolid = function ($pos, $side, $default) {
-    if ($default === undefined) $default = false;
-    if (!nmw_World_isBlockLoaded(this, $pos)) return $default;
-    var $chunk = nmw_World_getChunkFromBlockCoords(this, $pos);
-    if ($chunk === null || nmwc_Chunk_isEmpty($chunk)) return $default;
-    var $state = nmw_World_getBlockState(this, $pos);
-    if ($state && $state.$block && typeof $state.$block.$isSideSolid === 'function')
-      return !!$state.$block.$isSideSolid($state, this, $pos, $side);
-    return $default;
-  };
-  /* IBlockProperties.isSideSolid on the state (BlockStateContainer.patch):
-   * the implementation forwards straight to the block it wraps. */
-  nmbs_BlockStateContainer$StateImplementation.prototype.$isSideSolid = function ($world, $pos, $side) {
-    if (this.$block && typeof this.$block.$isSideSolid === 'function')
-      return !!this.$block.$isSideSolid(this, $world, $pos, $side);
-    return false;
-  };
-
-  /* batch21: the decoded Entity/World ICapabilityProvider methods (Forge's
-   * Entity/World capability patches). Every query routes through the client
-   * bridge so the runtime can post AttachCapabilitiesEvent lazily — its
-   * WeakMap caches one dispatcher per target, matching Forge's gather-once
-   * ctor behaviour — and a bridge-less build answers with Forge's null
-   * capability branch (false / null) instead of throwing. */
-  function forgejsPayloadCapHas(target, hint, cap, side) {
-    var bridge = typeof forgejsEntityBridge === 'function' ? forgejsEntityBridge() : null;
-    return bridge ? !!bridge.capabilityHas(target, hint, cap, side) : false;
-  }
-  function forgejsPayloadCapGet(target, hint, cap, side) {
-    var bridge = typeof forgejsEntityBridge === 'function' ? forgejsEntityBridge() : null;
-    return bridge ? bridge.capabilityGet(target, hint, cap, side) : null;
-  }
-  nme_Entity.prototype.$hasCapability = function (capability, side) {
-    return forgejsPayloadCapHas(this, 'net.minecraft.entity.Entity', capability, side);
-  };
-  nme_Entity.prototype.$getCapability = function (capability, side) {
-    return forgejsPayloadCapGet(this, 'net.minecraft.entity.Entity', capability, side);
-  };
-  /* Forge's Entity.getEntityData(): lazily materialises the ForgeData tag
-   * compound that readFromNBT/writeToNBTOptional persist. */
-  nme_Entity.prototype.$getEntityData = function () {
-    if (this.$customEntityData === undefined || this.$customEntityData === null)
-      this.$customEntityData = nmn_NBTTagCompound__init_0();
-    return this.$customEntityData;
-  };
-  nmw_World.prototype.$hasCapability = function (capability, side) {
-    return forgejsPayloadCapHas(this, 'net.minecraft.world.World', capability, side);
-  };
-  nmw_World.prototype.$getCapability = function (capability, side) {
-    return forgejsPayloadCapGet(this, 'net.minecraft.world.World', capability, side);
-  };
-  /* Forge's World.initCapabilities(): the runtime attaches world caps at the
-   * Load phase; this explicit hook (which subclass ctors may call through)
-   * triggers the same cached gather on demand. */
-  nmw_World.prototype.$initCapabilities = function () {
-    var bridge = typeof forgejsEntityBridge === 'function' ? forgejsEntityBridge() : null;
-    if (bridge) bridge.capabilityAttach(this, 'net.minecraft.world.World');
-  };
-  /* Forge's perWorldStorage: a MapStorage over a null save handler, created
-   * once, for WorldSavedData a mod keeps on the dimension itself. */
-  nmw_World.prototype.$getPerWorldStorage = function () {
-    if (this.$perWorldStorage === undefined || this.$perWorldStorage === null)
-      this.$perWorldStorage = nmws_MapStorage__init_0(null);
-    return this.$perWorldStorage;
-  };
-
-  /* batch22: IShearable - the vanilla blocks and entities Forge marks
-   * shearable (BlockLeaves/TallGrass/Vine/DeadBush/DoublePlant/Web, Sheep/
-   * Mooshroom/Snowman). onSheared only computes and returns the drop list;
-   * spawning stays with the caller (the item-side shear path), exactly as
-   * Forge's contract reads. Every call here is plain, non-suspending work:
-   * state reads, list building, flag setters. Forge also plays a shear sound
-   * from onSheared - skipped as cosmetic. */
-  function forgejsShearList() { return ju_ArrayList__init_(); }
-  function forgejsShearStack(block, count, meta) {
-    var stack = new nmi_ItemStack;
-    nmi_ItemStack__init_8(stack, block, count, meta);
-    return stack;
-  }
-  nmb_BlockLeaves.prototype.$isShearable = function () { return true; };
-  nmb_BlockTallGrass.prototype.$isShearable = function () { return true; };
-  nmb_BlockTallGrass.prototype.$onSheared = function (item, world, pos, fortune) {
-    var list = forgejsShearList();
-    var state = world.$getBlockState(pos);
-    var type = state ? nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockTallGrass_TYPE) : null;
-    ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_TALLGRASS, 1, type && type.$meta5 !== undefined ? type.$meta5 : 0));
-    return list;
-  };
-  nmb_BlockVine.prototype.$isShearable = function () { return true; };
-  nmb_BlockVine.prototype.$onSheared = function () {
-    var list = forgejsShearList();
-    ju_ArrayList_add(list, forgejsShearStack(this, 1, 0));
-    return list;
-  };
-  nmb_BlockDeadBush.prototype.$isShearable = function () { return true; };
-  nmb_BlockDeadBush.prototype.$onSheared = function () {
-    var list = forgejsShearList();
-    ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_DEADBUSH, 1, 0));
-    return list;
-  };
-  nmb_BlockWeb.prototype.$isShearable = function () { return true; };
-  nmb_BlockWeb.prototype.$onSheared = function () {
-    var list = forgejsShearList();
-    ju_ArrayList_add(list, forgejsShearStack(this, 1, 0));
-    return list;
-  };
-  nmb_BlockDoublePlant.prototype.$isShearable = function (item, world, pos) {
-    var state = world.$getBlockState(pos);
-    if (!state) return false;
-    var half = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockDoublePlant_HALF);
-    if (half !== nmb_BlockDoublePlant$EnumBlockHalf_LOWER) return false;
-    var type = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockDoublePlant_VARIANT);
-    return type === nmb_BlockDoublePlant$EnumPlantType_FERN || type === nmb_BlockDoublePlant$EnumPlantType_GRASS;
-  };
-  nmb_BlockDoublePlant.prototype.$onSheared = function (item, world, pos, fortune) {
-    var list = forgejsShearList();
-    var state = world.$getBlockState(pos);
-    var type = state ? nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockDoublePlant_VARIANT) : null;
-    if (type === nmb_BlockDoublePlant$EnumPlantType_FERN || type === nmb_BlockDoublePlant$EnumPlantType_GRASS)
-      ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_TALLGRASS, 2,
-        type === nmb_BlockDoublePlant$EnumPlantType_FERN
-          ? nmb_BlockTallGrass$EnumType_FERN.$meta5 : nmb_BlockTallGrass$EnumType_GRASS.$meta5));
-    return list;
-  };
-  nmep_EntitySheep.prototype.$isShearable = function () {
-    return !nmep_EntitySheep_getSheared(this) && !nme_EntityAgeable_isChild(this);
-  };
-  nmep_EntitySheep.prototype.$onSheared = function (item, world, pos, fortune) {
-    nmep_EntitySheep_setSheared(this, true);
-    var rand = this.$rand || (world && world.$rand);
-    var count = 1 + (rand ? nle_EaglercraftRandom_nextInt(rand, 3) : 1);
-    var list = forgejsShearList();
-    var color = nmep_EntitySheep_getFleeceColor(this);
-    var meta = color && color.$meta !== undefined ? color.$meta : 0;
-    for (var i = 0; i < count; i++)
-      ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_WOOL, 1, meta));
-    return list;
-  };
-  nmep_EntityMooshroom.prototype.$isShearable = function () {
-    return nme_EntityAgeable_getGrowingAge(this) >= 0;
-  };
-  nmep_EntityMooshroom.prototype.$onSheared = function (item, world, pos, fortune) {
-    /* Forge turns the mooshroom into a cow plus five red mushrooms. The cow
-     * spawn suspends (EntityJoinWorldEvent), so stage the flow on the entity:
-     * a caller that re-enters after the suspend resumes at the spawn instead
-     * of re-running setDead/cow construction. */
-    var st = this.$shearState;
-    if (!st || st.k !== 'mooshroom') st = this.$shearState = { k: 'mooshroom', stage: 0 };
-    if (st.stage === 0) {
-      nme_Entity_setDead(this);
-      st.cow = new nmep_EntityCow;
-      nmep_EntityCow__init_0(st.cow, world);
-      if ($rt_suspending()) return forgejsShearList();
-      if (typeof st.cow.$setPositionAndRotation === 'function')
-        st.cow.$setPositionAndRotation(this.$posX, this.$posY, this.$posZ, this.$rotationYaw, this.$rotationPitch);
-      if (typeof st.cow.$setHealth === 'function' && typeof this.$getHealth === 'function')
-        st.cow.$setHealth(this.$getHealth());
-      st.cow.$renderYawOffset = this.$renderYawOffset;
-      if (typeof st.cow.$hasCustomName === 'function' && st.cow.$hasCustomName() && typeof this.$getCustomNameTag === 'function')
-        st.cow.$setCustomNameTag(this.$getCustomNameTag());
-      st.stage = 2;
-    }
-    if (st.stage === 2) {
-      world.$spawnEntityInWorld(st.cow);
-      if ($rt_suspending()) return forgejsShearList();
-      st.stage = 3;
-    }
-    if (st.stage === 3) {
-      st.list = forgejsShearList();
-      for (var i = 0; i < 5; i++)
-        ju_ArrayList_add(st.list, forgejsShearStack(nmi_Blocks_RED_MUSHROOM , 1, 0));
-      st.stage = 4;
-    }
-    this.$shearState = null;
-    return st.list;
-  };
-  nmem_EntitySnowman.prototype.$isShearable = function () {
-    return !!nmem_EntitySnowman_isPumpkinEquipped(this);
-  };
-  nmem_EntitySnowman.prototype.$onSheared = function () {
-    nmem_EntitySnowman_setPumpkinEquipped(this, false);
-    return forgejsShearList();
-  };
-
-  /* batch23: EntityMinecart.getComparatorLevel (Forge EntityMinecart.java.patch
-   * :485) - the base answer is -1 so the detector rail falls through to the
-   * vanilla command-block/inventory paths; a mod cart overrides it to expose a
-   * comparator level. Non-suspending by contract (pure int read). */
-  nmei_EntityMinecart.prototype.$getComparatorLevel = function () { return -1; };
-
-  /* batch24: ITeleporter surface. Teleporter.placeEntity (Forge
-   * Teleporter.java.patch :431) routes players to the player-specific
-   * placement and everything else to the generic one - the decoded Teleporter
-   * merged both bodies into placeInExistingPortal (the only placement fn it
-   * ships), so both branches run that; a jar teleporter overrides placeEntity
-   * and keeps the split. isVanilla answers true for the payload Teleporter so
-   * changeDimension's vanilla hardcodes keep firing; jar ITeleporter
-   * implementations inherit the interface default (getClass() == Teleporter
-   * class) on their own side. Placement suspends (portal block writes), so
-   * call sites must carry a suspend check. */
-  nmw_Teleporter.prototype.$placeEntity = function (world, entity, yaw) {
-    nmw_Teleporter_placeInExistingPortal(this, entity, yaw);
-  };
-  nmw_Teleporter.prototype.$isVanilla = function () { return true; };
-  /* Forge's WorldProvider.getMovementFactor (WorldProvider.java.patch :112):
-   * overworld 1, nether 8 - the changeDimension coordinate scaling multiplies
-   * by origin/destination. Pure double read, non-suspending. */
-  nmw_WorldProvider.prototype.$getMovementFactor = function () { return 1.0; };
-  nmw_WorldProviderHell.prototype.$getMovementFactor = function () { return 8.0; };
-
-  /* batch25: DimensionType.shouldLoadSpawn/setLoadSpawn (Forge
-   * DimensionType.java.patch :23/:80). The flag defaults the way Forge's ctor
-   * sets it - only dimension 0 loads spawn - and lives in $loadSpawnFlag so
-   * it never collides with the method name. setLoadSpawn returns this, per
-   * the interface. Pure field reads/writes, non-suspending. */
-  nmw_DimensionType.prototype.$shouldLoadSpawn = function () {
-    if (this.$loadSpawnFlag === undefined) {
-      var id = typeof this.$getId === 'function' ? this.$getId() : -1;
-      this.$loadSpawnFlag = id === 0;
-    }
-    return !!this.$loadSpawnFlag;
-  };
-  nmw_DimensionType.prototype.$setLoadSpawn = function (value) {
-    this.$loadSpawnFlag = !!value;
-    return this;
-  };
-  /* WorldProviderSurface.canCoordinateBeSpawn (Forge
-   * WorldProviderSurface.java.patch :12): the decoded Surface inherits the
-   * base biome/grass check (its vanilla !canSeeCoordinates override was never
-   * decoded), and Forge's addition is the shouldLoadSpawn escape hatch -
-   * which with the default flag (true on the overworld) is a no-op, so spawn
-   * finding behaves exactly as it did before. The base check can suspend on
-   * biome reads; a suspend propagates as a throwaway 0 that the caller's own
-   * suspend check discards before re-entering. */
-  nmw_WorldProviderSurface.prototype.$canCoordinateBeSpawn = function (x, z) {
-    var type = typeof this.$getDimensionType === 'function' ? this.$getDimensionType() : null;
-    if (type && typeof type.$shouldLoadSpawn === 'function' && !type.$shouldLoadSpawn()) return 1;
-    var result = nmw_WorldProvider_canCoordinateBeSpawn(this, x, z);
-    if ($rt_suspending()) return 0;
-    return result;
-  };
-  /* Forge Block.removedByPlayer (Block.java.patch): onBlockHarvested first,
-   * then destroy the block without drops - the payload's inlined PIM remove
-   * used onBlockHarvested + setBlockToAir directly, which this preserves.
-   * willHarvest only matters to overrides; the default ignores it. The call
-   * site in tryHarvestBlock suspends on this, so payload calls may suspend. */
-  /* Forge PlayerInteractionManager.getBlockReachDistance / setBlockReachDistance
-   * (PlayerInteractionManager.java.patch @@453). The payload stripped the
-   * EntityPlayer REACH_DISTANCE attribute, so the value lives on the manager
-   * instance with vanilla's 5.0 default; attribute modifiers cannot apply
-   * (noted deviation). */
-  if (typeof nmsm_PlayerInteractionManager === 'function' && nmsm_PlayerInteractionManager.prototype) {
-    nmsm_PlayerInteractionManager.prototype.$getBlockReachDistance = function () {
-      return typeof this.$blockReachDistance === 'number' ? this.$blockReachDistance : 5.0;
-    };
-    nmsm_PlayerInteractionManager.prototype.$setBlockReachDistance = function (distance) {
-      this.$blockReachDistance = distance;
-    };
-  }
-  if (typeof nmb_Block === 'function' && nmb_Block.prototype) {
-    /* Forge Block.isAir (Block.java.patch): state.getMaterial() == Material.AIR.
-     * Sync body (getMaterial is a plain field read) so call sites may use it
-     * inside guards or straight-line code; returns 1/0 for the payload's int. */
-    nmb_Block.prototype.$isAir = function (state, world, pos) {
-      try {
-        nmbm_Material_$callClinit();
-        if ($rt_suspending()) return 0;
-        var s = state && state.$block ? state : this;
-        if (!s || !s.$block) return 0;
-        return s.$block.$blockMaterial === nmbm_Material_AIR ? 1 : 0;
-      } catch (e) { return 0; }
-    };
-    /* Forge Block.isStickyBlock (Block.java.patch): default = slime block;
-     * blocks override it. Payload has no isStickyBlock of its own, so the
-     * TileEntityPiston slime special-case reads through this shim. */
-    nmb_Block.prototype.$isStickyBlock = function (state) {
-      try {
-        var s = (state && state.$block) ? state : this;
-        return (s && s.$block === nmi_Blocks_SLIME_BLOCK) ? 1 : 0;
-      } catch (e) { return 0; }
-    };
-
-    /* Forge EntityMinecart additions (EntityMinecart.java.patch FORGE START):
-     * default-valued so payload behavior is unchanged until a mod overrides. */
-    nmei_EntityMinecart.prototype.$getCollisionHandler = function () { return null; };
-    nmei_EntityMinecart.prototype.$canBeRidden = function () {
-      return nmei_EntityMinecart_getType(this) === nmei_EntityMinecart$Type_RIDEABLE;
-    };
-    nmei_EntityMinecart.prototype.$isPoweredCart = function () {
-      return nmei_EntityMinecart_getType(this) === nmei_EntityMinecart$Type_FURNACE;
-    };
-    nmei_EntityMinecart.prototype.$shouldDoRailFunctions = function () { return 1; };
-    nmei_EntityMinecart.prototype.$getMaxSpeedAirLateral = function () {
-      return nmei_EntityMinecart_getMaximumSpeed(this);
-    };
-    nmei_EntityMinecart.prototype.$getMaxSpeedAirVertical = function () { return 0; };
-    /* Forge EntityMinecart.getDragAir: instance dragAir over the vanilla air
-     * drag literal; a mod-installed $dragAir field is honored, else default. */
-    nmei_EntityMinecart.prototype.$getDragAir = function () {
-      return typeof this.$dragAir === 'number' ? this.$dragAir : 0.94999998807907104;
-    };
-    nmb_BlockRailBase.prototype.$onMinecartPass = function (world, cart, pos) {};
-    nmb_Block.prototype.$removedByPlayer = function (state, world, pos, player, willHarvest) {
-      if (typeof this.$onBlockHarvested === 'function')
-        this.$onBlockHarvested(world, pos, state, player);
-      return nmw_World_setBlockToAir(world, pos);
-    };
-    /* Forge Block.canHarvestBlock(world, pos, player) -> ForgeHooks.
-     * The payload never decodes getHarvestTool, so tool is null and the hook
-     * falls through to player.canHarvestBlock(state) after the material check
-     * - exactly vanilla behaviour; a mod that sets harvest levels still wins
-     * through the guarded $getHarvestLevel/$getHarvestLevel paths. */
-    nmb_Block.prototype.$canHarvestBlock = function (state, world, pos, player) {
-      try {
-        var s = state;
-        if (typeof this.$getActualState === 'function') {
-          var actual = this.$getActualState(state, world, pos);
-          if ($rt_suspending()) return 0;
-          if (actual) s = actual;
-        }
-        var material = typeof nmbs_BlockStateContainer$StateImplementation_getMaterial === 'function'
-          ? nmbs_BlockStateContainer$StateImplementation_getMaterial(s) : null;
-        if (material && typeof material.$isToolNotRequired === 'function' && material.$isToolNotRequired())
-          return 1;
-        var held = nme_EntityLivingBase_getHeldItemMainhand(player);
-        if ($rt_suspending()) return 0;
-        var tool = typeof this.$getHarvestTool === 'function' ? this.$getHarvestTool(s) : null;
-        var empty = typeof nmi_ItemStack_func_190926_b === 'function' && nmi_ItemStack_func_190926_b(held);
-        if ($rt_suspending()) return 0;
-        if (empty || tool == null)
-          return nmep_EntityPlayer_canHarvestBlock(player, s) ? 1 : 0;
-        var item = nmi_ItemStack_getItem(held);
-        var toolLevel = -1;
-        if (item && typeof item.$getHarvestLevel === 'function')
-          toolLevel = item.$getHarvestLevel(held, tool, player, s);
-        if ($rt_suspending()) return 0;
-        if (toolLevel < 0)
-          return nmep_EntityPlayer_canHarvestBlock(player, s) ? 1 : 0;
-        var blockLevel = typeof this.$getHarvestLevel === 'function' ? this.$getHarvestLevel(s) : -1;
-        if ($rt_suspending()) return 0;
-        return toolLevel >= blockLevel ? 1 : 0;
-      } catch (error) {
-        var report = window.__forgejsRun;
-        if (report) {
-          report.worldEventErrors = report.worldEventErrors || {};
-          report.worldEventErrors['Block.canHarvestBlock'] = String((error && error.message) || error);
-        }
-        try {
-          return typeof nmep_EntityPlayer_canHarvestBlock === 'function' && nmep_EntityPlayer_canHarvestBlock(player, state) ? 1 : 0;
-        } catch (ignored) {
-          return 0;
-        }
-      }
-    };
-  }
-  /* Forge Item.onBlockStartBreak: default false keeps the break; an item
-   * (e.g. a mod's drill) returns true to veto it. tryHarvestBlock suspends
-   * on the call, so payload methods inside may suspend. */
-  if (typeof nmi_Item === 'function' && nmi_Item.prototype) {
-    nmi_Item.prototype.$onBlockStartBreak = function (stack, pos, player) { return false; };
-  }
-  nmb_BlockRedstoneComparator.prototype.$getWeakChanges = function ($world, $pos) { return true; };
-  nmb_BlockRedstoneComparator.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {
-    var $ptr, $tmp, $state, $state2;
-    $ptr = 0;
-    if ($rt_resuming()) {
-      var $thread = $rt_nativeThread();
-      $ptr = $thread.pop();$state2 = $thread.pop();$state = $thread.pop();$neighbor = $thread.pop();$pos = $thread.pop();$world = $thread.pop();$this = $thread.pop();
-    }
-    main: while (true) { switch ($ptr) {
-    case 0:
-      if ($pos.$y0 !== $neighbor.$y0)
-        return;
-      if (!($world instanceof nmw_World))
-        return;
-      if ($world.$isRemote)
-        return;
-      $ptr = 1;
-    case 1:
-      $tmp = nmw_World_getBlockState($world, $pos);
-      if ($rt_suspending()) { break main; }
-      $state = $tmp;
-      $ptr = 2;
-    case 2:
-      $tmp = nmw_World_getBlockState($world, $neighbor);
-      if ($rt_suspending()) { break main; }
-      $state2 = $tmp;
-      $ptr = 3;
-    case 3:
-      nmb_BlockRedstoneDiode_neighborChanged($this, $state, $world, $pos, $state2.$block, $neighbor);
-      if ($rt_suspending()) { break main; }
-      return;
-    default: $rt_invalidPointer();
-    }}
-    $rt_nativeThread().push($this, $world, $pos, $neighbor, $state, $state2, $ptr);
-  };
-  }
   installForgeServerShims();
 
   if (C.only('ctm')) { try { installCtm(); } catch (e4) { /* reported below */ } }
