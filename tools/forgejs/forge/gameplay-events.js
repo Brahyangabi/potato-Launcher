@@ -84,6 +84,12 @@ define(blocks + '$HarvestDropsEvent', blocks, [...block, I, F, LIST, player, Z],
 define(blocks + '$NeighborNotifyEvent', blocks, [...block, 'Ljava/util/EnumSet;', Z], fields(['world', 'pos', 'state', 'sides', 'force']), {
   ...get('getNotifiedSides', 'sides'), ...get('getForceRedstoneUpdate', 'force')
 }, { cancelable: true });
+/* BreakEvent: ForgeHooks.onBlockBreakEvent posts it before the block is
+ * removed; exp arrives precomputed (the block's getExpDrop with the held
+ * tool's Fortune) and a listener may rewrite it or cancel the break. */
+define(blocks + '$BreakEvent', blocks, [...block, player, I], fields(['world', 'pos', 'state', 'entity', 'exp']), {
+  ...get('getEntityPlayer', 'entity'), ...get('getExpToDrop', 'exp'), ...set('setExpToDrop', 'exp', value => value | 0)
+}, { cancelable: true });
 same(blocks + '$CreateFluidSourceEvent', blocks, { hasResult: true });
 define(blocks + '$FluidPlaceBlockEvent', blocks, [W, P, P, S], function ([w, pos, liquidPos, state], ctx) {
   Object.assign(this, { world: w, pos, liquidPos, state, newState: state,
@@ -418,6 +424,14 @@ interaction('CriticalHitEvent', [E, F, Z], function ([entity, target, damage, va
 }, { getTarget: 'target', getOldDamageModifier: 'oldDamage', getDamageModifier: 'damage', isVanillaCritical: 'vanilla' }, result,
 { setDamageModifier: ['damage', Math.fround] });
 interaction('EntityItemPickupEvent', [itemEntity], ['item'], { getItem: 'item' }, cancel);
+/* FML gameevent PlayerEvent.ItemPickupEvent: the notice FMLCommonHandler posts
+ * from firePlayerItemPickupEvent after EntityItem has shrunk its clone to the
+ * amount the player actually received. Not cancelable — the pickup happened. */
+const fmlGamePlayer = define('net.minecraftforge.fml.common.gameevent.PlayerEvent', ROOT, [player],
+  fields(['entity']), get('getEntityPlayer', 'entity'));
+payload('net.minecraftforge.fml.common.gameevent.PlayerEvent$ItemPickupEvent', fmlGamePlayer,
+  [player, itemEntity, stack], ['entity', 'pickedUp', 'stack'],
+  { getStack: 'stack', getOriginalEntity: 'pickedUp' }, {});
 interaction('FillBucketEvent', [stack, W, ray], function ([entity, current, world, target]) {
   Object.assign(this, { entity, current, world, target, filled: null });
 }, { getEmptyBucket: 'current', getWorld: 'world', getTarget: 'target', getFilledBucket: 'filled' }, actionResult, { setFilledBucket: ['filled'] });
@@ -611,7 +625,9 @@ payload(screenUI + '$BackgroundDrawnEvent', screenUI, [gui], function ([screen],
 same(screenUI + '$PotionShiftEvent', screenUI, cancel);
 const initGuiEvent = payload(screenUI + '$InitGuiEvent', screenUI, [gui, LIST], ['gui', 'buttons'], { getButtonList: 'buttons' }, {}, { setButtonList: ['buttons'] });
 const drawGuiEvent = payload(screenUI + '$DrawScreenEvent', screenUI, [gui, I, I, F], ['gui', 'x', 'y', 'ticks'], { getMouseX: 'x', getMouseY: 'y', getRenderPartialTicks: 'ticks' });
-const actionGuiEvent = payload(screenUI + '$ActionPerformedEvent', screenUI, [gui, guiButton, LIST], ['gui', 'button', 'buttons'],
+const actionGuiEvent = payload(screenUI + '$ActionPerformedEvent', screenUI, [gui, guiButton, LIST], function ([screen, button, buttons], ctx) {
+  Object.assign(this, { gui: screen, button, buttons: new JavaList([...ctx.items(buttons)]) });
+},
   { getButton: 'button', getButtonList: 'buttons' }, {}, { setButton: ['button'], setButtonList: ['buttons'] });
 for (const name of [initGuiEvent, drawGuiEvent, actionGuiEvent]) {
   same(name + '$Pre', name, cancel);

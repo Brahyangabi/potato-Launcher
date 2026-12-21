@@ -86,7 +86,17 @@ const EaglerPacks = (function () {
     return DEFAULT_PLATFORM;
   }
 
+  /* the 1.12.2 line opens the plain platform filesystem: the running client
+     only ever opens "..._PlatformFilesystem_1_12_2_" and never a
+     _resourcePacks-suffixed name (verified by wrapping indexedDB.open in the
+     live client), so packs written only into the suffixed database were
+     invisible to it */
   function dbFor(platform) {
+    if (platform === '1_12_2') return DB_PREFIX + platform + '_';
+    return DB_PREFIX + platform + DB_SUFFIX;
+  }
+
+  function legacyDbFor(platform) {
     return DB_PREFIX + platform + DB_SUFFIX;
   }
 
@@ -229,6 +239,32 @@ const EaglerPacks = (function () {
     if (typeof DecompressionStream !== 'function') throw new Error('zip support missing');
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
     return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+
+  /* ---------- options blob ----------
+
+     The client's own saves decide the format: the 1.12.2 line stores plain
+     base64 text (its saves are plain, and it parses nothing at all out of a
+     gzip blob there — verified against the running client), while other
+     generations gzip. Detect instead of assuming gzip, or a plain save reads
+     as garbage and the pack list can never be repaired. A gzip blob that will
+     not inflate still throws: that blob is the user's only copy of settings. */
+  async function decodeOptionsBlob(raw) {
+    const bytes = base64ToBytes(raw);
+    if (bytes.length > 1 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+      return { text: decodeUtf8(await gunzipBytes(bytes)), format: 'gzip' };
+    }
+    return { text: decodeUtf8(bytes), format: 'text' };
+  }
+
+  async function encodeOptionsBlob(text, format, versionId) {
+    /* the 1.12.2 build reads options.txt as plain base64 — always give that
+       line plain back, whatever the blob used to be; other lines keep the
+       format they were read in */
+    if (platformFor(versionId) === '1_12_2' || format !== 'gzip') {
+      return bytesToBase64(encodeUtf8(text));
+    }
+    return bytesToBase64(await gzipBytes(encodeUtf8(text)));
   }
 
   /* ---------- IndexedDB ---------- */
@@ -744,6 +780,32 @@ const EaglerPacks = (function () {
   }
 
   /**
+   * Packs installed before the 1.12.2 database name was known sat in the
+   * ..._1_12_2_resourcePacks database, which that client never opens. Copy
+   * them into the database it does open so an existing pack reappears without
+   * a re-import; a miss here never blocks a launch.
+   */
+  async function migrateLegacyPackRows(databases) {
+    for (let i = 0; i < PLATFORMS.length; i++) {
+      const platform = PLATFORMS[i];
+      const canon = dbFor(platform);
+      const legacy = legacyDbFor(platform);
+      if (canon === legacy || databases.indexOf(legacy) === -1) continue;
+      if (databases.indexOf(canon) === -1) databases.push(canon);
+      let rows = [];
+      try {
+        const src = await openFs(legacy);
+        try { rows = await getAllRows(src); } finally { try { src.close(); } catch (e) {} }
+      } catch (e) { continue; }
+      if (!rows.length) continue;
+      try {
+        const dst = await openFs(canon);
+        try { await putRows(dst, rows); } finally { try { dst.close(); } catch (e) {} }
+      } catch (e) { /* leave the legacy copy alone */ }
+    }
+  }
+
+  /**
    * Put every pack this build should start with back into its options blob and
    * hide the packs that belong to other builds.
    * Called from the launcher right before the game opens, so a client that
@@ -752,6 +814,7 @@ const EaglerPacks = (function () {
   async function ensureForLaunch(versionId) {
     const out = { version: versionId, applied: [], missing: [], hidden: [] };
     const databases = await databasesWithPacks();
+    await migrateLegacyPackRows(databases);
 
     /* whatever is switched on in this build right now is its own: that is how
        packs installed before ownership existed end up with an owner */
@@ -786,7 +849,7 @@ const EaglerPacks = (function () {
     if (!ns) return [];
     const raw = localStorage.getItem(ns + '.g');
     if (!raw) return [];
-    const text = decodeUtf8(await gunzipBytes(base64ToBytes(raw)));
+    const text = (await decodeOptionsBlob(raw)).text;
     const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       if (lines[i].indexOf(RP_LINE) !== 0) continue;
@@ -812,13 +875,16 @@ const EaglerPacks = (function () {
     if (!keepWant) setWant(versionId, folder, !!on);
     const key = ns + '.g';
     const raw = localStorage.getItem(key);
-    let text = '';
+    let text = '', format = 'text';
     if (raw) {
-      /* never clobber a blob we cannot read back */
-      text = decodeUtf8(await gunzipBytes(base64ToBytes(raw)));
+      /* never clobber a blob we cannot read back: an uninflatable gzip throws
+         here and the write is skipped */
+      const decoded = await decodeOptionsBlob(raw);
+      text = decoded.text;
+      format = decoded.format;
     }
     const next = patchOptions(text, packIds(folder), on);
-    localStorage.setItem(key, bytesToBase64(await gzipBytes(encodeUtf8(next))));
+    localStorage.setItem(key, await encodeOptionsBlob(next, format, versionId));
     return next;
   }
 

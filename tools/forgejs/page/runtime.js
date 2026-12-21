@@ -802,6 +802,9 @@
 
   function arrayMethod(name, desc) {
     let match;
+    if (name === 'sort' && desc === '([I)V') {
+      return value => { storage(value).sort((a, b) => a - b); };
+    }
     if ((name === 'copyOf' || name === 'copyOfRange') && (match = COPY.exec(desc)) &&
         match[2].length === (name === 'copyOf' ? 1 : 2)) {
       return (value, first, last) => {
@@ -9588,6 +9591,29 @@
           if(desc==='('+ref(LIVING)+SOURCE+'I)I')return ()=>lootingEvent(...args);
           if(desc==='('+mc('entity.Entity').repeat(2)+SOURCE+')I')return ()=>looting(...args);
         }
+        if(owner===HOOK && name==='canContinueUsing' && desc==='('+ST+ST+')Z') return () => {
+          const [a, b] = args;
+          if (!a || !b) return false;
+          try {
+            const empty = invoke(a, 'net.minecraft.item.ItemStack', 'func_190926_b', '()Z');
+            if (empty) return false;
+            if (invoke(b, 'net.minecraft.item.ItemStack', 'func_190926_b', '()Z')) return false;
+            const itemType = 'net.minecraft.item.Item';
+            const itemA = invoke(a, 'net.minecraft.item.ItemStack', 'func_77973_b', '()'+ref(itemType));
+            const itemB = invoke(b, 'net.minecraft.item.ItemStack', 'func_77973_b', '()'+ref(itemType));
+            if (itemA && typeof itemA.$canContinueUsing === 'function')
+              return !!itemA.$canContinueUsing(a, b);
+            if (itemA !== itemB) return false;
+            if (invoke(a, 'net.minecraft.item.ItemStack', 'func_190916_E', '()I') !==
+                invoke(b, 'net.minecraft.item.ItemStack', 'func_190916_E', '()I')) return false;
+            if (invoke(a, 'net.minecraft.item.ItemStack', 'func_77960_j', '()I') !==
+                invoke(b, 'net.minecraft.item.ItemStack', 'func_77960_j', '()I')) return false;
+            const tagsA = invoke(a, 'net.minecraft.item.ItemStack', 'func_77978_p', '()'+NB);
+            const tagsB = invoke(b, 'net.minecraft.item.ItemStack', 'func_77978_p', '()'+NB);
+            if (tagsA !== tagsB) return false;
+            return true;
+          } catch (error) { return false; }
+        };
         return null;
       }
     };
@@ -9930,7 +9956,15 @@
     boundingBox(handler, cart, fallback) { return handler ? handler.getBoundingBox(cart) : fallback(cart); }
   });
   const IShearable = Object.freeze({
-    shear(target, tool, world, pos, fortune) { return target.isShearable(tool, world, pos) ? target.onSheared(tool, world, pos, fortune) : []; }
+    /* Probes both realms: jar targets expose isShearable/onSheared, decoded
+     * payload targets carry the $-prefixed install from the client epilogue. */
+    shear(target, tool, world, pos, fortune) {
+      const shearable = target && (target.isShearable || target.$isShearable);
+      if (typeof shearable !== 'function') return [];
+      if (!shearable.call(target, tool, world, pos)) return [];
+      const sheared = target.onSheared || target.$onSheared;
+      return typeof sheared === 'function' ? sheared.call(target, tool, world, pos, fortune) : [];
+    }
   });
   class ArmorProperties {
     constructor(priority, ratio, max) { Object.assign(this, { Priority: priority, AbsorbRatio: ratio, AbsorbMax: max, Armor: 0, Toughness: 0, Slot: 0 }); }
@@ -10195,6 +10229,12 @@
     });
   define(blocks + '$NeighborNotifyEvent', blocks, [...block, 'Ljava/util/EnumSet;', Z], fields(['world', 'pos', 'state', 'sides', 'force']), {
     ...get('getNotifiedSides', 'sides'), ...get('getForceRedstoneUpdate', 'force')
+  }, { cancelable: true });
+  /* BreakEvent: ForgeHooks.onBlockBreakEvent posts it before the block is
+   * removed; exp arrives precomputed (the block's getExpDrop with the held
+   * tool's Fortune) and a listener may rewrite it or cancel the break. */
+  define(blocks + '$BreakEvent', blocks, [...block, player, I], fields(['world', 'pos', 'state', 'entity', 'exp']), {
+    ...get('getEntityPlayer', 'entity'), ...get('getExpToDrop', 'exp'), ...set('setExpToDrop', 'exp', value => value | 0)
   }, { cancelable: true });
   same(blocks + '$CreateFluidSourceEvent', blocks, { hasResult: true });
   define(blocks + '$FluidPlaceBlockEvent', blocks, [W, P, P, S], function ([w, pos, liquidPos, state], ctx) {
@@ -10530,6 +10570,14 @@
   }, { getTarget: 'target', getOldDamageModifier: 'oldDamage', getDamageModifier: 'damage', isVanillaCritical: 'vanilla' }, result,
   { setDamageModifier: ['damage', Math.fround] });
   interaction('EntityItemPickupEvent', [itemEntity], ['item'], { getItem: 'item' }, cancel);
+  /* FML gameevent PlayerEvent.ItemPickupEvent: the notice FMLCommonHandler posts
+   * from firePlayerItemPickupEvent after EntityItem has shrunk its clone to the
+   * amount the player actually received. Not cancelable — the pickup happened. */
+  const fmlGamePlayer = define('net.minecraftforge.fml.common.gameevent.PlayerEvent', ROOT, [player],
+    fields(['entity']), get('getEntityPlayer', 'entity'));
+  payload('net.minecraftforge.fml.common.gameevent.PlayerEvent$ItemPickupEvent', fmlGamePlayer,
+    [player, itemEntity, stack], ['entity', 'pickedUp', 'stack'],
+    { getStack: 'stack', getOriginalEntity: 'pickedUp' }, {});
   interaction('FillBucketEvent', [stack, W, ray], function ([entity, current, world, target]) {
     Object.assign(this, { entity, current, world, target, filled: null });
   }, { getEmptyBucket: 'current', getWorld: 'world', getTarget: 'target', getFilledBucket: 'filled' }, actionResult, { setFilledBucket: ['filled'] });
@@ -10723,7 +10771,9 @@
   same(screenUI + '$PotionShiftEvent', screenUI, cancel);
   const initGuiEvent = payload(screenUI + '$InitGuiEvent', screenUI, [gui, LIST], ['gui', 'buttons'], { getButtonList: 'buttons' }, {}, { setButtonList: ['buttons'] });
   const drawGuiEvent = payload(screenUI + '$DrawScreenEvent', screenUI, [gui, I, I, F], ['gui', 'x', 'y', 'ticks'], { getMouseX: 'x', getMouseY: 'y', getRenderPartialTicks: 'ticks' });
-  const actionGuiEvent = payload(screenUI + '$ActionPerformedEvent', screenUI, [gui, guiButton, LIST], ['gui', 'button', 'buttons'],
+  const actionGuiEvent = payload(screenUI + '$ActionPerformedEvent', screenUI, [gui, guiButton, LIST], function ([screen, button, buttons], ctx) {
+    Object.assign(this, { gui: screen, button, buttons: new JavaList([...ctx.items(buttons)]) });
+  },
     { getButton: 'button', getButtonList: 'buttons' }, {}, { setButton: ['button'], setButtonList: ['buttons'] });
   for (const name of [initGuiEvent, drawGuiEvent, actionGuiEvent]) {
     same(name + '$Pre', name, cancel);
@@ -22017,6 +22067,7 @@
     $javaClass: resultType, $enumName: name, $ordinal: ordinal, name: () => name, ordinal: () => ordinal, toString: () => name
   })]));
   GAMEPLAY_EVENTS.enums[resultType] = gameplayResults;
+  ENUMS[resultType] = gameplayResults;
 
   const EVENT_SPECS = {
     'net.minecraftforge.fml.client.event.ConfigChangedEvent$OnConfigChangedEvent': {
@@ -23561,7 +23612,14 @@
       let receiver = spec.receiver;
       const args = spec.args || [];
 
-      if (owner === 'net.minecraft.client.renderer.texture.TextureManager' && spec.name === 'bindTexture' &&
+      if (owner === 'net.minecraft.client.renderer.texture.TextureAtlasSprite' && receiver && spec.desc === '()F') {
+        const method = client.translate(spec.name);
+        if (['getMinU', 'getMaxU', 'getMinV', 'getMaxV'].includes(method)) {
+          const uv = client.getGuiSpriteUv?.(receiver, method);
+          if (uv !== undefined) return uv;
+        }
+      }
+      if (owner === 'net.minecraft.client.renderer.texture.TextureManager' && client.translate(spec.name) === 'bindTexture' &&
           spec.desc === '(Lnet/minecraft/util/ResourceLocation;)V' && receiver && client.has(owner, spec.name)) {
         return client.call(owner, spec.name, args, receiver, spec.desc).value;
       }
@@ -23951,7 +24009,7 @@
           if (shim) {
             shim.$handlers.forEach(h => {
               const priority = (EventPriority && EventPriority[h.priority]) || EventPriority.NORMAL;
-              shim[h.name].$subscribeEvent.priority = priority;
+              shim[h.key].$subscribeEvent.priority = priority;
             });
             shims.set(args[0], shim);
             return receiver.register(shim);
@@ -24803,6 +24861,11 @@
         if (format.called && format.value != null) return receiver.append(format.value);
       }
 
+      if (owner === 'net.minecraft.client.gui.GuiTextField' && receiver &&
+          ['getText', 'setText'].includes(client.translate(spec.name)) && client.has(owner, spec.name)) {
+        return client.call(owner, spec.name, args, receiver, spec.desc).value;
+      }
+
       // TeaVM's virtual font methods take a Java String, not the interpreter's JS string.
       if (owner === 'net.minecraft.client.gui.FontRenderer' && typeof receiver?.$drawString === 'function' &&
           spec.desc.startsWith('(Ljava/lang/String;') && ['drawString', 'drawStringWithShadow', 'getStringWidth'].includes(client.translate(spec.name))) {
@@ -25132,6 +25195,16 @@
       if (owner === 'net.minecraftforge.common.ForgeModContainer' && name === 'selectiveResourceReloadEnabled' && desc === 'Z') {
         return statics.get(owner + '.' + name + desc) ?? opts.selectiveResourceReloadEnabled === true;
       }
+      /* batch17: the ForgeModContainer crash-report flags World.updateEntities
+       * reads (removeErroringEntities/removeErroringTileEntities). Vanilla
+       * default false; putStatic can flip them, and the tick-hook bridge in
+       * epilogue's singleplayer() surfaces them as a boolean. */
+      if (owner === 'net.minecraftforge.common.ForgeModContainer' && name === 'removeErroringEntities' && desc === 'Z') {
+        return statics.get(owner + '.' + name + desc) ?? false;
+      }
+      if (owner === 'net.minecraftforge.common.ForgeModContainer' && name === 'removeErroringTileEntities' && desc === 'Z') {
+        return statics.get(owner + '.' + name + desc) ?? false;
+      }
       if (own(REGEX.fields[owner], name) !== undefined) return REGEX.fields[owner][name];
       if (owner === ORE_OWNER && name === 'WILDCARD_VALUE') return ORE_WILDCARD;
       if (own(fluids.fields[owner], name) !== undefined) return fluids.fields[owner][name];
@@ -25355,9 +25428,23 @@
       },
       serverLifecycleEvent(name, server) { return createHosted('net.minecraftforge.fml.common.event.' + name, '([Ljava/lang/Object;)V', [[server]]); },
       nativeAttachEntity(entity) { attachCapabilities(entity, 'net.minecraft.entity.Entity'); },
+      /* batch21: expose the generic attach/query so the payload-side
+       * ICapabilityProvider methods (Entity/World has/get, ForgeCaps NBT) can
+       * reach the same WeakMap-cached dispatcher the interop interceptor uses. */
+      capabilityDispatcher(target, hint) { return attachCapabilities(target, hint); },
       nativeWorld(phase, world) {
         if (phase === 'Load') attachCapabilities(world, 'net.minecraft.world.World');
         bus.postFromClient(makeEvent('net.minecraftforge.event.world.WorldEvent$' + phase, { world }));
+      },
+      /* Forge's server timings: the decoded World call sites reach the same
+       * Tracker instances /forge timings reads (graph-timings registers them
+       * under net.minecraftforge.server.timings.TimeTracker). Disabled by
+       * default, so every call is a map lookup and a null check. */
+      trackTick(kind, phase, object) {
+        const table = graphTimings.fields && graphTimings.fields['net.minecraftforge.server.timings.TimeTracker'];
+        const tracker = table && table[kind];
+        if (!tracker) return;
+        if (phase === 'start') tracker.trackStart(object); else tracker.trackEnd(object);
       },
       nativeChunk(phase, chunk, world, x, z) {
         if (phase === 'Load') attachCapabilities(chunk, 'net.minecraft.world.chunk.Chunk');
@@ -25503,6 +25590,10 @@
           throw miss(owner, attempt.name, desc, 'client field (' + name + ')');
         }
         return obj[name];
+      },
+      writeInheritedClientField(obj, name, value, owner) {
+        const base = nativeSuperclassOwners.get(obj);
+        return !!base && client.writeField(String(owner || '').startsWith('net.minecraft.') ? owner : base, obj, name, value);
       },
       putField: (obj, name, desc, value, owner) => {
         if (!obj) return;
@@ -27931,9 +28022,18 @@
     isDirty() { return true; }
     setCapabilities(provider, capabilities) { this.capabilities = capabilities; this.hydrate(); }
   }
+  /* The decoded client's WorldProvider predates getDimension(); ask whatever
+   * shape the world actually carries before falling back. */
+  const dimensionOf = world => {
+    const provider = world && (world.provider || world.$provider);
+    if (!provider) return 0;
+    if (typeof provider.getDimension === 'function') return provider.getDimension();
+    if (typeof provider.$getDimension === 'function') return provider.$getDimension();
+    return provider.$dimension ?? provider.dimension ?? 0;
+  };
   class BlockSnapshot {
     constructor(world, pos, state, flag = 3, nbt = null) {
-      Object.assign(this, { world, pos, state, flag, nbt, dimId: world.provider.getDimension() });
+      Object.assign(this, { world, pos, state, flag, nbt, dimId: dimensionOf(world) });
     }
     static getBlockSnapshot(world, pos, flag = 3) {
       return new BlockSnapshot(world, pos, world.getBlockState(pos), flag, world.getTileEntity(pos)?.serializeNBT() ?? null);
@@ -27950,6 +28050,20 @@
     setReplacedBlock(state) { this.state = state; }
     restore(force = false, notifyNeighbors = true) { return this.restoreToLocation(this.world, this.pos, force, notifyNeighbors); }
     restoreToLocation(world, pos, force, notifyNeighbors) {
+      /* Forge: no item drops while snapshots restore — spawnEntityInWorld's dupe
+       * guard reads this flag (both the decoded $-field and the plain name, so
+       * host-side worlds answer it too). */
+      const wasRestoring = world.$restoringBlockSnapshots;
+      world.$restoringBlockSnapshots = true;
+      world.restoringBlockSnapshots = true;
+      try {
+        return this.restoreToLocationBody(world, pos, force, notifyNeighbors);
+      } finally {
+        world.$restoringBlockSnapshots = wasRestoring;
+        world.restoringBlockSnapshots = !!wasRestoring;
+      }
+    }
+    restoreToLocationBody(world, pos, force, notifyNeighbors) {
       const current = this.getCurrentBlock(), replaced = this.state;
       const block = current.getBlock();
       if (!force && (block !== replaced.getBlock() || block.getMetaFromState(current) !== block.getMetaFromState(replaced))) return false;
@@ -28658,7 +28772,13 @@
       if (!this.runtime) {
         throw new Error('bind: no runtime to answer ' + spec.owner + '.' + spec.name + spec.desc);
       }
-      return unwrap(this.runtime.invoke(spec));
+      const result = unwrap(this.runtime.invoke(spec));
+      if (spec.owner === 'net.minecraft.client.renderer.texture.TextureMap' &&
+          spec.desc === '(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;' &&
+          ['func_174942_a', 'registerSprite'].includes(spec.name)) {
+        this.runtime.client?.observeSprite?.(spec.receiver, spec.args[0], result);
+      }
+      return result;
     }
 
     useNativeFieldLayout(layoutFor) {
@@ -28718,6 +28838,7 @@
           const obj = unwrap(receiver);
           if (obj && obj.$fields) {
             if (dotted(owner) === 'net.minecraftforge.common.ticket.SimpleTicket' && name === 'isValid' && desc === 'Z') { obj.valid = !!unwrap(value); return; }
+            if (!obj.$fields.has(name) && self.runtime?.writeInheritedClientField?.(obj, name, unwrap(value), dotted(owner))) return;
             obj.$fields.set(name, unwrap(value)); return;
           }
           const added = self.nativeAddedField(obj, name, desc, owner);
@@ -28823,8 +28944,10 @@
             receiveCanceled: h.receiveCanceled,
             priorityName: h.priority
           };
-          shim[h.name] = fn;
-          shim.$handlers.push(h);
+          // Java permits overloaded subscribers; a single JS property per name loses them.
+          const key = Object.hasOwn(shim, h.name) ? h.name + h.desc : h.name;
+          Object.defineProperty(shim, key, { value: fn });
+          shim.$handlers.push({ ...h, key });
         });
       }
       return shim;
@@ -30437,6 +30560,10 @@
    * field, which is worse than a named error.
    */
   module.exports = new Map([
+    ['net.minecraft.client.gui.GuiTextField#x', 'xPosition1'],
+    ['net.minecraft.client.gui.GuiTextField#y', 'yPosition0'],
+    ['net.minecraft.client.gui.GuiTextField#width', 'width23'],
+    ['net.minecraft.client.gui.GuiTextField#height', 'height25'],
     ['net.minecraft.client.renderer.RenderItem#zLevel', 'zLevel0'],
     ['net.minecraft.client.gui.GuiButton#width', 'width19'],
     ['net.minecraft.client.gui.GuiButton#height', 'height21'],

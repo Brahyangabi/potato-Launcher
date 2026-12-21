@@ -750,6 +750,9 @@
         });
       }
       if (typeof bridge.lookup('nmcgi_GuiContainer') === 'function') {
+        mount('net.minecraft.client.gui.inventory.GuiContainer', 'getSlotUnderMouse', function (screen) {
+          return screen.$theSlot ?? null;
+        }, 'native hovered slot');
         var guiBounds = { getGuiLeft: '$guiLeft', getGuiTop: '$guiTop', getXSize: '$xSize', getYSize: '$ySize' };
         ['net.minecraft.client.gui.inventory.GuiContainer', 'net.minecraft.client.renderer.InventoryEffectRenderer'].forEach(function (owner) {
           Object.keys(guiBounds).forEach(function (name) {
@@ -836,6 +839,84 @@
       }
       if (!serverSide && jarFiles && typeof javaString === 'function' && typeof decodeNativeString === 'function') {
         var jarTextures = new Map();
+        // A JAR-provided texture atlas (any mod shipping its own TextureMap)
+        // never runs its loadTexture override: the compiled texture manager
+        // loads the base class instead. Pack each atlas's registered sprites
+        // out of the JAR and give the original sprite objects the UVs the
+        // drawables read. Nothing here is keyed on a mod's identity: the
+        // atlas's own name decides where its artwork comes from.
+        var hostedAtlases = new Map();
+        runtime.client.hostedAtlases = hostedAtlases;
+        var spriteRegions = new WeakMap();
+        var stringOf = function (value) { return typeof value === 'string' ? value : decodeNativeString(value); };
+        function setSpriteRegion(sprite, region) {
+          if (sprite && region) spriteRegions.set(sprite, region);
+        }
+        runtime.client.getGuiSpriteUv = function (sprite, method) {
+          var region = spriteRegions.get(sprite);
+          return region && region['$' + method.slice(3, 4).toLowerCase() + method.slice(4)];
+        };
+        // TextureMap only stores a base-path string, so the atlas's identity
+        // comes from the namespace its sprites live in: one hosted atlas per
+        // mod namespace, named after the first bind it answers. The vanilla
+        // namespace is never claimed — the compiled block atlas keeps it.
+        function hostedAtlasOf(resource) {
+          var ns = resource && (resource.$resourceDomain || resource.getNamespace?.());
+          if (ns == null) return null;
+          ns = stringOf(ns);
+          if (ns === 'minecraft') return null;
+          var atlas = hostedAtlases.get(ns);
+          if (!atlas) {
+            atlas = { name: null, namespace: ns, sprites: new Map(), regions: new Map(), started: false, handle: null };
+            hostedAtlases.set(ns, atlas);
+          }
+          return atlas;
+        }
+        runtime.client.observeSprite = function (map, resource, sprite) {
+          run.hostedAtlasSeen = { jar: String(map && map.$jar), base: String(map && map.$basePath), sprite: String(resource && (resource.$resourcePath || resource.getPath?.())) };
+          if (!map?.$jar || !sprite) return;
+          var value = resource?.$resourcePath ?? resource?.getPath?.();
+          if (value == null) return;
+          var atlas = hostedAtlasOf(resource);
+          if (!atlas) return;
+          var path = typeof value === 'string' ? value : decodeNativeString(value);
+          atlas.sprites.set(path, sprite);
+          setSpriteRegion(sprite, atlas.regions.get(path));
+        };
+        async function uploadHostedAtlas(atlas) {
+          var prefix = 'assets/' + atlas.namespace + '/textures/';
+          var entries = [...jarFiles].filter(function (entry) {
+            return entry[0].startsWith(prefix) && entry[0].endsWith('.png') &&
+              atlas.sprites.has(entry[0].slice(prefix.length, -4));
+          });
+          if (!entries.length) throw new Error('hosted atlas PNGs not found: ' + atlas.name);
+          var images = await Promise.all(entries.map(function (entry) { return decodeImage(entry[1]); }));
+          var canvas = document.createElement('canvas');
+          canvas.width = images.reduce(function (width, image) { return width + image.width + 2; }, 0);
+          canvas.height = Math.max.apply(null, images.map(function (image) { return image.height + 2; }));
+          var context = canvas.getContext('2d');
+          if (!context) throw new Error('hosted atlas canvas is unavailable: ' + atlas.name);
+          var x = 1;
+          images.forEach(function (image, index) {
+            context.drawImage(image, x, 1);
+            var path = entries[index][0].slice(prefix.length, -4);
+            atlas.regions.set(path, {
+              $minU: x / canvas.width, $maxU: (x + image.width) / canvas.width,
+              $minV: 1 / canvas.height, $maxV: (1 + image.height) / canvas.height
+            });
+            x += image.width + 2;
+            image.close?.();
+          });
+          var png = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/png'); });
+          if (!png) throw new Error('could not encode hosted atlas: ' + atlas.name);
+          atlas.handle = await uploadAssetBytes(new Uint8Array(await png.arrayBuffer()), atlas.name);
+          atlas.sprites.forEach(function (sprite, path) { setSpriteRegion(sprite, atlas.regions.get(path)); });
+          run.hostedAtlases = [...hostedAtlases.values()].map(function (entry) {
+            return { name: entry.name, sprites: entry.sprites.size, regions: entry.regions.size,
+              matched: [...entry.sprites.keys()].filter(function (path) { return entry.regions.has(path); }).length,
+              handle: entry.handle };
+          });
+        }
         var nativeBind = bridge.lookup('nmcrt_TextureManager_bindTexture');
         var bindHandle = bridge.lookup('nleo_GlStateManager_bindTexture');
         if (typeof nativeBind === 'function' && typeof bindHandle === 'function') {
@@ -844,6 +925,17 @@
             var domain = resource && (resource.$resourceDomain || resource.getNamespace?.());
             var path = resource && (resource.$resourcePath || resource.getPath?.());
             if (domain && path) {
+              var hosted = hostedAtlases.get(stringOf(domain));
+              if (hosted && hosted.sprites.size) {
+                if (!hosted.name) hosted.name = stringOf(domain) + ':' + stringOf(path);
+                if (hosted.handle) return bindHandle(hosted.handle);
+                if (!hosted.started) {
+                  hosted.started = true;
+                  uploadHostedAtlas(hosted).catch(function (error) { run.hostedAtlasError = String(error && error.message || error); });
+                }
+                // There is no native resource at this atlas key while it uploads.
+                return bindHandle(0);
+              }
               var key = 'assets/' + stringOf(domain) + '/' + stringOf(path);
               var bytes = jarFiles.get(key);
               if (bytes && key.endsWith('.png')) {
@@ -859,6 +951,7 @@
                     run.jarTextureErrors[key] = String(error && error.message || error);
                   });
                 }
+                return bindHandle(0);
               }
             }
             return nativeBind(manager, resource);
@@ -918,6 +1011,15 @@
         mount('net.minecraft.client.gui.GuiTextField','setFocused',nativeSetFocused,'native text-field focus');
       }
       if (typeof bridge.lookup('nmcg_GuiTextField') === 'function') {
+        var setText = bridge.lookup('nmcg_GuiTextField_setText');
+        var getText = bridge.lookup('nmcg_GuiTextField_getText');
+        if (typeof setText === 'function' && typeof javaString === 'function') mount('net.minecraft.client.gui.GuiTextField', 'setText', function (field, text) {
+          return setText(field, typeof text === 'string' ? javaString(text) : text);
+        });
+        if (typeof getText === 'function' && typeof decodeNativeString === 'function') mount('net.minecraft.client.gui.GuiTextField', 'getText', function (field) {
+          var text = getText(field);
+          return typeof text === 'string' ? text : decodeNativeString(text);
+        });
         mount('net.minecraft.client.gui.GuiTextField', 'setTextColor', function (field, color) {
           field.$enabledColor = color;
         }, 'native text color');
@@ -3220,8 +3322,26 @@
       startup.release();
       return startup.finished.then(function (ready) {
         if (!ready) { fail('client startup', startup.error || 'native client startup failed'); return run; }
-        run.initAfterClientStartup = true;
-        return finishPhases();
+        // `startGame` can finish its async continuation before the final fields are
+        // visible to a scheduled loader callback. A mod's init may dereference
+        // Minecraft.textureManager (`$renderEngine`) directly, so do not enter
+        // INIT until the native client has actually installed that object.
+        var attempts = 0;
+        function continueWhenTextureManagerExists() {
+          var game = clientInstance();
+          if (game && game.$renderEngine) {
+            run.initAfterClientStartup = true;
+            run.textureManagerReady = true;
+            return finishPhases();
+          }
+          if (++attempts >= 600) {
+            run.textureManagerReady = false;
+            fail('client startup', 'Minecraft.textureManager was not created after native startup');
+            return run;
+          }
+          return new Promise(function (resolve) { setTimeout(resolve, 50); }).then(continueWhenTextureManagerExists);
+        }
+        return continueWhenTextureManagerExists();
       });
     }
     return finishPhases();
@@ -3335,6 +3455,9 @@
       installTitleLine(runtime);
       installTick(runtime);
       run.guiEvents = window.forgejsClient?.installForgeGuiEvents?.(runtime);
+      run.worldEvents = window.forgejsClient?.installForgeWorldEvents?.(runtime);
+      run.entityEvents = window.forgejsClient?.installForgeEntityEvents?.(runtime);
+      run.blockEvents = window.forgejsClient?.installForgeBlockEvents?.(runtime);
       probeHud(runtime, 0);
       }
       return run;

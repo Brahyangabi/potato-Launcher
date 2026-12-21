@@ -405,6 +405,220 @@ group('spliced into a client-shaped script, the epilogue reaches the real classe
       && mine.$yPosition === 176 && mine.$yPosition < 200);
 });
 
+group('the real client carries every native call site Forge patches', () => {
+  /* The fake clientText above proves the splice runs; it cannot prove the
+   * patches landed. Decode the 3.2MB client the launcher actually ships and
+   * check each Forge call-site hook — a client rebuild that moves one of
+   * these lines must fail here instead of silently unpatching Forge. */
+  const payload = (CLIENT_HTML.match(/<script[^>]*id="eagler-js-0"[^>]*>([\s\S]*?)<\/script>/) || [])[1];
+  check('the eagler-js-0 payload is in the page', !!payload);
+  const len = Number((CLIENT_HTML.match(/eaglerRunJS\("eagler-js-0",(\d+)\)/) || [])[1]);
+  check('the runJS length for it is in the page', len > 0, String(len));
+  const decoder = [...CLIENT_HTML.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)]
+    .map(m => m[1]).filter(t => t.includes('function eaglerRead') || t.includes('function eaglerDecode'));
+  check('the decoder scripts are in the page', decoder.length >= 1, String(decoder.length));
+  const sb = { console, document: { getElementById: id => id === 'eagler-js-0' ? { textContent: payload, remove() {} } : null } };
+  vm.createContext(sb);
+  let real = null, threw = null;
+  try {
+    for (const t of decoder) vm.runInContext(t, sb);
+    real = Buffer.from(sb.eaglerDecode('eagler-js-0', len)).toString('utf8');
+  } catch (e) { threw = e; }
+  check('the real client decodes', real !== null && real.includes('function nmc_Minecraft_displayGuiScreen('), threw && threw.message);
+  if (!real) return;
+  const EPILOGUE_SRC = fs.readFileSync('tools/forgejs/page/epilogue.js', 'utf8');
+  const spliceSb = { console, document: { getElementById: id => id === 'forgejs-epilogue' ? { textContent: EPILOGUE_SRC } : null } };
+  spliceSb.window = spliceSb;
+  vm.createContext(spliceSb);
+  const splice = vm.runInContext('(' + FORGEJS_SPLICE_FN + ')', spliceSb);
+  const patched = splice('eagler-js-0', real);
+  check('the splice still runs on the real client', patched !== real && patched.includes('forgejsBridge'));
+  /* The epilogue that gets spliced in defines the same hook names, so count
+   * them on the patched text minus the epilogue: only the native sites. */
+  const count = (t, n) => t.split(n).length - 1;
+  const nativeCount = n => count(patched, n) - count(EPILOGUE_SRC, n);
+  check('GuiOpenEvent is posted from all six displayGuiScreen assignments',
+    nativeCount('beforeGuiShow') === 12, String(nativeCount('beforeGuiShow')));
+  check('the native early close moved to after GuiOpenEvent',
+    !patched.includes('var$2.$onGuiClosed();') &&
+    count(patched, '$this.$currentScreen.$onGuiClosed();') === 6,
+    String(count(patched, '$this.$currentScreen.$onGuiClosed();')));
+  check('InitGuiEvent.Pre guards clear+initGui', nativeCount('cancelGuiInit') === 1,
+    String(nativeCount('cancelGuiInit')));
+  check('ActionPerformedEvent.Pre/Post wrap the button press',
+    nativeCount('beforeGuiAction') === 2 && nativeCount('afterGuiAction') === 1,
+    nativeCount('beforeGuiAction') + '/' + nativeCount('afterGuiAction'));
+  check('EntityJoinWorldEvent at all four join sites',
+    nativeCount('beforeEntityJoin') === 4, String(nativeCount('beforeEntityJoin')));
+  check('PlaySoundAtEntityEvent at the source overload playSound funnels into',
+    nativeCount('beforePlaySound') === 1, String(nativeCount('beforePlaySound')));
+  check('NeighborNotifyEvent at both notify methods, each with a fresh state read',
+    nativeCount('cancelNeighborNotify(') === 2, String(nativeCount('cancelNeighborNotify(')));
+  check('ExplosionEvent.Start cancels before the detonation',
+    nativeCount('onExplosionStart') === 1, String(nativeCount('onExplosionStart')));
+  check('EntityEvent.CanUpdate rescues the out-of-range update',
+    nativeCount('canEntityUpdate') === 1, String(nativeCount('canEntityUpdate')));
+  check('GetCollisionBoxesEvent at the gather and at all four exits',
+    nativeCount('gatherCollisionBoxes') === 3 && nativeCount('postCollisionBoxes') === 4,
+    nativeCount('gatherCollisionBoxes') + '/' + nativeCount('postCollisionBoxes'));
+  check('loadEntities no longer bulk-adds the collection Forge joins one by one',
+    patched.includes('the collection joins one entity at a time below, not in bulk'));
+  check('EntityPlaceEvent at mayPlace for non-player placers, collision split off',
+    nativeCount('forgejsWorldBridge()?.onBlockPlace') === 1 &&
+      nativeCount('var $againstPos = nmum_BlockPos_offset') === 1 &&
+      nativeCount('nmw_World_checkNoEntityCollision0($this, $axisalignedbb)') === 1,
+    [nativeCount('forgejsWorldBridge()?.onBlockPlace'),
+     nativeCount('var $againstPos = nmum_BlockPos_offset'),
+     nativeCount('nmw_World_checkNoEntityCollision0($this, $axisalignedbb)')].join('/'));
+  check('TimeTracker wraps the entity and tile-entity ticks, both ends',
+    nativeCount('trackTick') === 4, String(nativeCount('trackTick')));
+  check('restoringBlockSnapshots: field initialized, dupe guard at spawn and at every drop',
+    nativeCount('$restoringBlockSnapshots') === 4,
+    String(nativeCount('$restoringBlockSnapshots')));
+  /* Entity call sites: every hook carries the bridge prefix or its local
+   * result variable — the decoded client is full of its own $onLivingUpdate
+   * overrides, so a bare event name would count those too. */
+  check('entity hooks: attack, heal, fall and knockback where ForgeHooks posts them',
+    nativeCount('forgejsEntityBridge()?.onLivingAttack') === 1 &&
+    nativeCount('$healBridge.onLivingHeal') === 1 &&
+    nativeCount('$fallBridge.onLivingFall') === 1 &&
+    nativeCount('$kbBridge.onLivingKnockBack') === 1,
+    [nativeCount('forgejsEntityBridge()?.onLivingAttack'), nativeCount('$healBridge.onLivingHeal'),
+      nativeCount('$fallBridge.onLivingFall'), nativeCount('$kbBridge.onLivingKnockBack')].join('/'));
+  /* hurt/damage post from both damageEntity paths: EntityLivingBase's and the
+   * player's own override (Forge patches each), so those two count 2. */
+  check('entity hooks: death, hurt, damage, update and jump',
+    nativeCount('forgejsEntityBridge()?.onLivingDeath') === 1 &&
+    nativeCount('$hurtBridge.onLivingHurt') === 2 &&
+    nativeCount('$damageBridge.onLivingDamage') === 2 &&
+    nativeCount('forgejsEntityBridge()?.onLivingUpdate') === 1 &&
+    nativeCount('forgejsEntityBridge()?.onLivingJump') === 1,
+    [nativeCount('forgejsEntityBridge()?.onLivingDeath'), nativeCount('$hurtBridge.onLivingHurt'),
+      nativeCount('$damageBridge.onLivingDamage'), nativeCount('forgejsEntityBridge()?.onLivingUpdate'),
+      nativeCount('forgejsEntityBridge()?.onLivingJump')].join('/'));
+  check('entity hooks: lightning, the player swing and the item pickup',
+    nativeCount('forgejsEntityBridge()?.onStruckByLightning') === 1 &&
+    nativeCount('forgejsEntityBridge()?.onAttackEntity') === 1 &&
+    nativeCount('forgejsEntityBridge()?.onItemPickup') === 1,
+    [nativeCount('forgejsEntityBridge()?.onStruckByLightning'), nativeCount('forgejsEntityBridge()?.onAttackEntity'),
+      nativeCount('forgejsEntityBridge()?.onItemPickup')].join('/'));
+  check('the entity bridge resolver ships with them',
+    nativeCount('function forgejsEntityBridge()') === 1,
+    String(nativeCount('function forgejsEntityBridge()')));
+  /* Block call sites: spec'd from Forge's block patches — every needle is
+   * bridge-prefixed (or a spliced-in local) so the decoded client's own
+   * method names and pre-existing fields never count. */
+  check('block hooks: harvest flow, drop capture and the silk path',
+    nativeCount('forgejsBlockBridge()?.prepareHarvest') === 1 &&
+    nativeCount('forgejsBlockBridge()?.captureSpawn') === 1 &&
+    nativeCount('forgejsBlockBridge()?.canSilkHarvest') === 2 &&
+    nativeCount('forgejsBlockBridge()?.silkHarvest') === 1 &&
+    nativeCount('forgejsBlockBridge()?.setHarvester') === 4,
+    [nativeCount('forgejsBlockBridge()?.prepareHarvest'), nativeCount('forgejsBlockBridge()?.captureSpawn'),
+      nativeCount('forgejsBlockBridge()?.canSilkHarvest'), nativeCount('forgejsBlockBridge()?.silkHarvest'),
+      nativeCount('forgejsBlockBridge()?.setHarvester')].join('/'));
+  check('block hooks: trample, crop growth on both sides and portal spawn',
+    nativeCount('forgejsBlockBridge()?.farmlandTrampleCanceled') === 1 &&
+    nativeCount('forgejsBlockBridge()?.cropsGrowPre') === 7 &&
+    nativeCount('forgejsBlockBridge()?.cropsGrowPost') === 13 &&
+    nativeCount('forgejsBlockBridge()?.portalSpawnCanceled') === 2,
+    [nativeCount('forgejsBlockBridge()?.farmlandTrampleCanceled'), nativeCount('forgejsBlockBridge()?.cropsGrowPre'),
+      nativeCount('forgejsBlockBridge()?.cropsGrowPost'), nativeCount('forgejsBlockBridge()?.portalSpawnCanceled')].join('/'));
+  check('block hooks: fluid source and place, plus the soil API',
+    nativeCount('forgejsBlockBridge()?.createFluidSource') === 1 &&
+    nativeCount('forgejsBlockBridge()?.fluidPlaceState') === 5 &&
+    nativeCount('forgejsBlockBridge()?.canSustainPlant') === 9 &&
+    nativeCount('forgejsBlockBridge()?.soilFertile') === 1,
+    [nativeCount('forgejsBlockBridge()?.createFluidSource'), nativeCount('forgejsBlockBridge()?.fluidPlaceState'),
+      nativeCount('forgejsBlockBridge()?.canSustainPlant'), nativeCount('forgejsBlockBridge()?.soilFertile')].join('/'));
+  check('block hooks: leaves decay API and Forge\'s material replaceable',
+    nativeCount('forgejsBlockBridge()?.canSustainLeaves') === 1 &&
+    nativeCount('forgejsBlockBridge()?.isLeaves') === 4 &&
+    nativeCount('forgejsBlockBridge()?.beginLeavesDecay') === 1 &&
+    nativeCount('return nmbm_Material_isReplaceable(') === 1,
+    [nativeCount('forgejsBlockBridge()?.canSustainLeaves'), nativeCount('forgejsBlockBridge()?.isLeaves'),
+      nativeCount('forgejsBlockBridge()?.beginLeavesDecay'), nativeCount('return nmbm_Material_isReplaceable(')].join('/'));
+  check('block batch 2: growth guards, CropGrow on stems and wart, fluid place',
+    nativeCount('nmw_World_isAreaLoaded0($worldIn, $pos, 3)') === 1 &&
+    nativeCount('nmw_World_isAreaLoaded0($worldIn, $pos, 1)') === 5 &&
+    nativeCount('nmw_World_isAirBlock($worldIn, var$8)') === 2 &&
+    nativeCount('nmw_World_getHeight1($worldIn)') === 2 &&
+    nativeCount('if (!($blockpos instanceof nmb_BlockSnow))') === 1 &&
+    nativeCount('nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, 1, $fortune)') === 1,
+    [nativeCount('nmw_World_isAreaLoaded0($worldIn, $pos, 3)'),
+      nativeCount('nmw_World_isAreaLoaded0($worldIn, $pos, 1)'),
+      nativeCount('nmw_World_isAirBlock($worldIn, var$8)'),
+      nativeCount('nmw_World_getHeight1($worldIn)'),
+      nativeCount('if (!($blockpos instanceof nmb_BlockSnow))'),
+      nativeCount('nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, 1, $fortune)')].join('/'));
+  check('block batch 3: vine guards, wall connect, pot drops and ice harvest',
+    nativeCount('nmw_World_isAreaLoaded0($worldIn, $pos, 4)') === 1 &&
+    nativeCount('forgejsBlockBridge()?.fireHarvesting') === 1 &&
+    nativeCount('forgejsBlockBridge()?.isAir') === 1 &&
+    nativeCount('if (var$4.$block instanceof nmb_BlockWall)') === 3 &&
+    nativeCount('nmb_Block_dropBlockAsItem($this, $worldIn, $blockpos1, $state, 0)') === 1 &&
+    nativeCount('ju_ArrayList_add($silkDrops, $tmp)') === 1 &&
+    nativeCount('nmb_BlockBush_canBlockStay($this, $origWorld, $origPos, $state)') === 1,
+    [nativeCount('nmw_World_isAreaLoaded0($worldIn, $pos, 4)'),
+      nativeCount('forgejsBlockBridge()?.fireHarvesting'),
+      nativeCount('forgejsBlockBridge()?.isAir'),
+      nativeCount('if (var$4.$block instanceof nmb_BlockWall)'),
+      nativeCount('nmb_Block_dropBlockAsItem($this, $worldIn, $blockpos1, $state, 0)'),
+      nativeCount('ju_ArrayList_add($silkDrops, $tmp)'),
+      nativeCount('nmb_BlockBush_canBlockStay($this, $origWorld, $origPos, $state)')].join('/'));
+  check('block batch 4: rails, wire/diode support, growth events and leaves',
+    nativeCount('return $block instanceof nmb_BlockRailBase ? 1 : 0;') === 1 &&
+    nativeCount('if (var$8 === undefined) {') === 5 &&
+    nativeCount('var$3 = forgejsBlockBridge()?.isSideSolid($worldIn, $origWorld, $pos, nmu_EnumFacing_UP);') === 1 &&
+    nativeCount('$flag = forgejsBlockBridge()?.isSideSolid($pos, $worldIn, $blockpos, nmu_EnumFacing_UP);') === 1 &&
+    nativeCount('func_193401_d(var$3, $worldIn, nmum_BlockPos_down($pos), nmu_EnumFacing_UP)') === 3 &&
+    nativeCount('if (var$3 === undefined) {') === 1 &&
+    nativeCount('if ($flag === undefined) {') === 2 &&
+    nativeCount('if ($nn)') === 1 &&
+    nativeCount('if ($play === null)') === 1 &&
+    nativeCount('$old = $tileentitynote.$note;') === 1 &&
+    nativeCount('nmw_World_isAreaLoaded0($worldIn, $pos, 2)') === 1 &&
+    nativeCount('nmw_World_isAirBlock($worldIn, nmum_BlockPos_down($pos))') === 1 &&
+    nativeCount('if (!$origP3 && $p_189418_3_)') === 1 &&
+    nativeCount('$origState = nmw_World_getBlockState($worldIn, $pos);') === 1 &&
+    nativeCount('$state = $origState;') === 1 &&
+    nativeCount('if (var$7 === undefined) {') === 1 &&
+    nativeCount("typeof $tmp.beginLeavesDecay === 'function'") === 1 &&
+    nativeCount('if ($pre !== undefined ? !$pre : !var$5)') === 1 &&
+    nativeCount('if ($pre !== undefined ? !$pre : !!$flag)') === 1 &&
+    nativeCount('forgejsBlockBridge()?.cropsGrowPost($worldIn, $pos, $origState, $tmp)') === 4);
+  check('block batch 5: door/button/pumpkin support checks and torch tops',
+    nativeCount('$flag = forgejsBlockBridge()?.isSideSolid($p_189540_5_, $worldIn, nmum_BlockPos_down($pos), nmu_EnumFacing_UP);') === 1 &&
+    nativeCount('if ($block === nmi_Blocks_HOPPER)') === 0 &&
+    nativeCount('if ($tmp)\n                return 1;') === 1 &&
+    nativeCount('var$4 = forgejsBlockBridge()?.isSideSolid($worldIn, $origWorld, $pos, nmu_EnumFacing_UP);') === 1 &&
+    nativeCount('if (var$4 === undefined) {') === 1 &&
+    nativeCount('if ($flag)\n                return 0;\n            if ($flag1)\n                return 1;') === 1 &&
+    nativeCount('$ptr = 4;\n            continue main;\n        case 4:') === 1 &&
+    nativeCount('$flag1 === nmbs_BlockFaceShape_SOLID || $flag1 === nmbs_BlockFaceShape_CENTER || $flag1 === nmbs_BlockFaceShape_CENTER_BIG') === 1 &&
+    nativeCount('var var$3, var$4, $origWorld, $ptr, $tmp;') === 1 &&
+    nativeCount('var var$3, $block, $flag, $flag1, $origWorld, $ptr, $tmp;') === 1 &&
+    nativeCount('$ptr = $thread.pop();$origWorld = $thread.pop();var$4 = $thread.pop();') === 1 &&
+    nativeCount('$rt_nativeThread().push($this, $worldIn, $pos, var$3, var$4, $origWorld, $ptr);') === 1 &&
+    nativeCount('$ptr = $thread.pop();$origWorld = $thread.pop();$flag1 = $thread.pop();') === 1 &&
+    nativeCount('$rt_nativeThread().push($this, $worldIn, $pos, var$3, $block, $flag, $flag1, $origWorld, $ptr);') === 1);
+  check('block batch 6: leaves and skull drops ride getDrops',
+    nativeCount('case 0:\n            nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, $chance, $fortune);') === 3 &&
+    nativeCount('case 0:\n            nmb_BlockContainer_breakBlock($this, $worldIn, $pos, $state);') === 1 &&
+    nativeCount('nmb_Block_dropBlockAsItem($this, $worldIn, $pos, $state, 0);') === 2 &&
+    nativeCount('nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, $chance, $fortune);') === 10 &&
+    EPILOGUE_SRC.includes('var leafChance = block.$getSaplingDropChance(state);') &&
+    EPILOGUE_SRC.includes('var skullNodrop = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockSkull_NODROP);') &&
+    EPILOGUE_SRC.includes('C.beginCaptureDrops();'),
+    [nativeCount('case 0:\n            nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, $chance, $fortune);'),
+      nativeCount('case 0:\n            nmb_BlockContainer_breakBlock($this, $worldIn, $pos, $state);'),
+      nativeCount('nmb_Block_dropBlockAsItem($this, $worldIn, $pos, $state, 0);'),
+      nativeCount('nmb_Block_dropBlockAsItemWithChance($this, $worldIn, $pos, $state, $chance, $fortune);')].join('/'));
+  check('the block bridge resolver ships with them',
+    nativeCount('function forgejsBlockBridge()') === 1,
+    String(nativeCount('function forgejsBlockBridge()')));
+});
+
 group('with no epilogue source the page is still loadable and says what is missing', () => {
   const plain = injectForgeJsIntoHtml(CLIENT_HTML, '1.12.2-forgejs', {});
   check('no splice attempted', plain.indexOf('__forgejsSplice') < 0);

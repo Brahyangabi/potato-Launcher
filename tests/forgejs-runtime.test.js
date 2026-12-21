@@ -165,6 +165,38 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
         local.isInstance(chunkEvent, worldPrefix + 'WorldEvent') && chunkEvent.getWorld() === world && chunkEvent.getChunk() === chunk &&
         chunkEvent.getData() === data && fromPos.getChunk() === pos && fromPos.getChunkInstance() === null &&
         fromChunk.getChunk() === pos && fromChunk.getChunkInstance() === chunk);
+
+    /* EntityPlaceEvent: Forge's factory posts it with a BlockSnapshot built at
+     * the mayPlace call site, and the contract queries the snapshot through
+     * ctx.call — the runtime dispatches those to the adapter's own methods.
+     * The world call site builds the event field-style (makeEvent), so both
+     * construction paths must answer every getter. */
+    const { BlockSnapshot } = require('../tools/forgejs/forge/world-host-adapters');
+    const placedWorld = { $dimension: 0, getBlockState: p => p === placedPos ? placedState : null };
+    const placedPos = { $x: 1, $y: 2, $z: 3 }, placedState = { $name: 'stone' };
+    const placedAgainst = { $name: 'dirt' };
+    const placedSnap = new BlockSnapshot(placedWorld, placedPos, placedState);
+    /* The factory picks the snapshot's current block for player placers and the
+     * replaced block otherwise (worldgen, fluids) — the runtime's isInstance
+     * answers true for a bare host object, so {} walks the player branch and
+     * null the non-player one. */
+    const playerShaped = {};
+    const asPlayer = make(worldPrefix + 'BlockEvent$EntityPlaceEvent',
+        'Lnet/minecraftforge/common/util/BlockSnapshot;Lnet/minecraft/block/state/IBlockState;Lnet/minecraft/entity/Entity;',
+        placedSnap, placedAgainst, playerShaped);
+    const asWorldgen = make(worldPrefix + 'BlockEvent$EntityPlaceEvent',
+        'Lnet/minecraftforge/common/util/BlockSnapshot;Lnet/minecraft/block/state/IBlockState;Lnet/minecraft/entity/Entity;',
+        placedSnap, placedAgainst, null);
+    const viaFields = runtime.makeEvent(worldPrefix + 'BlockEvent$EntityPlaceEvent',
+        { snapshot: placedSnap, against: placedAgainst, entity: null, world: placedWorld, pos: placedPos, state: placedState });
+    const placeAnswers = (e, entity) => e.getBlockSnapshot() === placedSnap && e.getPlacedAgainst() === placedAgainst &&
+        e.getEntity() === entity && e.getWorld() === placedWorld && e.getPos() === placedPos &&
+        e.getPlacedBlock() === placedState && e.getState() === placedState && e.isCancelable() === true;
+    check('EntityPlaceEvent answers the snapshot getters on both factory branches and the field path',
+        placeAnswers(asPlayer, playerShaped) && placeAnswers(asWorldgen, null) && placeAnswers(viaFields, null));
+    viaFields.setCanceled(true);
+    check('EntityPlaceEvent carries Forge cancellation for the mayPlace site',
+        viaFields.isCanceled() === true && asWorldgen.isCanceled() === false);
     const bus = new EventBus(), observed = [];
     const listener = { world: event => observed.push(event.getWorld()), all: event => observed.push(event) };
     SubscribeEvent(listener, 'world', local.eventType(worldPrefix + 'WorldEvent'));
@@ -219,6 +251,56 @@ const call = (owner, name, desc, args, receiver, kind) => runtime.invoke({
     check('entity updates can be allowed without an event-result contract', !canUpdate.getCanUpdate() && !canUpdate.hasResult());
     canUpdate.setCanUpdate(true);
     assert.equal(canUpdate.getCanUpdate(), true);
+    /* The entity call sites build their events field-style (makeEvent), the
+     * way the epilogue bridges do — these keys are what the spliced call
+     * sites pass, so they must answer the same getters the constructor path
+     * checks above. */
+    const fieldAttacker = {};
+    const fieldHeal = runtime.makeEvent(livingPrefix + 'LivingHealEvent', { entity: entity, amount: 4 });
+    const fieldFall = runtime.makeEvent(livingPrefix + 'LivingFallEvent', { entity: entity, distance: 3, damageMultiplier: 0.5 });
+    const fieldKnock = runtime.makeEvent(livingPrefix + 'LivingKnockBackEvent', {
+        entity: entity, Attacker: fieldAttacker, Strength: 4, RatioX: 0.5, RatioZ: 0.25,
+        originalStrength: 4, originalRatioX: 0.5, originalRatioZ: 0.25
+    });
+    const fieldHurt = runtime.makeEvent(livingPrefix + 'LivingHurtEvent', { entity: entity, source: cause, amount: 7 });
+    fieldKnock.setStrength(2);
+    check('the field-style entity posts answer the getters the call sites rely on',
+        fieldHeal.getAmount() === 4 && fieldHeal.isCancelable() === true &&
+        fieldFall.getDistance() === 3 && fieldFall.getDamageMultiplier() === 0.5 &&
+        fieldKnock.getAttacker() === fieldAttacker && fieldKnock.getStrength() === 2 &&
+        fieldKnock.getOriginalStrength() === 4 && fieldHurt.getAmount() === 7 &&
+        fieldHurt.getSource() === cause && fieldHurt.isCancelable() === true);
+    /* The block bridges build their events field-style with exactly these
+     * keys, so the getters the spliced call sites read must answer here. */
+    const fieldDrops = { $size0: 0 };
+    const fieldHarvest = runtime.makeEvent(worldPrefix + 'BlockEvent$HarvestDropsEvent', {
+        world: world, pos: pos, state: state, fortune: 2, chance: 0.75,
+        drops: fieldDrops, harvester: null, silk: true
+    });
+    fieldHarvest.setDropChance(0.25);
+    const fieldTrample = runtime.makeEvent(worldPrefix + 'BlockEvent$FarmlandTrampleEvent', {
+        world: world, pos: pos, state: state, distance: 2.5, entity: entity
+    });
+    const fieldCropPost = runtime.makeEvent(worldPrefix + 'BlockEvent$CropGrowEvent$Post', {
+        world: world, pos: pos, original: state, state: state
+    });
+    const fieldFluid = runtime.makeEvent(worldPrefix + 'BlockEvent$FluidPlaceBlockEvent', {
+        world: world, pos: pos, liquidPos: pos, state: state, newState: state, original: state
+    });
+    const blockGetters = [
+        fieldHarvest.getFortuneLevel(), fieldHarvest.getDropChance(), fieldHarvest.isSilkTouching(),
+        fieldHarvest.getDrops() === fieldDrops, fieldHarvest.isCancelable(),
+        fieldTrample.getEntity() === entity, fieldTrample.getFallDistance(), fieldTrample.isCancelable(),
+        fieldCropPost.getOriginalState() === state, fieldCropPost.getState() === state,
+        fieldFluid.getNewState() === state, fieldFluid.getLiquidPos() === pos
+    ];
+    check('the field-style block posts answer the getters the bridges rely on',
+        blockGetters[0] === 2 && blockGetters[1] === 0.25 && blockGetters[2] === true &&
+        blockGetters[3] === true && blockGetters[4] === false &&
+        blockGetters[5] === true && blockGetters[6] === 2.5 && blockGetters[7] === true &&
+        blockGetters[8] === true && blockGetters[9] === true &&
+        blockGetters[10] === true && blockGetters[11] === true,
+        JSON.stringify(blockGetters));
     const pp = 'net.minecraftforge.event.entity.player.', pe = pp + 'PlayerEvent';
     const pl = 'Lnet/minecraft/entity/player/EntityPlayer;', itemStack = 'Lnet/minecraft/item/ItemStack;';
     const hand = 'Lnet/minecraft/util/EnumHand;', entityRef = 'Lnet/minecraft/entity/Entity;';

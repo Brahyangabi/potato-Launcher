@@ -13,6 +13,9 @@ const storage = value => {
 
 function arrayMethod(name, desc) {
   let match;
+  if (name === 'sort' && desc === '([I)V') {
+    return value => { storage(value).sort((a, b) => a - b); };
+  }
   if ((name === 'copyOf' || name === 'copyOfRange') && (match = COPY.exec(desc)) &&
       match[2].length === (name === 'copyOf' ? 1 : 2)) {
     return (value, first, last) => {

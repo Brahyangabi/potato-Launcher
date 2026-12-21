@@ -22,6 +22,45 @@
  */
 (function () {
   'use strict';
+  /* batch15 registrations sit at the top: the integrated-server worker
+   * has no window, so anything window-dependent below may throw and skip
+   * the rest of the epilogue — the prototype wiring must run regardless. */
+  try {
+  /* batch15: WorldProvider delegation family — register the moved *Body
+   * methods and the provider defaults so virtual calls resolve after
+   * $rt_metadata has built the prototypes. */
+  if (typeof nmw_World_getBiomeForCoordsBody === 'function') nmw_World.prototype.$getBiomeForCoordsBody = $rt_wrapFunction1(nmw_World_getBiomeForCoordsBody);
+  if (typeof nmw_World_getSunBrightnessBody === 'function') nmw_World.prototype.$getSunBrightnessBody = $rt_wrapFunction1(nmw_World_getSunBrightnessBody);
+  if (typeof nmw_World_getSkyColorBody === 'function') nmw_World.prototype.$getSkyColorBody = $rt_wrapFunction2(nmw_World_getSkyColorBody);
+  if (typeof nmw_World_getCurrentMoonPhaseFactorBody === 'function') nmw_World.prototype.$getCurrentMoonPhaseFactorBody = $rt_wrapFunction0(nmw_World_getCurrentMoonPhaseFactorBody);
+  if (typeof nmw_World_getStarBrightnessBody === 'function') nmw_World.prototype.$getStarBrightnessBody = $rt_wrapFunction1(nmw_World_getStarBrightnessBody);
+  if (typeof nmw_World_calculateInitialWeatherBody === 'function') nmw_World.prototype.$calculateInitialWeatherBody = $rt_wrapFunction0(nmw_World_calculateInitialWeatherBody);
+  if (typeof nmw_World_updateWeatherBody === 'function') nmw_World.prototype.$updateWeatherBody = $rt_wrapFunction0(nmw_World_updateWeatherBody);
+  if (typeof nmw_World_canBlockFreezeBody === 'function') nmw_World.prototype.$canBlockFreezeBody = $rt_wrapFunction2(nmw_World_canBlockFreezeBody);
+  if (typeof nmw_World_canSnowAtBody === 'function') nmw_World.prototype.$canSnowAtBody = $rt_wrapFunction2(nmw_World_canSnowAtBody);
+  if (typeof nmw_World_getSunBrightnessFactor === 'function') nmw_World.prototype.$getSunBrightnessFactor = $rt_wrapFunction1(nmw_World_getSunBrightnessFactor);
+  if (typeof nmw_WorldProvider_isDaytime === 'function') nmw_WorldProvider.prototype.$isDaytime = $rt_wrapFunction0(nmw_WorldProvider_isDaytime);
+  if (typeof nmw_WorldProvider_getSeed === 'function') nmw_WorldProvider.prototype.$getSeed = $rt_wrapFunction0(nmw_WorldProvider_getSeed);
+  if (typeof nmw_WorldProvider_getWorldTime === 'function') nmw_WorldProvider.prototype.$getWorldTime = $rt_wrapFunction0(nmw_WorldProvider_getWorldTime);
+  if (typeof nmw_WorldProvider_setWorldTime === 'function') nmw_WorldProvider.prototype.$setWorldTime = $rt_wrapFunction1(nmw_WorldProvider_setWorldTime);
+  if (typeof nmw_WorldProvider_setSpawnPoint === 'function') nmw_WorldProvider.prototype.$setSpawnPoint = $rt_wrapFunction1(nmw_WorldProvider_setSpawnPoint);
+  if (typeof nmw_WorldProvider_setAllowedSpawnTypes === 'function') nmw_WorldProvider.prototype.$setAllowedSpawnTypes = $rt_wrapFunction2(nmw_WorldProvider_setAllowedSpawnTypes);
+  if (typeof nmw_WorldProvider_getActualHeight === 'function') nmw_WorldProvider.prototype.$getActualHeight = $rt_wrapFunction0(nmw_WorldProvider_getActualHeight);
+  if (typeof nmw_WorldProvider_getHorizon === 'function') nmw_WorldProvider.prototype.$getHorizon = $rt_wrapFunction0(nmw_WorldProvider_getHorizon);
+  if (typeof nmw_WorldProvider_getSpawnPoint === 'function') nmw_WorldProvider.prototype.$getSpawnPoint = $rt_wrapFunction0(nmw_WorldProvider_getSpawnPoint);
+  if (typeof nmw_WorldProvider_calculateInitialWeather === 'function') nmw_WorldProvider.prototype.$calculateInitialWeather = $rt_wrapFunction0(nmw_WorldProvider_calculateInitialWeather);
+  if (typeof nmw_WorldProvider_getCurrentMoonPhaseFactor === 'function') nmw_WorldProvider.prototype.$getCurrentMoonPhaseFactor = $rt_wrapFunction0(nmw_WorldProvider_getCurrentMoonPhaseFactor);
+  if (typeof nmw_WorldProvider_getBiomeForCoords === 'function') nmw_WorldProvider.prototype.$getBiomeForCoords = $rt_wrapFunction1(nmw_WorldProvider_getBiomeForCoords);
+  if (typeof nmw_WorldProvider_getSunBrightnessFactor === 'function') nmw_WorldProvider.prototype.$getSunBrightnessFactor = $rt_wrapFunction1(nmw_WorldProvider_getSunBrightnessFactor);
+  if (typeof nmw_WorldProvider_getSunBrightness === 'function') nmw_WorldProvider.prototype.$getSunBrightness = $rt_wrapFunction1(nmw_WorldProvider_getSunBrightness);
+  if (typeof nmw_WorldProvider_getSkyColor === 'function') nmw_WorldProvider.prototype.$getSkyColor = $rt_wrapFunction2(nmw_WorldProvider_getSkyColor);
+  if (typeof nmw_WorldProvider_getStarBrightness === 'function') nmw_WorldProvider.prototype.$getStarBrightness = $rt_wrapFunction1(nmw_WorldProvider_getStarBrightness);
+  if (typeof nmw_WorldProvider_canBlockFreeze === 'function') nmw_WorldProvider.prototype.$canBlockFreeze = $rt_wrapFunction2(nmw_WorldProvider_canBlockFreeze);
+  if (typeof nmw_WorldProvider_canSnowAt === 'function') nmw_WorldProvider.prototype.$canSnowAt = $rt_wrapFunction2(nmw_WorldProvider_canSnowAt);
+  if (typeof nmw_WorldProvider_updateWeather === 'function') nmw_WorldProvider.prototype.$updateWeather = $rt_wrapFunction0(nmw_WorldProvider_updateWeather);
+  if (typeof nmw_WorldProvider_isBlockHighHumidity === 'function') nmw_WorldProvider.prototype.$isBlockHighHumidity = $rt_wrapFunction1(nmw_WorldProvider_isBlockHighHumidity);
+  if (typeof nmw_World_getWorldTime === 'function') nmw_World.prototype.$getWorldTime = $rt_wrapFunction0(nmw_World_getWorldTime);
+  } catch (e15) { if (typeof console !== 'undefined') console.warn('[forgejs] batch15 registrations', e15); }
 
   // Compiled calls may suspend and reenter; only emit START on entry and END
   // once vanilla finishes. Observers themselves must not suspend.
@@ -116,6 +155,35 @@
       }
     }
     bridge.useSingleplayerRuntime = function (value) { runtime = value; };
+    /* batch17: World.updateEntities' removeErroring branches and
+     * ForgeHooks.getPlayerVisibilityDistance read these through the
+     * forgejsTickBridge — singleplayer() installs them on the page bridge
+     * and on the integrated worker's bridge alike. The flag default is
+     * vanilla false, and a worker without the runtime never sees a true. */
+    bridge.__forgejsTickHooks = 1;
+    bridge.removeErroringTick = function (kind, report) {
+      var flag = false;
+      try { flag = !!runtime.getStatic('net.minecraftforge.common.ForgeModContainer', kind, 'Z'); }
+      catch (error) { flag = false; }
+      if (!flag) return 0;
+      try { (global.console && (global.console.error || global.console.log) || function () {})('[forgejs] ' + kind + ': ' + report); }
+      catch (error) { /* logging must never decide the tick */ }
+      return 1;
+    };
+    bridge.getPlayerVisibilityDistance = function (player, xzDistance, maxXZDistance) {
+      /* ForgeHooks.getPlayerVisibilityDistance: post PlayerEvent.Visibility,
+       * scale by the modifier, clamp to the vanilla maximum. A runtime-less
+       * realm (or a mod that throws) falls back to the modifier of 1. */
+      var value = xzDistance;
+      try {
+        if (runtime) {
+          var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerEvent$Visibility', { entity: player });
+          runtime.bus.postFromClient(event);
+          value = (typeof event.getVisibilityModifier === 'function' ? event.getVisibilityModifier() : 1) * xzDistance;
+        }
+      } catch (error) { value = xzDistance; }
+      return value >= maxXZDistance ? maxXZDistance : value;
+    };
     if (typeof nmn_NetHandlerPlayServer_processCustomPayload === 'function') {
       nmn_NetHandlerPlayServer_processCustomPayload = customPayloadHook(nmn_NetHandlerPlayServer_processCustomPayload,
         nmnpc_CPacketCustomPayload_getChannelName, nmnpc_CPacketCustomPayload_getBufferData,
@@ -457,6 +525,45 @@
     }
     if (typeof nmwb_BiomeDecorator_genStandardOre1 === 'function') nmwb_BiomeDecorator_genStandardOre1 = standardOre(nmwb_BiomeDecorator_genStandardOre1);
     if (typeof nmwb_BiomeDecorator_genStandardOre2 === 'function') nmwb_BiomeDecorator_genStandardOre2 = standardOre(nmwb_BiomeDecorator_genStandardOre2);
+    /* Per-feature TerrainGen.decorate gate for call sites the WorldGen
+     * wrappers cannot see: biome-subclass features that run outside the
+     * genDecorations window, and decorator dispatches that skip whole loops.
+     * Inside the window the shared allow-cache keeps one event per kind per
+     * chunk; a resume re-entry returns the prior decision instead of
+     * re-posting. No bridge or a remote world stays on the vanilla path. */
+    bridge.canDecorate = function (world, rand, pos, kind) {
+      if ($rt_resuming()) return true;
+      if (!runtime || !world || world.$isRemote) return true;
+      try {
+        var state = decorationThreads.get($rt_nativeThread());
+        var active = state && state.world === world ? state : null;
+        if (active && kind in active.allow) return active.allow[kind];
+        var origin = active ? active.pos : pos;
+        var chunk = active ? active.chunk : nmum_ChunkPos__init_1(pos.$x0 >> 4, pos.$z0 >> 4);
+        var allowed = runtime.nativeDecoration(world, rand, origin, chunk, pos, kind);
+        if (active) active.allow[kind] = allowed;
+        return allowed;
+      } catch (error) {
+        global.console.error('[forgejs] decorate gate failed', error);
+        return true;
+      }
+    };
+    /* OreGenEvent.Pre/Post around a decorate-local ore pass (BiomeHills
+     * emeralds + silverfish run outside BiomeDecorator.generateOres), plus
+     * the per-ore TerrainGen.generateOre gate for the same call sites. */
+    bridge.oreGenPhase = function (world, rand, pos, phase) {
+      generation('Ore' + phase, world, rand, pos);
+    };
+    bridge.canGenerateOre = function (world, rand, pos, generator, kind) {
+      if ($rt_resuming()) return true;
+      if (!runtime || !world || world.$isRemote) return true;
+      try {
+        return runtime.nativeOre(world, rand, pos, generator, kind);
+      } catch (error) {
+        global.console.error('[forgejs] ore hook failed', error);
+        return true;
+      }
+    };
     if (typeof nmb_BlockSapling_generateTree === 'function') {
       var growTree = nmb_BlockSapling_generateTree;
       nmb_BlockSapling_generateTree = function (block, world, pos, state, rand) {
@@ -2151,17 +2258,1865 @@
       });
   }
 
+  /* World-side events, spec'd from Forge's own World.java.patch and
+   * ForgeEventFactory: each bridge below is the call-site shape the patch
+   * writes, the event is built from the contract's fields, and only the patch's
+   * own decision (cancel, a replacement value, a boolean) comes back. There is
+   * no mod, no class name and no asset path anywhere in these hooks — a mod
+   * listener registers against the contract and the post does the rest. A
+   * listener that throws is recorded on the run report instead of thrown, so
+   * one bad handler cannot stop the tick that posted the event. */
+  C.installForgeWorldEvents = function (runtime) {
+    C.__forgejsWorldEvents = 1;
+    function failure(type, error) {
+      var report = window.__forgejsRun;
+      if (report) {
+        report.worldEventErrors = report.worldEventErrors || {};
+        report.worldEventErrors[type] = String((error && error.message) || error);
+      }
+    }
+    function post(type, fields) {
+      try {
+        return runtime.bus.postFromClient(runtime.makeEvent(type, fields));
+      } catch (error) {
+        failure(type, error);
+        return false;
+      }
+    }
+    C.beforeEntityJoin = function (entity, world) {
+      return post('net.minecraftforge.event.entity.EntityJoinWorldEvent', { entity: entity, world: world });
+    };
+    C.beforePlaySound = function (player, sound, category, volume, pitch) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.PlaySoundAtEntityEvent', {
+          entity: player, sound: sound, category: category, volume: volume, pitch: pitch
+        });
+        if (runtime.bus.postFromClient(event)) return null;
+        if (event.getSound() == null) return null;
+        if (event.getSound() !== sound || event.getCategory() !== category ||
+            event.getVolume() !== volume || event.getPitch() !== pitch) {
+          return { sound: event.getSound(), category: event.getCategory(), volume: event.getVolume(), pitch: event.getPitch() };
+        }
+        return undefined;
+      } catch (error) {
+        failure('PlaySoundAtEntityEvent', error);
+        return undefined;
+      }
+    };
+    /* The contract wants a real Java EnumSet, so it is built the way the
+     * decoded client builds one: ju_EnumSet.noneOf(EnumFacing.class) plus
+     * EnumSet.add for every side except the skipped face. If that materialises
+     * asynchronously the call site retries the case instead of posting a
+     * half-built set. */
+    function neighborSides(skipSide) {
+      var set = ju_EnumSet_noneOf($rt_cls(nmu_EnumFacing));
+      if ($rt_suspending()) return null;
+      var all = [nmu_EnumFacing_UP, nmu_EnumFacing_DOWN, nmu_EnumFacing_NORTH,
+                 nmu_EnumFacing_SOUTH, nmu_EnumFacing_EAST, nmu_EnumFacing_WEST];
+      for (var i = 0; i < all.length; i++) {
+        if (all[i] !== skipSide) set.$add(all[i]);
+      }
+      return set;
+    }
+    C.cancelNeighborNotify = function (world, pos, state, force, skipSide) {
+      try {
+        var sides = neighborSides(skipSide || null);
+        if (sides === null) return false;
+        return post('net.minecraftforge.event.world.BlockEvent$NeighborNotifyEvent', {
+          world: world, pos: pos, state: state, sides: sides, force: force
+        });
+      } catch (error) {
+        failure('NeighborNotifyEvent', error);
+        return false;
+      }
+    };
+    /* The single-side form BlockRedstoneDiode.notifyNeighbors posts: only the
+     * diode's own facing is in the set, the way ForgeEventFactory.
+     * onNeighborNotify is called with EnumSet.of(opposite) there. Returns true
+     * when a listener canceled. */
+    C.cancelNeighborNotifySide = function (world, pos, state, side) {
+      try {
+        var sides = ju_EnumSet_noneOf($rt_cls(nmu_EnumFacing));
+        if ($rt_suspending()) return false;
+        sides.$add(side);
+        return post('net.minecraftforge.event.world.BlockEvent$NeighborNotifyEvent', {
+          world: world, pos: pos, state: state, sides: sides, force: false
+        });
+      } catch (error) {
+        failure('NeighborNotifyEvent', error);
+        return false;
+      }
+    };
+    C.onExplosionStart = function (world, explosion) {
+      return post('net.minecraftforge.event.world.ExplosionEvent$Start', { world: world, explosion: explosion });
+    };
+    C.onExplosionDetonate = function (world, explosion, entities) {
+      return post('net.minecraftforge.event.world.ExplosionEvent$Detonate', {
+        world: world, explosion: explosion, entities: entities
+      });
+    };
+    C.canEntityUpdate = function (entity) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.EntityEvent$CanUpdate', { entity: entity });
+        runtime.bus.postFromClient(event);
+        return !!event.getCanUpdate();
+      } catch (error) {
+        failure('EntityEvent$CanUpdate', error);
+        return false;
+      }
+    };
+    /* ChunkGeneratorEvent family fires from the generators' biome-surface and
+     * noise-field seams. ReplaceBiomeBlocks carries a Result verdict — only
+     * DENY skips vanilla's replacement pass (a handler error proceeds, so a
+     * broken mod cannot blank the world); InitNoiseField is Result-shaped too,
+     * DENY hands the event's noise array back to the caller as the result. */
+    C.replaceBiomeBlocks = function (generator, x, z, primer, world) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.terraingen.ChunkGeneratorEvent$ReplaceBiomeBlocks', {
+          gen: generator, x: x, z: z, primer: primer, world: world
+        });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        return name !== 'DENY';
+      } catch (error) {
+        failure('ChunkGeneratorEvent$ReplaceBiomeBlocks', error);
+        return true;
+      }
+    };
+    C.initNoiseField = function (generator, noise, x, y, z, sizeX, sizeY, sizeZ) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.terraingen.ChunkGeneratorEvent$InitNoiseField', {
+          gen: generator, noise: noise, x: x, y: y, z: z, sizeX: sizeX, sizeY: sizeY, sizeZ: sizeZ
+        });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        if (name === 'DENY') return event.getNoisefield();
+        return null;
+      } catch (error) {
+        failure('ChunkGeneratorEvent$InitNoiseField', error);
+        return null;
+      }
+    };
+    /* Forge's Block.onPlantGrow: the soil hook trees fire after a successful
+     * plant. BlockGrass's override turns grass to dirt (what vanilla's tree
+     * setDirtAt did inline — and farmland, which setDirtAt also converted,
+     * deliberately keeps its farmland under Forge); mod blocks may attach
+     * $onPlantGrow. The state is fetched here so call sites stay on pooled
+     * vars; true means handled, undefined means the call site runs its vanilla
+     * setDirtAt fallback. */
+    C.onPlantGrow = function (world, pos, source) {
+      try {
+        var state = nmw_World_getBlockState(world, pos);
+        if ($rt_suspending()) return undefined;
+        var block = state && state.$block;
+        if (block && typeof block.$onPlantGrow === 'function') {
+          block.$onPlantGrow(state, world, pos, source);
+          return true;
+        }
+        if (block === nmi_Blocks_GRASS) {
+          nmw_World_setBlockState(world, pos, nmi_Blocks_DIRT.$defaultBlockState, 3);
+          if ($rt_suspending()) return undefined;
+        }
+        return true;
+      } catch (error) {
+        failure('onPlantGrow', error);
+        return undefined;
+      }
+    };
+    /* LivingSpawn hooks the spawner calls: CheckSpawn carries the Result
+     * verdict, returned as 0/1/2 (DEFAULT/ALLOW/DENY) so the call site can
+     * keep vanilla's two spawn checks on DEFAULT and short-circuit on the
+     * others; SpecialSpawn is cancel-shaped — canceled means the special
+     * spawn took the mob and onInitialSpawn must be skipped. */
+    C.canEntitySpawn = function (entity, world, x, y, z) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.living.LivingSpawnEvent$CheckSpawn', {
+          entity: entity, world: world, x: x, y: y, z: z, spawner: null
+        });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        if (name === 'DENY') return 2;
+        if (name === 'ALLOW') return 1;
+        return 0;
+      } catch (error) {
+        failure('LivingSpawnEvent$CheckSpawn', error);
+        return 0;
+      }
+    };
+    C.doSpecialSpawn = function (entity, world, x, y, z) {
+      return post('net.minecraftforge.event.entity.living.LivingSpawnEvent$SpecialSpawn', {
+        entity: entity, world: world, x: x, y: y, z: z
+      });
+    };
+    C.getPotentialSpawns = function (world, type, pos, list) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.world.WorldEvent$PotentialSpawns', {
+          world: world, type: type, pos: pos, list: list
+        });
+        runtime.bus.postFromClient(event);
+        return event.getList();
+      } catch (error) {
+        failure('WorldEvent$PotentialSpawns', error);
+        return list;
+      }
+    };
+    /* BiomeEvent.Get{Grass,Foliage,Water}Color — result events: a listener
+     * may replace the color via setNewColor, otherwise the original passes
+     * through, and a listener failure stays on the vanilla color. */
+    C.biomeColor = function (biome, kind, original) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.terraingen.BiomeEvent$Get' + kind + 'Color', { biome: biome, original: original });
+        runtime.bus.postFromClient(event);
+        return event.getNewColor();
+      } catch (error) {
+        failure('BiomeEvent$Get' + kind + 'Color', error);
+        return original;
+      }
+    };
+    /* ForgeEventFactory.getExperienceDrop — the death XP path posts the drop
+     * event so a listener can rewrite the orb count; makeEvent never runs the
+     * ctor, so dropped (the getter mods read) is seeded from the original. */
+    C.getExperienceDrop = function (entity, player, amount) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.living.LivingExperienceDropEvent', {
+          entity: entity, attacker: player, original: amount, dropped: amount
+        });
+        runtime.bus.postFromClient(event);
+        return event.getDroppedExperience();
+      } catch (error) {
+        failure('LivingExperienceDropEvent', error);
+        return amount;
+      }
+    };
+    /* PlayerEvent$BreakSpeed — a canceled post maps to Forge's -1 sentinel,
+     * which the call site clamps to zero; otherwise the listener's new speed
+     * passes through. The client's dig-speed fn no longer threads the block
+     * position, so the event carries a null pos. */
+    C.getBreakSpeed = function (player, state, speed, pos) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerEvent$BreakSpeed', {
+          entity: player, state: state, originalSpeed: speed, newSpeed: speed,
+          pos: pos === undefined ? null : pos
+        });
+        if (runtime.bus.postFromClient(event)) return -1;
+        return event.getNewSpeed();
+      } catch (error) {
+        failure('PlayerEvent$BreakSpeed', error);
+        return speed;
+      }
+    };
+    /* PlayerEvent$HarvestCheck — the listener may flip canHarvest after the
+     * tool/stack check; returns 0/1, or undefined when nothing listened so
+     * the call site keeps the vanilla answer. */
+    C.doPlayerHarvestCheck = function (player, state, success) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerEvent$HarvestCheck', {
+          entity: player, state: state, success: success ? true : false
+        });
+        runtime.bus.postFromClient(event);
+        return event.canHarvest() ? 1 : 0;
+      } catch (error) {
+        failure('PlayerEvent$HarvestCheck', error);
+        return undefined;
+      }
+    };
+    /* LivingSpawnEvent$AllowDespawn — the periodic despawn roll consults the
+     * listener: DENY pins the age, ALLOW kills now, DEFAULT falls through to
+     * the vanilla distance logic. Returns the enum name or undefined. */
+    C.canEntityDespawn = function (entity) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.living.LivingSpawnEvent$AllowDespawn', { entity: entity });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        if (name === 'DENY') return 'DENY';
+        if (name === 'ALLOW') return 'ALLOW';
+        return undefined;
+      } catch (error) {
+        failure('LivingSpawnEvent$AllowDespawn', error);
+        return undefined;
+      }
+    };
+    /* LivingPackSizeEvent — result event: ALLOW hands back the listener's
+     * pack cap (seeded to the ctor's 0), anything else keeps the vanilla
+     * per-species cap via undefined at the call site. */
+    C.getMaxSpawnPackSize = function (entity) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.living.LivingPackSizeEvent', {
+          entity: entity, maxPackSize: 0
+        });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        if (name === 'ALLOW') return event.getMaxPackSize();
+        return undefined;
+      } catch (error) {
+        failure('LivingPackSizeEvent', error);
+        return undefined;
+      }
+    };
+    /* AttackEntityEvent — a canceled post stops the attack before the
+     * vanilla canBeAttackedWithItem/hitByEntity chain. The onLeftClickEntity
+     * half of Forge's hook is a mod-Item override and stays vanilla here. */
+    C.attackEntity = function (player, target) {
+      return !canceled('net.minecraftforge.event.entity.player.AttackEntityEvent', { entity: player, target: target });
+    };
+    /* CriticalHitEvent — mirrors ForgeHooks.getCriticalHit: ALLOW always
+     * crits, DEFAULT crits only when the vanilla conditions held, DENY never
+     * does. Returns the damage modifier, null (no crit), or undefined when
+     * the event class is missing so the call site keeps the vanilla roll. */
+    C.getCriticalHit = function (player, target, vanillaCritical, damageModifier) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.CriticalHitEvent', {
+          entity: player, target: target, damageModifier: damageModifier,
+          vanillaCritical: vanillaCritical ? true : false
+        });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        if (name === 'DENY') return null;
+        var mod = typeof event.getDamageModifier === 'function' ? event.getDamageModifier() : event.$damageModifier;
+        if (name === 'ALLOW') return mod;
+        return vanillaCritical ? mod : null;
+      } catch (error) {
+        failure('CriticalHitEvent', error);
+        return undefined;
+      }
+    };
+    /* LootingLevelEvent — the death-drop looting roll: listeners may raise or
+     * lower the killer's enchantment level; undefined keeps the base value
+     * the call site computed. */
+    C.getLootingLevel = function (target, cause, level) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.living.LootingLevelEvent', {
+          entity: target, damageSource: cause, lootingLevel: level
+        });
+        runtime.bus.postFromClient(event);
+        return event.getLootingLevel();
+      } catch (error) {
+        failure('LootingLevelEvent', error);
+        return undefined;
+      }
+    };
+    /* EntityTravelToDimensionEvent — a canceled post returns null from
+     * changeDimension before any repositioning. */
+    C.travelToDimension = function (entity, dimension) {
+      return !canceled('net.minecraftforge.event.entity.EntityTravelToDimensionEvent', { entity: entity, dimension: dimension });
+    };
+    /* batch24: ITeleporter.isVanilla for the changeDimension hardcode gates.
+     * Probes both realms ($isVanilla on the payload Teleporter, isVanilla on
+     * a jar ITeleporter); an unanswerable target reads as vanilla so the
+     * default (bridge-less) flow matches Forge's own teleporter. */
+    C.isVanillaTeleporter = function (teleporter) {
+      try {
+        if (!teleporter) return true;
+        var fn = typeof teleporter.$isVanilla === 'function' ? teleporter.$isVanilla
+          : (typeof teleporter.isVanilla === 'function' ? teleporter.isVanilla : null);
+        return fn ? !!fn.call(teleporter) : true;
+      } catch (error) { failure('isVanillaTeleporter', error); return true; }
+    };
+    /* batch24: origin/destination movement-factor ratio for changeDimension's
+     * coordinate scaling (Forge's moveFactor line). Probes both provider
+     * realms; a missing factor or a broken provider reads as 1.0, which is
+     * Forge's overworld default. Non-suspending (pure double reads). */
+    C.dimensionMoveFactor = function (from, to) {
+      var factor = function (world) {
+        var provider = world && (world.$provider || world.provider);
+        if (!provider) return 1.0;
+        var fn = typeof provider.$getMovementFactor === 'function' ? provider.$getMovementFactor
+          : (typeof provider.getMovementFactor === 'function' ? provider.getMovementFactor : null);
+        var value = fn ? fn.call(provider) : 1.0;
+        return value > 0 ? value : 1.0;
+      };
+      try {
+        return factor(from) / factor(to);
+      } catch (error) { failure('dimensionMoveFactor', error); return 1.0; }
+    };
+    /* PlayerSleepInBedEvent — a listener may answer with a SleepResult that
+     * replaces the sleep attempt; null/undefined keeps the vanilla flow. */
+    C.onPlayerSleepInBed = function (player, pos) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerSleepInBedEvent', {
+          entity: player, pos: pos
+        });
+        runtime.bus.postFromClient(event);
+        return event.getResultStatus ? event.getResultStatus() : null;
+      } catch (error) {
+        failure('PlayerSleepInBedEvent', error);
+        return undefined;
+      }
+    };
+    /* SleepingTimeCheckEvent — ALLOW lets the sleeper stay past daytime,
+     * DENY rejects with NOT_POSSIBLE_NOW, DEFAULT hands undefined back so
+     * the call site runs the vanilla isDaytime check. */
+    C.fireSleepingTimeCheck = function (player, pos) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.SleepingTimeCheckEvent', {
+          entity: player, pos: pos
+        });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        if (name === 'ALLOW') return true;
+        if (name === 'DENY') return false;
+        return undefined;
+      } catch (error) {
+        failure('SleepingTimeCheckEvent', error);
+        return undefined;
+      }
+    };
+    /* PlayerWakeUpEvent — informational post at the top of wakeUpPlayer. */
+    C.onPlayerWakeup = function (player, immediately, updateWorldFlag, setSpawn) {
+      return canceled('net.minecraftforge.event.entity.player.PlayerWakeUpEvent', {
+        entity: player, wakeImmediately: immediately ? true : false,
+        updateWorldFlag: updateWorldFlag ? true : false, setSpawn: setSpawn ? true : false
+      });
+    };
+    /* ItemExpireEvent — the vanilla age>=lifespan roll consults the
+     * listener: a canceled post keeps the item alive for getExtraLife() more
+     * ticks, an uncanceled post maps to -1 (setDead), like
+     * ForgeEventFactory.onItemExpire. */
+    C.onItemExpire = function (entity) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.item.ItemExpireEvent', {
+          entity: entity, extraLife: 0
+        });
+        var canceled = runtime.bus.postFromClient(event);
+        if (!canceled) return -1;
+        return typeof event.getExtraLife === 'function' ? event.getExtraLife() : (event.$extraLife || 0);
+      } catch (error) {
+        failure('ItemExpireEvent', error);
+        return undefined;
+      }
+    };
+    /* EntityItemPickupEvent — canceled blocks the pickup (-1). Forge's
+     * ALLOW==1 force-pickup branch (bypass the inventory-full check) is not
+     * threaded here; ALLOW behaves as DEFAULT. */
+    C.onItemPickup = function (itemEntity, player) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.EntityItemPickupEvent', {
+          entity: player, item: itemEntity
+        });
+        var canceled = runtime.bus.postFromClient(event);
+        if (canceled) return -1;
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        return name === 'ALLOW' ? 1 : 0;
+      } catch (error) {
+        failure('EntityItemPickupEvent', error);
+        return undefined;
+      }
+    };
+    /* PlayerDropsEvent — runs after the death-drop capture window: a
+     * canceled post destroys the captured items, otherwise they are
+     * re-spawned through dropItemAndGetStack like ForgeEventFactory.
+     * On failure returns undefined so the call site falls back to the
+     * vanilla re-spawn loop (items are never lost). */
+    C.onPlayerDrops = function (player, cause, drops, recentlyHit) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerDropsEvent', {
+          entity: player, source: cause, drops: drops, recentlyHit: recentlyHit ? true : false
+        });
+        if (runtime.bus.postFromClient(event)) return 0;
+        for (var i = 0; i < drops.length; i++) {
+          player.$dropItemAndGetStack(drops[i]);
+        }
+        return 0;
+      } catch (error) {
+        failure('PlayerDropsEvent', error);
+        return undefined;
+      }
+    };
+    /* ItemTossEvent — ForgeHooks.onPlayerTossEvent: the toss runs with
+     * captureDrops on (so nothing spawns yet), the event may cancel it
+     * (return null), otherwise the EntityItem is spawned server-side.
+     * Returns undefined when the event class is missing so the call site
+     * keeps the vanilla dropItem path. */
+    C.onPlayerToss = function (player, item, includeName) {
+      try {
+        player.$captureDrops = 1;
+        player.$capturedDrops = [];
+        var ret = player.$dropItem(item, 0, includeName ? 1 : 0);
+        player.$captureDrops = 0;
+        player.$capturedDrops = [];
+        if (ret === undefined || ret === null) return null;
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.item.ItemTossEvent', {
+          entity: player, entityItem: ret
+        });
+        if (runtime.bus.postFromClient(event)) return null;
+        var drop = typeof event.getEntityItem === 'function' ? event.getEntityItem() : event.$entityItem;
+        if (!player.$world0.$isRemote) player.$world0.$spawnEntityInWorld(drop);
+        return drop;
+      } catch (error) {
+        failure('ItemTossEvent', error);
+        return undefined;
+      }
+    };
+    /* WorldTypeEvent.InitBiomeGens — the payload copies the incoming
+     * GenLayer[] and a mod may swap in replacements; the result is handed
+     * back in the array shape the ctor unpacks (.data indexing). */
+    C.initBiomeGens = function (worldType, seed, original) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.terraingen.WorldTypeEvent$InitBiomeGens', { worldType: worldType, seed: seed, original: original });
+        /* makeEvent copies init fields onto a no-arg instance, so the payload
+         * ctor layers derivation never runs — provide the same default the
+         * ctor would (a shallow copy of the incoming GenLayer[]) before mods
+         * post, and keep the array shape the BiomeProvider ctor unpacks. */
+        if (event.layers === undefined) {
+          var src = original && original.data !== undefined ? original.data : original;
+          var layers = src && typeof src.slice === 'function' ? src.slice() : src;
+          try {
+            Object.defineProperty(layers, '$javaClass', { value: 'net.minecraft.world.gen.layer.GenLayer[]' });
+          } catch (e5) { /* frozen or primitive — skip */ }
+          event.layers = layers;
+        }
+        runtime.bus.postFromClient(event);
+        var out = event.getNewBiomeGens();
+        return out && out.data !== undefined ? out : { data: out };
+      } catch (error) {
+        failure('WorldTypeEvent$InitBiomeGens', error);
+        return original;
+      }
+    };
+    C.onCreateWorldSpawn = function (world, settings) {
+
+      return post('net.minecraftforge.event.world.WorldEvent$CreateSpawnPosition', {
+        world: world, settings: settings
+      });
+    };
+    function collisionEvent(world, entity, aabb, boxes) {
+      return post('net.minecraftforge.event.world.GetCollisionBoxesEvent', {
+        world: world, entity: entity, aabb: aabb, boxes: boxes
+      });
+    }
+    C.postCollisionBoxes = function (world, entity, aabb, boxes) {
+      collisionEvent(world, entity, aabb, boxes);
+    };
+    C.gatherCollisionBoxes = function (world, entity, aabb, boxes) {
+      collisionEvent(world, entity, aabb, boxes);
+      try {
+        return ju_AbstractCollection_isEmpty(boxes) ? true : false;
+      } catch (error) {
+        failure('GetCollisionBoxesEvent', error);
+        return boxes && boxes.$size4 === 0;
+      }
+    };
+
+    /* EntityPlaceEvent: Forge constructs a BlockSnapshot at the mayPlace call
+     * site and the contract queries it through ctx.call — the adapter carries
+     * getWorld/getPos/getReplacedBlock, which the runtime's receiver dispatch
+     * answers directly. The event's world/pos/state are supplied alongside the
+     * snapshot so the getters read the same values Forge's factory computes.
+     * The player gate lives at the call site: Forge only fires this for
+     * non-player placers (worldgen, fluids, pistons). */
+    C.onBlockPlace = function (world, placer, pos, state, facing, against) {
+      try {
+        const adapters = runtime.hostedServices && runtime.hostedServices.worldHostAdapters;
+        const Snapshot = adapters && adapters.BlockSnapshot;
+        if (!Snapshot) return undefined;
+        const snapshot = new Snapshot(world, pos, state);
+        const event = runtime.makeEvent('net.minecraftforge.event.world.BlockEvent$EntityPlaceEvent', {
+          snapshot, against, entity: placer, world, pos, state
+        });
+        return runtime.bus.postFromClient(event) ? true : undefined;
+      } catch (error) {
+        failure('EntityPlaceEvent', error);
+        return undefined;
+      }
+    };
+    /* TimeTracker samples are opt-in: trackStart/trackEnd do nothing until a
+     * tracker is enabled (the /forge timings command), so the vanilla tick
+     * path stays untouched while the hooks remain live for mods that read
+     * the timing data. */
+    C.trackTick = function (kind, phase, object) {
+      try {
+        if (runtime.trackTick) runtime.trackTick(kind, phase, object);
+      } catch (error) {
+        failure('TimeTracker', error);
+      }
+    };
+    return {
+      joins: 'EntityJoinWorldEvent', sound: 'PlaySoundAtEntityEvent',
+      notify: 'NeighborNotifyEvent', explosion: 'ExplosionEvent.Start',
+      canUpdate: 'CanUpdate', collision: 'GetCollisionBoxesEvent'
+    };
+  };
+
+  /* Entity-side events, spec'd from Forge's Entity/EntityLivingBase/
+   * EntityPlayer/EntityItem patches: each bridge answers only what the patch's
+   * own line does with the event — a cancel boolean, or the replacement
+   * values ForgeHooks writes back into the method's arguments. A listener
+   * that throws is recorded on the run report instead of thrown, and the
+   * fallback on error is the vanilla value, so a bad handler can never cancel
+   * or zero out a tick it did not decide about. */
+  C.installForgeEntityEvents = function (runtime) {
+    C.__forgejsEntityEvents = 1;
+    var LIVING = 'net.minecraftforge.event.entity.living.';
+    function failure(type, error) {
+      var report = window.__forgejsRun;
+      if (report) {
+        report.worldEventErrors = report.worldEventErrors || {};
+        report.worldEventErrors[type] = String((error && error.message) || error);
+      }
+    }
+    function canceled(type, fields) {
+      try {
+        return runtime.bus.postFromClient(runtime.makeEvent(type, fields));
+      } catch (error) {
+        failure(type, error);
+        return false;
+      }
+    }
+    C.onLivingAttack = function (entity, source, amount) {
+      return canceled(LIVING + 'LivingAttackEvent', { entity: entity, source: source, amount: amount });
+    };
+    C.onLivingDeath = function (entity, source) {
+      return canceled(LIVING + 'LivingDeathEvent', { entity: entity, source: source });
+    };
+    C.onLivingUpdate = function (entity) {
+      return canceled(LIVING + 'LivingUpdateEvent', { entity: entity });
+    };
+    /* LivingEquipmentChangeEvent: fired from the equipment-sync path after
+     * the tracking packet; fields match the live() spec (entity, slot,
+     * from, to) and the event is not cancelable. */
+    C.onLivingEquipmentChange = function (entity, slot, from, to) {
+      return canceled(LIVING + 'LivingEquipmentChangeEvent', {
+        entity: entity, slot: slot, from: from, to: to
+      });
+    };
+
+    /* LivingEntityUseItemEvent$Tick: posted from updateActiveHand's use tick
+     * with the running duration. A cancel returns -1 so the method stops the
+     * use, and a listener's setDuration rewrites the count it decrements
+     * next — the payload assigns the returned number back. */
+    C.onItemUseTick = function (entity, stack, count) {
+        try {
+            var event = runtime.makeEvent(LIVING + 'LivingEntityUseItemEvent$Tick', {
+                entity: entity, item: stack, duration: count
+            });
+            if (runtime.bus.postFromClient(event)) return -1;
+            return typeof event.getDuration === 'function' ? event.getDuration() : count;
+        } catch (error) {
+            failure('LivingEntityUseItemEvent$Tick', error);
+            return count;
+        }
+    };
+    /* PlayerEvent.ItemPickupEvent (fml gameevent): posted after the clone is
+     * shrunk to the amount actually added. The pickup already happened, so a
+     * listener can only observe — posting errors are recorded, never thrown. */
+    C.onPlayerItemPickup = function (player, itemEntity, clone) {
+        try {
+            runtime.bus.postFromClient(runtime.makeEvent(
+                'net.minecraftforge.fml.common.gameevent.PlayerEvent$ItemPickupEvent', {
+                    entity: player, pickedUp: itemEntity, stack: clone
+                }));
+        } catch (error) {
+            failure('PlayerEvent$ItemPickupEvent', error);
+        }
+    };
+    /* ForgeHooks.canContinueUsing: updateActiveHand replaces the active stack
+     * with the held stack when the item says the use may continue. The default
+     * matches Item.canContinueUsing (oldStack.equals(newStack)): same item,
+     * size, damage and tag reference — pure accessors, so this never suspends. */
+    C.canContinueUsing = function (from, to) {
+        if (!from || !to) return false;
+        try {
+            var empty = nmi_ItemStack_func_190926_b;
+            if (typeof empty === 'function' && (empty(from) || empty(to))) return false;
+            var getItem = nmi_ItemStack_getItem;
+            var itemFrom = typeof getItem === 'function' ? getItem(from) : null;
+            var itemTo = typeof getItem === 'function' ? getItem(to) : null;
+            if (itemFrom && typeof itemFrom.$canContinueUsing === 'function')
+                return !!itemFrom.$canContinueUsing(from, to);
+            if (itemFrom !== itemTo) return false;
+            var size = nmi_ItemStack_func_190916_E;
+            var meta = nmi_ItemStack_getItemDamage;
+            if (typeof size === 'function' && size(from) !== size(to)) return false;
+            if (typeof meta === 'function' && meta(from) !== meta(to)) return false;
+            var tags = nmi_ItemStack_getTagCompound;
+            if (typeof tags === 'function' && tags(from) !== tags(to)) return false;
+            return true;
+        } catch (error) {
+            failure('ForgeHooks.canContinueUsing', error);
+            return false;
+        }
+    };
+    /* ForgeHooks.onBlockBreakEvent: tryHarvestBlock posts BreakEvent before it
+     * touches the world. The pre-cancel arms mirror Forge (creative destroy
+     * veto, spectator, deny-edit without a destroying tool), the exp mirrors
+     * the BreakEvent constructor (the block's getExpDrop with the held tool's
+     * Fortune), and a cancel answers -1 so the harvest stops. getBlockState
+     * ran payload-side, so nothing here can suspend. */
+    /* Forge ForgeHooks.onLeftClickBlock(player, pos, face, hitVec). The payload
+     * has no reach attribute or rayTraceEyeHitVec, so hit is null (Forge's own
+     * rayTrace may return null too); Result identity comes from runtime.ENUMS. */
+    C.onLeftClickBlock = function (player, pos, face) {
+        try {
+            var RESULT = runtime.ENUMS && runtime.ENUMS['net.minecraftforge.fml.common.eventhandler.Event$Result'];
+            var DEF = RESULT ? RESULT.DEFAULT : null;
+            var DENY = RESULT ? RESULT.DENY : null;
+            var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerInteractEvent$LeftClickBlock', {
+                entity: player,
+                hand: typeof nmu_EnumHand_MAIN_HAND !== 'undefined' ? nmu_EnumHand_MAIN_HAND : null,
+                pos: pos, face: face, hit: null,
+                useBlock: DEF, useItem: DEF, deny: DENY,
+                cancellation: typeof nmu_EnumActionResult_PASS !== 'undefined' ? nmu_EnumActionResult_PASS : null
+            });
+            var canceled = runtime.bus.postFromClient(event);
+            return {
+                canceled: !!canceled,
+                useBlockDenied: DENY !== null && event.useBlock === DENY,
+                useItemDenied: DENY !== null && event.useItem === DENY
+            };
+        } catch (error) {
+            failure('LeftClickBlock', error);
+            return { canceled: false, useBlockDenied: false, useItemDenied: false };
+        }
+    };
+    /* Forge ForgeHooks.onRightClickItem(player, stack, hand) — RightClickItem is
+     * cancelable only; a cancel returns the event's cancellationResult (PASS). */
+    C.onRightClickItem = function (player, hand) {
+        try {
+            var PASS = typeof nmu_EnumActionResult_PASS !== 'undefined' ? nmu_EnumActionResult_PASS : null;
+            var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerInteractEvent$RightClickItem', {
+                entity: player, hand: hand, pos: null, face: null, cancellation: PASS
+            });
+            var canceled = runtime.bus.postFromClient(event);
+            return { canceled: !!canceled, cancellationResult: event.cancellation || PASS };
+        } catch (error) {
+            failure('RightClickItem', error);
+            return { canceled: false, cancellationResult: null };
+        }
+    };
+    /* Forge ForgeHooks.onRightClickBlock(player, hand, pos, face, hitVec). hit is
+     * null (no reach attribute yet); Result identity comes from runtime.ENUMS. */
+    C.onRightClickBlock = function (player, hand, pos, face, hit) {
+        try {
+            var RESULT = runtime.ENUMS && runtime.ENUMS['net.minecraftforge.fml.common.eventhandler.Event$Result'];
+            var DEF = RESULT ? RESULT.DEFAULT : null;
+            var DENY = RESULT ? RESULT.DENY : null;
+            var ALLOW = RESULT ? RESULT.ALLOW : null;
+            var PASS = typeof nmu_EnumActionResult_PASS !== 'undefined' ? nmu_EnumActionResult_PASS : null;
+            var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerInteractEvent$RightClickBlock', {
+                entity: player, hand: hand, pos: pos, face: face, hit: hit,
+                useBlock: DEF, useItem: DEF, deny: DENY, cancellation: PASS
+            });
+            var canceled = runtime.bus.postFromClient(event);
+            return {
+                canceled: !!canceled,
+                cancellationResult: event.cancellation || PASS,
+                useBlockDenied: DENY !== null && event.useBlock === DENY,
+                useBlockAllowed: ALLOW !== null && event.useBlock === ALLOW,
+                useItemDenied: DENY !== null && event.useItem === DENY,
+                useItemAllowed: ALLOW !== null && event.useItem === ALLOW
+            };
+        } catch (error) {
+            failure('RightClickBlock', error);
+            return { canceled: false, cancellationResult: null, useBlockDenied: false,
+                useBlockAllowed: false, useItemDenied: false, useItemAllowed: false };
+        }
+    };
+    /* Forge EntityMinecart.func_184230_a (EntityMinecart.java.patch): every
+     * cart type's processInitialInteract opens with a cancellable
+     * MinecartInteractEvent; a true answer means "handled, use the stack". */
+    C.onMinecartInteract = function (minecart, player, hand) {
+        try {
+            var event = runtime.makeEvent('net.minecraftforge.event.entity.minecart.MinecartInteractEvent', {
+                entity: minecart, player: player, hand: hand
+            });
+            var canceled = runtime.bus.postFromClient(event);
+            return !!canceled;
+        } catch (error) {
+            failure('MinecartInteract', error);
+            return false;
+        }
+    };
+    /* Forge EntityMinecart.applyEntityCollision (EntityMinecart.java.patch
+     * hunk15): MinecartCollisionEvent posts before the handler short-circuit.
+     * Forge ignores the post result there, so this returns false always. */
+    C.onMinecartCollision = function (minecart, collider) {
+        try {
+            var event = runtime.makeEvent('net.minecraftforge.event.entity.minecart.MinecartCollisionEvent', {
+                entity: minecart, collider: collider
+            });
+            runtime.bus.postFromClient(event);
+        } catch (error) {
+            failure('MinecartCollision', error);
+        }
+        return false;
+    };
+    /* Forge EntityMinecart.onUpdate tail (hunk6): MinecartUpdateEvent carries
+     * the current rail position — cart coords floored, dropped one block when
+     * a rail sits underfoot (Forge getCurrentRailPosition). Not Cancelable. */
+    C.onMinecartUpdate = function (minecart) {
+        try {
+            var world = minecart.$world0;
+            var x = Math.floor(minecart.$posX);
+            var y = Math.floor(minecart.$posY);
+            var z = Math.floor(minecart.$posZ);
+            var below = new nmum_BlockPos();
+            nmum_BlockPos__init_1(below, x, y - 1, z);
+            var onRail = nmb_BlockRailBase_isRailBlock(world, below);
+            if ($rt_suspending()) return false;
+            if (onRail) y = y - 1;
+            var pos = new nmum_BlockPos();
+            nmum_BlockPos__init_1(pos, x, y, z);
+            var event = runtime.makeEvent('net.minecraftforge.event.entity.minecart.MinecartUpdateEvent', {
+                entity: minecart, pos: pos
+            });
+            runtime.bus.postFromClient(event);
+        } catch (error) {
+            failure('MinecartUpdate', error);
+        }
+        return false;
+    };
+    C.onBlockBreakEvent = function (world, gameType, player, pos, state) {
+        try {
+            var held = nme_EntityLivingBase_getHeldItemMainhand(player);
+            var empty = nmi_ItemStack_func_190926_b(held);
+            var creative = nmw_GameType_isCreative(gameType);
+            var preCancel = false;
+            if (creative && !empty) {
+                var heldItem = nmi_ItemStack_getItem(held);
+                var canDestroyCreative = true;
+                if (heldItem && typeof heldItem.$canDestroyBlockInCreative === 'function')
+                    canDestroyCreative = !!heldItem.$canDestroyBlockInCreative(world, pos, held, player);
+                if (!canDestroyCreative) preCancel = true;
+            }
+            if (gameType === nmw_GameType_ADVENTURE || gameType === nmw_GameType_SPECTATOR) {
+                if (gameType === nmw_GameType_SPECTATOR) preCancel = true;
+                if (!nmep_EntityPlayer_isAllowEdit(player)) {
+                    if (empty || !nmi_ItemStack_canDestroy(held, state.$block)) preCancel = true;
+                }
+            }
+            var fortune = 0;
+            try {
+                fortune = nme_EnchantmentHelper_getEnchantmentLevel(nmi_Enchantments_FORTUNE, held);
+            } catch (error) {
+                failure('BreakEvent.fortune', error);
+            }
+            var exp = 0;
+            if (state && state.$block && typeof state.$block.$getExpDrop === 'function')
+                exp = state.$block.$getExpDrop(state, world, pos, fortune) | 0;
+            var event = runtime.makeEvent('net.minecraftforge.event.world.BlockEvent$BreakEvent', {
+                world: world, pos: pos, state: state, entity: player, exp: exp
+            });
+            if (preCancel) event.setCanceled(true);
+            if (runtime.bus.postFromClient(event)) return -1;
+            return typeof event.getExpToDrop === 'function' ? event.getExpToDrop() : exp;
+        } catch (error) {
+            failure('BlockEvent$BreakEvent', error);
+            return 0;
+        }
+    };
+
+    /* PlayerTickEvent: posted at EntityPlayer tick entry / exit (non-cancelable). */
+    C.firePlayerTick = function (phase, player) {
+        try {
+            var TICK = 'net.minecraftforge.fml.common.gameevent.TickEvent$';
+            return runtime.bus.postFromClient(runtime.makeEvent(TICK + 'PlayerTickEvent', {
+                type: runtime.ENUMS[TICK + 'Type'].PLAYER,
+                side: runtime.SIDE.CLIENT,
+                phase: runtime.ENUMS[TICK + 'Phase'][phase],
+                player: player
+            }));
+        } catch (error) {
+            failure('PlayerTickEvent', error);
+            return false;
+        }
+    };
+    /* PlayerDestroyItemEvent: posted just before the stack is destroyed. */
+    C.onPlayerDestroyItem = function (player, stack, hand) {
+        return canceled('net.minecraftforge.event.entity.player.PlayerDestroyItemEvent', {
+            entity: player, original: stack, hand: hand
+        });
+    };
+    /* EntityInteractSpecific first, then EntityInteract; returns the
+     * cancellation result when either event cancels, null to proceed. */
+    C.onInteractEntity = function (player, entity, hand) {
+        try {
+            var pass = {
+                entity: player, player: player, hand: hand, face: null,
+                pos: entity ? nmum_BlockPos__init_0(entity.$posX, entity.$posY, entity.$posZ) : null,
+                target: entity, local: null,
+                cancellation: typeof nmu_EnumActionResult_PASS !== 'undefined' ? nmu_EnumActionResult_PASS : null
+            };
+            var specific = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerInteractEvent$EntityInteractSpecific', pass);
+            if (runtime.bus.postFromClient(specific))
+                return typeof specific.getCancellationResult === 'function' ? specific.getCancellationResult() : specific.cancellation;
+            var interact = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerInteractEvent$EntityInteract', pass);
+            if (runtime.bus.postFromClient(interact))
+                return typeof interact.getCancellationResult === 'function' ? interact.getCancellationResult() : interact.cancellation;
+            return null;
+        } catch (error) {
+            failure('EntityInteract', error);
+            return null;
+        }
+    };
+    /* PlayerEvent$NameFormat: returns the replacement username, or undefined
+     * so the call site keeps the vanilla string. */
+    C.getPlayerDisplayName = function (player, username) {
+        try {
+            var event = runtime.makeEvent('net.minecraftforge.event.entity.player.PlayerEvent$NameFormat', {
+                entity: player, username: username, displayname: username
+            });
+            runtime.bus.postFromClient(event);
+            var out = typeof event.getDisplayname === 'function' ? event.getDisplayname() : event.displayname;
+            return typeof out === 'string' ? out : username;
+        } catch (error) {
+            failure('PlayerEvent$NameFormat', error);
+            return undefined;
+        }
+    };
+    C.onLivingHeal = function (entity, amount) {
+      try {
+        var event = runtime.makeEvent(LIVING + 'LivingHealEvent', { entity: entity, amount: amount });
+        if (runtime.bus.postFromClient(event)) return 0;
+        return event.getAmount();
+      } catch (error) {
+        failure('LivingHealEvent', error);
+        return amount;
+      }
+    };
+    C.onLivingHurt = function (entity, source, amount) {
+      try {
+        var event = runtime.makeEvent(LIVING + 'LivingHurtEvent', { entity: entity, source: source, amount: amount });
+        if (runtime.bus.postFromClient(event)) return 0;
+        return event.getAmount();
+      } catch (error) {
+        failure('LivingHurtEvent', error);
+        return amount;
+      }
+    };
+    C.onLivingDamage = function (entity, source, amount) {
+      try {
+        var event = runtime.makeEvent(LIVING + 'LivingDamageEvent', { entity: entity, source: source, amount: amount });
+        if (runtime.bus.postFromClient(event)) return 0;
+        return event.getAmount();
+      } catch (error) {
+        failure('LivingDamageEvent', error);
+        return amount;
+      }
+    };
+    /* null means the event canceled the fall / the knockback — the call site
+     * returns without touching the vanilla arguments; anything else carries
+     * the two or three values ForgeHooks writes back. */
+    C.onLivingFall = function (entity, distance, multiplier) {
+      try {
+        var event = runtime.makeEvent(LIVING + 'LivingFallEvent', {
+          entity: entity, distance: distance, damageMultiplier: multiplier
+        });
+        if (runtime.bus.postFromClient(event)) return null;
+        return [event.getDistance(), event.getDamageMultiplier()];
+      } catch (error) {
+        failure('LivingFallEvent', error);
+        return [distance, multiplier];
+      }
+    };
+    C.onLivingKnockBack = function (entity, attacker, strength, ratioX, ratioZ) {
+      try {
+        var event = runtime.makeEvent(LIVING + 'LivingKnockBackEvent', {
+          entity: entity, Attacker: attacker, Strength: strength, RatioX: ratioX, RatioZ: ratioZ,
+          originalStrength: strength, originalRatioX: ratioX, originalRatioZ: ratioZ
+        });
+        if (runtime.bus.postFromClient(event)) return null;
+        return [event.getStrength(), event.getRatioX(), event.getRatioZ()];
+      } catch (error) {
+        failure('LivingKnockBackEvent', error);
+        return [strength, ratioX, ratioZ];
+      }
+    };
+    /* not cancelable: the post is all the patch does */
+    C.onLivingJump = function (entity) {
+      try {
+        runtime.bus.postFromClient(runtime.makeEvent(LIVING + 'LivingJumpEvent', { entity: entity }));
+      } catch (error) {
+        failure('LivingJumpEvent', error);
+      }
+    };
+    C.onStruckByLightning = function (entity, lightning) {
+      return canceled('net.minecraftforge.event.entity.EntityStruckByLightningEvent', {
+        entity: entity, lightning: lightning
+      });
+    };
+    C.onAttackEntity = function (player, target) {
+      return canceled('net.minecraftforge.event.entity.player.AttackEntityEvent', {
+        entity: player, target: target
+      });
+    };
+    C.onItemPickup = function (item, player) {
+      return canceled('net.minecraftforge.event.entity.player.EntityItemPickupEvent', {
+        entity: player, item: item
+      });
+    };
+    /* PotionEvent family: the five posts Forge fires from EntityLivingBase.
+     * Expiry and Added are not cancelable, so the post is all the patch
+     * needs; Remove cancels the removal; Applicable answers a Result;
+     * ColorCalculation hands back the (possibly edited) color and flag. */
+    C.onPotionExpiry = function (entity, effect) {
+      try {
+        runtime.bus.postFromClient(runtime.makeEvent(LIVING + 'PotionEvent$PotionExpiryEvent', {
+          entity: entity, effect: effect
+        }));
+      } catch (error) {
+        failure('PotionExpiryEvent', error);
+      }
+    };
+    C.onPotionAdd = function (entity, oldEffect, newEffect) {
+      try {
+        runtime.bus.postFromClient(runtime.makeEvent(LIVING + 'PotionEvent$PotionAddedEvent', {
+          entity: entity, effect: newEffect, oldEffect: oldEffect
+        }));
+      } catch (error) {
+        failure('PotionAddedEvent', error);
+      }
+    };
+    C.onPotionRemove = function (entity, effect, potion) {
+      try {
+        var live = effect;
+        if ((live === undefined || live === null) && potion !== undefined && potion !== null
+            && entity !== undefined && entity !== null && typeof entity.$getActivePotionEffect === 'function')
+          live = entity.$getActivePotionEffect(potion);
+        return canceled(LIVING + 'PotionEvent$PotionRemoveEvent', {
+          entity: entity, effect: live === undefined ? null : live,
+          potion: potion !== undefined && potion !== null ? potion : (live && live.$potion)
+        });
+      } catch (error) {
+        failure('PotionRemoveEvent', error);
+        return false;
+      }
+    };
+    C.onPotionApplicable = function (entity, effect) {
+      try {
+        var event = runtime.makeEvent(LIVING + 'PotionEvent$PotionApplicableEvent', {
+          entity: entity, effect: effect
+        });
+        runtime.bus.postFromClient(event);
+        var result = event.getResult ? event.getResult() : null;
+        var name = result && (result.$enumName || result);
+        return name === 'ALLOW' ? 'ALLOW' : (name === 'DENY' ? 'DENY' : undefined);
+      } catch (error) {
+        failure('PotionApplicableEvent', error);
+        return undefined;
+      }
+    };
+    C.onPotionColor = function (entity, color, hideParticle, effects) {
+      try {
+        var hidden = hideParticle === true
+          || (hideParticle !== undefined && hideParticle !== null
+              && (hideParticle.$value1 === 1 || hideParticle.$value1 === true));
+        var event = runtime.makeEvent(LIVING + 'PotionColorCalculationEvent', {
+          entity: entity, color: color, hideParticle: hidden, effectList: effects
+        });
+        runtime.bus.postFromClient(event);
+        var newColor = typeof event.getColor === 'function' ? event.getColor() : event.$color;
+        var newHidden = typeof event.areParticlesHidden === 'function' ? event.areParticlesHidden() : event.$hideParticle;
+        return [typeof newColor === 'number' ? newColor : color, !!newHidden];
+      } catch (error) {
+        failure('PotionColorCalculationEvent', error);
+        return undefined;
+      }
+    };
+    /* Entity-side posts from the Entity patch: EntityConstructing is
+     * fire-and-forget at ctor end, EntityMountEvent answers canceled for
+     * both mount directions, LivingDropsEvent re-spawns the captured
+     * items unless a listener cancels — returning undefined (bridge
+     * missing or listener error) lets the call site's local while-pop
+     * loop re-spawn, so a drop is never lost. */
+    C.onEntityConstructing = function (entity) {
+      try {
+        runtime.bus.postFromClient(runtime.makeEvent('net.minecraftforge.event.entity.EntityEvent$EntityConstructing', {
+          entity: entity
+        }));
+      } catch (error) {
+        failure('EntityConstructing', error);
+      }
+    };
+    C.canMountEntity = function (entity, mount, isMount) {
+      return canceled('net.minecraftforge.event.entity.EntityMountEvent', {
+        entity: entity, mount: mount, isMount: isMount ? true : false
+      });
+    };
+    C.onLivingDrops = function (entity, source, drops, lootingLevel, recentlyHit) {
+      try {
+        var event = runtime.makeEvent(LIVING + 'LivingDropsEvent', {
+          entity: entity, source: source, drops: drops, lootingLevel: lootingLevel,
+          recentlyHit: recentlyHit ? true : false
+        });
+        if (runtime.bus.postFromClient(event)) return 0;
+        for (var i = 0; i < drops.length; i++) {
+          entity.$world0.$spawnEntityInWorld(drops[i]);
+        }
+        return 0;
+      } catch (error) {
+        failure('LivingDropsEvent', error);
+        return undefined;
+      }
+    };
+    /* batch21: capability surface for the decoded Entity/World provider
+     * methods. The runtime posts AttachCapabilitiesEvent once per target
+     * (WeakMap-cached) and answers from its dispatcher; a null dispatcher
+     * reads as Forge's capabilities == null branch (false / null). */
+    C.capabilityAttach = function (target, hint) {
+      try {
+        return runtime.capabilityDispatcher(target, hint);
+      } catch (error) { failure('attachCapabilities', error); return null; }
+    };
+    C.capabilityHas = function (target, hint, cap, side) {
+      try {
+        var dispatcher = C.capabilityAttach(target, hint);
+        return !!dispatcher && dispatcher.hasCapability(cap, side);
+      } catch (error) { failure('hasCapability', error); return false; }
+    };
+    C.capabilityGet = function (target, hint, cap, side) {
+      try {
+        var dispatcher = C.capabilityAttach(target, hint);
+        return dispatcher ? dispatcher.getCapability(cap, side) : null;
+      } catch (error) { failure('getCapability', error); return null; }
+    };
+    C.writeEntityCaps = function (entity, compound) {
+      try {
+        var dispatcher = C.capabilityAttach(entity, 'net.minecraft.entity.Entity');
+        if (dispatcher) nmn_NBTTagCompound_setTag(compound, 'ForgeCaps', dispatcher.serializeNBT());
+      } catch (error) { failure('ForgeCaps.write', error); }
+    };
+    C.readEntityCaps = function (entity, compound) {
+      try {
+        if (typeof nmn_NBTTagCompound_hasKey !== 'function' || !nmn_NBTTagCompound_hasKey(compound, 'ForgeCaps')) return;
+        var dispatcher = C.capabilityAttach(entity, 'net.minecraft.entity.Entity');
+        if (dispatcher) dispatcher.deserializeNBT(nmn_NBTTagCompound_getTag(compound, 'ForgeCaps'));
+      } catch (error) { failure('ForgeCaps.read', error); }
+    };
+    /* batch22: the instanceof IShearable test from ItemShears, as a duck-type
+     * so neither realm needs the interface class in the payload: jar blocks
+     * expose isShearable, payload installs expose $isShearable. */
+    C.isShearableBlock = function (block) {
+      try {
+        if (!block) return false;
+        return typeof block.isShearable === 'function' || typeof block.$isShearable === 'function';
+      } catch (error) { failure('isShearable', error); return false; }
+    };
+    return {
+      attack: 'LivingAttackEvent', hurt: 'LivingHurtEvent', damage: 'LivingDamageEvent',
+      heal: 'LivingHealEvent', death: 'LivingDeathEvent', fall: 'LivingFallEvent',
+      jump: 'LivingJumpEvent', update: 'LivingUpdateEvent', knockBack: 'LivingKnockBackEvent',
+      struck: 'EntityStruckByLightningEvent', swing: 'AttackEntityEvent', pickup: 'EntityItemPickupEvent',
+      potionAdded: 'PotionEvent$PotionAddedEvent', potionRemove: 'PotionEvent$PotionRemoveEvent',
+      potionApplicable: 'PotionEvent$PotionApplicableEvent', potionExpiry: 'PotionEvent$PotionExpiryEvent',
+      potionColor: 'PotionColorCalculationEvent', constructing: 'EntityEvent$EntityConstructing',
+      mount: 'EntityMountEvent', drops: 'LivingDropsEvent'
+    };
+  };
+
+  /* Block-side events, spec'd from Forge's block patches: each bridge
+   * answers only what the patch's own line does with the event — a cancel
+   * boolean, a replacement state, a writable drop chance — and the default
+   * implementations reproduce Forge's own helpers (getDrops, canSustainPlant,
+   * isFertile, beginLeavesDecay) from the vanilla primitives the decoded
+   * client already has. A listener that throws is recorded on the run report
+   * instead of thrown, and the fallback on error is the vanilla value, so a
+   * bad handler can never cancel a tick it did not decide about. */
+  C.installForgeBlockEvents = function (runtime) {
+    C.__forgejsBlockEvents = 1;
+    var BLOCK = 'net.minecraftforge.event.world.BlockEvent$';
+    function failure(type, error) {
+      var report = window.__forgejsRun;
+      if (report) {
+        report.worldEventErrors = report.worldEventErrors || {};
+        report.worldEventErrors[type] = String((error && error.message) || error);
+      }
+    }
+    function post(type, fields) {
+      try {
+        return runtime.bus.postFromClient(runtime.makeEvent(type, fields));
+      } catch (error) {
+        failure(type, error);
+        return false;
+      }
+    }
+    /* hasResult events (CropGrow.Pre, CreateFluidSource): ForgeHooks reads
+     * the post result first and then the event's own DENY/ALLOW verdict. */
+    function verdict(event, canceled, def) {
+      if (canceled) return false;
+      var result = event.getResult ? event.getResult() : null;
+      var name = result && (result.$enumName || result);
+      if (name === 'DENY') return false;
+      if (name === 'ALLOW') return true;
+      return !!def;
+    }
+
+    /* harvestBlock threads the harvester through the fortune path so
+     * prepareHarvest can name it in HarvestDropsEvent, exactly like Forge's
+     * ThreadLocal harvesters field. */
+    C.setHarvester = function (player) {
+      C.__blockHarvester = player;
+    };
+    /* Forge's Block.getDrops: quantityDropped -> getItemDropped stacks, then
+     * HarvestDropsEvent over the list (mods may mutate it) with the chance the
+     * event hands back. Returns null only when the vanilla path must stand. */
+    C.prepareHarvest = function (block, world, pos, state, fortune, chance) {
+      try {
+        var rand = world.$rand;
+        /* Forge's PistonMoving.getDrops resolves through the pushed block's
+         * TE; the event then runs over that block's list. No TE, no drops. */
+        var target = block, tstate = state;
+        if (block instanceof nmb_BlockPistonMoving) {
+          var te = nmb_BlockPistonMoving_getTilePistonAt(block, world, pos);
+          if ($rt_suspending()) return null;
+          if (!te) return null;
+          tstate = te.$pistonState;
+          if (!tstate) return null;
+          target = tstate.$block;
+        }
+        var override = C.getDropsOverride(target, world, pos, tstate, fortune);
+        if ($rt_suspending()) return null;
+        var drops = override || ju_ArrayList__init_();
+        var count = 0;
+        if (override) {
+          count = drops.$size0;
+        } else {
+          count = target.$quantityDroppedWithBonus(fortune, rand);
+          if ($rt_suspending()) return null;
+          for (var i = 0; i < count; i++) {
+            var item = target.$getItemDropped(tstate, rand, fortune);
+            if ($rt_suspending()) return null;
+            if (item != null && item !== nmi_Items_AIR) {
+              var stack = new nmi_ItemStack;
+              nmi_ItemStack__init_0(stack, item, 1, target.$damageDropped(tstate));
+              if ($rt_suspending()) return null;
+              ju_ArrayList_add(drops, stack);
+            }
+          }
+        }
+        var event = runtime.makeEvent(BLOCK + 'HarvestDropsEvent', {
+          world: world, pos: pos, state: tstate, fortune: fortune, chance: chance,
+          drops: drops, harvester: C.__blockHarvester || null, silk: false
+        });
+        runtime.bus.postFromClient(event);
+        return { drops: drops, chance: event.getDropChance ? event.getDropChance() : chance };
+      } catch (error) {
+        failure('HarvestDropsEvent', error);
+        return null;
+      }
+    };
+    /* Forge's fireBlockHarvesting: HarvestDropsEvent over a caller-built
+     * list (the silk-touch path); undefined means the caller keeps its list. */
+    C.fireHarvesting = function (drops, world, pos, state, fortune, chance, silk, harvester) {
+      try {
+        var event = runtime.makeEvent(BLOCK + 'HarvestDropsEvent', {
+          world: world, pos: pos, state: state, fortune: fortune, chance: chance,
+          drops: drops, harvester: harvester || null, silk: !!silk
+        });
+        runtime.bus.postFromClient(event);
+        return drops;
+      } catch (error) {
+        failure('HarvestDropsEvent', error);
+        return undefined;
+      }
+    };
+    /* Forge's per-block getDrops overrides: nether wart's age/fortune
+     * formula and melon stems' seed rolls, spec'd from the block patches.
+     * null hands the vanilla quantityDropped/item loop back to prepareHarvest. */
+    C.getDropsOverride = function (block, world, pos, state, fortune) {
+      try {
+        var rand = world.$rand;
+        if (block instanceof nmb_BlockNetherWart) {
+          nmb_BlockNetherWart_$callClinit();
+          if ($rt_suspending()) return null;
+          var ageState = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockNetherWart_AGE);
+          if ($rt_suspending()) return null;
+          var count = 1;
+          if (ageState.$value >= 3) {
+            count = 2 + nle_EaglercraftRandom_nextInt(rand, 3);
+            if (fortune > 0) count = count + nle_EaglercraftRandom_nextInt(rand, fortune + 1);
+          }
+          var wartDrops = ju_ArrayList__init_();
+          for (var i = 0; i < count; i++) {
+            var stack = new nmi_ItemStack;
+            nmi_ItemStack__init_(stack, nmi_Items_NETHER_WART);
+            ju_ArrayList_add(wartDrops, stack);
+          }
+          return wartDrops;
+        }
+        if (block instanceof nmb_BlockStem) {
+          nmb_BlockStem_$callClinit();
+          if ($rt_suspending()) return null;
+          var stemAge = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockStem_AGE);
+          if ($rt_suspending()) return null;
+          var seed = nmb_BlockStem_getSeedItem(block);
+          if ($rt_suspending()) return null;
+          var seedDrops = ju_ArrayList__init_();
+          if (seed !== null) {
+            for (var j = 0; j < 3; j++) {
+              if (nle_EaglercraftRandom_nextInt(rand, 15) <= stemAge.$value) {
+                var seedStack = new nmi_ItemStack;
+                nmi_ItemStack__init_(seedStack, seed);
+                ju_ArrayList_add(seedDrops, seedStack);
+              }
+            }
+          }
+          return seedDrops;
+        }
+        /* Forge's BlockTallGrass.getDrops: the grass-seed roll with
+         * ForgeHooks.getGrassSeed's fortune sizing (one weighted entry). */
+        if (block instanceof nmb_BlockTallGrass) {
+          var tallDrops = ju_ArrayList__init_();
+          if (nle_EaglercraftRandom_nextInt(rand, 8) === 0) {
+            var tallSeed = new nmi_ItemStack;
+            nmi_ItemStack__init_0(tallSeed, nmi_Items_WHEAT_SEEDS,
+              1 + nle_EaglercraftRandom_nextInt(rand, fortune * 2 + 1), 0);
+            ju_ArrayList_add(tallDrops, tallSeed);
+          }
+          return tallDrops;
+        }
+        /* BlockSnow's quantityDropped(state) override: layers + 1 snowballs. */
+        if (block instanceof nmb_BlockSnow) {
+          nmb_BlockSnow_$callClinit();
+          if ($rt_suspending()) return null;
+          var layerState = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockSnow_LAYERS);
+          if ($rt_suspending()) return null;
+          var snowDrops = ju_ArrayList__init_();
+          var snowStack = new nmi_ItemStack;
+          nmi_ItemStack__init_0(snowStack, nmi_Items_SNOWBALL, layerState.$value + 1, 0);
+          ju_ArrayList_add(snowDrops, snowStack);
+          return snowDrops;
+        }
+        /* BlockFlowerPot.getDrops: the pot through the vanilla loop plus the
+         * plant the pot's TileEntity carries (breakBlock no longer spawns it). */
+        if (block instanceof nmb_BlockFlowerPot) {
+          var potDrops = ju_ArrayList__init_();
+          var potCount = block.$quantityDroppedWithBonus(fortune, rand);
+          if ($rt_suspending()) return null;
+          for (var p = 0; p < potCount; p++) {
+            var potItem = block.$getItemDropped(state, rand, fortune);
+            if ($rt_suspending()) return null;
+            if (potItem != null && potItem !== nmi_Items_AIR) {
+              var potStack = new nmi_ItemStack;
+              nmi_ItemStack__init_0(potStack, potItem, 1, block.$damageDropped(state));
+              if ($rt_suspending()) return null;
+              ju_ArrayList_add(potDrops, potStack);
+            }
+          }
+          var potTe = nmb_BlockFlowerPot_getTileEntity(block, world, pos);
+          if ($rt_suspending()) return null;
+          if (potTe != null && potTe.$flowerPotItem != null) {
+            var plantStack = new nmi_ItemStack;
+            nmi_ItemStack__init_0(plantStack, potTe.$flowerPotItem, 1, potTe.$flowerPotData);
+            ju_ArrayList_add(potDrops, plantStack);
+          }
+          return potDrops;
+        }
+        /* BlockPotato.getDrops: super's vanilla drops plus Forge's poison
+         * roll (the roll moved out of dropBlockAsItemWithChance). */
+        if (block instanceof nmb_BlockPotato) {
+          var potaDrops = ju_ArrayList__init_();
+          var potaCount = block.$quantityDroppedWithBonus(fortune, rand);
+          if ($rt_suspending()) return null;
+          for (var q = 0; q < potaCount; q++) {
+            var potaItem = block.$getItemDropped(state, rand, fortune);
+            if ($rt_suspending()) return null;
+            if (potaItem != null && potaItem !== nmi_Items_AIR) {
+              var potaStack = new nmi_ItemStack;
+              nmi_ItemStack__init_0(potaStack, potaItem, 1, block.$damageDropped(state));
+              if ($rt_suspending()) return null;
+              ju_ArrayList_add(potaDrops, potaStack);
+            }
+          }
+          var potaMax = nmb_BlockCrops_isMaxAge(block, state);
+          if ($rt_suspending()) return null;
+          if (potaMax && nle_EaglercraftRandom_nextInt(rand, 50) === 0) {
+            var poisonStack = new nmi_ItemStack;
+            nmi_ItemStack__init_(poisonStack, nmi_Items_POISONOUS_POTATO);
+            if ($rt_suspending()) return null;
+            ju_ArrayList_add(potaDrops, poisonStack);
+          }
+          return potaDrops;
+        }
+        /* BlockCocoa.getDrops: super's vanilla drops plus the brown-dye
+         * rolls (age 2+ gives three, otherwise one). */
+        if (block instanceof nmb_BlockCocoa) {
+          var cocDrops = ju_ArrayList__init_();
+          var cocCount = block.$quantityDroppedWithBonus(fortune, rand);
+          if ($rt_suspending()) return null;
+          for (var w = 0; w < cocCount; w++) {
+            var cocItem = block.$getItemDropped(state, rand, fortune);
+            if ($rt_suspending()) return null;
+            if (cocItem != null && cocItem !== nmi_Items_AIR) {
+              var cocStack = new nmi_ItemStack;
+              nmi_ItemStack__init_0(cocStack, cocItem, 1, block.$damageDropped(state));
+              if ($rt_suspending()) return null;
+              ju_ArrayList_add(cocDrops, cocStack);
+            }
+          }
+          nmb_BlockCocoa_$callClinit();
+          if ($rt_suspending()) return null;
+          var cocAgeState = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockCocoa_AGE);
+          if ($rt_suspending()) return null;
+          var cocJ = cocAgeState.$value >= 2 ? 3 : 1;
+          nmi_EnumDyeColor_$callClinit();
+          if ($rt_suspending()) return null;
+          for (var c = 0; c < cocJ; c++) {
+            var cocDye = new nmi_ItemStack;
+            nmi_ItemStack__init_0(cocDye, nmi_Items_DYE, 1, nmi_EnumDyeColor_BROWN.$dyeDamage);
+            if ($rt_suspending()) return null;
+            ju_ArrayList_add(cocDrops, cocDye);
+          }
+          return cocDrops;
+        }
+        /* BlockBanner.getDrops: the banner its TileEntity carries, or a plain
+         * banner — a full override with no super, exactly Forge's. */
+        if (block instanceof nmb_BlockBanner) {
+          var banTe = nmw_World_getTileEntity(world, pos);
+          if ($rt_suspending()) return null;
+          var banDrops = ju_ArrayList__init_();
+          if (banTe instanceof nmt_TileEntityBanner) {
+            var banStack = nmt_TileEntityBanner_func_190615_l(banTe);
+            if ($rt_suspending()) return null;
+            ju_ArrayList_add(banDrops, banStack);
+          } else {
+            var banPlain = new nmi_ItemStack;
+            nmi_ItemStack__init_0(banPlain, nmi_Items_BANNER, 1, 0);
+            if ($rt_suspending()) return null;
+            ju_ArrayList_add(banDrops, banPlain);
+          }
+          return banDrops;
+        }
+        /* Forge's BlockLeaves.getDrops: the sapling roll at the leaf type's
+         * chance plus the dropApple roll captured into the list — the body
+         * the dropBlockAsItemWithChance override used to run inline. */
+        if (block instanceof nmb_BlockLeaves) {
+          var leafDrops = ju_ArrayList__init_();
+          var leafChance = block.$getSaplingDropChance(state);
+          if ($rt_suspending()) return null;
+          if (fortune > 0) {
+            leafChance = leafChance - (2 << fortune) | 0;
+            if (leafChance < 10) leafChance = 10;
+          }
+          if (nle_EaglercraftRandom_nextInt(rand, leafChance) === 0) {
+            var sapItem = block.$getItemDropped(state, rand, fortune);
+            if ($rt_suspending()) return null;
+            if (sapItem != null && sapItem !== nmi_Items_AIR) {
+              var sapStack = new nmi_ItemStack;
+              nmi_ItemStack__init_0(sapStack, sapItem, 1, block.$damageDropped(state));
+              if ($rt_suspending()) return null;
+              ju_ArrayList_add(leafDrops, sapStack);
+            }
+          }
+          var appleChance = 200;
+          if (fortune > 0) {
+            appleChance = appleChance - (10 << fortune) | 0;
+            if (appleChance < 40) appleChance = 40;
+          }
+          C.beginCaptureDrops();
+          block.$dropApple(world, pos, state, appleChance);
+          if ($rt_suspending()) return null;
+          var appleDrops = C.endCaptureDrops();
+          var appleN = ju_ArrayList_size(appleDrops);
+          for (var leafI = 0; leafI < appleN; leafI++)
+            ju_ArrayList_add(leafDrops, ju_ArrayList_get(appleDrops, leafI));
+          return leafDrops;
+        }
+        /* Forge's BlockSkull.getDrops: the skull the tile entity carries with
+         * its player profile — breakBlock's inline drop moved here, gated by
+         * NODROP. No tile entity (broken and already removed) yields nothing,
+         * which is what keeps the later harvest pass from double-dropping. */
+        if (block instanceof nmb_BlockSkull) {
+          nmb_BlockSkull_$callClinit();
+          if ($rt_suspending()) return null;
+          var skullNodrop = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockSkull_NODROP);
+          if ($rt_suspending()) return null;
+          if (skullNodrop.$value1) return ju_ArrayList__init_();
+          var skullTe = nmw_World_getTileEntity(world, pos);
+          if ($rt_suspending()) return null;
+          if (!(skullTe instanceof nmt_TileEntitySkull)) return ju_ArrayList__init_();
+          var skullDrops = ju_ArrayList__init_();
+          var skullStack = nmb_BlockSkull_getItem(block, world, pos, state);
+          if ($rt_suspending()) return null;
+          if (skullTe.$skullType === 3 && skullTe.$playerProfile !== null) {
+            var skullTag = new nmn_NBTTagCompound;
+            nmn_NBTTagCompound__init_(skullTag);
+            if ($rt_suspending()) return null;
+            skullStack.$stackTagCompound = skullTag;
+            var ownerTag = new nmn_NBTTagCompound;
+            nmn_NBTTagCompound__init_(ownerTag);
+            if ($rt_suspending()) return null;
+            nmn_NBTUtil_writeGameProfile(ownerTag, skullTe.$playerProfile);
+            if ($rt_suspending()) return null;
+            nmn_NBTTagCompound_setTag(skullTag, 'SkullOwner', ownerTag);
+            if ($rt_suspending()) return null;
+          }
+          ju_ArrayList_add(skullDrops, skullStack);
+          return skullDrops;
+        }
+        return null;
+      } catch (error) {
+        failure('getDropsOverride', error);
+        return null;
+      }
+    };
+    /* captureDrops: BlockSnapshot.revert and leaves getDrops collect instead
+     * of dropping; spawnAsEntity diverts the stack while the flag is set. */
+    C.captureSpawn = function (stack) {
+      if (!C.__captureDrops) return false;
+      try {
+        ju_ArrayList_add(C.__capturedDrops, stack);
+        return true;
+      } catch (error) {
+        failure('captureDrops', error);
+        return false;
+      }
+    };
+    C.beginCaptureDrops = function () {
+      C.__capturedDrops = ju_ArrayList__init_();
+      C.__captureDrops = true;
+      return C.__capturedDrops;
+    };
+    C.endCaptureDrops = function () {
+      C.__captureDrops = false;
+      var out = C.__capturedDrops;
+      C.__capturedDrops = null;
+      return out;
+    };
+    /* Forge's 4-arg canSilkHarvest wraps the vanilla silk check with
+     * silk_check_state; the vanilla no-arg answer is the default. */
+    C.canSilkHarvest = function (block, world, pos, state, player) {
+      try {
+        return block.$canSilkHarvest();
+      } catch (error) {
+        failure('canSilkHarvest', error);
+        return undefined;
+      }
+    };
+    /* Silk path: the drop goes through HarvestDropsEvent(silk, chance 1.0)
+     * before it spawns, and mods may add stacks for the loop to spawn. */
+    C.silkHarvest = function (world, pos, state, itemstack, player) {
+      try {
+        var drops = ju_ArrayList__init_();
+        if (itemstack && !nmi_ItemStack_func_190926_b(itemstack)) ju_ArrayList_add(drops, itemstack);
+        var event = runtime.makeEvent(BLOCK + 'HarvestDropsEvent', {
+          world: world, pos: pos, state: state, fortune: 0, chance: 1.0,
+          drops: drops, harvester: player, silk: true
+        });
+        runtime.bus.postFromClient(event);
+        var out = [];
+        for (var i = 0; i < drops.$size0; i++) out.push(ju_ArrayList_get(drops, i));
+        return out;
+      } catch (error) {
+        failure('HarvestDropsEvent', error);
+        return null;
+      }
+    };
+    /* ForgeHooks.onFarmlandTrample: post FarmlandTrampleEvent carrying dirt's
+     * default state; a cancel keeps the farmland. */
+    C.farmlandTrampleCanceled = function (world, pos, distance, entity) {
+      try {
+        return post(BLOCK + 'FarmlandTrampleEvent', {
+          world: world, pos: pos, state: nmi_Blocks_DIRT.$defaultBlockState,
+          distance: distance, entity: entity
+        });
+      } catch (error) {
+        failure('FarmlandTrampleEvent', error);
+        return false;
+      }
+    };
+    /* ForgeHooks.onCropsGrowPre / onCropsGrowPost. */
+    C.cropsGrowPre = function (world, pos, state, def) {
+      try {
+        var event = runtime.makeEvent(BLOCK + 'CropGrowEvent$Pre', { world: world, pos: pos, state: state });
+        return verdict(event, runtime.bus.postFromClient(event), def);
+      } catch (error) {
+        failure('CropGrowEvent.Pre', error);
+        return !!def;
+      }
+    };
+    C.cropsGrowPost = function (world, pos, original, state) {
+      try {
+        runtime.bus.postFromClient(runtime.makeEvent(BLOCK + 'CropGrowEvent$Post', {
+          world: world, pos: pos, original: original, state: state
+        }));
+      } catch (error) {
+        failure('CropGrowEvent.Post', error);
+      }
+    };
+    /* ForgeEventFactory.onTrySpawnPortal: the event reads the state at the
+     * fire's own position, as Forge's factory does. */
+    C.portalSpawnCanceled = function (world, pos, size) {
+      try {
+        var state = nmw_World_getBlockState(world, pos);
+        if ($rt_suspending()) return false;
+        return post(BLOCK + 'PortalSpawnEvent', { world: world, pos: pos, state: state, size: size });
+      } catch (error) {
+        failure('PortalSpawnEvent', error);
+        return false;
+      }
+    };
+    /* ForgeEventFactory.canCreateFluidSource (hasResult). */
+    C.createFluidSource = function (world, pos, def) {
+      try {
+        var state = nmw_World_getBlockState(world, pos);
+        if ($rt_suspending()) return !!def;
+        var event = runtime.makeEvent(BLOCK + 'CreateFluidSourceEvent', { world: world, pos: pos, state: state });
+        return verdict(event, runtime.bus.postFromClient(event), def);
+      } catch (error) {
+        failure('CreateFluidSourceEvent', error);
+        return !!def;
+      }
+    };
+    /* ForgeEventFactory.fireFluidPlaceBlockEvent: not cancelable in Forge —
+     * the factory returns whatever newState the event carries. */
+    C.fluidPlaceState = function (world, liquidPos, pos, defaultState) {
+      try {
+        var original = nmw_World_getBlockState(world, pos);
+        if ($rt_suspending()) return defaultState;
+        var event = runtime.makeEvent(BLOCK + 'FluidPlaceBlockEvent', {
+          world: world, pos: pos, liquidPos: liquidPos, state: defaultState,
+          newState: defaultState, original: original
+        });
+        runtime.bus.postFromClient(event);
+        return event.getNewState ? (event.getNewState() || defaultState) : defaultState;
+      } catch (error) {
+        failure('FluidPlaceBlockEvent', error);
+        return defaultState;
+      }
+    };
+    /* Forge's Block.canSustainPlant default: mod blocks may attach their own
+     * $canSustainPlant, vanilla plants answer through canSustainBush exactly
+     * as Forge's BlockBush branch does, and anything carrying a plant type
+     * gets Forge's switch. */
+    C.canSustainPlant = function (soilState, world, pos, direction, plantable) {
+      try {
+        var soil = soilState.$block;
+        if (typeof soil.$canSustainPlant === 'function') return !!soil.$canSustainPlant(soilState, world, pos, direction, plantable);
+        if (plantable instanceof nmb_BlockBush) return !!plantable.$canSustainBush(soilState);
+        if (typeof plantable.$getPlantType === 'function') {
+          var plantPos = nmum_BlockPos_offset(pos, direction);
+          var type = plantable.$getPlantType(world, plantPos);
+          if ($rt_suspending()) return undefined;
+          var name = type && (type.$enumName || type);
+          if (name === 'Crop') return soil === nmi_Blocks_FARMLAND;
+          if (name === 'Plains') return soil === nmi_Blocks_GRASS || soil === nmi_Blocks_DIRT || soil === nmi_Blocks_FARMLAND;
+          if (name === 'Nether') return soil === nmi_Blocks_SOUL_SAND;
+          if (name === 'Desert') return soil === nmi_Blocks_SAND;
+          return false;
+        }
+        return false;
+      } catch (error) {
+        failure('canSustainPlant', error);
+        return undefined;
+      }
+    };
+    /* Forge's Block.isFertile(World, BlockPos): farmland answers from its
+     * moisture, mod blocks may attach $isFertile, everything else is not
+     * fertile. undefined tells the call site to run the vanilla read. */
+    C.soilFertile = function (block, world, pos) {
+      try {
+        if (typeof block.$isFertile === 'function') return !!block.$isFertile(world, pos);
+        if (block === nmi_Blocks_FARMLAND) {
+          nmb_BlockFarmland_$callClinit();
+          if ($rt_suspending()) return undefined;
+          var state = nmw_World_getBlockState(world, pos);
+          if ($rt_suspending()) return undefined;
+          var moisture = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockFarmland_MOISTURE);
+          if ($rt_suspending()) return undefined;
+          return !!(moisture && moisture.$value > 0);
+        }
+        return false;
+      } catch (error) {
+        failure('isFertile', error);
+        return undefined;
+      }
+    };
+    /* Forge's Block.isAir: mod blocks may answer; undefined hands the call
+     * site back its own vanilla material read. */
+    C.isAir = function (state, world, pos) {
+      try {
+        var airBlock = state.$block;
+        if (airBlock && typeof airBlock.$isAir === 'function') return !!airBlock.$isAir(state, world, pos);
+      } catch (error) {
+        failure('isAir', error);
+      }
+      return undefined;
+    };
+    /* Leaves: Forge's default answers with the vanilla constants, and mods
+     * may attach $canSustainLeaves / $isLeaves / $beginLeavesDecay. */
+    C.canSustainLeaves = function (state, world, pos) {
+      try {
+        var block = state.$block;
+        if (typeof block.$canSustainLeaves === 'function') return !!block.$canSustainLeaves(state, world, pos);
+        return block === nmi_Blocks_LOG || block === nmi_Blocks_LOG2;
+      } catch (error) {
+        failure('canSustainLeaves', error);
+        return undefined;
+      }
+    };
+    C.isLeaves = function (state, world, pos) {
+      try {
+        var block = state.$block;
+        if (typeof block.$isLeaves === 'function') return !!block.$isLeaves(state, world, pos);
+        nmbm_Material_$callClinit();
+        if ($rt_suspending()) return undefined;
+        return block.$blockMaterial === nmbm_Material_LEAVES;
+      } catch (error) {
+        failure('isLeaves', error);
+        return undefined;
+      }
+    };
+    /* Forge's canBeReplacedByLeaves default chains isAir || isLeaves; with no
+     * hooks the caller's vanilla material check (AIR || LEAVES) answers the
+     * same thing, so an absent isAir hook returns undefined and lets it. */
+    C.canBeReplacedByLeaves = function (state, world, pos) {
+      try {
+        var block = state.$block;
+        if (typeof block.$canBeReplacedByLeaves === 'function') return !!block.$canBeReplacedByLeaves(state, world, pos);
+        var air = C.isAir(state, world, pos);
+        if (air === undefined) {
+          nmbm_Material_$callClinit();
+          if ($rt_suspending()) return undefined;
+          air = block.$blockMaterial === nmbm_Material_AIR;
+        }
+        return air || !!C.isLeaves(state, world, pos);
+      } catch (error) {
+        failure('canBeReplacedByLeaves', error);
+        return undefined;
+      }
+    };
+    /* Forge's AbstractTree.isReplaceable = isAir || isLeaves || isWood ||
+     * canGrowInto. The first three terms answer from hooks (Block defaults:
+     * isAir/isLeaves fall through to material, isWood to false); a null
+     * verdict means no Forge delta and the caller's vanilla canGrowInto run
+     * decides, exactly as the fourth OR term would. */
+    C.isReplaceable = function (state, world, pos) {
+      try {
+        var block = state.$block;
+        var air = C.isAir(state, world, pos);
+        if (air === undefined) {
+          nmbm_Material_$callClinit();
+          if ($rt_suspending()) return undefined;
+          air = block.$blockMaterial === nmbm_Material_AIR;
+        }
+        if (air) return true;
+        if (C.isLeaves(state, world, pos)) return true;
+        if (typeof block.$isWood === 'function' && block.$isWood(world, pos)) return true;
+        return undefined;
+      } catch (error) {
+        failure('isReplaceable', error);
+        return undefined;
+      }
+    };
+    C.beginLeavesDecay = function (state, world, pos) {
+      try {
+        var block = state.$block;
+        if (typeof block.$beginLeavesDecay === 'function') {
+          block.$beginLeavesDecay(state, world, pos);
+          return;
+        }
+        nmb_BlockLeaves_$callClinit();
+        if ($rt_suspending()) return;
+        var flag = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockLeaves_CHECK_DECAY);
+        if ($rt_suspending()) return;
+        if (flag && flag.$value1) return;
+        var next = nmbs_BlockStateContainer$StateImplementation_withProperty(state, nmb_BlockLeaves_CHECK_DECAY, jl_Boolean_valueOf(1));
+        if ($rt_suspending()) return;
+        var placed = world.$setBlockState(pos, next, 4);
+        if ($rt_suspending()) return;
+      } catch (error) {
+        failure('beginLeavesDecay', error);
+      }
+    };
+    /* Forge's Block.isSideSolid default (Block.patch): the vanilla short
+     * circuit, the special-cased blocks, and the normal-cube fallback. Mods
+     * may attach $isSideSolid. undefined means "no answer", so the caller
+     * keeps its vanilla isFullyOpaque check. Horizontal sides fall back to
+     * the normal-cube answer; every site the client splices in asks UP. */
+    C.isSideSolid = function (state, world, pos, side) {
+      try {
+        if (state == null) return false;
+        var block = state.$block;
+        if (typeof block.$isSideSolid === 'function') return !!block.$isSideSolid(state, world, pos, side);
+        nmu_EnumFacing_$callClinit();
+        if ($rt_suspending()) return undefined;
+        if (side == null) side = nmu_EnumFacing_UP;
+        var top = nmbs_BlockStateContainer$StateImplementation_isFullyOpaque(state);
+        if ($rt_suspending()) return undefined;
+        if (top && side === nmu_EnumFacing_UP) return true;
+        if (block instanceof nmb_BlockSlab) {
+          nmb_BlockSlab_$callClinit();
+          if ($rt_suspending()) return undefined;
+          var full = nmbs_BlockStateContainer$StateImplementation_isFullBlock(state);
+          if ($rt_suspending()) return undefined;
+          var half = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockSlab_HALF);
+          if ($rt_suspending()) return undefined;
+          return !!full || (half === nmb_BlockSlab$EnumBlockHalf_TOP && side === nmu_EnumFacing_UP) || (half === nmb_BlockSlab$EnumBlockHalf_BOTTOM && side === nmu_EnumFacing_DOWN);
+        }
+        if (block instanceof nmb_BlockFarmland) return side !== nmu_EnumFacing_DOWN && side !== nmu_EnumFacing_UP;
+        if (block instanceof nmb_BlockStairs) {
+          nmb_BlockStairs_$callClinit();
+          if ($rt_suspending()) return undefined;
+          var stairHalf = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockStairs_HALF);
+          if ($rt_suspending()) return undefined;
+          var flipped = stairHalf === nmb_BlockStairs$EnumHalf_TOP;
+          if (side === nmu_EnumFacing_UP) return flipped;
+          if (side === nmu_EnumFacing_DOWN) return !flipped;
+          return !!block.$isNormalCube(state);
+        }
+        if (block instanceof nmb_BlockSnow) {
+          nmb_BlockSnow_$callClinit();
+          if ($rt_suspending()) return undefined;
+          var layers = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockSnow_LAYERS);
+          if ($rt_suspending()) return undefined;
+          return layers.$value >= 8;
+        }
+        if (block instanceof nmb_BlockHopper && side === nmu_EnumFacing_UP) return true;
+        if (block instanceof nmb_BlockCompressedPowered) return true;
+        return !!block.$isNormalCube(state);
+      } catch (error) {
+        failure('isSideSolid', error);
+        return undefined;
+      }
+    };
+    /* Forge's NoteBlockEvent.Play from BlockNote.eventReceived: post it,
+     * honor cancel, and hand back [instrument ordinal, noteId] as the event
+     * left them. null means canceled; undefined means no bridge, so the
+     * caller keeps the vanilla ids. */
+    C.noteBlockPlay = function (world, pos, state, id, param) {
+      try {
+        var NOTE = 'net.minecraftforge.event.world.NoteBlockEvent$';
+        var names = ['F_SHARP', 'G', 'G_SHARP', 'A', 'A_SHARP', 'B', 'C', 'C_SHARP', 'D', 'D_SHARP', 'E', 'F'];
+        var event = runtime.makeEvent(NOTE + 'Play', {
+          world: world, pos: pos, state: state, noteId: param,
+          instrument: runtime.getStatic(NOTE + 'Instrument', names[id] || 'F_SHARP', null)
+        });
+        if (runtime.bus.postFromClient(event)) return null;
+        var inst = event.getInstrument ? event.getInstrument() : null;
+        return [inst != null && inst.$ordinal != null ? inst.$ordinal : id,
+          event.getVanillaNoteId ? event.getVanillaNoteId() : param];
+      } catch (error) {
+        failure('NoteBlockEvent.Play', error);
+        return [id, param];
+      }
+    };
+    return {
+      harvest: 'HarvestDropsEvent', trample: 'FarmlandTrampleEvent',
+      cropPre: 'CropGrowEvent.Pre', cropPost: 'CropGrowEvent.Post',
+      portal: 'PortalSpawnEvent', fluidSource: 'CreateFluidSourceEvent',
+      fluidPlace: 'FluidPlaceBlockEvent'
+    };
+  };
+
   C.installForgeGuiEvents = function (runtime) {
     var prefix = 'net.minecraftforge.client.event.GuiScreenEvent$';
     var wrapped = new WeakSet();
     var pointer = new WeakMap();
     var failures = new Map();
-    function post(type, fields) {
+    function post(type, fields, event) {
       var screenType = fields.gui && fields.gui.constructor;
       var failedTypes = failures.get(type);
       if (failedTypes && failedTypes.has(screenType)) return false;
       var previous = runtime.bus.lastFailure;
-      var result = runtime.bus.postFromClient(runtime.makeEvent(prefix + type, fields));
+      var result = runtime.bus.postFromClient(event || runtime.makeEvent(prefix + type, fields));
       var failure = runtime.bus.lastFailure;
       if (failure && failure !== previous) {
         if (!failedTypes) failures.set(type, failedTypes = new Set());
@@ -2174,19 +4129,76 @@
       }
       return result;
     }
-    function input(original, type, screenOf) {
+    C.cancelGuiInit = function (screen) {
+      return post('InitGuiEvent$Pre', { gui: screen, buttons: screen.$buttonList });
+    };
+    function action(phase, screen, button) {
+      var type = 'ActionPerformedEvent$' + phase;
+      var fields = { gui: screen, button: button };
+      var event = runtime.makeEvent(prefix + type, Object.assign(fields, {
+        buttons: ju_ArrayList__init_4(screen.$buttonList)
+      }));
+      return { canceled: post(type, fields, event), button: event.getButton() };
+    }
+    C.beforeGuiAction = function (screen, button) {
+      var result = action('Pre', screen, button);
+      return result.canceled ? undefined : result.button;
+    };
+    C.afterGuiAction = function (screen, button) {
+      if (screen.$mc1?.$currentScreen === screen) action('Post', screen, button);
+    };
+    /* ClientChatEvent: canceled -> '' drops the message, otherwise the
+     * (possibly rewritten) message replaces the outgoing text. */
+    C.onClientSendMessage = function (message) {
+      try {
+        var event = runtime.makeEvent('net.minecraftforge.event.entity.player.ClientChatEvent', { message: message });
+        if (runtime.bus.postFromClient(event)) return '';
+        var out = typeof event.getMessage === 'function' ? event.getMessage() : event.$message;
+        return typeof out === 'string' ? out : message;
+      } catch (error) {
+        var report = window.__forgejsRun;
+        if (report) {
+          report.guiEventErrors = report.guiEventErrors || {};
+          report.guiEventErrors.ClientChatEvent = String((error && error.message) || error);
+        }
+        return undefined;
+      }
+    };
+    C.beforeGuiShow = function (game, screen) {
+      var event;
+      try {
+        event = runtime.makeEvent('net.minecraftforge.client.event.GuiOpenEvent', { gui: screen });
+        if (runtime.bus.postFromClient(event)) return undefined;
+        return event.getGui();
+      } catch (error) {
+        var report = window.__forgejsRun;
+        if (report) {
+          report.guiEventErrors = report.guiEventErrors || {};
+          report.guiEventErrors.GuiOpenEvent = String(error && error.message || error);
+        }
+        return screen;
+      }
+    };
+    function input(original, type, screenOf, handledKey) {
       var native = lifecycle(original, null, function (_, args) {
         var screen = screenOf(args);
+        /* Forge: a listener may set keyHandled/mouseHandled during the
+         * input pass to suppress this Post (the fields are Forge-added, so
+         * undefined keeps vanilla behavior). */
+        if (handledKey && screen[handledKey]) return;
         if (screen.$mc1 && screen.$mc1.$currentScreen === screen) post(type + '$Post', { gui: screen });
       });
       return function () {
         var screen = screenOf(arguments);
-        if (!$rt_resuming() && post(type + '$Pre', { gui: screen })) return;
+        if (!$rt_resuming()) {
+          if (handledKey) screen[handledKey] = false;
+          if (post(type + '$Pre', { gui: screen })) return;
+        }
         return native.apply(this, arguments);
       };
     }
     var keyboard = C.wrap('nmcg_GuiScreen_handleKeyboardInput', function (original) {
-      return input(original, 'KeyboardInputEvent', function (args) { return args[0]; });
+      return input(original, 'KeyboardInputEvent', function (args) { return args[0]; }, 'keyHandled');
     });
     var init = C.wrap('nmcg_GuiScreen_setWorldAndResolution', function (original) {
       return lifecycle(original, function (screen) {
@@ -2206,7 +4218,7 @@
             return draw(x, y, ticks, canceled);
           };
           if (typeof screen.$handleMouseInput === 'function') {
-            screen.$handleMouseInput = input(screen.$handleMouseInput, 'MouseInputEvent', function () { return screen; });
+            screen.$handleMouseInput = input(screen.$handleMouseInput, 'MouseInputEvent', function () { return screen; }, 'mouseHandled');
           }
           wrapped.add(screen);
         }
@@ -2235,6 +4247,89 @@
       try { runtime.nativeWorld(phase, value); }
       catch (error) { fail('client world ' + phase, error); }
     }
+    /* batch11: the client-loop events Forge posts from Minecraft's own
+     * methods. ClientTick and WorldEvent.Unload already ride the wraps
+     * below; these cover the render tick, the raw-input loops and the
+     * empty-hand clicks. Fields are seeded explicitly because makeEvent
+     * never runs a gameplay constructor - a throw is recorded by fail()
+     * and the caller falls back to vanilla. */
+    C.fireRenderTick = function (phase, partialTicks) {
+      try {
+        var TICK = 'net.minecraftforge.fml.common.gameevent.TickEvent$';
+        return runtime.bus.postFromClient(runtime.makeEvent(TICK + 'RenderTickEvent', {
+          type: runtime.ENUMS[TICK + 'Type'].RENDER,
+          side: runtime.SIDE.CLIENT,
+          phase: runtime.ENUMS[TICK + 'Phase'][phase],
+          renderTickTime: partialTicks
+        }));
+      } catch (error) {
+        fail('render tick ' + phase, error);
+        return false;
+      }
+    };
+    C.fireKeyInput = function () {
+      try {
+        return runtime.bus.postFromClient(runtime.makeEvent(
+          'net.minecraftforge.fml.common.gameevent.InputEvent$KeyInputEvent', {}));
+      } catch (error) {
+        fail('key input', error);
+        return false;
+      }
+    };
+    C.fireMouseInput = function () {
+      try {
+        return runtime.bus.postFromClient(runtime.makeEvent(
+          'net.minecraftforge.fml.common.gameevent.InputEvent$MouseInputEvent', {}));
+      } catch (error) {
+        fail('mouse input', error);
+        return false;
+      }
+    };
+    /* The MouseEvent class fills X/Y/Button from the live LWJGL event, but
+     * makeEvent skips that constructor - seed the fields here from the same
+     * getters while the event is still current. */
+    C.fireMouseEvent = function () {
+      try {
+        return runtime.bus.postFromClient(runtime.makeEvent('net.minecraftforge.client.event.MouseEvent', {
+          X: 0, Y: 0, DX: 0, DY: 0,
+          DWheel: nle_Mouse_getEventDWheel(),
+          Button: nle_Mouse_getEventButton(),
+          ButtonState: nle_Mouse_getEventButtonState(),
+          Nanoseconds: 0
+        }));
+      } catch (error) {
+        fail('mouse event', error);
+        return false;
+      }
+    };
+    C.onEmptyClick = function (player, hand) {
+      try {
+        var pos = player ? nmum_BlockPos__init_0(player.$posX, player.$posY, player.$posZ) : null;
+        return runtime.bus.postFromClient(runtime.makeEvent(
+          'net.minecraftforge.event.entity.player.PlayerInteractEvent$RightClickEmpty', {
+            entity: player, player: player, hand: hand, pos: pos, face: null,
+            cancellation: typeof nmu_EnumActionResult_PASS !== 'undefined' ? nmu_EnumActionResult_PASS : null
+          }));
+      } catch (error) {
+        fail('right click empty', error);
+        return false;
+      }
+    };
+    C.onEmptyLeftClick = function (player) {
+      try {
+        var pos = player ? nmum_BlockPos__init_0(player.$posX, player.$posY, player.$posZ) : null;
+        return runtime.bus.postFromClient(runtime.makeEvent(
+          'net.minecraftforge.event.entity.player.PlayerInteractEvent$LeftClickEmpty', {
+            entity: player, player: player,
+            hand: typeof nmu_EnumHand_MAIN_HAND !== 'undefined' ? nmu_EnumHand_MAIN_HAND : null,
+            pos: pos, face: null,
+            cancellation: typeof nmu_EnumActionResult_PASS !== 'undefined' ? nmu_EnumActionResult_PASS : null
+          }));
+      } catch (error) {
+        fail('left click empty', error);
+        return false;
+      }
+    };
     var worldLoadSymbol = C.lookup('nmc_Minecraft_loadWorld0') ? 'nmc_Minecraft_loadWorld0' : 'nmc_Minecraft_loadWorld';
     C.wrap(worldLoadSymbol, function (original) {
       return lifecycle(original, function (game, next) {
@@ -5552,6 +7647,589 @@
    * the pictures were written into the atlas, and not one face was ever asked about,
    * because the code that asks them was not there. A wrapper is a page-level assignment;
    * there is nothing here that needs the client to have started. */
+  /* Forge's weak-change notifier, installed on the Block prototypes the way
+   * the Block patch adds the methods. World.updateComparatorOutputLevel calls
+   * $onNeighborChange on every loaded horizontal neighbor and $getWeakChanges
+   * on the block beyond a normal cube; the vanilla path used an isSameDiode
+   * gate instead. The defaults are Forge's no-op / false, and the comparator
+   * overrides keep vanilla's behavior: same-Y neighbors (and anything past a
+   * solid block, which is what getWeakChanges === true restores) still get
+   * neighborChanged. Compiled callers may suspend, so the override carries the
+   * state machine and the call sites guard on $rt_suspending(). */
+  nmb_Block.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {};
+  nmb_Block.prototype.$getWeakChanges = function ($world, $pos) { return false; };
+  /* Forge's Block.isSideSolid default: the vanilla-equivalent short
+   * circuit (fully-opaque + UP) plus the slab / farmland / stairs / snow /
+   * hopper / compressed-power branches Forge added, falling back to
+   * isNormalCube. canCreatureSpawn is Forge's spawn-hook default and
+   * resolves to isSideSolid(UP) — vanilla only checked the ground
+   * block's isFullyOpaque, so mods that override either hook get their
+   * verdict where vanilla would have used the plain opacity test. */
+  nmb_Block.prototype.$isSideSolid = function ($base_state, $world, $pos, $side) {
+    if (nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($base_state) && $side === nmu_EnumFacing_UP) {
+      return true;
+    }
+    if ($this instanceof nmb_BlockSlab) {
+      var $state = $this.$getActualState0($base_state, $world, $pos);
+      return !!nmbs_BlockStateContainer$StateImplementation_isFullCube($base_state)
+        || (nmbs_BlockStateContainer$StateImplementation_getValue($state, nmb_BlockSlab_HALF) === nmb_BlockSlab$EnumBlockHalf_TOP && $side === nmu_EnumFacing_UP)
+        || (nmbs_BlockStateContainer$StateImplementation_getValue($state, nmb_BlockSlab_HALF) === nmb_BlockSlab$EnumBlockHalf_BOTTOM && $side === nmu_EnumFacing_DOWN);
+    }
+    if ($this instanceof nmb_BlockFarmland) {
+      return $side !== nmu_EnumFacing_DOWN && $side !== nmu_EnumFacing_UP;
+    }
+    if ($this instanceof nmb_BlockStairs) {
+      var $state1 = $this.$getActualState0($base_state, $world, $pos);
+      var $flipped = nmbs_BlockStateContainer$StateImplementation_getValue($state1, nmb_BlockStairs_HALF) === nmb_BlockStairs$EnumHalf_TOP;
+      var $shape = nmbs_BlockStateContainer$StateImplementation_getValue($state1, nmb_BlockStairs_SHAPE);
+      var $facing = nmbs_BlockStateContainer$StateImplementation_getValue($state1, nmb_BlockStairs_FACING);
+      if ($side === nmu_EnumFacing_UP) return $flipped;
+      if ($side === nmu_EnumFacing_DOWN) return !$flipped;
+      if ($facing === $side) return true;
+      if ($flipped) {
+        if ($shape === nmb_BlockStairs$EnumShape_INNER_LEFT) return $side === nmu_EnumFacing_rotateYCCW($facing);
+        if ($shape === nmb_BlockStairs$EnumShape_INNER_RIGHT) return $side === nmu_EnumFacing_rotateY($facing);
+      } else {
+        if ($shape === nmb_BlockStairs$EnumShape_INNER_LEFT) return $side === nmu_EnumFacing_rotateY($facing);
+        if ($shape === nmb_BlockStairs$EnumShape_INNER_RIGHT) return $side === nmu_EnumFacing_rotateYCCW($facing);
+      }
+      return false;
+    }
+    if ($this instanceof nmb_BlockSnow) {
+      var $state2 = $this.$getActualState0($base_state, $world, $pos);
+      return nmbs_BlockStateContainer$StateImplementation_getValue($state2, nmb_BlockSnow_LAYERS) >= 8;
+    }
+    if ($this instanceof nmb_BlockHopper && $side === nmu_EnumFacing_UP) {
+      return true;
+    }
+    if ($this instanceof nmb_BlockCompressedPowered) {
+      return true;
+    }
+    return !!nmbs_BlockStateContainer$StateImplementation_isNormalCube($base_state);
+  };
+  nmb_Block.prototype.$canCreatureSpawn = function ($state, $world, $pos, $type) {
+    return this.$isSideSolid($state, $world, $pos, nmu_EnumFacing_UP);
+  };
+  /* Biome flower registry (Forge Biome.addFlower / addDefaultFlowers /
+   * plantFlower): bonemeal on grass reads the weighted $flowers list, and
+   * the base Biome ctor calls $addDefaultFlowers so subclass overrides
+   * dispatch virtually. States are built against the per-block TYPE
+   * property (BlockFlower caches getTypeProperty per instance). */
+  nmwb_Biome.prototype.$addFlower = function ($state, $weight) {
+    if (!this.$flowers)
+      this.$flowers = [];
+    this.$flowers.push({ state: $state, weight: $weight });
+  };
+  nmwb_Biome.prototype.$addDefaultFlowers = function () {
+    nmb_BlockFlower$EnumFlowerType_$callClinit();
+    var $yellowProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_YELLOW_FLOWER);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty(nmi_Blocks_YELLOW_FLOWER.$defaultBlockState, $yellowProp, nmb_BlockFlower$EnumFlowerType_DANDELION), 20);
+    var $redProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_RED_FLOWER);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty(nmi_Blocks_RED_FLOWER.$defaultBlockState, $redProp, nmb_BlockFlower$EnumFlowerType_POPPY), 10);
+  };
+  /* Weighted pick + canBlockStay + place, replacing BlockGrass' bonemeal
+   * flower path (no ju_WeightedRandom helper in the client — the roll and
+   * subtraction loop is Forge's WeightedRandom.getTotalWeight semantics). */
+  nmwb_Biome.prototype.$plantFlower = function ($world, $rand, $pos) {
+    var $flowers = this.$flowers;
+    if (!$flowers || !$flowers.length)
+      return;
+    var $total = 0, $i;
+    for ($i = 0; $i < $flowers.length; $i++)
+      $total += $flowers[$i].weight;
+    if ($total <= 0)
+      return;
+    var $roll = nle_EaglercraftRandom_nextInt($rand, $total);
+    var $entry = null;
+    for ($i = 0; $i < $flowers.length; $i++) {
+      $roll -= $flowers[$i].weight;
+      if ($roll < 0) {
+        $entry = $flowers[$i];
+        break;
+      }
+    }
+    if ($entry === null || $entry.state === null)
+      return;
+    var $block = $entry.state.$block;
+    if ($block instanceof nmb_BlockBush && !$block.$canBlockStay($world, $pos, $entry.state))
+      return;
+    $world.$setBlockState($pos, $entry.state, 3);
+  };
+  nmwb_BiomePlains.prototype.$addDefaultFlowers = function () {
+    nmb_BlockFlower$EnumFlowerType_$callClinit();
+    var $red = nmi_Blocks_RED_FLOWER, $yel = nmi_Blocks_YELLOW_FLOWER;
+    var $redProp = nmb_BlockFlower_getTypeProperty($red);
+    var $yellowProp = nmb_BlockFlower_getTypeProperty($yel);
+    var $redState = $red.$defaultBlockState;
+    var $tulips = [nmb_BlockFlower$EnumFlowerType_ORANGE_TULIP, nmb_BlockFlower$EnumFlowerType_RED_TULIP, nmb_BlockFlower$EnumFlowerType_PINK_TULIP, nmb_BlockFlower$EnumFlowerType_WHITE_TULIP];
+    for (var $i = 0; $i < 4; $i++)
+      this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, $tulips[$i]), 3);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, nmb_BlockFlower$EnumFlowerType_POPPY), 20);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, nmb_BlockFlower$EnumFlowerType_HOUSTONIA), 20);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, nmb_BlockFlower$EnumFlowerType_OXEYE_DAISY), 20);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($yel.$defaultBlockState, $yellowProp, nmb_BlockFlower$EnumFlowerType_DANDELION), 30);
+  };
+  nmwb_BiomeSwamp.prototype.$addDefaultFlowers = function () {
+    nmb_BlockFlower$EnumFlowerType_$callClinit();
+    var $redProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_RED_FLOWER);
+    this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty(nmi_Blocks_RED_FLOWER.$defaultBlockState, $redProp, nmb_BlockFlower$EnumFlowerType_BLUE_ORCHID), 10);
+  };
+  nmwb_BiomeForest.prototype.$initFlowerForestFlowers = function () {
+    nmb_BlockFlower$EnumFlowerType_$callClinit();
+    var $values = nmb_BlockFlower$EnumFlowerType_values();
+    if (this.$flowers)
+      this.$flowers.length = 0;
+    else
+      this.$flowers = [];
+    var $redProp = nmb_BlockFlower_getTypeProperty(nmi_Blocks_RED_FLOWER);
+    var $redState = nmi_Blocks_RED_FLOWER.$defaultBlockState;
+    for (var $i = 0; $i < $values.length; $i++) {
+      var $type = $values[$i];
+      if ($type.$blockType0 === nmb_BlockFlower$EnumFlowerColor_YELLOW)
+        continue;
+      if ($type === nmb_BlockFlower$EnumFlowerType_BLUE_ORCHID)
+        $type = nmb_BlockFlower$EnumFlowerType_POPPY;
+      this.$addFlower(nmbs_BlockStateContainer$StateImplementation_withProperty($redState, $redProp, $type), 10);
+    }
+  };
+  /* Forge Block.isReplaceableOreGen — the default target test (a matcher
+   * against the position's state) that ore generators consult; mods override
+   * it per block to widen or narrow what their ores replace. */
+  nmb_Block.prototype.$isReplaceableOreGen = function ($state, $world, $pos, $target) {
+    return !!($target && $target.$apply($state));
+  };
+  /* Forge WorldBorder.removeListener — WorldServerMulti.saveLevel already
+   * unlinks its border listener inline (the client lacked this method);
+   * expose the same removal to world code and mods that add listeners. */
+  nmwb_WorldBorder.prototype.removeListener = function ($listener) {
+    var $listeners = this.$listeners1;
+    if (!$listeners) return;
+    var $arr = $listeners.$array1.data;
+    for (var $k = 0; $k < $listeners.$size0; $k++) {
+      if ($arr[$k] === $listener) {
+        ju_ArrayList_remove($listeners, $k);
+        return;
+      }
+    }
+  };
+  /* ChunkCache implements IBlockAccess.isSideSolid with the same bounds
+   * discipline as its other reads: out-of-height or outside the cached
+   * region falls back to the caller's default instead of touching the
+   * chunk array. */
+  nmw_ChunkCache.prototype.$isSideSolid = function ($pos, $side, $default) {
+    var $y = $pos.$y0;
+    if ($y < 0 || $y >= 256) return $default;
+    var $i = ($pos.$x0 >> 4) - this.$chunkX1 | 0;
+    var $j = ($pos.$z0 >> 4) - this.$chunkZ1 | 0;
+    if ($i < 0 || $i >= this.$chunkArray.data.length || $j < 0 || $j >= this.$chunkArray.data[$i].data.length || this.$chunkArray.data[$i].data[$j] === null) {
+      return $default;
+    }
+    var $state = this.$chunkArray.data[$i].data[$j].$getBlockState($pos);
+    return !!$state.$block.$isSideSolid($state, this, $pos, $side);
+  };
+  /* World implements the pulled-up IBlockAccess.isSideSolid (World.patch):
+   * unloaded or empty chunk answers the caller's default, otherwise the
+   * state's block decides. isBlockLoaded is checked first, so the chunk and
+   * state reads below always hit loaded storage and never suspend; a bare
+   * two-argument JS call normalizes the default to false like Forge's
+   * isSideSolid(pos, side) overload. */
+  nmw_World.prototype.$isSideSolid = function ($pos, $side, $default) {
+    if ($default === undefined) $default = false;
+    if (!nmw_World_isBlockLoaded(this, $pos)) return $default;
+    var $chunk = nmw_World_getChunkFromBlockCoords(this, $pos);
+    if ($chunk === null || nmwc_Chunk_isEmpty($chunk)) return $default;
+    var $state = nmw_World_getBlockState(this, $pos);
+    if ($state && $state.$block && typeof $state.$block.$isSideSolid === 'function')
+      return !!$state.$block.$isSideSolid($state, this, $pos, $side);
+    return $default;
+  };
+  /* IBlockProperties.isSideSolid on the state (BlockStateContainer.patch):
+   * the implementation forwards straight to the block it wraps. */
+  nmbs_BlockStateContainer$StateImplementation.prototype.$isSideSolid = function ($world, $pos, $side) {
+    if (this.$block && typeof this.$block.$isSideSolid === 'function')
+      return !!this.$block.$isSideSolid(this, $world, $pos, $side);
+    return false;
+  };
+
+  /* batch21: the decoded Entity/World ICapabilityProvider methods (Forge's
+   * Entity/World capability patches). Every query routes through the client
+   * bridge so the runtime can post AttachCapabilitiesEvent lazily — its
+   * WeakMap caches one dispatcher per target, matching Forge's gather-once
+   * ctor behaviour — and a bridge-less build answers with Forge's null
+   * capability branch (false / null) instead of throwing. */
+  function forgejsPayloadCapHas(target, hint, cap, side) {
+    var bridge = typeof forgejsEntityBridge === 'function' ? forgejsEntityBridge() : null;
+    return bridge ? !!bridge.capabilityHas(target, hint, cap, side) : false;
+  }
+  function forgejsPayloadCapGet(target, hint, cap, side) {
+    var bridge = typeof forgejsEntityBridge === 'function' ? forgejsEntityBridge() : null;
+    return bridge ? bridge.capabilityGet(target, hint, cap, side) : null;
+  }
+  nme_Entity.prototype.$hasCapability = function (capability, side) {
+    return forgejsPayloadCapHas(this, 'net.minecraft.entity.Entity', capability, side);
+  };
+  nme_Entity.prototype.$getCapability = function (capability, side) {
+    return forgejsPayloadCapGet(this, 'net.minecraft.entity.Entity', capability, side);
+  };
+  /* Forge's Entity.getEntityData(): lazily materialises the ForgeData tag
+   * compound that readFromNBT/writeToNBTOptional persist. */
+  nme_Entity.prototype.$getEntityData = function () {
+    if (this.$customEntityData === undefined || this.$customEntityData === null)
+      this.$customEntityData = nmn_NBTTagCompound__init_0();
+    return this.$customEntityData;
+  };
+  nmw_World.prototype.$hasCapability = function (capability, side) {
+    return forgejsPayloadCapHas(this, 'net.minecraft.world.World', capability, side);
+  };
+  nmw_World.prototype.$getCapability = function (capability, side) {
+    return forgejsPayloadCapGet(this, 'net.minecraft.world.World', capability, side);
+  };
+  /* Forge's World.initCapabilities(): the runtime attaches world caps at the
+   * Load phase; this explicit hook (which subclass ctors may call through)
+   * triggers the same cached gather on demand. */
+  nmw_World.prototype.$initCapabilities = function () {
+    var bridge = typeof forgejsEntityBridge === 'function' ? forgejsEntityBridge() : null;
+    if (bridge) bridge.capabilityAttach(this, 'net.minecraft.world.World');
+  };
+  /* Forge's perWorldStorage: a MapStorage over a null save handler, created
+   * once, for WorldSavedData a mod keeps on the dimension itself. */
+  nmw_World.prototype.$getPerWorldStorage = function () {
+    if (this.$perWorldStorage === undefined || this.$perWorldStorage === null)
+      this.$perWorldStorage = nmws_MapStorage__init_0(null);
+    return this.$perWorldStorage;
+  };
+
+  /* batch22: IShearable - the vanilla blocks and entities Forge marks
+   * shearable (BlockLeaves/TallGrass/Vine/DeadBush/DoublePlant/Web, Sheep/
+   * Mooshroom/Snowman). onSheared only computes and returns the drop list;
+   * spawning stays with the caller (the item-side shear path), exactly as
+   * Forge's contract reads. Every call here is plain, non-suspending work:
+   * state reads, list building, flag setters. Forge also plays a shear sound
+   * from onSheared - skipped as cosmetic. */
+  function forgejsShearList() { return ju_ArrayList__init_(); }
+  function forgejsShearStack(block, count, meta) {
+    var stack = new nmi_ItemStack;
+    nmi_ItemStack__init_8(stack, block, count, meta);
+    return stack;
+  }
+  nmb_BlockLeaves.prototype.$isShearable = function () { return true; };
+  nmb_BlockTallGrass.prototype.$isShearable = function () { return true; };
+  nmb_BlockTallGrass.prototype.$onSheared = function (item, world, pos, fortune) {
+    var list = forgejsShearList();
+    var state = world.$getBlockState(pos);
+    var type = state ? nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockTallGrass_TYPE) : null;
+    ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_TALLGRASS, 1, type && type.$meta5 !== undefined ? type.$meta5 : 0));
+    return list;
+  };
+  nmb_BlockVine.prototype.$isShearable = function () { return true; };
+  nmb_BlockVine.prototype.$onSheared = function () {
+    var list = forgejsShearList();
+    ju_ArrayList_add(list, forgejsShearStack(this, 1, 0));
+    return list;
+  };
+  nmb_BlockDeadBush.prototype.$isShearable = function () { return true; };
+  nmb_BlockDeadBush.prototype.$onSheared = function () {
+    var list = forgejsShearList();
+    ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_DEADBUSH, 1, 0));
+    return list;
+  };
+  nmb_BlockWeb.prototype.$isShearable = function () { return true; };
+  nmb_BlockWeb.prototype.$onSheared = function () {
+    var list = forgejsShearList();
+    ju_ArrayList_add(list, forgejsShearStack(this, 1, 0));
+    return list;
+  };
+  nmb_BlockDoublePlant.prototype.$isShearable = function (item, world, pos) {
+    var state = world.$getBlockState(pos);
+    if (!state) return false;
+    var half = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockDoublePlant_HALF);
+    if (half !== nmb_BlockDoublePlant$EnumBlockHalf_LOWER) return false;
+    var type = nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockDoublePlant_VARIANT);
+    return type === nmb_BlockDoublePlant$EnumPlantType_FERN || type === nmb_BlockDoublePlant$EnumPlantType_GRASS;
+  };
+  nmb_BlockDoublePlant.prototype.$onSheared = function (item, world, pos, fortune) {
+    var list = forgejsShearList();
+    var state = world.$getBlockState(pos);
+    var type = state ? nmbs_BlockStateContainer$StateImplementation_getValue(state, nmb_BlockDoublePlant_VARIANT) : null;
+    if (type === nmb_BlockDoublePlant$EnumPlantType_FERN || type === nmb_BlockDoublePlant$EnumPlantType_GRASS)
+      ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_TALLGRASS, 2,
+        type === nmb_BlockDoublePlant$EnumPlantType_FERN
+          ? nmb_BlockTallGrass$EnumType_FERN.$meta5 : nmb_BlockTallGrass$EnumType_GRASS.$meta5));
+    return list;
+  };
+  nmep_EntitySheep.prototype.$isShearable = function () {
+    return !nmep_EntitySheep_getSheared(this) && !nme_EntityAgeable_isChild(this);
+  };
+  nmep_EntitySheep.prototype.$onSheared = function (item, world, pos, fortune) {
+    nmep_EntitySheep_setSheared(this, true);
+    var rand = this.$rand || (world && world.$rand);
+    var count = 1 + (rand ? nle_EaglercraftRandom_nextInt(rand, 3) : 1);
+    var list = forgejsShearList();
+    var color = nmep_EntitySheep_getFleeceColor(this);
+    var meta = color && color.$meta !== undefined ? color.$meta : 0;
+    for (var i = 0; i < count; i++)
+      ju_ArrayList_add(list, forgejsShearStack(nmi_Blocks_WOOL, 1, meta));
+    return list;
+  };
+  nmep_EntityMooshroom.prototype.$isShearable = function () {
+    return nme_EntityAgeable_getGrowingAge(this) >= 0;
+  };
+  nmep_EntityMooshroom.prototype.$onSheared = function (item, world, pos, fortune) {
+    /* Forge turns the mooshroom into a cow plus five red mushrooms. The cow
+     * spawn suspends (EntityJoinWorldEvent), so stage the flow on the entity:
+     * a caller that re-enters after the suspend resumes at the spawn instead
+     * of re-running setDead/cow construction. */
+    var st = this.$shearState;
+    if (!st || st.k !== 'mooshroom') st = this.$shearState = { k: 'mooshroom', stage: 0 };
+    if (st.stage === 0) {
+      nme_Entity_setDead(this);
+      st.cow = new nmep_EntityCow;
+      nmep_EntityCow__init_0(st.cow, world);
+      if ($rt_suspending()) return forgejsShearList();
+      if (typeof st.cow.$setPositionAndRotation === 'function')
+        st.cow.$setPositionAndRotation(this.$posX, this.$posY, this.$posZ, this.$rotationYaw, this.$rotationPitch);
+      if (typeof st.cow.$setHealth === 'function' && typeof this.$getHealth === 'function')
+        st.cow.$setHealth(this.$getHealth());
+      st.cow.$renderYawOffset = this.$renderYawOffset;
+      if (typeof st.cow.$hasCustomName === 'function' && st.cow.$hasCustomName() && typeof this.$getCustomNameTag === 'function')
+        st.cow.$setCustomNameTag(this.$getCustomNameTag());
+      st.stage = 2;
+    }
+    if (st.stage === 2) {
+      world.$spawnEntityInWorld(st.cow);
+      if ($rt_suspending()) return forgejsShearList();
+      st.stage = 3;
+    }
+    if (st.stage === 3) {
+      st.list = forgejsShearList();
+      for (var i = 0; i < 5; i++)
+        ju_ArrayList_add(st.list, forgejsShearStack(nmi_Blocks_RED_MUSHROOM , 1, 0));
+      st.stage = 4;
+    }
+    this.$shearState = null;
+    return st.list;
+  };
+  nmem_EntitySnowman.prototype.$isShearable = function () {
+    return !!nmem_EntitySnowman_isPumpkinEquipped(this);
+  };
+  nmem_EntitySnowman.prototype.$onSheared = function () {
+    nmem_EntitySnowman_setPumpkinEquipped(this, false);
+    return forgejsShearList();
+  };
+
+  /* batch23: EntityMinecart.getComparatorLevel (Forge EntityMinecart.java.patch
+   * :485) - the base answer is -1 so the detector rail falls through to the
+   * vanilla command-block/inventory paths; a mod cart overrides it to expose a
+   * comparator level. Non-suspending by contract (pure int read). */
+  nmei_EntityMinecart.prototype.$getComparatorLevel = function () { return -1; };
+
+  /* batch24: ITeleporter surface. Teleporter.placeEntity (Forge
+   * Teleporter.java.patch :431) routes players to the player-specific
+   * placement and everything else to the generic one - the decoded Teleporter
+   * merged both bodies into placeInExistingPortal (the only placement fn it
+   * ships), so both branches run that; a jar teleporter overrides placeEntity
+   * and keeps the split. isVanilla answers true for the payload Teleporter so
+   * changeDimension's vanilla hardcodes keep firing; jar ITeleporter
+   * implementations inherit the interface default (getClass() == Teleporter
+   * class) on their own side. Placement suspends (portal block writes), so
+   * call sites must carry a suspend check. */
+  nmw_Teleporter.prototype.$placeEntity = function (world, entity, yaw) {
+    nmw_Teleporter_placeInExistingPortal(this, entity, yaw);
+  };
+  nmw_Teleporter.prototype.$isVanilla = function () { return true; };
+  /* Forge's WorldProvider.getMovementFactor (WorldProvider.java.patch :112):
+   * overworld 1, nether 8 - the changeDimension coordinate scaling multiplies
+   * by origin/destination. Pure double read, non-suspending. */
+  nmw_WorldProvider.prototype.$getMovementFactor = function () { return 1.0; };
+  nmw_WorldProviderHell.prototype.$getMovementFactor = function () { return 8.0; };
+
+  /* batch25: DimensionType.shouldLoadSpawn/setLoadSpawn (Forge
+   * DimensionType.java.patch :23/:80). The flag defaults the way Forge's ctor
+   * sets it - only dimension 0 loads spawn - and lives in $loadSpawnFlag so
+   * it never collides with the method name. setLoadSpawn returns this, per
+   * the interface. Pure field reads/writes, non-suspending. */
+  nmw_DimensionType.prototype.$shouldLoadSpawn = function () {
+    if (this.$loadSpawnFlag === undefined) {
+      var id = typeof this.$getId === 'function' ? this.$getId() : -1;
+      this.$loadSpawnFlag = id === 0;
+    }
+    return !!this.$loadSpawnFlag;
+  };
+  nmw_DimensionType.prototype.$setLoadSpawn = function (value) {
+    this.$loadSpawnFlag = !!value;
+    return this;
+  };
+  /* WorldProviderSurface.canCoordinateBeSpawn (Forge
+   * WorldProviderSurface.java.patch :12): the decoded Surface inherits the
+   * base biome/grass check (its vanilla !canSeeCoordinates override was never
+   * decoded), and Forge's addition is the shouldLoadSpawn escape hatch -
+   * which with the default flag (true on the overworld) is a no-op, so spawn
+   * finding behaves exactly as it did before. The base check can suspend on
+   * biome reads; a suspend propagates as a throwaway 0 that the caller's own
+   * suspend check discards before re-entering. */
+  nmw_WorldProviderSurface.prototype.$canCoordinateBeSpawn = function (x, z) {
+    var type = typeof this.$getDimensionType === 'function' ? this.$getDimensionType() : null;
+    if (type && typeof type.$shouldLoadSpawn === 'function' && !type.$shouldLoadSpawn()) return 1;
+    var result = nmw_WorldProvider_canCoordinateBeSpawn(this, x, z);
+    if ($rt_suspending()) return 0;
+    return result;
+  };
+  /* Forge Block.removedByPlayer (Block.java.patch): onBlockHarvested first,
+   * then destroy the block without drops - the payload's inlined PIM remove
+   * used onBlockHarvested + setBlockToAir directly, which this preserves.
+   * willHarvest only matters to overrides; the default ignores it. The call
+   * site in tryHarvestBlock suspends on this, so payload calls may suspend. */
+  /* Forge PlayerInteractionManager.getBlockReachDistance / setBlockReachDistance
+   * (PlayerInteractionManager.java.patch @@453). The payload stripped the
+   * EntityPlayer REACH_DISTANCE attribute, so the value lives on the manager
+   * instance with vanilla's 5.0 default; attribute modifiers cannot apply
+   * (noted deviation). */
+  if (typeof nmsm_PlayerInteractionManager === 'function' && nmsm_PlayerInteractionManager.prototype) {
+    nmsm_PlayerInteractionManager.prototype.$getBlockReachDistance = function () {
+      return typeof this.$blockReachDistance === 'number' ? this.$blockReachDistance : 5.0;
+    };
+    nmsm_PlayerInteractionManager.prototype.$setBlockReachDistance = function (distance) {
+      this.$blockReachDistance = distance;
+    };
+  }
+  if (typeof nmb_Block === 'function' && nmb_Block.prototype) {
+    /* Forge Block.isAir (Block.java.patch): state.getMaterial() == Material.AIR.
+     * Sync body (getMaterial is a plain field read) so call sites may use it
+     * inside guards or straight-line code; returns 1/0 for the payload's int. */
+    nmb_Block.prototype.$isAir = function (state, world, pos) {
+      try {
+        nmbm_Material_$callClinit();
+        if ($rt_suspending()) return 0;
+        var s = state && state.$block ? state : this;
+        if (!s || !s.$block) return 0;
+        return s.$block.$blockMaterial === nmbm_Material_AIR ? 1 : 0;
+      } catch (e) { return 0; }
+    };
+    /* Forge Block.isStickyBlock (Block.java.patch): default = slime block;
+     * blocks override it. Payload has no isStickyBlock of its own, so the
+     * TileEntityPiston slime special-case reads through this shim. */
+    nmb_Block.prototype.$isStickyBlock = function (state) {
+      try {
+        var s = (state && state.$block) ? state : this;
+        return (s && s.$block === nmi_Blocks_SLIME_BLOCK) ? 1 : 0;
+      } catch (e) { return 0; }
+    };
+
+    /* Forge EntityMinecart additions (EntityMinecart.java.patch FORGE START):
+     * default-valued so payload behavior is unchanged until a mod overrides. */
+    nmei_EntityMinecart.prototype.$getCollisionHandler = function () { return null; };
+    nmei_EntityMinecart.prototype.$canBeRidden = function () {
+      return nmei_EntityMinecart_getType(this) === nmei_EntityMinecart$Type_RIDEABLE;
+    };
+    nmei_EntityMinecart.prototype.$isPoweredCart = function () {
+      return nmei_EntityMinecart_getType(this) === nmei_EntityMinecart$Type_FURNACE;
+    };
+    nmei_EntityMinecart.prototype.$shouldDoRailFunctions = function () { return 1; };
+    nmei_EntityMinecart.prototype.$getMaxSpeedAirLateral = function () {
+      return nmei_EntityMinecart_getMaximumSpeed(this);
+    };
+    nmei_EntityMinecart.prototype.$getMaxSpeedAirVertical = function () { return 0; };
+    /* Forge EntityMinecart.getDragAir: instance dragAir over the vanilla air
+     * drag literal; a mod-installed $dragAir field is honored, else default. */
+    nmei_EntityMinecart.prototype.$getDragAir = function () {
+      return typeof this.$dragAir === 'number' ? this.$dragAir : 0.94999998807907104;
+    };
+    nmb_BlockRailBase.prototype.$onMinecartPass = function (world, cart, pos) {};
+    nmb_Block.prototype.$removedByPlayer = function (state, world, pos, player, willHarvest) {
+      if (typeof this.$onBlockHarvested === 'function')
+        this.$onBlockHarvested(world, pos, state, player);
+      return nmw_World_setBlockToAir(world, pos);
+    };
+    /* Forge Block.canHarvestBlock(world, pos, player) -> ForgeHooks.
+     * The payload never decodes getHarvestTool, so tool is null and the hook
+     * falls through to player.canHarvestBlock(state) after the material check
+     * - exactly vanilla behaviour; a mod that sets harvest levels still wins
+     * through the guarded $getHarvestLevel/$getHarvestLevel paths. */
+    nmb_Block.prototype.$canHarvestBlock = function (state, world, pos, player) {
+      try {
+        var s = state;
+        if (typeof this.$getActualState === 'function') {
+          var actual = this.$getActualState(state, world, pos);
+          if ($rt_suspending()) return 0;
+          if (actual) s = actual;
+        }
+        var material = typeof nmbs_BlockStateContainer$StateImplementation_getMaterial === 'function'
+          ? nmbs_BlockStateContainer$StateImplementation_getMaterial(s) : null;
+        if (material && typeof material.$isToolNotRequired === 'function' && material.$isToolNotRequired())
+          return 1;
+        var held = nme_EntityLivingBase_getHeldItemMainhand(player);
+        if ($rt_suspending()) return 0;
+        var tool = typeof this.$getHarvestTool === 'function' ? this.$getHarvestTool(s) : null;
+        var empty = typeof nmi_ItemStack_func_190926_b === 'function' && nmi_ItemStack_func_190926_b(held);
+        if ($rt_suspending()) return 0;
+        if (empty || tool == null)
+          return nmep_EntityPlayer_canHarvestBlock(player, s) ? 1 : 0;
+        var item = nmi_ItemStack_getItem(held);
+        var toolLevel = -1;
+        if (item && typeof item.$getHarvestLevel === 'function')
+          toolLevel = item.$getHarvestLevel(held, tool, player, s);
+        if ($rt_suspending()) return 0;
+        if (toolLevel < 0)
+          return nmep_EntityPlayer_canHarvestBlock(player, s) ? 1 : 0;
+        var blockLevel = typeof this.$getHarvestLevel === 'function' ? this.$getHarvestLevel(s) : -1;
+        if ($rt_suspending()) return 0;
+        return toolLevel >= blockLevel ? 1 : 0;
+      } catch (error) {
+        var report = window.__forgejsRun;
+        if (report) {
+          report.worldEventErrors = report.worldEventErrors || {};
+          report.worldEventErrors['Block.canHarvestBlock'] = String((error && error.message) || error);
+        }
+        try {
+          return typeof nmep_EntityPlayer_canHarvestBlock === 'function' && nmep_EntityPlayer_canHarvestBlock(player, state) ? 1 : 0;
+        } catch (ignored) {
+          return 0;
+        }
+      }
+    };
+  }
+  /* Forge Item.onBlockStartBreak: default false keeps the break; an item
+   * (e.g. a mod's drill) returns true to veto it. tryHarvestBlock suspends
+   * on the call, so payload methods inside may suspend. */
+  if (typeof nmi_Item === 'function' && nmi_Item.prototype) {
+    nmi_Item.prototype.$onBlockStartBreak = function (stack, pos, player) { return false; };
+  }
+  nmb_BlockRedstoneComparator.prototype.$getWeakChanges = function ($world, $pos) { return true; };
+  nmb_BlockRedstoneComparator.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {
+    var $ptr, $tmp, $state, $state2;
+    $ptr = 0;
+    if ($rt_resuming()) {
+      var $thread = $rt_nativeThread();
+      $ptr = $thread.pop();$state2 = $thread.pop();$state = $thread.pop();$neighbor = $thread.pop();$pos = $thread.pop();$world = $thread.pop();$this = $thread.pop();
+    }
+    main: while (true) { switch ($ptr) {
+    case 0:
+      if ($pos.$y0 !== $neighbor.$y0)
+        return;
+      if (!($world instanceof nmw_World))
+        return;
+      if ($world.$isRemote)
+        return;
+      $ptr = 1;
+    case 1:
+      $tmp = nmw_World_getBlockState($world, $pos);
+      if ($rt_suspending()) { break main; }
+      $state = $tmp;
+      $ptr = 2;
+    case 2:
+      $tmp = nmw_World_getBlockState($world, $neighbor);
+      if ($rt_suspending()) { break main; }
+      $state2 = $tmp;
+      $ptr = 3;
+    case 3:
+      nmb_BlockRedstoneDiode_neighborChanged($this, $state, $world, $pos, $state2.$block, $neighbor);
+      if ($rt_suspending()) { break main; }
+      return;
+    default: $rt_invalidPointer();
+    }}
+    $rt_nativeThread().push($this, $world, $pos, $neighbor, $state, $state2, $ptr);
+  };
+
   if (C.only('ctm')) { try { installCtm(); } catch (e4) { /* reported below */ } }
 
   if (window.console) window.console.log('[forgejs] epilogue live inside the client');

@@ -425,7 +425,13 @@ class JarModule {
     if (!this.runtime) {
       throw new Error('bind: no runtime to answer ' + spec.owner + '.' + spec.name + spec.desc);
     }
-    return unwrap(this.runtime.invoke(spec));
+    const result = unwrap(this.runtime.invoke(spec));
+    if (spec.owner === 'net.minecraft.client.renderer.texture.TextureMap' &&
+        spec.desc === '(Lnet/minecraft/util/ResourceLocation;)Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;' &&
+        ['func_174942_a', 'registerSprite'].includes(spec.name)) {
+      this.runtime.client?.observeSprite?.(spec.receiver, spec.args[0], result);
+    }
+    return result;
   }
 
   useNativeFieldLayout(layoutFor) {
@@ -485,6 +491,7 @@ class JarModule {
         const obj = unwrap(receiver);
         if (obj && obj.$fields) {
           if (dotted(owner) === 'net.minecraftforge.common.ticket.SimpleTicket' && name === 'isValid' && desc === 'Z') { obj.valid = !!unwrap(value); return; }
+          if (!obj.$fields.has(name) && self.runtime?.writeInheritedClientField?.(obj, name, unwrap(value), dotted(owner))) return;
           obj.$fields.set(name, unwrap(value)); return;
         }
         const added = self.nativeAddedField(obj, name, desc, owner);
@@ -590,8 +597,10 @@ class JarModule {
           receiveCanceled: h.receiveCanceled,
           priorityName: h.priority
         };
-        shim[h.name] = fn;
-        shim.$handlers.push(h);
+        // Java permits overloaded subscribers; a single JS property per name loses them.
+        const key = Object.hasOwn(shim, h.name) ? h.name + h.desc : h.name;
+        Object.defineProperty(shim, key, { value: fn });
+        shim.$handlers.push({ ...h, key });
       });
     }
     return shim;

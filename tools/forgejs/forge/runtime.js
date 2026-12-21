@@ -404,6 +404,7 @@ const gameplayResults = Object.fromEntries(['DENY', 'DEFAULT', 'ALLOW'].map((nam
   $javaClass: resultType, $enumName: name, $ordinal: ordinal, name: () => name, ordinal: () => ordinal, toString: () => name
 })]));
 GAMEPLAY_EVENTS.enums[resultType] = gameplayResults;
+ENUMS[resultType] = gameplayResults;
 
 const EVENT_SPECS = {
   'net.minecraftforge.fml.client.event.ConfigChangedEvent$OnConfigChangedEvent': {
@@ -1948,7 +1949,14 @@ function createRuntime(opts = {}) {
     let receiver = spec.receiver;
     const args = spec.args || [];
 
-    if (owner === 'net.minecraft.client.renderer.texture.TextureManager' && spec.name === 'bindTexture' &&
+    if (owner === 'net.minecraft.client.renderer.texture.TextureAtlasSprite' && receiver && spec.desc === '()F') {
+      const method = client.translate(spec.name);
+      if (['getMinU', 'getMaxU', 'getMinV', 'getMaxV'].includes(method)) {
+        const uv = client.getGuiSpriteUv?.(receiver, method);
+        if (uv !== undefined) return uv;
+      }
+    }
+    if (owner === 'net.minecraft.client.renderer.texture.TextureManager' && client.translate(spec.name) === 'bindTexture' &&
         spec.desc === '(Lnet/minecraft/util/ResourceLocation;)V' && receiver && client.has(owner, spec.name)) {
       return client.call(owner, spec.name, args, receiver, spec.desc).value;
     }
@@ -2338,7 +2346,7 @@ function createRuntime(opts = {}) {
         if (shim) {
           shim.$handlers.forEach(h => {
             const priority = (EventPriority && EventPriority[h.priority]) || EventPriority.NORMAL;
-            shim[h.name].$subscribeEvent.priority = priority;
+            shim[h.key].$subscribeEvent.priority = priority;
           });
           shims.set(args[0], shim);
           return receiver.register(shim);
@@ -3190,6 +3198,11 @@ function createRuntime(opts = {}) {
       if (format.called && format.value != null) return receiver.append(format.value);
     }
 
+    if (owner === 'net.minecraft.client.gui.GuiTextField' && receiver &&
+        ['getText', 'setText'].includes(client.translate(spec.name)) && client.has(owner, spec.name)) {
+      return client.call(owner, spec.name, args, receiver, spec.desc).value;
+    }
+
     // TeaVM's virtual font methods take a Java String, not the interpreter's JS string.
     if (owner === 'net.minecraft.client.gui.FontRenderer' && typeof receiver?.$drawString === 'function' &&
         spec.desc.startsWith('(Ljava/lang/String;') && ['drawString', 'drawStringWithShadow', 'getStringWidth'].includes(client.translate(spec.name))) {
@@ -3519,6 +3532,16 @@ function createRuntime(opts = {}) {
     if (owner === 'net.minecraftforge.common.ForgeModContainer' && name === 'selectiveResourceReloadEnabled' && desc === 'Z') {
       return statics.get(owner + '.' + name + desc) ?? opts.selectiveResourceReloadEnabled === true;
     }
+    /* batch17: the ForgeModContainer crash-report flags World.updateEntities
+     * reads (removeErroringEntities/removeErroringTileEntities). Vanilla
+     * default false; putStatic can flip them, and the tick-hook bridge in
+     * epilogue's singleplayer() surfaces them as a boolean. */
+    if (owner === 'net.minecraftforge.common.ForgeModContainer' && name === 'removeErroringEntities' && desc === 'Z') {
+      return statics.get(owner + '.' + name + desc) ?? false;
+    }
+    if (owner === 'net.minecraftforge.common.ForgeModContainer' && name === 'removeErroringTileEntities' && desc === 'Z') {
+      return statics.get(owner + '.' + name + desc) ?? false;
+    }
     if (own(REGEX.fields[owner], name) !== undefined) return REGEX.fields[owner][name];
     if (owner === ORE_OWNER && name === 'WILDCARD_VALUE') return ORE_WILDCARD;
     if (own(fluids.fields[owner], name) !== undefined) return fluids.fields[owner][name];
@@ -3742,9 +3765,23 @@ function createRuntime(opts = {}) {
     },
     serverLifecycleEvent(name, server) { return createHosted('net.minecraftforge.fml.common.event.' + name, '([Ljava/lang/Object;)V', [[server]]); },
     nativeAttachEntity(entity) { attachCapabilities(entity, 'net.minecraft.entity.Entity'); },
+    /* batch21: expose the generic attach/query so the payload-side
+     * ICapabilityProvider methods (Entity/World has/get, ForgeCaps NBT) can
+     * reach the same WeakMap-cached dispatcher the interop interceptor uses. */
+    capabilityDispatcher(target, hint) { return attachCapabilities(target, hint); },
     nativeWorld(phase, world) {
       if (phase === 'Load') attachCapabilities(world, 'net.minecraft.world.World');
       bus.postFromClient(makeEvent('net.minecraftforge.event.world.WorldEvent$' + phase, { world }));
+    },
+    /* Forge's server timings: the decoded World call sites reach the same
+     * Tracker instances /forge timings reads (graph-timings registers them
+     * under net.minecraftforge.server.timings.TimeTracker). Disabled by
+     * default, so every call is a map lookup and a null check. */
+    trackTick(kind, phase, object) {
+      const table = graphTimings.fields && graphTimings.fields['net.minecraftforge.server.timings.TimeTracker'];
+      const tracker = table && table[kind];
+      if (!tracker) return;
+      if (phase === 'start') tracker.trackStart(object); else tracker.trackEnd(object);
     },
     nativeChunk(phase, chunk, world, x, z) {
       if (phase === 'Load') attachCapabilities(chunk, 'net.minecraft.world.chunk.Chunk');
@@ -3890,6 +3927,10 @@ function createRuntime(opts = {}) {
         throw miss(owner, attempt.name, desc, 'client field (' + name + ')');
       }
       return obj[name];
+    },
+    writeInheritedClientField(obj, name, value, owner) {
+      const base = nativeSuperclassOwners.get(obj);
+      return !!base && client.writeField(String(owner || '').startsWith('net.minecraft.') ? owner : base, obj, name, value);
     },
     putField: (obj, name, desc, value, owner) => {
       if (!obj) return;

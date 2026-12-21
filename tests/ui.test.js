@@ -193,7 +193,12 @@ const SEARCH = {
 
   const readOpts = key => {
     const raw = w.localStorage.getItem(key);
-    return raw ? zlib.gunzipSync(Buffer.from(raw, 'base64')).toString('utf8') : '';
+    if (!raw) return '';
+    const buf = Buffer.from(raw, 'base64');
+    /* both formats are legal: gzip from older writers, plain from the 1.12.2
+       client, which stores its options as plain base64 text */
+    if (buf.length > 1 && buf[0] === 0x1f && buf[1] === 0x8b) return zlib.gunzipSync(buf).toString('utf8');
+    return buf.toString('utf8');
   };
   check('26.2 has it switched on, under both of its names',
     readOpts('_eaglercraftX.g').indexOf('resourcePacks:["Natural Textures","file/Natural Textures.zip"]') !== -1,

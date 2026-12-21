@@ -129,6 +129,29 @@ function createForgeHelpers({call,items,create,terrain,ore,bus,instanceOf,classT
         if(desc==='('+ref(LIVING)+SOURCE+'I)I')return ()=>lootingEvent(...args);
         if(desc==='('+mc('entity.Entity').repeat(2)+SOURCE+')I')return ()=>looting(...args);
       }
+      if(owner===HOOK && name==='canContinueUsing' && desc==='('+ST+ST+')Z') return () => {
+        const [a, b] = args;
+        if (!a || !b) return false;
+        try {
+          const empty = invoke(a, 'net.minecraft.item.ItemStack', 'func_190926_b', '()Z');
+          if (empty) return false;
+          if (invoke(b, 'net.minecraft.item.ItemStack', 'func_190926_b', '()Z')) return false;
+          const itemType = 'net.minecraft.item.Item';
+          const itemA = invoke(a, 'net.minecraft.item.ItemStack', 'func_77973_b', '()'+ref(itemType));
+          const itemB = invoke(b, 'net.minecraft.item.ItemStack', 'func_77973_b', '()'+ref(itemType));
+          if (itemA && typeof itemA.$canContinueUsing === 'function')
+            return !!itemA.$canContinueUsing(a, b);
+          if (itemA !== itemB) return false;
+          if (invoke(a, 'net.minecraft.item.ItemStack', 'func_190916_E', '()I') !==
+              invoke(b, 'net.minecraft.item.ItemStack', 'func_190916_E', '()I')) return false;
+          if (invoke(a, 'net.minecraft.item.ItemStack', 'func_77960_j', '()I') !==
+              invoke(b, 'net.minecraft.item.ItemStack', 'func_77960_j', '()I')) return false;
+          const tagsA = invoke(a, 'net.minecraft.item.ItemStack', 'func_77978_p', '()'+NB);
+          const tagsB = invoke(b, 'net.minecraft.item.ItemStack', 'func_77978_p', '()'+NB);
+          if (tagsA !== tagsB) return false;
+          return true;
+        } catch (error) { return false; }
+      };
       return null;
     }
   };

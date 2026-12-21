@@ -1,0 +1,107 @@
+{
+  "description": "Hunks the surface auditor's signal rules (ident/base-equiv/dotted/annotation) cannot see because the port was written in deobf/payload form or inlined under a bridge, but whose behavior IS present in script.js. Each entry must point at the exact port (file + 1-based hunk + evidence line). The auditor fails loudly on stale/duplicate entries so this list can never silently inflate coverage.",
+  "entries": [
+    {
+      "file": "net/minecraft/block/BlockDoublePlant.java",
+      "hunk": 2,
+      "batch": "16",
+      "evidence": "script.js:2694 nmb_BlockDoublePlant_checkAndDropBlock moves dropBlockAsItem above the air-set (Forge '//Forge move above' semantics)"
+    },
+    {
+      "file": "net/minecraft/block/BlockLeaves.java",
+      "hunk": 5,
+      "batch": "23",
+      "evidence": "script.js:3022 nmb_BlockLeaves_dropBlockAsItemWithChance delegates to super (Forge func_180653_a -> super)"
+    },
+    {
+      "file": "net/minecraft/block/BlockPistonMoving.java",
+      "hunk": 1,
+      "batch": "16",
+      "evidence": "script.js:2673 nmb_BlockPistonMoving_dropBlockAsItemWithChance: unconditional super drop + return replaces the guard the Forge noop (if(false && ...)) disabled"
+    },
+    {
+      "file": "net/minecraft/block/BlockSnow.java",
+      "hunk": 3,
+      "batch": "18",
+      "evidence": "script.js:2724 nmb_BlockSnow_harvestBlock spawns via super (nmb_Block_harvestBlock); layers+1 count comes from the epilogue getDropsOverride Snow case"
+    },
+    {
+      "file": "net/minecraft/block/BlockSnow.java",
+      "hunk": 4,
+      "batch": "29",
+      "evidence": "script.js nmb_BlockSnow_quantityDropped return 0 -> 1 (literal Forge hunk4; the updateTick melt-drop removal half was batch18 script.js:2730)"
+    },
+    {
+      "file": "net/minecraft/block/BlockTallGrass.java",
+      "hunk": 2,
+      "batch": "18",
+      "evidence": "script.js:2678 nmb_BlockTallGrass_canBlockStay delegates to nmb_BlockBush_canBlockStay (super.func_180671_f)"
+    },
+    {
+      "file": "net/minecraft/block/BlockTallGrass.java",
+      "hunk": 3,
+      "batch": "18",
+      "evidence": "script.js:2690 nmb_BlockTallGrass_getItemDropped returns null (Forge getItemDropped -> null); seed roll lives in the epilogue getDropsOverride TallGrass case"
+    },
+    {
+      "file": "net/minecraft/entity/item/EntityItem.java",
+      "hunk": 7,
+      "batch": "6",
+      "evidence": "script.js:1935 nmei_EntityItem_attackEntityFrom client/dead guard (MC-53850): if (world.isRemote || isDead) return false"
+    },
+    {
+      "file": "net/minecraft/entity/item/EntityMinecart.java",
+      "hunk": 5,
+      "batch": "28",
+      "evidence": "script.js:2274 'hunk4+5 (onUpdate)' collision-handler-aware box for both onUpdate entity loops (count 3 pair)"
+    },
+    {
+      "file": "net/minecraft/entity/item/EntityMinecartCommandBlock.java",
+      "hunk": 1,
+      "batch": "27",
+      "evidence": "script.js:2152 nmei_EntityMinecartCommandBlock_processInitialInteract inlines the event-only super (EntityMinecart.func_184230_a body = MinecartInteractEvent post)"
+    },
+    {
+      "file": "net/minecraft/entity/item/EntityMinecartContainer.java",
+      "hunk": 2,
+      "batch": "27",
+      "evidence": "script.js:2299 nmei_EntityMinecartContainer_processInitialInteract inlines the event-only super"
+    },
+    {
+      "file": "net/minecraft/entity/item/EntityMinecartEmpty.java",
+      "hunk": 1,
+      "batch": "27",
+      "evidence": "script.js:2147 nmei_EntityMinecartEmpty_processInitialInteract inlines the event-only super"
+    },
+    {
+      "file": "net/minecraft/entity/item/EntityMinecartFurnace.java",
+      "hunk": 1,
+      "batch": "27",
+      "evidence": "script.js:2157 nmei_EntityMinecartFurnace_processInitialInteract inlines the event-only super"
+    },
+    {
+      "file": "net/minecraft/entity/item/EntityMinecartHopper.java",
+      "hunk": 1,
+      "batch": "27",
+      "evidence": "script.js:2162 nmei_EntityMinecartHopper_processInitialInteract inlines the event-only super"
+    },
+    {
+      "file": "net/minecraft/item/ItemFlintAndSteel.java",
+      "hunk": 1,
+      "batch": "27",
+      "evidence": "script.js:2169 nmi_ItemFlintAndSteel_onItemUse material-AIR probe replaced by nmw_World_isAirBlock (Forge func_175623_d)"
+    },
+    {
+      "file": "net/minecraft/tileentity/TileEntitySign.java",
+      "hunk": 1,
+      "batch": "27",
+      "evidence": "script.js:2189 nmt_TileEntitySign$1_canCommandSenderUseCommand returns permLevel <= 2 (Forge MC-75630 fix)"
+    },
+    {
+      "file": "net/minecraft/world/gen/feature/WorldGenHellLava.java",
+      "hunk": 1,
+      "batch": "27",
+      "evidence": "script.js:2176 nmwgf_WorldGenHellLava_generate material check replaced by nmw_World_isAirBlock (also :1034)"
+    }
+  ]
+}
