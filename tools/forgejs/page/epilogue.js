@@ -1281,10 +1281,13 @@
      * default-valued so payload behavior is unchanged until a mod overrides. */
     nmei_EntityMinecart.prototype.$getCollisionHandler = function () { return null; };
     nmei_EntityMinecart.prototype.$canBeRidden = function () {
-      return nmei_EntityMinecart_getType(this) === nmei_EntityMinecart$Type_RIDEABLE;
+      /* getType is virtual and TeaVM-suffixed to $getType0; the standalone
+       * nmei_EntityMinecart_getType exists only in a name table, never as a
+       * function, so calling it throws ReferenceError on the first cart tick. */
+      return this.$getType0() === nmei_EntityMinecart$Type_RIDEABLE;
     };
     nmei_EntityMinecart.prototype.$isPoweredCart = function () {
-      return nmei_EntityMinecart_getType(this) === nmei_EntityMinecart$Type_FURNACE;
+      return this.$getType0() === nmei_EntityMinecart$Type_FURNACE;
     };
     nmei_EntityMinecart.prototype.$shouldDoRailFunctions = function () { return 1; };
     nmei_EntityMinecart.prototype.$getMaxSpeedAirLateral = function () {
@@ -1337,7 +1340,9 @@
         if ($rt_suspending()) return 0;
         return toolLevel >= blockLevel ? 1 : 0;
       } catch (error) {
-        var report = window.__forgejsRun;
+        /* worker has no window — guard or the catch handler itself becomes
+         * the ReferenceError that kills the harvest on the server */
+        var report = typeof window !== 'undefined' ? window.__forgejsRun : null;
         if (report) {
           report.worldEventErrors = report.worldEventErrors || {};
           report.worldEventErrors['Block.canHarvestBlock'] = String((error && error.message) || error);
