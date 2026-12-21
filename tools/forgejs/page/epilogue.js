@@ -3380,14 +3380,14 @@
     C.writeEntityCaps = function (entity, compound) {
       try {
         var dispatcher = C.capabilityAttach(entity, 'net.minecraft.entity.Entity');
-        if (dispatcher) nmn_NBTTagCompound_setTag(compound, 'ForgeCaps', dispatcher.serializeNBT());
+        if (dispatcher) nmn_NBTTagCompound_setTag(compound, $rt_str('ForgeCaps'), dispatcher.serializeNBT());
       } catch (error) { failure('ForgeCaps.write', error); }
     };
     C.readEntityCaps = function (entity, compound) {
       try {
-        if (typeof nmn_NBTTagCompound_hasKey !== 'function' || !nmn_NBTTagCompound_hasKey(compound, 'ForgeCaps')) return;
+        if (typeof nmn_NBTTagCompound_hasKey !== 'function' || !nmn_NBTTagCompound_hasKey(compound, $rt_str('ForgeCaps'))) return;
         var dispatcher = C.capabilityAttach(entity, 'net.minecraft.entity.Entity');
-        if (dispatcher) dispatcher.deserializeNBT(nmn_NBTTagCompound_getTag(compound, 'ForgeCaps'));
+        if (dispatcher) dispatcher.deserializeNBT(nmn_NBTTagCompound_getTag(compound, $rt_str('ForgeCaps')));
       } catch (error) { failure('ForgeCaps.read', error); }
     };
     /* batch22: the instanceof IShearable test from ItemShears, as a duck-type
