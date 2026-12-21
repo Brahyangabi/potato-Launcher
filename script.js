@@ -2127,8 +2127,10 @@ patch('nmep_EntityPlayer_getDisplayName', [
      * method, so route it through a fresh clinit (the statics are rebuilt
      * from CraftingManager, which is exactly what rebuildTable does). Frame
      * machinery mirrors the payload so a mid-clinit suspend resumes safely. */
-    if (changed && text.indexOf('function nmcu_RecipeBookClient_rebuildTable()') < 0) {
-        text = 'function nmcu_RecipeBookClient_rebuildTable() {\n'
+    if (changed && text.indexOf('function nmcu_RecipeBookClient_rebuildTable(') < 0) {
+     var rbAt = text.indexOf('function nmcu_RecipeBookClient__clinit_(');
+     if (rbAt >= 0) text = text.slice(0, rbAt)
+        + 'function nmcu_RecipeBookClient_rebuildTable() {\n'
              + '  var $ptr, $tmp;\n'
              + '  $ptr = 0;\n'
              + '  if ($rt_resuming()) {\n'
@@ -2143,7 +2145,8 @@ patch('nmep_EntityPlayer_getDisplayName', [
              + '  default: $rt_invalidPointer();\n'
              + '  }}\n'
              + '  $rt_nativeThread().push($ptr);\n'
-             + '}\n' + text;
+             + '}\n'
+        + text.slice(rbAt);
     }
     /* batch27: EntityMinecart.java.patch — func_184230_a fires a cancellable
      * MinecartInteractEvent at the top of each cart type's
@@ -2199,8 +2202,10 @@ patch('nmep_EntityPlayer_getDisplayName', [
      * rail-move block lifted out of moveAlongTrack so mods can override it.
      * Frame machinery mirrors the payload; call site replaces the inlined
      * block in nmei_EntityMinecart_moveAlongTrack. */
-    if (changed && text.indexOf('function nmei_EntityMinecart_moveMinecartOnRail()') < 0) {
-        text = 'function nmei_EntityMinecart_moveMinecartOnRail($this, $pos) {\n'
+    if (changed && text.indexOf('function nmei_EntityMinecart_moveMinecartOnRail(') < 0) {
+     var railAt = text.indexOf('function nmei_EntityMinecart_moveAlongTrack(');
+     if (railAt >= 0) text = text.slice(0, railAt)
+        + 'function nmei_EntityMinecart_moveMinecartOnRail($this, $pos) {\n'
              + '  var $d22, $d23, $d11, $d13, $j, $state, $ptr, $tmp;\n'
              + '  $ptr = 0;\n'
              + '  if ($rt_resuming()) {\n'
@@ -2247,7 +2252,8 @@ patch('nmep_EntityPlayer_getDisplayName', [
              + '  default: $rt_invalidPointer();\n'
              + '  }}\n'
              + '  $rt_nativeThread().push($this, $pos, $d22, $d23, $d11, $d13, $j, $state, $ptr);\n'
-             + '}\n' + text;
+            + '}\n'
+        + text.slice(railAt);
     }
     /* batch28: EntityMinecart.java.patch open hunks 4/5/7/8/10/11/12/15/16/17
      * + EntityMinecartContainer hunk 2. Forge's new methods live as epilogue
