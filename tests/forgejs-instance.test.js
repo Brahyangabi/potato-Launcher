@@ -433,6 +433,14 @@ group('the real client carries every native call site Forge patches', () => {
   const splice = vm.runInContext('(' + FORGEJS_SPLICE_FN + ')', spliceSb);
   const patched = splice('eagler-js-0', real);
   check('the splice still runs on the real client', patched !== real && patched.includes('forgejsBridge'));
+  /* Minecraft.loadWorld used to null the notification lists on unload while
+   * updateController kept ticking runTick (null.$size0 after leaving a world).
+   * The call-site patch restores empty lists; if its needle ever drifts the
+   * patch fails silently, so assert it landed on the real client here. */
+  check('loadWorld leaves the notification lists non-null after the splice',
+    !patched.includes('var$5.$sortedNotifList = null;') &&
+    patched.includes('var$5.$sortedNotifList = ju_ArrayList__init_1(0);') &&
+    patched.includes('var$5.$sortedDisplayNotifList = ju_ArrayList__init_1(0);'));
   /* The epilogue that gets spliced in defines the same hook names, so count
    * them on the patched text minus the epilogue: only the native sites. */
   const count = (t, n) => t.split(n).length - 1;
