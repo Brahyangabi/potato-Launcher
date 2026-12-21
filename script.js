@@ -2190,6 +2190,117 @@ patch('nmep_EntityPlayer_getDisplayName', [
         ['        return 1;', '        return $permLevel <= 2 ? 1 : 0;']
     ]);
 
+    /* Forge EntityMinecart.moveMinecartOnRail (EntityMinecart.java.patch): the
+     * rail-move block lifted out of moveAlongTrack so mods can override it.
+     * Frame machinery mirrors the payload; call site replaces the inlined
+     * block in nmei_EntityMinecart_moveAlongTrack. */
+    if (changed && text.indexOf('function nmei_EntityMinecart_moveMinecartOnRail()') < 0) {
+        text = 'function nmei_EntityMinecart_moveMinecartOnRail($this, $pos) {\n'
+             + '  var $d22, $d23, $d11, $d13, $j, $state, $ptr, $tmp;\n'
+             + '  $ptr = 0;\n'
+             + '  if ($rt_resuming()) {\n'
+             + '    var $thread = $rt_nativeThread();\n'
+             + '    $ptr = $thread.pop();$state = $thread.pop();$j = $thread.pop();$d13 = $thread.pop();$d11 = $thread.pop();$d23 = $thread.pop();$d22 = $thread.pop();$this = $thread.pop();$pos = $thread.pop();\n'
+             + '  }\n'
+             + '  main: while (true) { switch ($ptr) {\n'
+             + '  case 0:\n'
+             + '    $d22 = $this.$motionX;\n'
+             + '    $d23 = $this.$motionZ;\n'
+             + '    $ptr = 1;\n'
+             + '  case 1:\n'
+             + '    $tmp = nme_Entity_isBeingRidden($this);\n'
+             + '    if ($rt_suspending()) { break main; }\n'
+             + '    $j = $tmp;\n'
+             + '    if ($j) {\n'
+             + '      $d22 = $d22 * 0.75;\n'
+             + '      $d23 = $d23 * 0.75;\n'
+             + '    }\n'
+             + '    $ptr = 2;\n'
+             + '  case 2:\n'
+             + '    $tmp = $this.$getMaximumSpeed();\n'
+             + '    if ($rt_suspending()) { break main; }\n'
+             + '    $d13 = $tmp;\n'
+             + '    $d11 =  -$d13;\n'
+             + '    $ptr = 3;\n'
+             + '  case 3:\n'
+             + '    $tmp = nmum_MathHelper_clamp0($d22, $d11, $d13);\n'
+             + '    if ($rt_suspending()) { break main; }\n'
+             + '    $d22 = $tmp;\n'
+             + '    $ptr = 4;\n'
+             + '  case 4:\n'
+             + '    $tmp = nmum_MathHelper_clamp0($d23, $d11, $d13);\n'
+             + '    if ($rt_suspending()) { break main; }\n'
+             + '    $d23 = $tmp;\n'
+             + '    nme_MoverType_$callClinit();\n'
+             + '    $state = nme_MoverType_SELF;\n'
+             + '    $d11 = 0.0;\n'
+             + '    $ptr = 5;\n'
+             + '  case 5:\n'
+             + '    $tmp = nme_Entity_moveEntity($this, $state, $d22, $d11, $d23);\n'
+             + '    if ($rt_suspending()) { break main; }\n'
+             + '    return;\n'
+             + '  default: $rt_invalidPointer();\n'
+             + '  }}\n'
+             + '  $rt_nativeThread().push($this, $pos, $d22, $d23, $d11, $d13, $j, $state, $ptr);\n'
+             + '}\n' + text;
+    }
+    /* batch28: EntityMinecart.java.patch open hunks 4/5/7/8/10/11/12/15/16/17
+     * + EntityMinecartContainer hunk 2. Forge's new methods live as epilogue
+     * prototype shims with vanilla-equivalent defaults. */
+
+    /* hunk7+8 (func_180459_n = moveDerailedMinecart): air lateral speed cap
+     * + vertical air-speed handling; moveY feeds moveEntity without persisting
+     * (except the 0.15 slow-horizontal case, exactly as Forge writes it). */
+    patch('nmei_EntityMinecart_moveDerailedMinecart', [
+        ['            $d0 = $tmp;\n            var$2 = $this.$motionX;',
+         '            $d0 = $tmp;\n            $d0 = $this.$onGround ? $d0 : $this.$getMaxSpeedAirLateral();\n            var$2 = $this.$motionX;'],
+        ['            $this.$motionZ = $d0;\n            if ($this.$onGround) {',
+         '            $this.$motionZ = $d0;\n            var$2 = $this.$motionY;\n            if ($this.$getMaxSpeedAirVertical() > 0 && $this.$motionY > $this.$getMaxSpeedAirVertical()) {\n                var$2 = $this.$getMaxSpeedAirVertical();\n                if (jl_Math_abs2($this.$motionX) < 0.3 && jl_Math_abs2($this.$motionZ) < 0.3) {\n                    var$2 = 0.15;\n                    $this.$motionY = var$2;\n                }\n            }\n            if ($this.$onGround) {'],
+        ['            var$4 = nme_MoverType_SELF;\n            $d0 = $this.$motionX;\n            var$2 = $this.$motionY;\n            var$3 = $this.$motionZ;',
+         '            var$4 = nme_MoverType_SELF;\n            $d0 = $this.$motionX;\n            var$3 = $this.$motionZ;']
+    ]);
+
+    /* hunk10+11+12 (moveAlongTrack): rail-function gates + the rail-move block
+     * extracted into the injected moveMinecartOnRail; onMinecartPass hook. */
+    patch('nmei_EntityMinecart_moveAlongTrack', [
+        ['$d22 = $this.$motionX;\n            $d23 = $this.$motionZ;\n            $ptr = 12;\n        case 12:\n            $tmp = nme_Entity_isBeingRidden($this);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $j = $tmp;\n            if ($j) {\n                $d22 = $d22 * 0.75;\n                $d23 = $d23 * 0.75;\n            }\n            $ptr = 13;\n        case 13:\n            $tmp = $this.$getMaximumSpeed();\n            if ($rt_suspending()) {\n                break main;\n            }\n            $d13 = $tmp;\n            $d11 =  -$d13;\n            $ptr = 14;\n        case 14:\n            $tmp = nmum_MathHelper_clamp0($d22, $d11, $d13);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $d22 = $tmp;\n            $ptr = 15;\n        case 15:\n            $tmp = nmum_MathHelper_clamp0($d23, $d11, $d13);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $d23 = $tmp;\n            nme_MoverType_$callClinit();\n            $state = nme_MoverType_SELF;\n            $d11 = 0.0;\n            $ptr = 16;\n        case 16:\n            nme_Entity_moveEntity($this, $state, $d22, $d11, $d23);\n            if ($rt_suspending()) {\n                break main;\n            }',
+         '$tmp = nmei_EntityMinecart_moveMinecartOnRail($this, $pos);\n            if ($rt_suspending()) {\n                break main;\n            }'],
+        ['            if ($flag1) {\n                $d22 = $this.$motionX;',
+         '            if ($flag1 && $this.$shouldDoRailFunctions()) {\n                $d22 = $this.$motionX;', 3],
+        ['            if ($flag) {\n                $d22 = $this.$motionX;\n                $d22 = $d22 * $d22;\n                $d23 = $this.$motionZ;\n                $d15 = jl_Math_sqrt(',
+         '            if ($this.$shouldDoRailFunctions()) {\n                $tmp = $blockrailbase.$onMinecartPass($this.$world0, $this, $pos);\n                if ($rt_suspending()) {\n                    break main;\n                }\n            }\n            if ($flag && $this.$shouldDoRailFunctions()) {\n                $d22 = $this.$motionX;\n                $d22 = $d22 * $d22;\n                $d23 = $this.$motionZ;\n                $d15 = jl_Math_sqrt(']
+    ]);
+
+    /* hunk4+5 (onUpdate): collision-handler-aware box for both entity loops;
+     * the rider gate becomes canBeRidden(). */
+    patch('nmei_EntityMinecart_onUpdate', [
+        ['            if ($blockpos === nmei_EntityMinecart$Type_RIDEABLE) {',
+         '            if ($this.$canBeRidden()) {'],
+        ['            $iblockstate = nmum_AxisAlignedBB_expand($iblockstate, 0.20000000298023224, 0.0, 0.20000000298023224);',
+         '            $iblockstate = $this.$getCollisionHandler() !== null ? $this.$getCollisionHandler().$getMinecartCollisionBox($this) : nmum_AxisAlignedBB_expand($iblockstate, 0.20000000298023224, 0.0, 0.20000000298023224);', 3]
+    ]);
+
+    /* hunk15+16+17 (applyEntityCollision): MinecartCollisionEvent + handler
+     * short-circuit; powered-cart tests read through isPoweredCart(). */
+    patch('nmei_EntityMinecart_applyEntityCollision', [
+        ['        case 0:\n            if (!$this.$world0.$isRemote && !$entityIn.$noClip && !$this.$noClip) {',
+         '        case 0:\n            $tmp = forgejsEntityBridge()?.onMinecartCollision($this, $entityIn);\n            if ($rt_suspending()) {\n                break main;\n            }\n            var$2 = $this.$getCollisionHandler();\n            if (var$2 !== null) {\n                $tmp = var$2.$onEntityCollision($this, $entityIn);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                return;\n            }\n            if (!$this.$world0.$isRemote && !$entityIn.$noClip && !$this.$noClip) {'],
+        ['            if ($vec3d1 !== nmei_EntityMinecart$Type_FURNACE) {\n                $ptr = 11;',
+         '            if (!$entityIn.$isPoweredCart()) {\n                $ptr = 11;'],
+        ['            if ($vec3d !== nmei_EntityMinecart$Type_FURNACE) {\n                $ptr = 15;',
+         '            if (!$entityIn.$isPoweredCart()) {\n                $ptr = 15;'],
+        ['            if ($vec3d1 === nmei_EntityMinecart$Type_FURNACE) {\n                $ptr = 11;',
+         '            if ($this.$isPoweredCart()) {\n                $ptr = 11;'],
+        ['            if ($vec3d === nmei_EntityMinecart$Type_FURNACE) {\n                $entityIn.$motionX',
+         '            if ($this.$isPoweredCart()) {\n                $entityIn.$motionX']
+    ]);
+
+    /* EntityMinecartContainer hunk2: the interact event fires before the GUI. */
+    patch('nmei_EntityMinecartContainer_processInitialInteract', [
+        ['        case 0:\n            if ($this.$world0.$isRemote)\n                return 1;',
+         '        case 0:\n            $tmp = forgejsEntityBridge()?.onMinecartInteract($this, $player, $stack);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp) {\n                return 1;\n            }\n            if ($this.$world0.$isRemote)\n                return 1;']
+    ]);
+
     return text;
 }
 

@@ -8075,6 +8075,22 @@
         return (s && s.$block === nmi_Blocks_SLIME_BLOCK) ? 1 : 0;
       } catch (e) { return 0; }
     };
+
+    /* Forge EntityMinecart additions (EntityMinecart.java.patch FORGE START):
+     * default-valued so payload behavior is unchanged until a mod overrides. */
+    nmei_EntityMinecart.prototype.$getCollisionHandler = function () { return null; };
+    nmei_EntityMinecart.prototype.$canBeRidden = function () {
+      return nmei_EntityMinecart_getType(this) === nmei_EntityMinecart$Type_RIDEABLE;
+    };
+    nmei_EntityMinecart.prototype.$isPoweredCart = function () {
+      return nmei_EntityMinecart_getType(this) === nmei_EntityMinecart$Type_FURNACE;
+    };
+    nmei_EntityMinecart.prototype.$shouldDoRailFunctions = function () { return 1; };
+    nmei_EntityMinecart.prototype.$getMaxSpeedAirLateral = function () {
+      return nmei_EntityMinecart_getMaximumSpeed(this);
+    };
+    nmei_EntityMinecart.prototype.$getMaxSpeedAirVertical = function () { return 0; };
+    nmb_BlockRailBase.prototype.$onMinecartPass = function (world, cart, pos) {};
     nmb_Block.prototype.$removedByPlayer = function (state, world, pos, player, willHarvest) {
       if (typeof this.$onBlockHarvested === 'function')
         this.$onBlockHarvested(world, pos, state, player);
