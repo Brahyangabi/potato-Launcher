@@ -5,6 +5,20 @@ const PATCH_ROOT = process.argv[2] || '/tmp/MinecraftForge-1.12.x/patches/minecr
 const PAYLOAD = process.argv[3] || '/tmp/forge-api-client.js';
 const surface = fs.readFileSync(path.join(REPO, 'tools/forgejs/milestones/forge-patch-surface.txt'), 'utf8')
   .split('\n').filter(l => l && !l.startsWith('#'));
+// Evidence-verified ports the signal rules cannot see (deobf/bridge rewrites).
+// Entries must be exact: file + 1-based hunk + script.js evidence. Stale or
+// redundant entries fail the run so this list can never silently inflate coverage.
+const PORTED_PATH = path.join(REPO, 'tools/forgejs/audit-ported-hunks.json');
+const portedEntries = fs.existsSync(PORTED_PATH)
+  ? JSON.parse(fs.readFileSync(PORTED_PATH, 'utf8')).entries : [];
+const portedMap = new Map();
+for (const e of portedEntries) {
+  const key = e.file + '#' + e.hunk;
+  if (portedMap.has(key)) { console.error('audit-ported-hunks: DUPLICATE entry ' + key); process.exitCode = 1; }
+  portedMap.set(key, e);
+}
+const portedUsed = new Set();
+let portedHit = 0;
 let corpus = fs.readFileSync(path.join(REPO, 'script.js'), 'utf8');
 for (const d of ['tools/forgejs/forge', 'tools/forgejs/page']) {
   for (const f of fs.readdirSync(path.join(REPO, d))) if (f.endsWith('.js')) corpus += '\n' + fs.readFileSync(path.join(REPO, d, f), 'utf8');
@@ -65,20 +79,39 @@ function verdict(h) {
 }
 const fam = l => { const p = l.split('/'); return p.length >= 4 ? p[2] : (p[p.length-2] || 'root'); };
 const rows = []; let hunkTot = 0, hunkHit = 0;
+const validKeys = new Set();
 for (const rel of surface) {
   const p = path.join(PATCH_ROOT, rel + '.patch');
   const text = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
   const hs = parse(text);
   if (!hs.length) { rows.push({ rel, status: 'NO-HUNKS', hunks: 0 }); continue; }
-  const vs = hs.map(verdict);
+  const vs = hs.map((h, i) => {
+    validKeys.add(rel + '#' + (i + 1));
+    const v = verdict(h);
+    if (!v.covered) {
+      const key = rel + '#' + (i + 1);
+      const pe = portedMap.get(key);
+      if (pe) { portedUsed.add(key); portedHit++; return { covered: true, why: 'ported: ' + pe.evidence }; }
+    }
+    return v;
+  });
   const covered = vs.filter(v => v.covered).length;
   hunkTot += hs.length; hunkHit += covered;
   rows.push({ rel, status: covered === hs.length ? 'ALL' : covered === 0 ? 'NONE' : 'PART',
     hunks: hs.length, covered, misses: vs.filter(v => !v.covered) });
 }
+for (const key of portedMap.keys()) {
+  if (!validKeys.has(key)) { console.error('audit-ported-hunks: STALE entry (no such file/hunk): ' + key); process.exitCode = 1; }
+  else if (!portedUsed.has(key)) { console.error('audit-ported-hunks: REDUNDANT entry (hunk already signal-covered): ' + key); process.exitCode = 1; }
+}
+if (portedHit) {
+  console.log(`ported-evidence hunks: ${portedHit} (see tools/forgejs/audit-ported-hunks.json)`);
+  for (const e of portedEntries) if (portedUsed.has(e.file + '#' + e.hunk))
+    console.log(`  ${e.file.replace('net/minecraft/', '')} #${e.hunk} [batch${e.batch}] ${e.evidence}`);
+}
 const all = rows.filter(r => r.status === 'ALL'), none = rows.filter(r => r.status === 'NONE'), part = rows.filter(r => r.status === 'PART');
 console.log(`classes: ALL=${all.length} PART=${part.length} NONE=${none.length} / ${rows.length}`);
-console.log(`hunks: ${hunkHit}/${hunkTot} = ${(100*hunkHit/hunkTot).toFixed(1)}%`);
+console.log(`hunks: ${hunkHit}/${hunkTot} = ${(100*hunkHit/hunkTot).toFixed(1)}% (signal ${hunkHit - portedHit} + ported ${portedHit})`);
 console.log(`classes fully evidenced: ${(100*all.length/rows.length).toFixed(1)}%`);
 const openHunks = rows.reduce((a, r) => a + (r.hunks - r.covered), 0);
 console.log(`open hunk count: ${openHunks}`);
