@@ -2002,6 +2002,16 @@ function forgeJsEntityCallSites(text) {
         '            var$5.$sortedNotifList = ju_ArrayList__init_1(0);\n            var$5.$sortedDisplayNotifList = ju_ArrayList__init_1(0);'
     ]]);
 
+    /* The same loadWorld window, one hazard over: runTick's updateController
+     * call is guarded by world !== null only, so a teardown frame that nulls
+     * playerController while the world reference is still set would invoke it
+     * on null (the exact shape of the notification crash, one field over).
+     * The assignment is the sole producer of the slot case 7 consumes. */
+    patch('nmc_Minecraft_runTick', [[
+        '            if (!$this.$isGamePaused0 && $this.$world !== null) {\n                $throwable2 = $this.$playerController;',
+        '            if (!$this.$isGamePaused0 && $this.$world !== null && $this.$playerController !== null) {\n                $throwable2 = $this.$playerController;'
+    ]]);
+
     /* batch12: the three EntityLivingBase leftovers. shouldDismountInWater
      * replaces the riding instanceof check with the Entity hook (default
      * rides exactly the vanilla condition); onEntitySwing runs before the

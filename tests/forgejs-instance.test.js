@@ -441,6 +441,8 @@ group('the real client carries every native call site Forge patches', () => {
     !patched.includes('var$5.$sortedNotifList = null;') &&
     patched.includes('var$5.$sortedNotifList = ju_ArrayList__init_1(0);') &&
     patched.includes('var$5.$sortedDisplayNotifList = ju_ArrayList__init_1(0);'));
+  check('runTick only hands updateController a live playerController',
+    patched.includes('$this.$world !== null && $this.$playerController !== null) {\n                $throwable2 = $this.$playerController;'));
   /* The epilogue that gets spliced in defines the same hook names, so count
    * them on the patched text minus the epilogue: only the native sites. */
   const count = (t, n) => t.split(n).length - 1;
