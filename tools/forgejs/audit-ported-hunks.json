@@ -23,7 +23,13 @@
       "file": "net/minecraft/block/BlockSnow.java",
       "hunk": 3,
       "batch": "18",
-      "evidence": "script.js:2724 nmb_BlockSnow_harvestBlock spawns via super (nmb_Block_harvestBlock); NOTE dependency: h4 quantityDropped still open"
+      "evidence": "script.js:2724 nmb_BlockSnow_harvestBlock spawns via super (nmb_Block_harvestBlock); layers+1 count comes from the epilogue getDropsOverride Snow case"
+    },
+    {
+      "file": "net/minecraft/block/BlockSnow.java",
+      "hunk": 4,
+      "batch": "29",
+      "evidence": "script.js nmb_BlockSnow_quantityDropped return 0 -> 1 (literal Forge hunk4; the updateTick melt-drop removal half was batch18 script.js:2730)"
     },
     {
       "file": "net/minecraft/block/BlockTallGrass.java",
@@ -35,7 +41,7 @@
       "file": "net/minecraft/block/BlockTallGrass.java",
       "hunk": 3,
       "batch": "18",
-      "evidence": "script.js:2690 nmb_BlockTallGrass_getItemDropped returns null (Forge getItemDropped -> null); NOTE dependency: h4 getDrops seed path still missing functionally"
+      "evidence": "script.js:2690 nmb_BlockTallGrass_getItemDropped returns null (Forge getItemDropped -> null); seed roll lives in the epilogue getDropsOverride TallGrass case"
     },
     {
       "file": "net/minecraft/entity/item/EntityItem.java",

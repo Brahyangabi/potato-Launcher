@@ -2200,7 +2200,7 @@ patch('nmep_EntityPlayer_getDisplayName', [
              + '  $ptr = 0;\n'
              + '  if ($rt_resuming()) {\n'
              + '    var $thread = $rt_nativeThread();\n'
-             + '    $ptr = $thread.pop();$state = $thread.pop();$j = $thread.pop();$d13 = $thread.pop();$d11 = $thread.pop();$d23 = $thread.pop();$d22 = $thread.pop();$this = $thread.pop();$pos = $thread.pop();\n'
+             + '    $ptr = $thread.pop();$state = $thread.pop();$j = $thread.pop();$d13 = $thread.pop();$d11 = $thread.pop();$d23 = $thread.pop();$d22 = $thread.pop();$pos = $thread.pop();$this = $thread.pop();\n'
              + '  }\n'
              + '  main: while (true) { switch ($ptr) {\n'
              + '  case 0:\n'
@@ -2299,6 +2299,21 @@ patch('nmep_EntityPlayer_getDisplayName', [
     patch('nmei_EntityMinecartContainer_processInitialInteract', [
         ['        case 0:\n            if ($this.$world0.$isRemote)\n                return 1;',
          '        case 0:\n            $tmp = forgejsEntityBridge()?.onMinecartInteract($this, $player, $stack);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp) {\n                return 1;\n            }\n            if ($this.$world0.$isRemote)\n                return 1;']
+    ]);
+
+    /* batch29: EntityMinecart reconciliation — hunk6 MinecartUpdateEvent at
+     * the onUpdate tail (right after the handleWaterMovement call, per Forge;
+     * the bridge derives the rail position), hunk8 air drag through
+     * $getDragAir in moveDerailedMinecart. The moveMinecartOnRail
+     * resume-frame pop order was fixed above ($pos/$this were swapped
+     * against the push order). */
+    patch('nmei_EntityMinecart_onUpdate', [
+        ['        case 44:\n            nme_Entity_handleWaterMovement($this);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;',
+         '        case 44:\n            nme_Entity_handleWaterMovement($this);\n            if ($rt_suspending()) {\n                break main;\n            }\n            forgejsEntityBridge()?.onMinecartUpdate($this);\n            if ($rt_suspending()) {\n                break main;\n            }\n            return;']
+    ]);
+    patch('nmei_EntityMinecart_moveDerailedMinecart', [
+        ['            if (!$this.$onGround) {\n                $this.$motionX = $this.$motionX * 0.949999988079071;\n                $this.$motionY = $this.$motionY * 0.949999988079071;\n                $this.$motionZ = $this.$motionZ * 0.949999988079071;\n            }',
+         '            if (!$this.$onGround) {\n                $this.$motionX = $this.$motionX * $this.$getDragAir();\n                $this.$motionY = $this.$motionY * $this.$getDragAir();\n                $this.$motionZ = $this.$motionZ * $this.$getDragAir();\n            }']
     ]);
 
     return text;
@@ -2730,6 +2745,14 @@ function forgeJsBlockCallSites(text) {
     patch('nmb_BlockSnow_updateTick', [
         ['        case 3:\n            nmb_Block_dropBlockAsItem($this, $worldIn, $pos, $state, var$5);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $ptr = 4;',
          '        case 3:\n            $ptr = 4;']
+    ]);
+
+    /* batch29: BlockSnow quantityDropped(Random) 0 -> 1 (Forge hunk4); the
+     * layers+1 count itself is the epilogue getDropsOverride Snow case, so
+     * this literal only serves direct quantityDropped callers. */
+    patch('nmb_BlockSnow_quantityDropped', [
+        ['function nmb_BlockSnow_quantityDropped($this, $random) {\n        var $ptr, $tmp;\n        $ptr = 0;\n        if ($rt_resuming()) {\n            var $thread = $rt_nativeThread();\n            $ptr = $thread.pop();$random = $thread.pop();$this = $thread.pop();\n        }\n        main: while (true) { switch ($ptr) {\n        case 0:\n            return 0;',
+         'function nmb_BlockSnow_quantityDropped($this, $random) {\n        var $ptr, $tmp;\n        $ptr = 0;\n        if ($rt_resuming()) {\n            var $thread = $rt_nativeThread();\n            $ptr = $thread.pop();$random = $thread.pop();$this = $thread.pop();\n        }\n        main: while (true) { switch ($ptr) {\n        case 0:\n            return 1;']
     ]);
     patch('nmb_BlockCactus_updateTick', [
         ['        var $blockpos, var$6, $i, $j, $iblockstate, $ptr, $tmp;',

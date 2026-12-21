@@ -3034,6 +3034,45 @@
             return false;
         }
     };
+    /* Forge EntityMinecart.applyEntityCollision (EntityMinecart.java.patch
+     * hunk15): MinecartCollisionEvent posts before the handler short-circuit.
+     * Forge ignores the post result there, so this returns false always. */
+    C.onMinecartCollision = function (minecart, collider) {
+        try {
+            var event = runtime.makeEvent('net.minecraftforge.event.entity.minecart.MinecartCollisionEvent', {
+                entity: minecart, collider: collider
+            });
+            runtime.bus.postFromClient(event);
+        } catch (error) {
+            failure('MinecartCollision', error);
+        }
+        return false;
+    };
+    /* Forge EntityMinecart.onUpdate tail (hunk6): MinecartUpdateEvent carries
+     * the current rail position — cart coords floored, dropped one block when
+     * a rail sits underfoot (Forge getCurrentRailPosition). Not Cancelable. */
+    C.onMinecartUpdate = function (minecart) {
+        try {
+            var world = minecart.$world0;
+            var x = Math.floor(minecart.$posX);
+            var y = Math.floor(minecart.$posY);
+            var z = Math.floor(minecart.$posZ);
+            var below = new nmum_BlockPos();
+            nmum_BlockPos__init_1(below, x, y - 1, z);
+            var onRail = nmb_BlockRailBase_isRailBlock(world, below);
+            if ($rt_suspending()) return false;
+            if (onRail) y = y - 1;
+            var pos = new nmum_BlockPos();
+            nmum_BlockPos__init_1(pos, x, y, z);
+            var event = runtime.makeEvent('net.minecraftforge.event.entity.minecart.MinecartUpdateEvent', {
+                entity: minecart, pos: pos
+            });
+            runtime.bus.postFromClient(event);
+        } catch (error) {
+            failure('MinecartUpdate', error);
+        }
+        return false;
+    };
     C.onBlockBreakEvent = function (world, gameType, player, pos, state) {
         try {
             var held = nme_EntityLivingBase_getHeldItemMainhand(player);
@@ -8090,6 +8129,11 @@
       return nmei_EntityMinecart_getMaximumSpeed(this);
     };
     nmei_EntityMinecart.prototype.$getMaxSpeedAirVertical = function () { return 0; };
+    /* Forge EntityMinecart.getDragAir: instance dragAir over the vanilla air
+     * drag literal; a mod-installed $dragAir field is honored, else default. */
+    nmei_EntityMinecart.prototype.$getDragAir = function () {
+      return typeof this.$dragAir === 'number' ? this.$dragAir : 0.94999998807907104;
+    };
     nmb_BlockRailBase.prototype.$onMinecartPass = function (world, cart, pos) {};
     nmb_Block.prototype.$removedByPlayer = function (state, world, pos, player, willHarvest) {
       if (typeof this.$onBlockHarvested === 'function')
