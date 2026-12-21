@@ -801,6 +801,7 @@
     };
   }
 
+
   if (typeof window === 'undefined') {
     if (typeof self !== 'undefined' && self.__forgejsIntegratedWorker) {
       try {
@@ -811,6 +812,7 @@
         singleplayer(self, serverBridge, true);
       } catch (error) { self.console.error('[forgejs] integrated worker loading failed', error); }
     }
+    installForgeServerShims();
     return;
   }
 
@@ -7647,6 +7649,8 @@
    * the pictures were written into the atlas, and not one face was ever asked about,
    * because the code that asks them was not there. A wrapper is a page-level assignment;
    * there is nothing here that needs the client to have started. */
+
+  function installForgeServerShims() {
   /* Forge's weak-change notifier, installed on the Block prototypes the way
    * the Block patch adds the methods. World.updateComparatorOutputLevel calls
    * $onNeighborChange on every loaded horizontal neighbor and $getWeakChanges
@@ -8229,6 +8233,8 @@
     }}
     $rt_nativeThread().push($this, $world, $pos, $neighbor, $state, $state2, $ptr);
   };
+  }
+  installForgeServerShims();
 
   if (C.only('ctm')) { try { installCtm(); } catch (e4) { /* reported below */ } }
 
