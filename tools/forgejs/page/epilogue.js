@@ -956,9 +956,21 @@
   };
   /* Forge Block.isReplaceableOreGen — the default target test (a matcher
    * against the position's state) that ore generators consult; mods override
-   * it per block to widen or narrow what their ores replace. */
+   * it per block to widen or narrow what their ores replace.
+   * Dispatch keys are numbered per interface in this payload: guava Predicate
+   * lands as $apply2 (BlockMatcher's metadata registers "$apply2"), Function
+   * as $apply, juf Predicate as $test — so try the signature's key first
+   * instead of assuming one name, and let an unrecognised shape read as
+   * no-match rather than throw (crash: "$target.$apply is not a function"
+   * out of BiomeHills.decorate during chunk populate). */
   nmb_Block.prototype.$isReplaceableOreGen = function ($state, $world, $pos, $target) {
-    return !!($target && $target.$apply($state));
+    if ($target == null) return false;
+    if (typeof $target === 'function') return !!$target($state);
+    var $fn = typeof $target.$apply2 === 'function' ? $target.$apply2
+            : typeof $target.$apply === 'function' ? $target.$apply
+            : typeof $target.$test === 'function' ? $target.$test
+            : null;
+    return $fn ? !!$fn.call($target, $state) : false;
   };
   /* Forge WorldBorder.removeListener — WorldServerMulti.saveLevel already
    * unlinks its border listener inline (the client lacked this method);

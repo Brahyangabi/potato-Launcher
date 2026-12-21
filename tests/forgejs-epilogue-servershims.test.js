@@ -149,6 +149,46 @@ check('worker window check follows the region', windowCheck > regionEnd, 'window
     canBeRidden !== undefined && !/nmei_EntityMinecart_getType\(this\)/.test(body));
 }
 
+/* ---------- 5: crash-7 isReplaceableOreGen dispatches the payload's keys ---------- */
+
+/* The default target test used $apply, but this payload numbers interface
+ * dispatch keys per interface: guava Predicate is $apply2 (BlockMatcher's
+ * metadata registers "$apply2"), Function $apply, juf Predicate $test.
+ * Executing the extracted function against each shape pins the dispatch —
+ * the old body threw "$target.$apply is not a function" on a BlockMatcher. */
+{
+  const src = epilogue.match(/nmb_Block\.prototype\.\$isReplaceableOreGen = (function \([^)]*\) \{[\s\S]*?\n  \});/);
+  check('isReplaceableOreGen source is extractable', !!src);
+  if (src) {
+    const fn = eval('(' + src[1] + ')');
+    const call = (target, state) => {
+      try { return fn(state === undefined ? { $block: 'STATE' } : state, null, null, target); }
+      catch (e) { return 'THREW: ' + e.message; }
+    };
+    const applyMatch = payload.match(/function nmbsp_BlockMatcher_apply\(\$this, var\$1\) \{[^}]*\}/);
+    check('payload BlockMatcher.apply is extractable', !!applyMatch);
+    if (applyMatch) {
+      const apply = eval('(' + applyMatch[0].replace('function nmbsp_BlockMatcher_apply', 'function') + ')');
+      const stoneBlock = { $id: 'stone' };
+      const state = { $block: stoneBlock };
+      const matcher = { $block12: stoneBlock };
+      // exactly what $rt_wrapFunction1 builds and $rt_metadata installs
+      matcher.$apply2 = function (s) { return apply(this, s); };
+      const hit = call(matcher, state);
+      check('BlockMatcher-shaped target matches its block', hit === true, String(hit));
+      matcher.$block12 = { $id: 'other' };
+      const miss = call(matcher, state);
+      check('BlockMatcher-shaped target rejects other blocks', miss === false, String(miss));
+    }
+    check('Function-keyed target ($apply) dispatches', call({ $apply: () => 1 }) === true);
+    check('juf-keyed target ($test) dispatches', call({ $test: () => 1 }) === true);
+    check('raw function target dispatches', call(() => 1) === true);
+    check('null target reads false', call(null) === false);
+    const unknown = call({});
+    check('unknown-shape target reads false without throwing', unknown === false, String(unknown));
+  }
+}
+
 /* ---------- result ---------- */
 
 if (failures.length) {
