@@ -822,6 +822,12 @@
    * block's isFullyOpaque, so mods that override either hook get their
    * verdict where vanilla would have used the plain opacity test. */
   nmb_Block.prototype.$isSideSolid = function ($base_state, $world, $pos, $side) {
+    /* Payload-style bodies name the receiver $this; this is a prototype
+     * method, so the receiver is only reachable as this. Bind it before the
+     * first branch or the slab / farmland / stairs / snow / hopper paths die
+     * with "$this is not defined" the first time a mod (or the vanilla
+     * spawn hook) asks whether a side is solid. */
+    var $this = this;
     if (nmbs_BlockStateContainer$StateImplementation_isFullyOpaque($base_state) && $side === nmu_EnumFacing_UP) {
       return true;
     }
@@ -1353,6 +1359,7 @@
   nmb_BlockRedstoneComparator.prototype.$getWeakChanges = function ($world, $pos) { return true; };
   nmb_BlockRedstoneComparator.prototype.$onNeighborChange = function ($world, $pos, $neighbor) {
     var $ptr, $tmp, $state, $state2;
+    var $this = this;
     $ptr = 0;
     if ($rt_resuming()) {
       var $thread = $rt_nativeThread();
