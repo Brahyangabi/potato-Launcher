@@ -216,6 +216,36 @@ catch (e) { check('stream cannot be reused', e.$throwable === 'java.lang.Illegal
     runtime.invoke({ kind: 'invokestatic', owner: 'java.lang.Double', name: 'parseDouble',
       desc: '(Ljava/lang/String;)D', args: [' 0.4 '] }) === 0.4);
 
+  /* ---------- a boxed `Character`: the one box a config or tooltip map makes ----------
+   * `Character.valueOf(char)` is how a mod autoboxes a `char` — DurabilityTooltip's
+   * config maps and GUI code box a keystroke with it — and the box has to behave like
+   * java's: `toString()` is the character, not the digits of its code, while the
+   * numeric methods (`charValue`, `intValue`, `hashCode`) are that code. */
+  const charValueOf = runtime.invoke({ kind: 'invokestatic', owner: 'java.lang.Character',
+    name: 'valueOf', desc: '(C)Ljava/lang/Character;', args: ['a'.charCodeAt(0)] });
+  check('Character.valueOf(C) boxes the code unit', charValueOf === 97, JSON.stringify(charValueOf));
+  check('Character.valueOf(String) reads the first character and refuses an empty string', (() => {
+    const boxedB = runtime.invoke({ kind: 'invokestatic', owner: 'java.lang.Character', name: 'valueOf',
+      desc: '(Ljava/lang/String;)Ljava/lang/Character;', args: ['B'] });
+    let emptyThrew = false;
+    try { runtime.invoke({ kind: 'invokestatic', owner: 'java.lang.Character', name: 'valueOf',
+      desc: '(Ljava/lang/String;)Ljava/lang/Character;', args: [''] }); } catch (e) { emptyThrew = true; }
+    return boxedB === 66 && emptyThrew;
+  })());
+  const boxedCharCall = (name, desc, receiver) => runtime.invoke({ kind: 'invokevirtual',
+    owner: 'java.lang.Character', name, desc, args: name === 'equals' ? [98] : name === 'compareTo' ? [98] : [],
+    receiver });
+  check('a boxed Character answers its character as text',
+    boxedCharCall('toString', '()Ljava/lang/String;', charValueOf) === 'a');
+  check('and its code for the numeric methods',
+    boxedCharCall('charValue', '()C', charValueOf) === 97
+    && boxedCharCall('hashCode', '()I', charValueOf) === 97);
+  check('a boxed Character compares equal to its own code and orders against another',
+    runtime.invoke({ kind: 'invokevirtual', owner: 'java.lang.Character', name: 'equals',
+      desc: '(Ljava/lang/Object;)Z', args: [97], receiver: charValueOf }) === true
+    && boxedCharCall('equals', '(Ljava/lang/Object;)Z', charValueOf) === false
+    && boxedCharCall('compareTo', '(Ljava/lang/Character;)I', charValueOf) < 0);
+
   /* a `char[]` chunk and a `char` both mean characters, not their codes */
   const sbHolder = { $new: 'java.lang.StringBuilder' };
   runtime.construct(sbHolder, 'java.lang.StringBuilder', '', []);

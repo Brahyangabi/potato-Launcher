@@ -2430,12 +2430,38 @@ function createRuntime(opts = {}) {
       return JDK_COLLECTIONS.BOOLEAN_METHODS[spec.name](receiver, ...args);
     }
 
+    /* a boxed `Character`: a code unit like every other boxed primitive is a
+     * number here, but its text and hash are the character, not the digits of
+     * its code — `Character.valueOf('a').toString()` is "a" in java. Three shapes
+     * reach here: a plain code (`Character.valueOf`), a `Number` marked `$char`
+     * (fastutil's char keys), and the interpreter's tagged `{ $char, code }`. */
+    const charUnit = value => {
+      if (typeof value === 'number') return value & 0xffff;
+      if (value instanceof Number) return Number(value) & 0xffff;
+      if (value && value.$char === true && typeof value.code === 'number') return value.code & 0xffff;
+      return null;
+    };
+    const charReceiver = spec.kind !== 'invokestatic' ? charUnit(receiver) : null;
+    if (charReceiver !== null && owner === 'java.lang.Character') {
+      if (spec.name === 'charValue' || spec.name === 'intValue') return charReceiver;
+      if (spec.name === 'toString' && spec.desc === '()Ljava/lang/String;') return String.fromCharCode(charReceiver);
+      if (spec.name === 'hashCode' && spec.desc === '()I') return charReceiver;
+      if (spec.name === 'equals' && spec.desc === '(Ljava/lang/Object;)Z') {
+        const other = charUnit(args[0]);
+        return other !== null && other === charReceiver;
+      }
+      if (spec.name === 'compareTo' && spec.desc === '(Ljava/lang/Character;)I') {
+        const other = charUnit(args[0]);
+        return charReceiver - (other === null ? 0 : other);
+      }
+    }
+
     /* a boxed primitive: `((Short) entry).shortValue()` is arithmetic on a JS
      * number, and the declared owner (`Number`, `Integer`, `Character`) does not
      * change which conversion it is */
-    if (spec.kind !== 'invokestatic' && typeof receiver === 'number'
+    if (spec.kind !== 'invokestatic' && (typeof receiver === 'number' || receiver instanceof Number)
       && own(JDK_COLLECTIONS.NUMBER_METHODS, spec.name)) {
-      return JDK_COLLECTIONS.NUMBER_METHODS[spec.name](receiver, ...args);
+      return JDK_COLLECTIONS.NUMBER_METHODS[spec.name](typeof receiver === 'number' ? receiver : Number(receiver), ...args);
     }
 
     /* a throwable the mod built or caught: its message and cause are data the mod

@@ -1050,6 +1050,17 @@ const STATIC_METHODS = {
     exit: () => { /* a mod does not get to stop the launcher */ }
   },
   'java.lang.Character': {
+    /* the autoboxer: a boxed `Character` is its code unit here, like every other
+     * boxed primitive is a number — `Character.valueOf('a')` is how a mod
+     * validates or maps a `char` option in its config */
+    'valueOf(C)Ljava/lang/Character;': c => (Number(c) & 0xffff),
+    'valueOf(Ljava/lang/String;)Ljava/lang/Character;': text => {
+      if (text == null) throw new JavaThrowable('java.lang.NullPointerException');
+      const value = String(text);
+      if (value.length === 0) throw new JavaThrowable('java.lang.NumberFormatException', 'Can\'t convert string "" to char');
+      return value.charCodeAt(0) & 0xffff;
+    },
+    charCount: code => (Number(code) >= 0x10000 ? 2 : 1),
     /* `Character.getType` answers the java category, and a tokenizer compares it
      * with the constants below to decide what may appear in a bare identifier */
     getType: c => {
