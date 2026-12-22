@@ -187,6 +187,24 @@ const ARTIFACT_VERSION = VERSION.PREFIX + 'ArtifactVersion';
 const COMPARATOR = 'java.util.Comparator';
 const EXTRA_TYPES = new Set([eventContracts.CANCELABLE, ARTIFACT_VERSION, LOADER_TYPES.TELEPORTER, LOADER_TYPES.CONTEXT, LOADER_TYPES.SHORT_NAME,
   LOADER_TYPES.JSON, ...Object.keys(PARENTS).filter(name => name.startsWith('net.minecraftforge.'))]);
+/* ConfigLib is a library mod a jar links against, not Forge: its static block
+ * asks for a builder and reads every value back through `Supplier.get`. The
+ * builder answers with the value the jar passed to `define` — the mod's own
+ * default — which is the truth until a real config file says otherwise. */
+function configLibSupplier(value) {
+  return { get() { return value; } };
+}
+function configLibBuilder() {
+  const builder = {
+    push() { return builder; },
+    pop() { return builder; },
+    build() { return builder; },
+    dontSync() { return builder; },
+    comment() { return builder; },
+    define(name, value) { return configLibSupplier(value); }
+  };
+  return builder;
+}
 const CLASSES = {
   [ENERGY_STORAGE]: EnergyStorage,
   ...Object.fromEntries(Object.entries(VERSION.classes).map(([name, type]) => [VERSION.PREFIX + name, type])),
@@ -196,7 +214,10 @@ const CLASSES = {
   'net.minecraftforge.fml.common.eventhandler.EventBus': EventBus,
   'net.minecraftforge.fml.common.network.NetworkRegistry$TargetPoint': TargetPoint,
   'net.minecraftforge.fml.common.network.simpleimpl.SimpleNetworkWrapper': SimpleNetworkWrapper,
-  'net.minecraft.util.ResourceLocation': MINECRAFT.ResourceLocation
+  'net.minecraft.util.ResourceLocation': MINECRAFT.ResourceLocation,
+  'com.supermartijn642.configlib.api.ConfigBuilders': {
+    newTomlConfig() { return configLibBuilder(); }
+  }
 };
 
 /* A mod logs, and log4j is what Forge gives it. The logger is a real object with
@@ -2098,6 +2119,26 @@ function createRuntime(opts = {}) {
 
   const exitGuard = new hostedServices.fmlSecurityManager.FMLSecurityManager();
   const javaRuntime = Object.freeze({ $javaClass: 'java.lang.Runtime' });
+  /* The rest of `java.util.List` on the client's own ArrayList. A jar that holds
+   * one walks it with `size`/`indexOf`/`remove` the moment a tooltip or a recipe
+   * runs, and `indexOf` compares text across representations: the client's own
+   * strings and the ones a listener passes are not always the same value. */
+  const listText = value => {
+    if (typeof value === 'string') return value;
+    if (value == null) return null;
+    if (typeof value.$toString === 'function') {
+      const text = value.$toString();
+      return typeof text === 'string' ? text : String(text);
+    }
+    return String(value);
+  };
+  const nativeListIndexOf = (list, value) => {
+    const want = listText(value);
+    const size = list.$size();
+    for (let i = 0; i < size; i++) if (listText(list.$get2(i)) === want) return i;
+    return -1;
+  };
+
   function invoke(spec) {
     /* a class file spells a class with slashes; every table here is dotted, and a
      * jar's call reaching the runtime undotted used to miss tables it was in */
@@ -3256,8 +3297,10 @@ function createRuntime(opts = {}) {
       if (method) return method(...args);
     }
 
+    /* `Arrays.stream` a jar calls with its own array type (`String[]` for a
+     * blacklist split), not only `Object[]` — the stream reads `.data` either way. */
     if (owner === 'java.util.Arrays' && spec.kind === 'invokestatic' && spec.name === 'stream' &&
-        spec.desc === '([Ljava/lang/Object;)Ljava/util/stream/Stream;') return javaLang.streamOf(args[0]);
+        spec.desc.startsWith('([') && spec.desc.endsWith(')Ljava/util/stream/Stream;')) return javaLang.streamOf(args[0]);
     if (owner === 'java.util.stream.Collectors' && spec.kind === 'invokestatic' && spec.name === 'toList' &&
         spec.desc === '()Ljava/util/stream/Collector;') return { $collect: items => new JavaList([...items]) };
     if (owner === 'java.util.stream.Collectors' && spec.kind === 'invokestatic' && spec.desc.endsWith(')Ljava/util/stream/Collector;')) {
@@ -3295,6 +3338,39 @@ function createRuntime(opts = {}) {
     if (receiver instanceof JavaList && spec.kind !== 'invokestatic') {
       if (spec.name === 'add' && spec.desc === '(ILjava/lang/Object;)V') return receiver.addAt(...args);
       if (spec.name === 'remove' && spec.desc === '(I)Ljava/lang/Object;') return receiver.removeAt(args[0]);
+    }
+    /* The native list a tooltip, an inventory or a recipe hands a jar: the rest of
+     * List's surface, answered on the client's own object the way add/get/clear
+     * already are. The `$size` marker keeps hosted lists on their own path. */
+    if (spec.kind !== 'invokestatic' && receiver && typeof receiver.$size === 'function' &&
+        (owner === 'java.util.List' || owner === 'java.util.Collection')) {
+      const desc = spec.desc;
+      if (spec.name === 'size' && desc === '()I') return receiver.$size();
+      if (spec.name === 'isEmpty' && desc === '()Z') {
+        return !!(typeof receiver.$isEmpty === 'function' ? receiver.$isEmpty() : receiver.$size() === 0);
+      }
+      if (spec.name === 'set' && desc === '(ILjava/lang/Object;)Ljava/lang/Object;' && typeof receiver.$set === 'function') {
+        return receiver.$set(args[0], args[1]);
+      }
+      if (spec.name === 'indexOf' && desc === '(Ljava/lang/Object;)I' && typeof receiver.$get2 === 'function') {
+        return nativeListIndexOf(receiver, args[0]);
+      }
+      if (spec.name === 'contains' && desc === '(Ljava/lang/Object;)Z' && typeof receiver.$get2 === 'function') {
+        return nativeListIndexOf(receiver, args[0]) >= 0;
+      }
+      if (spec.name === 'remove' && desc === '(I)Ljava/lang/Object;' && typeof receiver.$remove0 === 'function') {
+        return receiver.$remove0(args[0]);
+      }
+      if (spec.name === 'remove' && desc === '(Ljava/lang/Object;)Z' && typeof receiver.$remove0 === 'function') {
+        const at = typeof receiver.$get2 === 'function' ? nativeListIndexOf(receiver, args[0]) : -1;
+        if (at < 0) return false;
+        receiver.$remove0(at);
+        return true;
+      }
+      if (spec.name === 'add' && desc === '(ILjava/lang/Object;)V' && typeof receiver.$add3 === 'function') {
+        receiver.$add3(args[0], args[1]);
+        return undefined;
+      }
     }
 
     /* Forge's keybind registry, in every spelling a 1.12.2-era jar may have been

@@ -4789,6 +4789,27 @@
         return undefined;
       }
     };
+    /* ItemTooltipEvent — Forge fires it while ItemStack.getTooltip builds the
+     * lines; this port posts it at the draw seam with the same stack and lines,
+     * so a LOW-priority listener edits what is about to be drawn. The flag is the
+     * client's own enum: isAdvanced is the instance method behind the SRG name a
+     * jar calls, so the constants have to be real enum objects. */
+    C.postItemTooltip = function (stack, lines, screen) {
+      if (!stack || !lines) return false;
+      var mc = screen && screen.$mc1;
+      var player = mc && mc.$player;
+      if (!player) return false;
+      var advanced = false;
+      try {
+        if (typeof nmcu_ITooltipFlag$TooltipFlags_$callClinit === 'function') nmcu_ITooltipFlag$TooltipFlags_$callClinit();
+        advanced = !!(mc.$gameSettings && mc.$gameSettings.$advancedItemTooltips);
+      } catch (e) { return false; }
+      var flags = advanced ? nmcu_ITooltipFlag$TooltipFlags_ADVANCED : nmcu_ITooltipFlag$TooltipFlags_NORMAL;
+      if (!flags) return false;
+      var fields = { itemStack: stack, entity: player, toolTip: lines, flags: flags };
+      var event = runtime.makeEvent('net.minecraftforge.event.entity.player.ItemTooltipEvent', fields);
+      return post('ItemTooltipEvent', fields, event);
+    };
     C.beforeGuiShow = function (game, screen) {
       var event;
       try {
@@ -5500,7 +5521,8 @@
   }
 
   C.tooltipState = function () {
-    return { posts: tooltip.posts, drawn: tooltip.drawn, error: tooltip.error, hooked: tooltip.hooked, since: tooltip.since };
+    return { posts: tooltip.posts, drawn: tooltip.drawn, error: tooltip.error, hooked: tooltip.hooked,
+      since: tooltip.since, changed: tooltip.changed };
   };
 
   /** Match this client's drawHoveringText box, not the cursor that requested it. */
@@ -5519,6 +5541,21 @@
     if (x + width > screen.$width7) x -= 28 + width;
     if (y + height + 6 > screen.$height10) y = screen.$height10 - height - 6;
     return { x: x, y: y, width: width, height: height, font: font };
+  }
+
+  /* What the lines said before and after a listener ran: size alone misses a
+   * replaced line, and the report must not claim a mod drew something it did not. */
+  function tooltipDigest(lines) {
+    var size = lines && typeof lines.$size === 'function' ? lines.$size() : 0;
+    var parts = [];
+    for (var i = 0; i < size; i++) {
+      var value = lines.$get2(i);
+      if (typeof value === 'string') parts.push(value);
+      else if (value == null) parts.push('');
+      else if (typeof value.$toString === 'function') parts.push(String(value.$toString()));
+      else parts.push(String(value));
+    }
+    return size + '|' + parts.join('|');
   }
 
   C.hookTooltip = function () {
@@ -5558,11 +5595,28 @@
       return function ($this, $lines, $x, $y) {
         var thread = $rt_nativeThread();
         var args = $rt_resuming() ? thread.pop() : [$this, $lines, $x, $y];
+        /* Forge fires ItemTooltipEvent while the stack's lines are built; this
+         * path has them by the time the box draws, so the event goes out here —
+         * before the draw, so a listener's lines are the ones drawn. */
+        tooltip.changed = false;
+        if (!$rt_resuming() && tooltip.stack && typeof C.postItemTooltip === 'function') {
+          try {
+            var before = tooltipDigest(args[1]);
+            C.withoutFrameBudget(function () {
+              C.postItemTooltip(tooltip.stack, args[1], args[0]);
+            });
+            tooltip.changed = tooltipDigest(args[1]) !== before;
+          } catch (e) {
+            tooltip.error = 'item tooltip: ' + (e && e.message ? e.message : String(e));
+            if (window.console) window.console.warn('[forgejs] ' + tooltip.error);
+          }
+          if ($rt_suspending()) { thread.push(args); return; }
+        }
         var out = original($this, $lines, $x, $y);
         if ($rt_suspending()) { thread.push(args); return out; }
         if (!tooltip.stack) return out;
         try {
-          var box = tooltipBox.apply(null, args);
+          var box = C.withoutFrameBudget(function () { return tooltipBox.apply(null, args); });
           if (!box) return out;
           tooltip.drawn++;
           if (typeof window.forgejsRenderTooltip === 'function') {

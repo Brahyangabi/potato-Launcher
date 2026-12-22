@@ -353,6 +353,30 @@ const waitFor = async (predicate, ms) => {
         const tickables = jeiTextures ? bridge.lookup('ju_ArrayList_size')(jeiTextures.$listTickables) : 0;
         console.log(JSON.stringify({ stage:R.stage, error:R.error, mod:result, nativeTickableTextures:tickables,
             recentCalls:sb.__forgejsJarModule?.calls.slice(-8), wanted:R.wanted?.slice(0,8), log:R.log?.slice(-12) },null,2));
+        /* JEI ships lang files, so the page's jar-language pass runs for it: the
+         * LanguageMap read has to be wrapped, and a key the jar holds has to
+         * answer without the native map (this probe passes a null receiver,
+         * which the native read would not survive). AppleSkin carries no lang
+         * files, so the pass never runs there and neither does this. The jei
+         * branch returns before the summary, so these two are reported here. */
+        const langFailures = failures.length;
+        check('the page wrapped the language read for the jar keys',
+            !!(bridge.wrapped && bridge.wrapped['nmutt_LanguageMap_tryTranslateKey']),
+            String(Object.keys(bridge.wrapped || {}).join(',')));
+        const tryKey = bridge.lookup('nmutt_LanguageMap_tryTranslateKey');
+        let jarAnswer = null, jarAnswerError = null;
+        try {
+            jarAnswer = typeof tryKey === 'function' ? tryKey(null, 'jei.tooltip.show.recipes') : 'missing';
+        } catch (error) { jarAnswerError = String(error); }
+        check('a key the jar holds answers from the jar',
+            jarAnswer !== null && jarAnswer !== 'missing' && jarAnswerError === null,
+            jarAnswerError || (jarAnswer && jarAnswer.$characters
+                ? String.fromCharCode.apply(null, jarAnswer.$characters.data)
+                : String(jarAnswer)));
+        if (failures.length > langFailures) {
+            failures.slice(langFailures).forEach(f => console.error('  FAIL ' + f));
+            process.exitCode = 1;
+        }
         if (jeiThroughInit) {
             if (loadError || !result?.completedPhases?.includes('preInit') || !result.completedPhases.includes('init') || tickables < 1) {
                 console.error('JEI initialization or native tickable-texture registration did not complete.');

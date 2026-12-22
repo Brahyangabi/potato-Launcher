@@ -380,6 +380,11 @@ function createJavaLang(opts = {}) {
             for (const value of upstream()) yield fn('Function', 'apply', 'Ljava/lang/Object;', mapper, value);
           });
         },
+        forEach(action) {
+          notNull(action);
+          const upstream = take();
+          for (const value of upstream()) fn('Consumer', 'accept', 'V', action, value);
+        },
         distinct() {
           const upstream = take();
           return stage(function* () {

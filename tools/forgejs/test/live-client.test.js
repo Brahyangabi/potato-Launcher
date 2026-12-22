@@ -102,7 +102,11 @@ function globals(overrides) {
 function decodeClient() {
     const html = fs.readFileSync(PAGE, 'utf8');
 
-    const decoder = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
+    /* The closing tag has to be searched from the opening one: the page ships a
+     * `<script src=...></script>` in its head, and its `</script>` sits before the
+     * inline decoder this slice is after. */
+    const decoderAt = html.indexOf('<script>');
+    const decoder = html.slice(decoderAt + 8, html.indexOf('</script>', decoderAt));
     const at = html.indexOf('id="eagler-js-0"');
     const from = html.indexOf('>', at) + 1;
     const payload = html.slice(from, html.indexOf('</script>', from));
@@ -246,11 +250,16 @@ const probe = `
     R.label = String.fromCharCode.apply(null, mine.$displayString.$characters.data);
     R.pos = [mine.$xPosition2, mine.$yPosition, mine.$width19, mine.$height21];
     R.icons = [!!mine.$leftIcon, !!mine.$rightIcon];
-    /* exactly what GuiScreen.mouseClicked does after playPressSound */
+    /* exactly what GuiScreen.mouseClicked does after playPressSound. The real
+     * openModsScreen needs the page bundle's ForgeJS modules, which this harness
+     * does not load — record that the click reached it, then restore it. */
+    var realOpenModsScreen = window.forgejsClient.openModsScreen;
+    window.forgejsClient.openModsScreen = function (screenArg) { R.openModsScreen = screenArg === sc; return true; };
     sc.$actionPerformed(mine);
+    window.forgejsClient.openModsScreen = realOpenModsScreen;
     R.afterLabel = String.fromCharCode.apply(null, mine.$displayString.$characters.data);
     R.stateAfter = JSON.parse(JSON.stringify(window.forgejsBridge.state));
-    R.menuOpened = !!(window.forgejsUI && window.forgejsUI.isOpen && window.forgejsUI.isOpen());
+    R.menuOpened = R.openModsScreen === true;
     /* a click on somebody else's button is only checked here for "it was not
      * swallowed": the client's own handler for Invite asks whether the browser
      * has WebRTC, which this sandbox does not have to answer */
@@ -374,6 +383,30 @@ const probe = `
   R.itemTooltip = postings;
   R.tooltipAfterItem = window.forgejsClient.tooltipState();
 
+  /* The ItemTooltipEvent seam: a listener's lines have to be on the list before
+   * the client draws, and the report has to be able to tell that they are. The
+   * real postItemTooltip lives in installForgeGuiEvents, which this harness does
+   * not run — stand in for it so the wrapper's order and digest are exercised. */
+  var postings2 = [];
+  var draws2 = [];
+  globalThis.forgejsRenderTooltip = function (item, text, x, y, width, height, font) {
+    postings2.push({ lines: text === lines, box: [x, y, width, height], draws: draws2.slice() });
+  };
+  window.forgejsClient.postItemTooltip = function (stackArg, linesArg, screenArg) {
+    R.postSawStack = stackArg === stack;
+    R.postSawLines = linesArg === lines;
+    R.postSawScreen = screenArg === tg;
+    linesArg.$add3(linesArg.$size(), $rt_str('Durability: 30 / 100'));
+    return true;
+  };
+  nmcg_FontRenderer_getStringWidth = function () { return 20; };
+  nmcg_FontRenderer_drawStringWithShadow = function (font, line, x, y) { draws2.push([x, y]); };
+  tg.$renderToolTip(stack, 92, 68);
+  R.postChange = window.forgejsClient.tooltipState().changed;
+  R.postDrawn = postings2;
+  R.postDrawCount = draws2.length;
+  delete window.forgejsClient.postItemTooltip;
+
   globalThis.__R = R;
 } catch (e) { globalThis.__R = { err: e.message, stack: (e.stack || '').split(String.fromCharCode(10)).slice(0, 12) }; }
 `;
@@ -452,6 +485,12 @@ check('the item tooltip event reports the actual font and clamped text box after
     && JSON.stringify(R.itemTooltip[0].box) === JSON.stringify([46, 49, 30, 20])
     && JSON.stringify(R.itemTooltip[0].draws) === JSON.stringify([[46, 49], [46, 61]])
     && R.tooltipAfterItem.posts === 1, JSON.stringify(R.itemTooltip));
+check('the ItemTooltipEvent seam runs before the draw and reports the change',
+    R.postSawStack === true && R.postSawLines === true && R.postSawScreen === true
+    && R.postChange === true && R.postDrawCount === 3
+    && R.postDrawn && R.postDrawn.length === 1 && R.postDrawn[0].lines === true
+    && R.postDrawn[0].box[3] === 30,
+    JSON.stringify([R.postSawStack, R.postSawLines, R.postChange, R.postDrawCount, R.postDrawn]));
 check('the frame report records what a handler draws, in the client\'s terms',
     /wrapped/.test(String(R.drawTraceHook))
     && R.traced && R.traced.length === 1
