@@ -170,11 +170,53 @@ class SimpleNetworkWrapper {
 
 /** `NetworkRegistry.INSTANCE` */
 class NetworkRegistry {
-  constructor(sendToPlayer, sendToServer, broadcast) {
+  constructor(sendToPlayer, sendToServer, broadcast, resolveContainer) {
     this.channels = new Map();
     this.sendToPlayer = sendToPlayer;
     this.sendToServer = sendToServer;
     this.broadcast = broadcast;
+    /* mod object (or container) -> ModContainer, supplied by the runtime that
+     * owns the loader's container maps. Forge resolves through
+     * FMLCommonHandler.findContainerFor the same way. */
+    this.resolveContainer = resolveContainer || (mod => typeof mod === 'string' ? mod : null);
+    this.serverGuiHandlers = new Map();
+    this.clientGuiHandlers = new Map();
+  }
+
+  containerFor(mod) {
+    if (mod && typeof mod.modid === 'string') return mod;
+    return this.resolveContainer(mod);
+  }
+
+  /** Forge: NetworkRegistry.INSTANCE.registerGuiHandler(Object mod, IGuiHandler handler).
+   * Forge stores the handler in both maps at once, keyed by the mod's container;
+   * a mod that registers with no container behind it hits Forge's own
+   * construction-phase rejection. */
+  registerGuiHandler(mod, handler) {
+    const mc = this.containerFor(mod);
+    if (!mc) {
+      throw new Error('Invalid attempt to create a GUI during mod construction. Use an EventHandler instead');
+    }
+    this.serverGuiHandlers.set(mc.modid, handler);
+    this.clientGuiHandlers.set(mc.modid, handler);
+  }
+
+  /** Forge getRemoteGuiContainer: the server element for a registered handler,
+   * null when the mod registered none (Forge's null-handler path). */
+  getRemoteGuiContainer(mc, player, modGuiId, world, x, y, z) {
+    const id = typeof mc === 'string' ? mc : mc && mc.modid;
+    const handler = id == null ? null : this.serverGuiHandlers.get(id);
+    if (!handler) return null;
+    return handler.getServerGuiElement(modGuiId, player, world, x, y, z) ?? null;
+  }
+
+  /** Forge getLocalGuiContainer: the client element (the GuiScreen or the
+   * client Container the screen wraps). */
+  getLocalGuiContainer(mc, player, modGuiId, world, x, y, z) {
+    const id = typeof mc === 'string' ? mc : mc && mc.modid;
+    const handler = id == null ? null : this.clientGuiHandlers.get(id);
+    if (!handler) return null;
+    return handler.getClientGuiElement(modGuiId, player, world, x, y, z) ?? null;
   }
 
   newSimpleChannel(name) {
