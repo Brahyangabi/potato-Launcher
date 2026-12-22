@@ -552,11 +552,27 @@ function forgeJsWorldCallSites(text) {
         ['        case 6:\n            $tmp = nmw_World_checkNoEntityCollision($this, $axisalignedbb, $p_190527_5_);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $p_190527_3_ = $tmp;\n            if (!$p_190527_3_)\n                return 0;\n            $ptr = 4;\n            continue main;',
          '        case 6:\n            var $againstPos = nmum_BlockPos_offset($p_190527_2_, nmu_EnumFacing_getOpposite($p_190527_4_));\n            if ($rt_suspending()) {\n                break main;\n            }\n            var $against = nmw_World_getBlockState($this, $againstPos);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if (!($p_190527_5_ instanceof nmep_EntityPlayer) && ' + bridge + '?.onBlockPlace($this, $p_190527_5_, $p_190527_2_, $p_190527_1_.$defaultBlockState, $p_190527_4_, $against)) return 0;\n            $ptr = 9;\n            continue main;\n        case 9:\n            $tmp = nmw_World_checkNoEntityCollision0($this, $axisalignedbb);\n            if ($rt_suspending()) {\n                break main;\n            }\n            $p_190527_3_ = $tmp;\n            if (!$p_190527_3_)\n                return 0;\n            $ptr = 4;\n            continue main;'],
     ]);
+    /* GetCollisionBoxesEvent inside func_191504_a. Two null-bridge contracts
+     * (the integrated-server worker never installs world events, so
+     * forgejsWorldBridge() is null there and `bridge?.hook()` yields
+     * undefined):
+     *  - the section-entry early-out must return 1 when the list is NOT
+     *    empty — gatherCollisionBoxes answers isEmpty, so the guard reads
+     *    `if (!$empty)` (the original `if ($empty)` claimed "collides"
+     *    whenever the list was empty — inverted);
+     *  - case 13 is the per-block emptiness check feeding `if (!$flag5)
+     *    return 1`. With a null bridge the optional chain left $tmp
+     *    undefined, which read as "not empty" and made
+     *    collidesWithAnyBlock() return true for EVERY call. Only the server
+     *    realm runs Entity.pushOutOfBlocks, so that turned into an
+     *    every-tick ±(0.1..0.3) motion nudge plus noClip per item — the
+     *    perpetual item-glitch energy source. Fall back to the vanilla
+     *    isEmpty when the bridge is absent. */
     patch('nmw_World_func_191504_a', [
         ['            $blockpos$pooledmutableblockpos = nmum_BlockPos__init_();',
-         '            $blockpos$pooledmutableblockpos = nmum_BlockPos__init_();\n            if ($p_191504_3_) {\n                var $empty = ' + bridge + '?.gatherCollisionBoxes($this, $p_191504_1_, $p_191504_2_, $p_191504_4_);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($empty) return 1;\n            }', 3],
+         '            $blockpos$pooledmutableblockpos = nmum_BlockPos__init_();\n            if ($p_191504_3_) {\n                var $empty = ' + bridge + '?.gatherCollisionBoxes($this, $p_191504_1_, $p_191504_2_, $p_191504_4_);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if (!$empty) return 1;\n            }', 3],
         ['        case 13:\n            $tmp = ju_AbstractCollection_isEmpty($p_191504_4_);',
-         '        case 13:\n            $tmp = ' + bridge + '?.gatherCollisionBoxes($this, $p_191504_1_, $p_191504_2_, $p_191504_4_);']
+         '        case 13:\n            $tmp = ' + bridge + '?.gatherCollisionBoxes($this, $p_191504_1_, $p_191504_2_, $p_191504_4_);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp === undefined) $tmp = ju_AbstractCollection_isEmpty($p_191504_4_);']
     ]);
     /* The integrated server runs these same World methods inside a worker,
      * where there is no window and the worker's own forgejsClient has no event

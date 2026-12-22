@@ -26,7 +26,11 @@ const src = fs.readFileSync(path.join(__dirname, '..', 'script.js'), 'utf8');
  *   var $portalCanceled — absent -> falsy -> portalOk = true (vanilla)
  *   $nn              — absent -> falsy -> neighbor notify proceeds (vanilla)
  *   $tmp             — TeaVM scratch slot; every consumer tests it explicitly
- *                      (verified by sweep: === -1 / typeof number / && $tmp.canceled)
+ *                      (verified by sweep: === -1 / typeof number / && $tmp.canceled).
+ *                      Exception: nmw_World_func_191504_a case 13 feeds $tmp
+ *                      into isEmpty semantics, where undefined would mean
+ *                      "not empty" — it carries an explicit === undefined
+ *                      fallback (pinned below; item-glitch root cause).
  */
 const ALLOW = new Set([
   'var $soundMod', 'var $canUpdate', 'var $empty', 'var $harvest', '$silkDrops',
@@ -53,6 +57,8 @@ while ((m = ASSIGN.exec(src)) !== null) {
 const mustExist = [
   "if ($rand === undefined)\\n                    $rand = nmi_Blocks_STONE.$defaultBlockState;",
   "if ($grow === undefined)\\n                $grow = var$6;",
+  "if ($tmp === undefined) $tmp = ju_AbstractCollection_isEmpty($p_191504_4_);",
+  "if (!$empty) return 1;",
 ];
 for (const s of mustExist) {
   if (!src.includes(s)) failures.push(`missing crash-#8 fallback: ${s.slice(0, 60)}...`);
