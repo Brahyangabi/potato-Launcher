@@ -472,15 +472,21 @@ group('the real client carries every native call site Forge patches', () => {
     nativeCount('gatherCollisionBoxes') === 3 && nativeCount('postCollisionBoxes') === 4,
     nativeCount('gatherCollisionBoxes') + '/' + nativeCount('postCollisionBoxes'));
   /* item-glitch root cause: with no world-events bridge (the integrated-
-   * server worker) the case-13 emptiness check must fall back to the vanilla
-   * isEmpty — an undefined $tmp read as "not empty" and made
-   * collidesWithAnyBlock() true for every call, so pushOutOfBlocks nudged
-   * server items ±0.1..0.3 every tick. The section-entry early-out must
-   * return 1 on a NON-empty list (gatherCollisionBoxes answers isEmpty). */
-  check('func_191504_a null-bridge fallback and non-inverted early-out',
+   * server worker) BOTH emptiness checks must fall back to the vanilla
+   * isEmpty. The case-13 read of an undefined $tmp as "not empty" was the
+   * first half; the section-entry early-out is the half that runs first —
+   * pushOutOfBlocks asks collidesWithAnyBlock (predicate mode), which
+   * returns at entry, so without the $empty fallback it claimed collision
+   * on every call and nudged server items ±0.1..0.3 every tick while the
+   * case-13 fallback below sat unreachable. The early-out itself must stay
+   * non-inverted: return 1 on a NON-empty list (gatherCollisionBoxes
+   * answers isEmpty). */
+  check('func_191504_a null-bridge fallback at case 13 AND at the entry early-out',
     patched.includes('if ($tmp === undefined) $tmp = ju_AbstractCollection_isEmpty($p_191504_4_);') &&
+    patched.includes('if ($empty === undefined) $empty = ju_AbstractCollection_isEmpty($p_191504_4_);') &&
     patched.includes('if (!$empty) return 1;'),
     [patched.includes('if ($tmp === undefined) $tmp = ju_AbstractCollection_isEmpty($p_191504_4_);'),
+     patched.includes('if ($empty === undefined) $empty = ju_AbstractCollection_isEmpty($p_191504_4_);'),
      patched.includes('if (!$empty) return 1;')].join('/'));
   check('loadEntities no longer bulk-adds the collection Forge joins one by one',
     patched.includes('the collection joins one entity at a time below, not in bulk'));
