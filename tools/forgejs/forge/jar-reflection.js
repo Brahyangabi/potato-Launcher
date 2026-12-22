@@ -258,7 +258,17 @@ function createJarReflection(opts = {}) {
         return !!annotationOf(cur, args[0] && args[0].$class);
       case 'getEnumConstants': {
         const values = name ? staticField(name, '$VALUES') : null;
-        return Array.isArray(values) ? values.slice() : null;
+        if (Array.isArray(values)) return values.slice();
+        /* an enum whose `<clinit>` has not stored `$VALUES` still declares one
+         * ACC_ENUM static field per constant: that list is the enum's universe */
+        if (cur && (cur.access & ACC_ENUM)) {
+          const host = module()?.host?.();
+          const constants = fieldsOf(name, false).filter(f => (f.access & ACC_ENUM) && (f.access & ACC_STATIC));
+          if (constants.length && host && typeof host.getStatic === 'function') {
+            return constants.map(f => host.getStatic(name, f.name, f.desc));
+          }
+        }
+        return null;
       }
       case 'newInstance': {
         const noArg = methodsOf(name, false).find(m => m.name === '<init>' && m.desc === '()V');

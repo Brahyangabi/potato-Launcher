@@ -285,6 +285,36 @@ class JarModule {
     return this.statics.get(name);
   }
 
+  /**
+   * A jar class's static field, by name, for reflection (`Class.getEnumConstants`,
+   * `getField(...).get(null)`). The initialiser runs first, exactly as a
+   * `getstatic` would; the declared descriptor comes from the class file, so the
+   * answer is coerced to the field's own type.
+   */
+  readStaticField(className, name) {
+    const owner = dotted(className);
+    const cls = this.classes.get(owner);
+    if (!cls) return undefined;
+    const field = (cls.fields || []).find(entry => entry.name === name && (entry.access & 0x0008));
+    if (!field) {
+      if (this.classes.has(owner)) {
+        let parent = cls.superName;
+        const seen = new Set([owner]);
+        while (parent && !seen.has(parent)) {
+          seen.add(parent);
+          const sup = this.classes.get(parent);
+          if (!sup) break;
+          const onParent = (sup.fields || []).find(entry => entry.name === name && (entry.access & 0x0008));
+          if (onParent) return this.host().getStatic(owner, name, onParent.desc);
+          parent = sup.superName;
+        }
+        return undefined;
+      }
+      return undefined;
+    }
+    return this.host().getStatic(owner, name, field.desc);
+  }
+
   /* ---------- calls ---------- */
 
   /**

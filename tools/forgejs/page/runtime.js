@@ -7679,6 +7679,7 @@
       toAbsolutePath() { return makePath(this.path.startsWith('/') ? this.path : '/' + this.path); }
       normalize() { return makePath(this.path); }
       toFile() { return new File(this.path); }
+      getFileSystem() { return fileSystem; }
       startsWith(other) {
         const text = other instanceof Path || (other && other.$path !== undefined) ? other.path : String(other);
         return this.path === text || this.path.startsWith(text.replace(/\/$/, '') + '/');
@@ -7964,6 +7965,7 @@
         const source = reader(undefined);
         const text = String(args[0] === undefined || args[0] === null ? '' : args[0]);
         let at = 0;
+        source.$javaClass = 'java.io.StringReader';
         source.readLine = () => {
           if (at >= text.length) return null;
           const end = text.indexOf('\n', at);
@@ -7972,7 +7974,18 @@
           at = end < 0 ? text.length : end + 1;
           return line;
         };
+        source.read = (buffer, off, len) => {
+          if (buffer === undefined) return at < text.length ? text.charCodeAt(at++) : -1;
+          const count = Math.min(len === undefined ? buffer.length : len, text.length - at);
+          for (let i = 0; i < count; i++) buffer[(off || 0) + i] = text.charCodeAt(at + i);
+          at += count;
+          return count > 0 ? count : -1;
+        };
+        source.ready = () => at < text.length;
+        source.skip = n => { const step = Math.min(Number(n) || 0, text.length - at); at += step; return step; };
         source.getText = () => text;
+        source.readString = () => text;
+        source.readAll = () => text;
         return source;
       },
       'java.io.FileReader': (args) => reader(args[0]),
@@ -11774,7 +11787,7 @@
   });
 
   /* ---------- tools/forgejs/forge/gson.js ---------- */
-  def("tools/forgejs/forge/gson.js", {}, function (module, exports, require) {
+  def("tools/forgejs/forge/gson.js", {"./jdk":"tools/forgejs/forge/jdk.js"}, function (module, exports, require) {
   /* Gson: the JSON library every 1.12.2 mod is compiled against.
    *
    * Minecraft ships Gson, so no mod bundles it and every mod's config class is written
@@ -11797,6 +11810,19 @@
    */
 
   const JAVA_ESCAPES = { '"': '\\"', '\\': '\\\\', '\n': '\\n', '\r': '\\r', '\t': '\\t', '\b': '\\b', '\f': '\\f' };
+
+  /* The collection views a JsonObject answers as a Map. The runtime dispatches
+   * `iterator()`, `size()`, `toArray()` and the rest on these by method name, so
+   * they need the same methods the JDK shims carry — imported lazily to avoid a
+   * cycle with jdk.js, which does not require gson. */
+  let _jdk = null;
+  const jdk = () => (_jdk ??= require('./jdk'));
+  function* javaEntries(map) {
+    if (!map) return;
+    if (map.entries instanceof Map) { yield* map.entries.entries(); return; }
+    if (map.map instanceof Map) { yield* map.map.entries(); return; }
+    if (Array.isArray(map)) { for (const pair of map) yield pair; }
+  }
 
   function quote(text) {
     return '"' + String(text).replace(/[\\"\n\r\t\b\f\u0000-\u001f]/g, ch => JAVA_ESCAPES[ch]
@@ -11928,17 +11954,47 @@
       return this.entries.has(key) ? this.entries.get(key) : null;
     }
     has(name) { return this.entries.has(String(name)); }
+    /* `JsonObject` is a Map<String, JsonElement>, and a mod iterates it that way:
+     * `entrySet()`, `keySet()` and `get()` are mixed with the Gson names in one
+     * method. LinkedTreeMap (`TomlTable`) additionally calls `put`/`containsKey`
+     * and `keySet().toArray(new String[0])`. */
     entrySet() {
-      const list = this.entries.size
-        ? [...this.entries.entries()].map(([key, value]) => ({
-          getKey: () => key,
-          getValue: () => value,
-          setValue: next => { this.entries.set(key, next); return value; }
-        }))
-        : [];
-      return { $stream: list, iterator: () => ({ hasNext: () => list.length > 0, next: () => list.shift() }), size: () => list.length };
+      const map = this;
+      return new (jdk().JavaSet)([...this.entries.keys()].map(key => ({
+        getKey: () => key,
+        getValue: () => map.entries.get(key),
+        setValue: next => { const previous = map.entries.get(key); map.entries.set(key, next); return previous; },
+        $javaClass: 'java.util.Map$Entry'
+      })));
     }
-    keySet() { return [...this.entries.keys()]; }
+    keySet() { return new (jdk().JavaSet)([...this.entries.keys()]); }
+    values() { return new (jdk().JavaList)([...this.entries.values()]); }
+    put(key, value) {
+      const name = String(key);
+      const had = this.entries.has(name);
+      const previous = this.entries.get(name);
+      this.entries.set(name, value);
+      return had ? previous : null;
+    }
+    containsKey(key) { return this.entries.has(String(key)); }
+    containsValue(value) {
+      for (const entry of this.entries.values()) if (entry === value) return true;
+      return false;
+    }
+    clear() { this.entries.clear(); }
+    putAll(other) {
+      if (!other) return;
+      for (const [key, value] of javaEntries(other)) this.entries.set(String(key), value);
+    }
+    forEach(fn) {
+      this.entries.forEach((value, key) => {
+        /* a BiConsumer from a jar answers `accept`, a JS closure is called directly */
+        if (fn && typeof fn.accept === 'function') fn.accept(key, value);
+        else if (typeof fn === 'function') fn(key, value);
+      });
+    }
+    iterator() { return this.entrySet().iterator(); }
+    remove(key) { const name = String(key); const had = this.entries.has(name); const previous = this.entries.get(name); this.entries.delete(name); return had ? previous : null; }
     size() { return this.entries.size; }
     isEmpty() { return this.entries.size === 0; }
     deepCopy() {
@@ -12309,14 +12365,21 @@
       }
       toJson(value, typeOrWriter, writer) {
         const text = jsonFor(value, this.pretty);
-        /* `toJson(Object, Appendable)` writes into the stream; `toJson(Object, Type)`
-         * returns the text */
+        /* `toJson(Object, Appendable)` writes into the stream; `toJson(Object, JsonWriter)`
+         * goes through the writer's own sink; `toJson(Object, Type)` returns the text */
+        if (typeOrWriter && typeOrWriter.$javaClass === 'com.google.gson.stream.JsonWriter' && typeof typeOrWriter.$write === 'function') {
+          typeOrWriter.$write(text); return null;
+        }
         if (typeOrWriter && typeof typeOrWriter.write === 'function') { typeOrWriter.write(text); return null; }
+        if (writer && writer.$javaClass === 'com.google.gson.stream.JsonWriter' && typeof writer.$write === 'function') {
+          writer.$write(text); return null;
+        }
         if (writer && typeof writer.write === 'function') { writer.write(text); return null; }
         return text;
       }
       toJsonTree(value) { return elementOf(value); }
       fromJson(source, type) {
+        if (source && source.$javaClass === 'com.google.gson.stream.JsonReader' && source.$reader) source = source.$reader;
         const text = typeof source === 'string' ? source
           : (source && typeof source.readAll === 'function' ? source.readAll()
             : (source && typeof source.getText === 'function' ? source.getText() : String(source)));
@@ -12341,9 +12404,38 @@
           $javaClass: 'com.google.gson.stream.JsonReader',
           $reader: reader,
           setLenient() {},
+          isLenient() { return true; },
           peek() { return { name: () => 'BEGIN_OBJECT' }; },
-          beginObject() {}, endObject() {}, beginArray() {}, endArray() {}, close() {}
+          beginObject() {}, endObject() {}, beginArray() {}, endArray() {}, close() {},
+          nextName() { return null; }, nextString() { return null; }, nextInt() { return 0; },
+          nextBoolean() { return false; }, skipValue() {}
         };
+      }
+      newJsonWriter(writer) {
+        /* `toJson(element, writer)` serialises into the underlying Writer; the
+         * writer object also answers the builder calls a mod makes on it by hand */
+        const sink = writer && typeof writer.write === 'function' ? writer : null;
+        const jsonWriter = {
+          $javaClass: 'com.google.gson.stream.JsonWriter',
+          $writer: sink,
+          $indent: '  ',
+          $pretty: this.pretty,
+          $write: text => { if (sink) sink.write(text); },
+          setIndent(indent) { jsonWriter.$indent = String(indent); jsonWriter.$pretty = true; return jsonWriter; },
+          setSerializeNulls(flag) { return jsonWriter; },
+          serializeNulls() { return jsonWriter; },
+          setLenient() { return jsonWriter; },
+          setHtmlSafe() { return jsonWriter; },
+          name() { return jsonWriter; },
+          value() { return jsonWriter; },
+          nullValue() { return jsonWriter; },
+          beginObject() { return jsonWriter; }, endObject() { return jsonWriter; },
+          beginArray() { return jsonWriter; }, endArray() { return jsonWriter; },
+          flush() { if (sink && typeof sink.flush === 'function') sink.flush(); },
+          close() { jsonWriter.flush(); if (sink && typeof sink.close === 'function') sink.close(); },
+          write(text) { jsonWriter.$write(String(text)); return jsonWriter; }
+        };
+        return jsonWriter;
       }
       getAdapter() { return { toJsonTree: value => elementOf(value), fromJsonTree: element => plainOf(element) }; }
       getDelegateAdapter() { return this.getAdapter(); }
@@ -14147,7 +14239,17 @@
           return !!annotationOf(cur, args[0] && args[0].$class);
         case 'getEnumConstants': {
           const values = name ? staticField(name, '$VALUES') : null;
-          return Array.isArray(values) ? values.slice() : null;
+          if (Array.isArray(values)) return values.slice();
+          /* an enum whose `<clinit>` has not stored `$VALUES` still declares one
+           * ACC_ENUM static field per constant: that list is the enum's universe */
+          if (cur && (cur.access & ACC_ENUM)) {
+            const host = module()?.host?.();
+            const constants = fieldsOf(name, false).filter(f => (f.access & ACC_ENUM) && (f.access & ACC_STATIC));
+            if (constants.length && host && typeof host.getStatic === 'function') {
+              return constants.map(f => host.getStatic(name, f.name, f.desc));
+            }
+          }
+          return null;
         }
         case 'newInstance': {
           const noArg = methodsOf(name, false).find(m => m.name === '<init>' && m.desc === '()V');
@@ -14496,6 +14598,7 @@
     const readField = typeof opts.readField === 'function' ? opts.readField : null;
     const writeField = typeof opts.writeField === 'function' ? opts.writeField : null;
     const isInstance = typeof opts.isInstance === 'function' ? opts.isInstance : null;
+    const enumConstants = typeof opts.enumConstants === 'function' ? opts.enumConstants : null;
 
     const token = name => ({ $class: dotted(name) });
     const classOfToken = value => {
@@ -14524,7 +14627,10 @@
         case 'isInterface': return false;
         case 'isArray': return false;
         case 'isPrimitive': return /^(int|long|float|double|boolean|byte|char|short|void)$/.test(name);
-        case 'isEnum': return false;
+        case 'isEnum': {
+          if (enumConstants && enumConstants(name)) return true;
+          return false;
+        }
         case 'isAnnotation': return false;
         case 'isInstance':
           return isInstance ? !!isInstance(args[0], name) : false;
@@ -14536,7 +14642,11 @@
         case 'getSuperclass': return token('java.lang.Object');
         case 'getInterfaces': return [];
         case 'getDeclaredClasses': return [];
-        case 'getEnumConstants': return null;
+        case 'getEnumConstants': {
+          if (!enumConstants) return null;
+          const values = enumConstants(name);
+          return Array.isArray(values) ? values.slice() : null;
+        }
         case 'getComponentType': return null;
         case 'newInstance': {
           if (!construct) throw new JavaThrowable('java.lang.InstantiationException', name);
@@ -15419,6 +15529,15 @@
       return this;
     }
     reverse() { this.parts = [[...this.toString()].reverse().join('')]; return this; }
+    /* static `StringBuilder.valueOf(Object)` is `String.valueOf(Object)` — a jar
+     * that builds a key from an arbitrary value calls it through the holder class */
+    static valueOf(value) {
+      if (value === null || value === undefined) return 'null';
+      if (typeof value === 'string') return value;
+      if (value.$enumName !== undefined) return String(value.$enumName);
+      if (typeof value.toString === 'function') return String(value.toString());
+      return String(value);
+    }
     length() { return this.toString().length; }
     charAt(index) { return this.toString().charAt(index); }
     setLength(n) { this.parts = [this.toString().slice(0, n)]; }
@@ -15780,6 +15899,10 @@
         });
       },
       valueOf: value => String(value),
+      /* char overloads: a `char` is a code unit here, so `String.valueOf(ch)`
+       * must be the character, not the number's decimal text */
+      'valueOf(C)Ljava/lang/String;': value => String.fromCharCode(Number(value) & 0xffff),
+      'valueOf([C)Ljava/lang/String;': value => (value ? Array.from(value, item => String.fromCharCode(Number(item) & 0xffff)).join('') : ''),
       join: (separator, values) => (values ? [...(values.items || values)].join(String(separator)) : '')
     },
     'java.lang.Integer': {
@@ -15857,6 +15980,12 @@
       'valueOf(Ljava/lang/String;)Ljava/lang/Boolean;': text => typeof text === 'string' && text.toLowerCase() === 'true',
       toString: value => String(!!value),
       compare: (a, b) => (a === b ? 0 : (a ? 1 : -1))
+    },
+    'java.lang.StringBuilder': {
+      valueOf: value => (value === null || value === undefined ? 'null' : String(value))
+    },
+    'java.lang.StringBuffer': {
+      valueOf: value => (value === null || value === undefined ? 'null' : String(value))
     },
     'java.lang.Number': {
       parseInt: text => parseInt(String(text), 10)
@@ -15982,6 +16111,53 @@
       newArrayList: (...args) => new JavaList(guavaItems(args)),
       newArrayListWithCapacity: () => new JavaList(),
       newLinkedList: (...args) => new JavaList(guavaItems(args))
+    },
+    /* `Strings` is the one Guava base class config writers reach for: `repeat`
+     * builds the indentation a TOML serializer writes, `nullToEmpty` guards a
+     * comment that may be absent */
+    'com.google.common.base.Strings': {
+      repeat: (text, count) => {
+        const value = text == null ? '' : String(text);
+        const times = Math.trunc(Number(count) || 0);
+        if (times < 0) throw new JavaThrowable('java.lang.IllegalArgumentException', 'invalid count: ' + times);
+        if (times === 0 || value.length === 0) return '';
+        if (value.length * times > 0x7fffffff) throw new JavaThrowable('java.lang.ArrayIndexOutOfBoundsException');
+        return value.repeat(times);
+      },
+      isNullOrEmpty: text => text == null || String(text).length === 0,
+      nullToEmpty: text => (text == null ? '' : String(text)),
+      emptyToNull: text => (text == null || String(text).length === 0 ? null : String(text)),
+      isNotNullOrEmpty: text => text != null && String(text).length > 0,
+      padStart: (text, minLength, pad) => {
+        const value = text == null ? '' : String(text);
+        const width = Math.trunc(Number(minLength) || 0);
+        if (width < 0) throw new JavaThrowable('java.lang.IllegalArgumentException');
+        const ch = typeof pad === 'number' ? String.fromCharCode(pad) : (pad == null ? '' : String(pad));
+        if (!ch.length) throw new JavaThrowable('java.lang.IllegalArgumentException', 'padChar must be a single char');
+        return value.length >= width ? value : ch.repeat(width - value.length) + value;
+      },
+      padEnd: (text, minLength, pad) => {
+        const value = text == null ? '' : String(text);
+        const width = Math.trunc(Number(minLength) || 0);
+        if (width < 0) throw new JavaThrowable('java.lang.IllegalArgumentException');
+        const ch = typeof pad === 'number' ? String.fromCharCode(pad) : (pad == null ? '' : String(pad));
+        if (!ch.length) throw new JavaThrowable('java.lang.IllegalArgumentException', 'padChar must be a single char');
+        return value.length >= width ? value : value + ch.repeat(width - value.length);
+      },
+      commonPrefix: (a, b) => {
+        if (a == null || b == null) throw new JavaThrowable('java.lang.NullPointerException');
+        const left = String(a), right = String(b);
+        let at = 0;
+        while (at < left.length && at < right.length && left[at] === right[at]) at++;
+        return left.slice(0, at);
+      },
+      commonSuffix: (a, b) => {
+        if (a == null || b == null) throw new JavaThrowable('java.lang.NullPointerException');
+        const left = String(a), right = String(b);
+        let at = 0;
+        while (at < left.length && at < right.length && left[left.length - 1 - at] === right[right.length - 1 - at]) at++;
+        return at ? left.slice(left.length - at) : '';
+      }
     }
   };
 
@@ -22547,6 +22723,73 @@
     }
     const canonicalClassResult = value => value?.$class ? classToken(value.$class) : value;
 
+    /* ---------- enum reflection ----------
+     * `Enum.getDeclaringClass()` and `Class.getEnumConstants()` are how a config
+     * library validates and serialises an enum-valued option. Enums live in four
+     * places — jar classes with their own static constant fields, Forge tables in
+     * `ENUMS`/`GAMEPLAY_EVENTS.enums`, the loader's and capability ports' enums,
+     * and the client's own compiled enums — and a constant's shape differs by
+     * source, so the declaring class is read from whichever marker it carries and
+     * the constants are read from the table or class file that owns it. */
+    const enumTables = () => [ENUMS, GAMEPLAY_EVENTS.enums, loaderApi.enums, capabilityEnums];
+    function enumDeclaringName(receiver) {
+      if (!receiver) return null;
+      if (receiver.$javaClass) return String(receiver.$javaClass).replace(/\//g, '.');
+      if (receiver.$jar) return String(receiver.$jar).replace(/\//g, '.');
+      const meta = receiver.constructor?.$meta;
+      if (meta?.name) return String(meta.name).replace(/\//g, '.');
+      for (const table of enumTables()) {
+        for (const [key, group] of Object.entries(table || {})) {
+          if (group && typeof group === 'object' && Object.values(group).includes(receiver)) return key;
+        }
+      }
+      if (receiver.$enum) {
+        const short = String(receiver.$enum);
+        for (const table of enumTables()) {
+          for (const key of Object.keys(table || {})) {
+            if (key === short || key.endsWith('$' + short) || key.endsWith('.' + short)) return key;
+          }
+        }
+        const known = {
+          KeyConflictContext: 'net.minecraftforge.client.settings.KeyConflictContext',
+          KeyModifier: 'net.minecraftforge.client.settings.KeyModifier'
+        }[short];
+        if (known) return known;
+        return short;
+      }
+      return null;
+    }
+    function enumConstantsOf(className) {
+      const type = String(className || '').replace(/\//g, '.');
+      if (!type) return null;
+      for (const table of enumTables()) {
+        const group = table && table[type];
+        if (group && typeof group === 'object') {
+          return Object.values(group).sort((a, b) => Number(a?.ordinal ?? a?.$ordinal ?? 0) - Number(b?.ordinal ?? b?.$ordinal ?? 0));
+        }
+      }
+      if (jarModule && typeof jarModule.classes?.get === 'function') {
+        const model = jarModule.classes.get(type);
+        if (model && (model.access & 0x4000)) {
+          if (typeof jarModule.ensureInitialized === 'function') jarModule.ensureInitialized(type);
+          const host = jarModule.host ? jarModule.host() : null;
+          const fields = (model.fields || []).filter(field => (field.access & 0x4000) && (field.access & 0x0008));
+          if (fields.length && host && typeof host.getStatic === 'function') {
+            return fields.map(field => host.getStatic(type, field.name, field.desc));
+          }
+          const values = host && typeof host.getStatic === 'function' ? host.getStatic(type, '$VALUES', '[L' + type.replace(/\./g, '/') + ';') : null;
+          if (Array.isArray(values)) return values.slice();
+        }
+      }
+      if (nativeEnumValues) {
+        try {
+          const values = nativeEnumValues(type);
+          if (Array.isArray(values)) return values.slice();
+        } catch (e) { /* a client table that cannot answer is not an enum */ }
+      }
+      return null;
+    }
+
     /* the client symbols: mounted by the page, empty in Node */
     const client = opts.client || createClientBindings({ srg: opts.srg });
     /* the keyboard, which a browser does not have as org.lwjgl.input.Keyboard:
@@ -22726,6 +22969,7 @@
       readField: (owner, receiver, name) => readFieldOf(receiver, name, owner),
       writeField: (owner, receiver, name, value) => writeFieldOf(receiver, name, value),
       isInstance: (value, name) => isInstanceOf(value, name),
+      enumConstants: name => enumConstantsOf(name),
       note: typeof opts.note === 'function' ? opts.note : null
     });
     /* told every time the mod reads a field off a client object: the page uses it
@@ -22878,6 +23122,7 @@
       thread.getThreadGroup = () => group;
       return thread;
     });
+    let currentThread = null;
     function makeThread(runnable, name) {
       const thread = {
         $javaClass: 'java.lang.Thread',
@@ -24011,6 +24256,20 @@
         return classOf(receiver);
       }
 
+      /* `java.lang.Thread`: the JVM's static surface. There is one thread here —
+       * `currentThread()` names it, and `sleep`/`yield` do not block the only
+       * thread the port has. */
+      if (owner === 'java.lang.Thread' && spec.kind === 'invokestatic') {
+        if (spec.name === 'currentThread' && spec.desc === '()Ljava/lang/Thread;') {
+          currentThread ??= makeThread(null, 'main');
+          return currentThread;
+        }
+        if (spec.name === 'sleep' && ['(J)V', '(JI)V'].includes(spec.desc)) return undefined;
+        if (spec.name === 'yield' && spec.desc === '()V') return undefined;
+        if (spec.name === 'interrupted' && spec.desc === '()Z') return false;
+        if (spec.name === 'holdsLock' && spec.desc === '(Ljava/lang/Object;)Z') return false;
+      }
+
       /* `System.getProperty`, answered from the table above */
       if (owner === 'java.lang.System') {
         if (spec.name === 'getProperty') {
@@ -24096,10 +24355,12 @@
       /* `java.lang.Enum`'s own methods: a jar enum's `name()`/`ordinal()` are
        * inherited from a class the jar does not ship. */
       if (owner === 'java.lang.Enum' && receiver) {
-        const name = receiver.$enumName !== undefined ? receiver.$enumName
+        let name = receiver.$enumName !== undefined ? receiver.$enumName
           : (receiver.$fields && receiver.$fields.get('name'));
-        const ordinal = receiver.$ordinal !== undefined ? receiver.$ordinal
+        if (name === undefined && !receiver.constructor?.$meta && typeof receiver.name === 'string') name = receiver.name;
+        let ordinal = receiver.$ordinal !== undefined ? receiver.$ordinal
           : (receiver.$fields && receiver.$fields.get('ordinal'));
+        if (ordinal === undefined && typeof receiver.ordinal === 'number') ordinal = receiver.ordinal;
         if (spec.name === 'name') {
           if (name !== undefined || !receiver.constructor?.$meta) return name;
           const native = client.call(owner, spec.name, args, receiver, spec.desc);
@@ -24112,7 +24373,10 @@
         if (spec.name === 'compareTo') return Number(ordinal || 0) - Number((args[0] && (args[0].$ordinal !== undefined ? args[0].$ordinal : (args[0].$fields && args[0].$fields.get('ordinal')))) || 0);
         if (spec.name === 'equals') return receiver === args[0];
         if (spec.name === 'hashCode') return (typeof name === 'string' ? name.length : 0) + Number(ordinal || 0);
-        if (spec.name === 'getDeclaringClass') return { $enumClass: receiver.$jar || null, getName: () => receiver.$jar || '' };
+        if (spec.name === 'getDeclaringClass') {
+          const declared = enumDeclaringName(receiver, name);
+          return declared ? classToken(declared) : null;
+        }
       }
 
       /* An array is a JS array here, and the only methods `[Lfoo;` has are Object's.
@@ -24125,6 +24389,19 @@
         if (spec.name === 'hashCode') return objects.identity(receiver);
         if (spec.name === 'toString') return '[' + owner + '@' + receiver.length;
         throw miss(owner, spec.name, spec.desc, 'array method');
+      }
+
+      /* A bare JS array standing in for a java collection — a shim that returns
+       * `[...keys]` where java returns a Set — still has to answer the collection
+       * methods (`toArray`, `iterator`, `contains`, `stream`). Treat it as the view
+       * of its elements rather than failing the call outright. */
+      if (Array.isArray(receiver) && spec.kind !== 'invokestatic' &&
+          ['java.util.Collection', 'java.util.List', 'java.util.Set', 'java.util.ArrayList',
+           'java.util.AbstractCollection', 'java.util.AbstractList', 'java.util.AbstractSet',
+           'java.lang.Iterable'].includes(owner)) {
+        const isSet = /Set$/.test(owner);
+        const view = isSet ? new JDK_COLLECTIONS.JavaSet(receiver.slice()) : new JavaList(receiver.slice());
+        return invoke({ ...spec, receiver: view });
       }
 
       /* The event bus is the one call that has to understand a jar's objects: a
@@ -24230,7 +24507,15 @@
           return classToken(({ Z: 'boolean', B: 'byte', C: 'char', S: 'short', I: 'int', J: 'long', F: 'float', D: 'double' })[component]
             || component.replace(/^L(.*);$/, '$1'));
         }
-        if (native && spec.name === 'isEnum') return !!native.enum;
+        if (spec.name === 'isEnum' && spec.desc === '()Z') {
+          if (native) return !!native.enum;
+          const known = enumConstantsOf(self);
+          if (known) return true;
+        }
+        if (spec.name === 'getEnumConstants' && (spec.desc === '()[Ljava/lang/Object;' || spec.desc === '()[Ljava/lang/Enum;')) {
+          const values = enumConstantsOf(self);
+          return values ? values.slice() : null;
+        }
         if (native && spec.name === 'getSuperclass') return native.superclass?.$meta?.name ? classToken(native.superclass.$meta.name) : null;
         if (native && spec.name === 'getInterfaces') return (native.supertypes || []).filter(type => type !== native.superclass && type.$meta?.name)
           .map(type => classToken(type.$meta.name));
@@ -25089,18 +25374,38 @@
        * a name the enum does not have is java's `IllegalArgumentException`. */
       if (owner === 'java.lang.Enum' && spec.name === 'valueOf') {
         const asked = args[0] || {};
-        const className = String(asked.$class || asked.$name || asked.name || '');
+        const className = String(asked.$class || asked.$name || asked.name || '').replace(/\//g, '.');
         const wanted = String(args[1]);
-        const known = ENUMS[className] || capabilityEnums[className];
+        const known = ENUMS[className] || GAMEPLAY_EVENTS.enums[className] || loaderApi.enums[className] || capabilityEnums[className];
         if (known && Object.prototype.hasOwnProperty.call(known, wanted)) return known[wanted];
-        let found = null;
-        if (jarModule && typeof jarModule.staticsOf === 'function' && className) {
-          jarModule.staticsOf(className).forEach(value => {
-            if (found) return;
-            if (value && value.$enumName === wanted) found = value;
-          });
+        if (jarModule && typeof jarModule.classes?.get === 'function' && className) {
+          const model = jarModule.classes.get(className);
+          if (model && (model.access & 0x4000)) {
+            if (typeof jarModule.ensureInitialized === 'function') jarModule.ensureInitialized(className);
+            const field = (model.fields || []).find(f => f.name === wanted && (f.access & 0x4000) && (f.access & 0x0008));
+            if (field) {
+              const host = jarModule.host ? jarModule.host() : null;
+              if (host && typeof host.getStatic === 'function') return host.getStatic(className, field.name, field.desc);
+            }
+          }
+          if (typeof jarModule.staticsOf === 'function') {
+            let found = null;
+            jarModule.staticsOf(className).forEach(value => {
+              if (found) return;
+              if (value && value.$enumName === wanted) found = value;
+            });
+            if (found) return found;
+          }
         }
-        if (found) return found;
+        if (nativeEnumValues) {
+          try {
+            const values = nativeEnumValues(className);
+            if (Array.isArray(values)) {
+              const match = values.find(value => value && (value.$enumName === wanted || value.name === wanted));
+              if (match) return match;
+            }
+          } catch (e) { /* not a client enum */ }
+        }
         throw new JavaThrowable('java.lang.IllegalArgumentException',
           'no enum constant ' + className + '.' + wanted);
       }
@@ -25322,6 +25627,15 @@
       if (owner === 'net.minecraftforge.fml.common.thread.SidedThreadGroups' && Object.hasOwn(sidedThreadGroups, name)) return sidedThreadGroups[name];
       if (owner === 'net.minecraftforge.client.ClientCommandHandler' && name === 'instance' && physicalSide === SIDE.CLIENT) return commandSingleton;
       if (owner === 'java.lang.System' && desc === 'Ljava/io/PrintStream;' && Object.hasOwn(systemStreams, name)) return systemStreams[name];
+      if (owner === 'java.io.File' && desc === 'Ljava/lang/String;') {
+        if (name === 'separator') return '/';
+        if (name === 'separatorChar') return 47;
+        if (name === 'pathSeparator') return ':';
+        if (name === 'pathSeparatorChar') return 58;
+      }
+      if (owner === 'java.lang.System' && desc === 'Ljava/lang/String;') {
+        if (name === 'lineSeparator') return '\n';
+      }
       if (owner === 'com.google.common.base.Charsets' && desc === 'Ljava/nio/charset/Charset;') owner = 'java.nio.charset.StandardCharsets';
       if (owner === 'java.nio.charset.StandardCharsets' && desc === 'Ljava/nio/charset/Charset;') {
         const charset = { UTF_8: 'UTF-8', US_ASCII: 'US-ASCII', ISO_8859_1: 'ISO-8859-1', UTF_16: 'UTF-16', UTF_16BE: 'UTF-16BE', UTF_16LE: 'UTF-16LE' }[name];
@@ -28769,6 +29083,36 @@
       const name = String(className);
       if (!this.statics.has(name)) this.statics.set(name, new Map());
       return this.statics.get(name);
+    }
+
+    /**
+     * A jar class's static field, by name, for reflection (`Class.getEnumConstants`,
+     * `getField(...).get(null)`). The initialiser runs first, exactly as a
+     * `getstatic` would; the declared descriptor comes from the class file, so the
+     * answer is coerced to the field's own type.
+     */
+    readStaticField(className, name) {
+      const owner = dotted(className);
+      const cls = this.classes.get(owner);
+      if (!cls) return undefined;
+      const field = (cls.fields || []).find(entry => entry.name === name && (entry.access & 0x0008));
+      if (!field) {
+        if (this.classes.has(owner)) {
+          let parent = cls.superName;
+          const seen = new Set([owner]);
+          while (parent && !seen.has(parent)) {
+            seen.add(parent);
+            const sup = this.classes.get(parent);
+            if (!sup) break;
+            const onParent = (sup.fields || []).find(entry => entry.name === name && (entry.access & 0x0008));
+            if (onParent) return this.host().getStatic(owner, name, onParent.desc);
+            parent = sup.superName;
+          }
+          return undefined;
+        }
+        return undefined;
+      }
+      return this.host().getStatic(owner, name, field.desc);
     }
 
     /* ---------- calls ---------- */

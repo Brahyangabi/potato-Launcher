@@ -1775,6 +1775,46 @@ check('and it is still a java exception, so a report can tell it apart',
         reversed.compare({ rank: 1, name: 'A' }, { rank: 1, name: 'Z' }) > 0);
 }
 
+/* ---------- the JDK names a ConfigLib-shaped mod calls ----------
+ * A 1.12.2 config library (ConfigLib, shipped by Zume and AppleSkin) builds a
+ * mod's settings file out of pure JDK calls: Guava's `Strings.repeat` indents a
+ * nested TOML table, `String.valueOf(char)` writes a character rather than its
+ * code, a bare array returned by a `keySet` shim is still a collection, and the
+ * file watcher it starts names the JVM's current thread. */
+const shimCall = (owner, name, desc, args, receiver) => collections.invoke({
+    kind: receiver === undefined ? 'invokestatic' : 'invokevirtual', owner, name, desc, args: args || [], receiver
+});
+check('Guava Strings indents and pads the way java does',
+    shimCall('com.google.common.base.Strings', 'repeat', '(Ljava/lang/String;I)Ljava/lang/String;', ['ab', 3]) === 'ababab'
+    && shimCall('com.google.common.base.Strings', 'padStart', '(Ljava/lang/String;IC)Ljava/lang/String;', ['7', 3, '0'.charCodeAt(0)]) === '007'
+    && shimCall('com.google.common.base.Strings', 'commonPrefix', '(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;', ['table', 'tableHeader']) === 'table'
+    && shimCall('com.google.common.base.Strings', 'isNullOrEmpty', '(Ljava/lang/String;)Z', ['']) === true
+    && shimCall('com.google.common.base.Strings', 'nullToEmpty', '(Ljava/lang/String;)Ljava/lang/String;', [null]) === '');
+check('String.valueOf(char) is the character, not the code point',
+    shimCall('java.lang.String', 'valueOf', '(C)Ljava/lang/String;', [97]) === 'a'
+    && shimCall('java.lang.String', 'valueOf', '([C)Ljava/lang/String;', [[104, 105]]) === 'hi'
+    && shimCall('java.lang.String', 'valueOf', '(I)Ljava/lang/String;', [97]) === '97');
+check('StringBuilder.valueOf builds a string from any value',
+    shimCall('java.lang.StringBuilder', 'valueOf', '(Ljava/lang/Object;)Ljava/lang/String;', [42]) === '42');
+check('File.separator reads through getstatic as well as invoke',
+    collections.getStatic('java.io.File', 'separator', 'Ljava/lang/String;') === '/'
+    && collections.getStatic('java.lang.System', 'lineSeparator', 'Ljava/lang/String;') === '\n');
+check('Thread.currentThread names a thread and sleep/yield return',
+    (() => {
+        const thread = shimCall('java.lang.Thread', 'currentThread', '()Ljava/lang/Thread;');
+        return thread && thread.$javaClass === 'java.lang.Thread'
+            && shimCall('java.lang.Thread', 'sleep', '(J)V', [1]) === undefined
+            && shimCall('java.lang.Thread', 'yield', '()V') === undefined;
+    })());
+const bareSet = ['x', 'y'];
+check('a bare array standing in for a Set answers toArray and iterator',
+    JSON.stringify(collections.invoke({ kind: 'invokeinterface', owner: 'java.util.Set', name: 'toArray',
+        desc: '([Ljava/lang/Object;)[Ljava/lang/Object;', args: [[null, null, null]], receiver: bareSet })) === '["x","y",null]'
+    && collections.invoke({ kind: 'invokeinterface', owner: 'java.util.Set', name: 'iterator',
+        desc: '()Ljava/util/Iterator;', args: [], receiver: bareSet }).next() === 'x'
+    && !!collections.invoke({ kind: 'invokeinterface', owner: 'java.util.List', name: 'stream',
+        desc: '()Ljava/util/stream/Stream;', args: [], receiver: bareSet }));
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

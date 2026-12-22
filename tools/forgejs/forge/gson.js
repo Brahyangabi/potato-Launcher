@@ -21,6 +21,19 @@
 
 const JAVA_ESCAPES = { '"': '\\"', '\\': '\\\\', '\n': '\\n', '\r': '\\r', '\t': '\\t', '\b': '\\b', '\f': '\\f' };
 
+/* The collection views a JsonObject answers as a Map. The runtime dispatches
+ * `iterator()`, `size()`, `toArray()` and the rest on these by method name, so
+ * they need the same methods the JDK shims carry — imported lazily to avoid a
+ * cycle with jdk.js, which does not require gson. */
+let _jdk = null;
+const jdk = () => (_jdk ??= require('./jdk'));
+function* javaEntries(map) {
+  if (!map) return;
+  if (map.entries instanceof Map) { yield* map.entries.entries(); return; }
+  if (map.map instanceof Map) { yield* map.map.entries(); return; }
+  if (Array.isArray(map)) { for (const pair of map) yield pair; }
+}
+
 function quote(text) {
   return '"' + String(text).replace(/[\\"\n\r\t\b\f\u0000-\u001f]/g, ch => JAVA_ESCAPES[ch]
     || '\\u' + ('000' + ch.charCodeAt(0).toString(16)).slice(-4)) + '"';
@@ -151,17 +164,47 @@ class JsonObject extends JsonElement {
     return this.entries.has(key) ? this.entries.get(key) : null;
   }
   has(name) { return this.entries.has(String(name)); }
+  /* `JsonObject` is a Map<String, JsonElement>, and a mod iterates it that way:
+   * `entrySet()`, `keySet()` and `get()` are mixed with the Gson names in one
+   * method. LinkedTreeMap (`TomlTable`) additionally calls `put`/`containsKey`
+   * and `keySet().toArray(new String[0])`. */
   entrySet() {
-    const list = this.entries.size
-      ? [...this.entries.entries()].map(([key, value]) => ({
-        getKey: () => key,
-        getValue: () => value,
-        setValue: next => { this.entries.set(key, next); return value; }
-      }))
-      : [];
-    return { $stream: list, iterator: () => ({ hasNext: () => list.length > 0, next: () => list.shift() }), size: () => list.length };
+    const map = this;
+    return new (jdk().JavaSet)([...this.entries.keys()].map(key => ({
+      getKey: () => key,
+      getValue: () => map.entries.get(key),
+      setValue: next => { const previous = map.entries.get(key); map.entries.set(key, next); return previous; },
+      $javaClass: 'java.util.Map$Entry'
+    })));
   }
-  keySet() { return [...this.entries.keys()]; }
+  keySet() { return new (jdk().JavaSet)([...this.entries.keys()]); }
+  values() { return new (jdk().JavaList)([...this.entries.values()]); }
+  put(key, value) {
+    const name = String(key);
+    const had = this.entries.has(name);
+    const previous = this.entries.get(name);
+    this.entries.set(name, value);
+    return had ? previous : null;
+  }
+  containsKey(key) { return this.entries.has(String(key)); }
+  containsValue(value) {
+    for (const entry of this.entries.values()) if (entry === value) return true;
+    return false;
+  }
+  clear() { this.entries.clear(); }
+  putAll(other) {
+    if (!other) return;
+    for (const [key, value] of javaEntries(other)) this.entries.set(String(key), value);
+  }
+  forEach(fn) {
+    this.entries.forEach((value, key) => {
+      /* a BiConsumer from a jar answers `accept`, a JS closure is called directly */
+      if (fn && typeof fn.accept === 'function') fn.accept(key, value);
+      else if (typeof fn === 'function') fn(key, value);
+    });
+  }
+  iterator() { return this.entrySet().iterator(); }
+  remove(key) { const name = String(key); const had = this.entries.has(name); const previous = this.entries.get(name); this.entries.delete(name); return had ? previous : null; }
   size() { return this.entries.size; }
   isEmpty() { return this.entries.size === 0; }
   deepCopy() {
@@ -532,14 +575,21 @@ function createGson(opts = {}) {
     }
     toJson(value, typeOrWriter, writer) {
       const text = jsonFor(value, this.pretty);
-      /* `toJson(Object, Appendable)` writes into the stream; `toJson(Object, Type)`
-       * returns the text */
+      /* `toJson(Object, Appendable)` writes into the stream; `toJson(Object, JsonWriter)`
+       * goes through the writer's own sink; `toJson(Object, Type)` returns the text */
+      if (typeOrWriter && typeOrWriter.$javaClass === 'com.google.gson.stream.JsonWriter' && typeof typeOrWriter.$write === 'function') {
+        typeOrWriter.$write(text); return null;
+      }
       if (typeOrWriter && typeof typeOrWriter.write === 'function') { typeOrWriter.write(text); return null; }
+      if (writer && writer.$javaClass === 'com.google.gson.stream.JsonWriter' && typeof writer.$write === 'function') {
+        writer.$write(text); return null;
+      }
       if (writer && typeof writer.write === 'function') { writer.write(text); return null; }
       return text;
     }
     toJsonTree(value) { return elementOf(value); }
     fromJson(source, type) {
+      if (source && source.$javaClass === 'com.google.gson.stream.JsonReader' && source.$reader) source = source.$reader;
       const text = typeof source === 'string' ? source
         : (source && typeof source.readAll === 'function' ? source.readAll()
           : (source && typeof source.getText === 'function' ? source.getText() : String(source)));
@@ -564,9 +614,38 @@ function createGson(opts = {}) {
         $javaClass: 'com.google.gson.stream.JsonReader',
         $reader: reader,
         setLenient() {},
+        isLenient() { return true; },
         peek() { return { name: () => 'BEGIN_OBJECT' }; },
-        beginObject() {}, endObject() {}, beginArray() {}, endArray() {}, close() {}
+        beginObject() {}, endObject() {}, beginArray() {}, endArray() {}, close() {},
+        nextName() { return null; }, nextString() { return null; }, nextInt() { return 0; },
+        nextBoolean() { return false; }, skipValue() {}
       };
+    }
+    newJsonWriter(writer) {
+      /* `toJson(element, writer)` serialises into the underlying Writer; the
+       * writer object also answers the builder calls a mod makes on it by hand */
+      const sink = writer && typeof writer.write === 'function' ? writer : null;
+      const jsonWriter = {
+        $javaClass: 'com.google.gson.stream.JsonWriter',
+        $writer: sink,
+        $indent: '  ',
+        $pretty: this.pretty,
+        $write: text => { if (sink) sink.write(text); },
+        setIndent(indent) { jsonWriter.$indent = String(indent); jsonWriter.$pretty = true; return jsonWriter; },
+        setSerializeNulls(flag) { return jsonWriter; },
+        serializeNulls() { return jsonWriter; },
+        setLenient() { return jsonWriter; },
+        setHtmlSafe() { return jsonWriter; },
+        name() { return jsonWriter; },
+        value() { return jsonWriter; },
+        nullValue() { return jsonWriter; },
+        beginObject() { return jsonWriter; }, endObject() { return jsonWriter; },
+        beginArray() { return jsonWriter; }, endArray() { return jsonWriter; },
+        flush() { if (sink && typeof sink.flush === 'function') sink.flush(); },
+        close() { jsonWriter.flush(); if (sink && typeof sink.close === 'function') sink.close(); },
+        write(text) { jsonWriter.$write(String(text)); return jsonWriter; }
+      };
+      return jsonWriter;
     }
     getAdapter() { return { toJsonTree: value => elementOf(value), fromJsonTree: element => plainOf(element) }; }
     getDelegateAdapter() { return this.getAdapter(); }
