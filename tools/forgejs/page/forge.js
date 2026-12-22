@@ -3177,6 +3177,83 @@
     return run.mixins;
   }
 
+  /* FML's ModSorter, to the degree a launch can feel it: `after:`/`required-after:`
+   * load the named mod first, `before:`/`required-before:` load it last, and mods
+   * that do not name each other keep the order the list gave them. The loader's own
+   * ids never tie two entries together — every mod names Forge, and Forge is never
+   * an entry in this list. A required id absent from the list is reported as a line
+   * rather than a throw: FML refuses to load there, but a launch that dies here says
+   * nothing about WHICH dependency was missing. */
+  function sortModsForLoad(mods, jar, warn) {
+    var report = typeof warn === 'function' ? warn : function () {};
+    var byId = new Map();
+    mods.forEach(function (m) {
+      var id = m && (m.id || m.modid);
+      if (id && !byId.has(id)) byId.set(id, m);
+    });
+    var order = new Map();
+    mods.forEach(function (m) { order.set(m, []); });
+    mods.forEach(function (m) {
+      var raw = null;
+      try {
+        var model = m.mainClass && jar && jar.classes && jar.classes.get(m.mainClass);
+        var annotation = model && model.annotations && model.annotations.find(function (a) {
+          return a.type === 'net.minecraftforge.fml.common.Mod';
+        });
+        raw = annotation && annotation.values ? annotation.values.dependencies : null;
+      } catch (e) { raw = null; }
+      if (typeof raw !== 'string' || !raw) return;
+      String(raw).split(';').forEach(function (part) {
+        var token = part.trim();
+        var colon = token.indexOf(':');
+        if (colon < 0) return;
+        var kind = token.slice(0, colon);
+        var rest = token.slice(colon + 1);
+        var range = rest.indexOf('@');
+        var id = (range >= 0 ? rest.slice(0, range) : rest).trim();
+        if (!id || /^(forge|fml|minecraft)$/i.test(id)) return;
+        var loadsFirst = kind === 'after' || kind === 'required-after';
+        var loadsLast = kind === 'before' || kind === 'required-before';
+        if (!loadsFirst && !loadsLast) return;
+        var required = kind === 'required-after' || kind === 'required-before';
+        var other = byId.get(id);
+        if (!other) {
+          if (required) report('required dependency "' + id + '" is not in this launch (named by ' + (m.id || m.modid) + ')');
+          return;
+        }
+        if (other === m) return;
+        var deps = order.get(m);
+        var otherDeps = order.get(other);
+        if (loadsFirst) { if (deps.indexOf(other) < 0) deps.push(other); }
+        else { if (otherDeps.indexOf(m) < 0) otherDeps.push(m); }
+      });
+    });
+    /* Kahn, taking the earliest still-free entry each round so mods that do not
+     * tie to each other keep their list order; a cycle (two mods each naming the
+     * other) breaks by taking the earliest remaining entry, deterministically. */
+    var placed = [];
+    var done = new Set();
+    while (placed.length < mods.length) {
+      var pick = null;
+      for (var i = 0; i < mods.length; i++) {
+        var candidate = mods[i];
+        if (done.has(candidate)) continue;
+        var blocked = false;
+        var deps = order.get(candidate) || [];
+        for (var d = 0; d < deps.length; d++) if (!done.has(deps[d])) { blocked = true; break; }
+        if (!blocked) { pick = candidate; break; }
+      }
+      if (pick === null) {
+        for (var j = 0; j < mods.length; j++) if (!done.has(mods[j])) { pick = mods[j]; break; }
+        if (pick === null) break;
+        report('load order has a cycle at ' + (pick.id || pick.modid || pick.name || '?') + '; keeping list order around it');
+      }
+      done.add(pick);
+      placed.push(pick);
+    }
+    return placed;
+  }
+
   function runPhases(runtime, jar, fileModule, startup, archiveOwners) {
     /* Every mod the launch handed over, in the order the list has them — that is
      * what FML.loadMods does, and one mod's failure does not unload the rest. */
@@ -3187,11 +3264,20 @@
     if (!mods.length) {
       if (!run.coremods?.installed) mods = [{ name: window.__forgejsModClass || 'mod', mainClass: window.__forgejsModClass || null }];
     }
-    if (mods[0] && !mods[0].mainClass && window.__forgejsModClass) mods[0].mainClass = window.__forgejsModClass;
-    if (mods[0] && !mods[0].mainClass) {
+    /* A library entry can sort first — its modid is what every other entry names
+     * in `required-after:` — and libraries have no @Mod class of their own. The
+     * launch needs ONE entry with a main class, not for it to be the first. */
+    var primary = null;
+    for (var pm = 0; pm < mods.length; pm++) if (mods[pm] && mods[pm].mainClass) { primary = mods[pm]; break; }
+    if (!primary && mods[0] && window.__forgejsModClass) {
+      mods[0].mainClass = window.__forgejsModClass;
+      primary = mods[0];
+    }
+    if (!primary && mods.length) {
       fail('mod', 'no @Mod class in the launch config');
       return run;
     }
+    mods = sortModsForLoad(mods, jar, function (line) { noteDetail('deps', line); });
     run.mods = [];
     var jobs = [];
     var proxySide = serverSide ? 'SERVER' : 'CLIENT';

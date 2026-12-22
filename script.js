@@ -570,7 +570,7 @@ function forgeJsWorldCallSites(text) {
      *    isEmpty when the bridge is absent. */
     patch('nmw_World_func_191504_a', [
         ['            $blockpos$pooledmutableblockpos = nmum_BlockPos__init_();',
-         '            $blockpos$pooledmutableblockpos = nmum_BlockPos__init_();\n            if ($p_191504_3_) {\n                var $empty = ' + bridge + '?.gatherCollisionBoxes($this, $p_191504_1_, $p_191504_2_, $p_191504_4_);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if (!$empty) return 1;\n            }', 3],
+         '            $blockpos$pooledmutableblockpos = nmum_BlockPos__init_();\n            if ($p_191504_3_) {\n                var $empty = ' + bridge + '?.gatherCollisionBoxes($this, $p_191504_1_, $p_191504_2_, $p_191504_4_);\n                if ($rt_suspending()) {\n                    break main;\n                }\n                if ($empty === undefined) $empty = ju_AbstractCollection_isEmpty($p_191504_4_);\n                if (!$empty) return 1;\n            }', 3],
         ['        case 13:\n            $tmp = ju_AbstractCollection_isEmpty($p_191504_4_);',
          '        case 13:\n            $tmp = ' + bridge + '?.gatherCollisionBoxes($this, $p_191504_1_, $p_191504_2_, $p_191504_4_);\n            if ($rt_suspending()) {\n                break main;\n            }\n            if ($tmp === undefined) $tmp = ju_AbstractCollection_isEmpty($p_191504_4_);']
     ]);
@@ -3346,6 +3346,10 @@ async function forgejsMods() {
                     entry.note = 'too large to carry into the page (' + Math.round(bytes.length / 1048576) + ' MB)';
                     notes.push(row.name + ': ' + entry.note);
                 }
+                /* Carried whether or not mcmod.info named a mod: a library jar's
+                 * value is its classes, and a jar with no mod entry never reaches
+                 * the classpath any other way. */
+                if (carry) entry.jarData = carry;
                 if (read.mods && read.mods.length) {
                     read.mods.forEach(m => list.push(Object.assign({ user: true, jarData: carry }, m)));
                 } else if (!read.note) {
@@ -3384,7 +3388,7 @@ async function forgejsMods() {
 
 /* Both page files, fetched once per launch so they can be carried inline: a
  * patched client must not depend on a second request from inside a blob page. */
-const FORGEJS_PAGE_REVISION = '?v=240';
+const FORGEJS_PAGE_REVISION = '?v=241';
 async function forgeJsPageSource() {
     const get = async function (path) {
         try {
@@ -3466,6 +3470,17 @@ function injectForgeJsIntoHtml(html, versionId, page) {
      * this origin's storage; a jar from the repo is an absolute URL to the site. */
     const carriedJars = [];
     const seenJars = new Map();
+    /* A jar with no mod entry of its own — a library the mods depend on — still
+     * has to reach the classpath: its classes are what the mods that name it
+     * resolve against. Only jars from this browser's store travel as data URLs;
+     * repository jars arrive through the mod entries below. */
+    (mods.jars || []).forEach(row => {
+        if (!row || row.source !== 'user' || !row.name || !row.jarData) return;
+        if (seenJars.has(row.name)) return;
+        const entry = { name: row.name, url: row.jarData };
+        seenJars.set(row.name, entry);
+        carriedJars.push(entry);
+    });
     (mods.list || []).forEach(m => {
         const name = m && m.jar;
         if (!name) return;

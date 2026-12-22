@@ -59,13 +59,24 @@ vm.runInContext(storeSource, sandbox);
 /* the store: the two jars a user added from the launcher, as bytes */
 const storedJars = [
   { name: 'AppleSkin-mc1.12-1.0.14.jar', size: JAR.length, bytes: JAR.slice().buffer, mods: [], note: null },
-  { name: 'worldedit-forge-mc1.12.2-6.1.10-dist.jar', size: OTHER.length, bytes: OTHER.slice().buffer, mods: [], note: null }
+  { name: 'worldedit-forge-mc1.12.2-6.1.10-dist.jar', size: OTHER.length, bytes: OTHER.slice().buffer, mods: [], note: null },
+  /* a library: a real zip as far as the reader is concerned, but mcmod.info
+   * names no mods — its value to the launch is its classes, not an entry */
+  { name: 'library-lib.jar', size: 4, bytes: new Uint8Array([1, 2, 3, 4]).buffer, mods: [], note: null },
+  /* a jar the reader cannot open: listed with its reason, never carried */
+  { name: 'broken.jar', size: 4, bytes: new Uint8Array([9, 9, 9, 9]).buffer, mods: [], note: null }
 ];
 sandbox.ForgeJarStore = {
   all: async () => storedJars.map(row => Object.assign({}, row)),
   put: async () => ({}),
   remove: async () => true,
   toBase64: bytes => Buffer.from(bytes).toString('base64')
+};
+const realReadBytes = sandbox.ForgeJarMeta.readBytes;
+sandbox.ForgeJarMeta.readBytes = async function (bytes, name) {
+  if (name === 'library-lib.jar') return { jar: name, mods: [], note: 'mcmod.info lists no mods' };
+  if (name === 'broken.jar') throw new Error('the central directory is missing');
+  return realReadBytes.call(this, bytes, name);
 };
 /* the manifest: one jar in the repository, and the same AppleSkin the user added —
  * the repository copy is the one that should be launched */
@@ -133,6 +144,21 @@ vm.runInContext(script, sandbox);
     typeof config.jarUrl === 'string' && config.jarUrl.length > 0);
   check('the Fabric jar is not carried: it is not a Forge mod',
     !config.jars.some(j => /fabric-api/.test(j.name)), JSON.stringify(config.jars.map(j => j.name)));
+
+  /* the classpath carries jars no mod entry names — a library the mods depend
+   * on arrives as its own row, or its classes never resolve */
+  const libJar = config.jars.find(j => j.name === 'library-lib.jar');
+  check('a library jar with no mods still reaches the classpath as bytes',
+    !!libJar && String(libJar.url).slice(0, dataUrlShape.length) === dataUrlShape,
+    JSON.stringify(config.jars.map(j => j.name)));
+  const libRow = (mods.jars || []).find(j => j.name === 'library-lib.jar');
+  check('its row in the jar list carries the same bytes for the panel to see',
+    !!libRow && String(libRow.jarData || '').slice(0, dataUrlShape.length) === dataUrlShape,
+    libRow && Object.keys(libRow).join(','));
+  check('a jar that cannot be read is listed with its reason but never carried',
+    !!(mods.jars || []).find(j => j.name === 'broken.jar' && /central directory/.test(String(j.note)))
+    && !config.jars.some(j => j.name === 'broken.jar'),
+    JSON.stringify(config.jars.map(j => j.name)));
 
   const pinned = 'ab'.repeat(32);
   const pinnedHtml = sandbox.injectForgeJsIntoHtml(html, '1.12.2-forgejs', {
