@@ -14,6 +14,7 @@
 
 const { Configuration, ConfigCategory, Property } = require('./config');
 const { NetworkRegistry, SimpleNetworkWrapper, FMLEventChannel, TargetPoint } = require('./network');
+const { encodeFml, decodeFml } = require('./runtime-network');
 const { OWNER: PROGRESS_OWNER, BAR: PROGRESS_BAR, createProgressManager } = require('./progress');
 const { Stopwatch, TIME_UNIT } = require('./stopwatch');
 const { BUS: FML_GUAVA_BUS, connectLifecycleContainer } = require('./fml-lifecycle-bus');
@@ -663,11 +664,13 @@ function createRuntime(opts = {}) {
     physicalSide === SIDE.CLIENT && typeof opts.sendToServer === 'function'
       ? (channel, message, writer) => opts.sendToServer(channel, encodeMessage(message, writer)) : null,
     physicalSide === SIDE.SERVER && typeof opts.broadcastPayload === 'function'
-      ? (channel, route, target, message, writer) => opts.broadcastPayload(channel, route, target, encodeMessage(message, writer)) : null);
+      ? (channel, route, target, message, writer) => opts.broadcastPayload(channel, route, target, encodeMessage(message, writer)) : null,
+    mod => typeof mod === 'string' ? modContainers.get(mod) ?? null : modInstances.get(mod) ?? null);
   function receivePayload(channel, bytes, netHandler) {
     const registered = registry.getChannel(channel);
     if (!registered) return false;
     if (registered instanceof FMLEventChannel) return registered.receivePacket(bytes, netHandler, makeEvent, physicalSide.name);
+    if (registered && registered.$fmlRuntime) return registered.receiveRaw(bytes, physicalSide);
     if (!jarModule) return false;
     return registered.receive(bytes, physicalSide, (registration, buffer) => {
       const create = type => {
@@ -693,6 +696,90 @@ function createRuntime(opts = {}) {
       }
     });
   }
+  /* Forge's EntityPlayer.openGui stack: EntityPlayer.openGui delegates to
+   * FMLNetworkHandler.openGui, which (server player, not FakePlayer) takes the
+   * handler's server container, advances the window id, ships FMLMessage.OpenGui
+   * and sets openContainer; the client half — OpenGuiHandler.process — re-enters
+   * player.openGui with the modId and shows the screen, then copies the window
+   * id across. FakePlayer answers through its own no-op stub (the generic
+   * receiver-method check in invoke() runs first). */
+  /* A headless runtime (a test, a server-only embed) has no Minecraft to show
+   * a screen on, and asking misses rather than answering null. */
+  function clientGameOrNull() {
+    try { return minecraft(); } catch (error) { return null; }
+  }
+  function guiOpen(player, mod, modGuiId, world, x, y, z) {
+    const mc = registry.containerFor(mod);
+    if (!mc) {
+      log.warn('[forgejs] openGui: no mod container for ' + mod);
+      return;
+    }
+    const modid = mc.modid;
+    if (world && !world.$isRemote && typeof player.$getNextWindowId === 'function') {
+      const remote = registry.getRemoteGuiContainer(modid, player, modGuiId, world, x, y, z);
+      if (remote == null) return;
+      invoke({ kind: 'invokevirtual', owner: 'net.minecraft.entity.player.EntityPlayerMP',
+        name: 'getNextWindowId', desc: '()V', receiver: player, args: [] });
+      invoke({ kind: 'invokevirtual', owner: 'net.minecraft.entity.player.EntityPlayerMP',
+        name: 'closeContainer', desc: '()V', receiver: player, args: [] });
+      const windowId = player.$currentWindowId | 0;
+      if (typeof opts.sendOpenGui === 'function') {
+        opts.sendOpenGui(player, encodeFml({ kind: 'openGui', windowId, modId: modid,
+          modGuiId: modGuiId | 0, x: x | 0, y: y | 0, z: z | 0 }));
+      } else {
+        log.warn('[forgejs] openGui: no transport for the OpenGui message');
+      }
+      player.$openContainer = remote;
+      remote.$windowId = windowId;
+      invoke({ kind: 'invokevirtual', owner: 'net.minecraft.inventory.Container',
+        name: 'addListener', desc: '(Lnet/minecraft/entity/player/EntityPlayer;)V',
+        receiver: remote, args: [player] });
+      try {
+        bus.postFromClient(makeEvent('net.minecraftforge.event.entity.player.PlayerContainerEvent$Open',
+          { player, container: remote }));
+      } catch (error) {
+        log.warn('[forgejs] PlayerContainerEvent.Open: ' + (error && error.message));
+      }
+      return;
+    }
+    if (world && world.$isRemote) {
+      const game = clientGameOrNull();
+      if (!game) return;
+      const local = registry.getLocalGuiContainer(modid, player, modGuiId, world, x, y, z);
+      if (local == null) return;
+      invoke({ kind: 'invokevirtual', owner: 'net.minecraft.client.Minecraft',
+        name: 'displayGuiScreen', desc: '(Lnet/minecraft/client/gui/GuiScreen;)V',
+        receiver: game, args: [local] });
+    }
+    /* A dedicated server opening a GUI for a non-MP player: Forge logs debug
+     * and does nothing, and so does this. */
+  }
+  /* OpenGui arrives on the FML runtime channel as a one-byte discriminator
+   * packet (runtime-network.js codec); the client half is the same re-entry
+   * Forge's OpenGuiHandler.process performs. */
+  function receiveOpenGui(message) {
+    const game = clientGameOrNull();
+    if (!game) return;
+    const player = client.field('net.minecraft.client.Minecraft', game, 'field_71439_g').value || null;
+    if (!player) return;
+    const world = client.field('net.minecraft.client.Minecraft', game, 'field_71441_e').value || null;
+    invoke({ kind: 'invokevirtual', owner: 'net.minecraft.entity.player.EntityPlayer',
+      name: 'openGui', desc: '(Ljava/lang/Object;ILnet/minecraft/world/World;III)V', receiver: player,
+      args: [String(message.modId), message.modGuiId | 0, world, message.x | 0, message.y | 0, message.z | 0] });
+    if (player.$openContainer) player.$openContainer.$windowId = message.windowId | 0;
+  }
+  registry.channels.set('FML', {
+    $fmlRuntime: true,
+    receiveRaw(bytes) {
+      try {
+        const message = decodeFml(bytes, null);
+        if (message && message.kind === 'openGui') { receiveOpenGui(message); return true; }
+        return message != null;
+      } catch (error) {
+        return false;
+      }
+    }
+  });
   const messageHandlers = new WeakMap();
   const minecraft = () => invoke({ owner: 'net.minecraft.client.Minecraft', name: 'getMinecraft',
     desc: '()Lnet/minecraft/client/Minecraft;', kind: 'invokestatic', args: [] });
@@ -3240,6 +3327,16 @@ function createRuntime(opts = {}) {
         if (typeof receiver[name] === 'function') return receiver[name](...args);
         if (typeof receiver['$' + name] === 'function') return receiver['$' + name](...args);
       }
+    }
+
+    /* Forge's EntityPlayer.openGui (EntityPlayer.java.patch: one line to
+     * FMLNetworkHandler.openGui). It lands here, after the JS-method checks,
+     * so FakePlayer's no-op openGui(){} stub still answers first; a payload
+     * player has no openGui of its own — the method is Forge's, not vanilla's.
+     * The descriptor is Forge's exact openGui(Object, int, World, int, int, int). */
+    if (spec.kind !== 'invokestatic' && spec.name === 'openGui' &&
+        spec.desc === '(Ljava/lang/Object;ILnet/minecraft/world/World;III)V' && receiver != null) {
+      return guiOpen(receiver, args[0], args[1] | 0, args[2], args[3] | 0, args[4] | 0, args[5] | 0);
     }
 
     if (owner === 'net.minecraft.item.Item' && receiver && spec.name === 'getFontRenderer' &&

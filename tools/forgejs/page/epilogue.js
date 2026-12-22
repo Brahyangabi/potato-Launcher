@@ -203,6 +203,20 @@
       if (!collecting) throw new Error('ForgeJS sendTo requires an active server event');
       if (player && player.$connection0) collecting.push({ channel: channel, connection: player.$connection0, bytes: bytes });
     };
+    /* Forge's OpenGui ships as an FML payload. Unlike queuePlayerPayload it
+     * needs no active server event — a GUI can open from any server code, not
+     * only while a client payload is being answered — so the packet is built
+     * and written here, the same construction flushPlayerPayloads performs
+     * for queued replies. */
+    bridge.sendOpenGui = function (player, bytes) {
+      if (!player || !player.$connection0 || !bytes) return;
+      var buffer = inb_Unpooled_buffer0($rt_createByteArrayFromData(new Int8Array(bytes)), bytes.length);
+      if ($rt_suspending()) return;
+      buffer.$writerIndex1 = bytes.length;
+      var packet = nmnps_SPacketCustomPayload__init_($rt_str('FML'), nmn_PacketBuffer__init_(buffer));
+      if ($rt_suspending()) return;
+      nmn_NetHandlerPlayServer_sendPacket(player.$connection0, packet);
+    };
 
     bridge.queueBroadcastPayload = function (channel, route, target, bytes) {
       if (!collecting) throw new Error('ForgeJS broadcast requires an active server event');

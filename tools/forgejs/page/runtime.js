@@ -19287,11 +19287,53 @@
 
   /** `NetworkRegistry.INSTANCE` */
   class NetworkRegistry {
-    constructor(sendToPlayer, sendToServer, broadcast) {
+    constructor(sendToPlayer, sendToServer, broadcast, resolveContainer) {
       this.channels = new Map();
       this.sendToPlayer = sendToPlayer;
       this.sendToServer = sendToServer;
       this.broadcast = broadcast;
+      /* mod object (or container) -> ModContainer, supplied by the runtime that
+       * owns the loader's container maps. Forge resolves through
+       * FMLCommonHandler.findContainerFor the same way. */
+      this.resolveContainer = resolveContainer || (mod => typeof mod === 'string' ? mod : null);
+      this.serverGuiHandlers = new Map();
+      this.clientGuiHandlers = new Map();
+    }
+
+    containerFor(mod) {
+      if (mod && typeof mod.modid === 'string') return mod;
+      return this.resolveContainer(mod);
+    }
+
+    /** Forge: NetworkRegistry.INSTANCE.registerGuiHandler(Object mod, IGuiHandler handler).
+     * Forge stores the handler in both maps at once, keyed by the mod's container;
+     * a mod that registers with no container behind it hits Forge's own
+     * construction-phase rejection. */
+    registerGuiHandler(mod, handler) {
+      const mc = this.containerFor(mod);
+      if (!mc) {
+        throw new Error('Invalid attempt to create a GUI during mod construction. Use an EventHandler instead');
+      }
+      this.serverGuiHandlers.set(mc.modid, handler);
+      this.clientGuiHandlers.set(mc.modid, handler);
+    }
+
+    /** Forge getRemoteGuiContainer: the server element for a registered handler,
+     * null when the mod registered none (Forge's null-handler path). */
+    getRemoteGuiContainer(mc, player, modGuiId, world, x, y, z) {
+      const id = typeof mc === 'string' ? mc : mc && mc.modid;
+      const handler = id == null ? null : this.serverGuiHandlers.get(id);
+      if (!handler) return null;
+      return handler.getServerGuiElement(modGuiId, player, world, x, y, z) ?? null;
+    }
+
+    /** Forge getLocalGuiContainer: the client element (the GuiScreen or the
+     * client Container the screen wraps). */
+    getLocalGuiContainer(mc, player, modGuiId, world, x, y, z) {
+      const id = typeof mc === 'string' ? mc : mc && mc.modid;
+      const handler = id == null ? null : this.clientGuiHandlers.get(id);
+      if (!handler) return null;
+      return handler.getClientGuiElement(modGuiId, player, world, x, y, z) ?? null;
     }
 
     newSimpleChannel(name) {
@@ -21660,7 +21702,7 @@
   });
 
   /* ---------- tools/forgejs/forge/runtime.js ---------- */
-  def("tools/forgejs/forge/runtime.js", {"./config":"tools/forgejs/forge/config.js","./network":"tools/forgejs/forge/network.js","./progress":"tools/forgejs/forge/progress.js","./stopwatch":"tools/forgejs/forge/stopwatch.js","./fml-lifecycle-bus":"tools/forgejs/forge/fml-lifecycle-bus.js","./asm-data":"tools/forgejs/forge/asm-data.js","./inter-mod-comms":"tools/forgejs/forge/inter-mod-comms.js","./abstract-collections":"tools/forgejs/forge/abstract-collections.js","./registry-view":"tools/forgejs/forge/registry-view.js","./collection-defaults":"tools/forgejs/forge/collection-defaults.js","./ore-dictionary":"tools/forgejs/forge/ore-dictionary.js","./brewing":"tools/forgejs/forge/brewing.js","./comparators":"tools/forgejs/forge/comparators.js","./objects":"tools/forgejs/forge/objects.js","./int-maps":"tools/forgejs/forge/int-maps.js","./fastutil-collections":"tools/forgejs/forge/fastutil-collections.js","./furnace-recipes":"tools/forgejs/forge/furnace-recipes.js","./pairs":"tools/forgejs/forge/pairs.js","./ingredients":"tools/forgejs/forge/ingredients.js","./preconditions":"tools/forgejs/forge/preconditions.js","./recipe-matcher":"tools/forgejs/forge/recipe-matcher.js","./animation-values":"tools/forgejs/forge/animation-values.js","./regex":"tools/forgejs/forge/regex.js","./model-state":"tools/forgejs/forge/model-state.js","./property-api":"tools/forgejs/forge/property-api.js","./world-data":"tools/forgejs/forge/world-data.js","./registrations":"tools/forgejs/forge/registrations.js","./graph-timings":"tools/forgejs/forge/graph-timings.js","./gdiff":"tools/forgejs/forge/gdiff.js","./recipe-container":"tools/forgejs/forge/recipe-container.js","./event-contracts":"tools/forgejs/forge/event-contracts.js","./plant-types":"tools/forgejs/forge/plant-types.js","../loader-context":"tools/forgejs/loader-context.js","./teleporter":"tools/forgejs/forge/teleporter.js","./message-context":"tools/forgejs/forge/message-context.js","./simple-message":"tools/forgejs/forge/simple-message.js","./fml-file-resource-pack":"tools/forgejs/forge/fml-file-resource-pack.js","./package-contracts":"tools/forgejs/forge/package-contracts.js","./fml-folder-resource-pack":"tools/forgejs/forge/fml-folder-resource-pack.js","./fml-client-handler":"tools/forgejs/forge/fml-client-handler.js","./fml-common-handler":"tools/forgejs/forge/fml-common-handler.js","./network-check-handler":"tools/forgejs/forge/network-check-handler.js","./sided-handler":"tools/forgejs/forge/sided-handler.js","./fml-world-data":"tools/forgejs/forge/fml-world-data.js","./forge-mod-container":"tools/forgejs/forge/forge-mod-container.js","./proxy-injector":"tools/forgejs/forge/proxy-injector.js","./fml-security-manager":"tools/forgejs/forge/fml-security-manager.js","./fml-mod-container":"tools/forgejs/forge/fml-mod-container.js","./fml-outbound-handler":"tools/forgejs/forge/fml-outbound-handler.js","./automatic-event-subscriber":"tools/forgejs/forge/automatic-event-subscriber.js","./fml-network-handler":"tools/forgejs/forge/fml-network-handler.js","./embedded-network":"tools/forgejs/forge/embedded-network.js","./entity-spawn-handler":"tools/forgejs/forge/entity-spawn-handler.js","./library-manager":"tools/forgejs/forge/library-manager.js","./language-adapters":"tools/forgejs/forge/language-adapters.js","./config-changed-event":"tools/forgejs/forge/config-changed-event.js","./server-lifecycle":"tools/forgejs/forge/server-lifecycle.js","./game-data":"tools/forgejs/forge/game-data.js","./launch-lifecycle":"tools/forgejs/forge/launch-lifecycle.js","./yggdrasil":"tools/forgejs/forge/yggdrasil.js","./browser-launch":"tools/forgejs/forge/browser-launch.js","./mod-containers":"tools/forgejs/forge/mod-containers.js","./startup-services":"tools/forgejs/forge/startup-services.js","./world-backup":"tools/forgejs/forge/world-backup.js","../jvm/forge-transformers":"tools/forgejs/jvm/forge-transformers.js","./block-lighting":"tools/forgejs/forge/block-lighting.js","./client-render-services":"tools/forgejs/forge/client-render-services.js","./handshake":"tools/forgejs/forge/handshake.js","./mod-discovery":"tools/forgejs/forge/mod-discovery.js","./chunk-io":"tools/forgejs/forge/chunk-io.js","./blockstate-models":"tools/forgejs/forge/blockstate-models.js","./runtime-network":"tools/forgejs/forge/runtime-network.js","./server-console":"tools/forgejs/forge/server-console.js","./fluid-blocks":"tools/forgejs/forge/fluid-blocks.js","./config-screens":"tools/forgejs/forge/config-screens.js","./animation-render":"tools/forgejs/forge/animation-render.js","./item-mesh":"tools/forgejs/forge/item-mesh.js","./geometry-models":"tools/forgejs/forge/geometry-models.js","./special-models":"tools/forgejs/forge/special-models.js","./class-patches":"tools/forgejs/forge/class-patches.js","./server-commands":"tools/forgejs/forge/server-commands.js","./library-repository":"tools/forgejs/forge/library-repository.js","./terminal-format":"tools/forgejs/forge/terminal-format.js","./gui/startup-screens":"tools/forgejs/forge/gui/startup-screens.js","./network-support":"tools/forgejs/forge/network-support.js","./world-host-adapters":"tools/forgejs/forge/world-host-adapters.js","./vanilla-inventory":"tools/forgejs/forge/vanilla-inventory.js","./gui/loading-support":"tools/forgejs/forge/gui/loading-support.js","./loader-diagnostics":"tools/forgejs/forge/loader-diagnostics.js","./game-host-extras":"tools/forgejs/forge/game-host-extras.js","./fluid-host-extras":"tools/forgejs/forge/fluid-host-extras.js","./state-host-extras":"tools/forgejs/forge/state-host-extras.js","./loader-host-extras":"tools/forgejs/forge/loader-host-extras.js","./lifecycle-host-extras":"tools/forgejs/forge/lifecycle-host-extras.js","./registry-extras":"tools/forgejs/forge/registry-extras.js","../jvm/forge-remapping":"tools/forgejs/jvm/forge-remapping.js","./extension-api":"tools/forgejs/forge/extension-api.js","./forge-helpers":"tools/forgejs/forge/forge-helpers.js","./config-widgets":"tools/forgejs/forge/config-widgets.js","./config-reflection":"tools/forgejs/forge/config-reflection.js","./model-loaders":"tools/forgejs/forge/model-loaders.js","./forge-constants":"tools/forgejs/forge/forge-constants.js","./custom-registries":"tools/forgejs/forge/custom-registries.js","./game-registry":"tools/forgejs/forge/game-registry.js","./file-utilities":"tools/forgejs/forge/file-utilities.js","./item-predicates":"tools/forgejs/forge/item-predicates.js","./vertex-pipeline":"tools/forgejs/forge/vertex-pipeline.js","./config-elements":"tools/forgejs/forge/config-elements.js","./crafting-api":"tools/forgejs/forge/crafting-api.js","./selective-reload":"tools/forgejs/forge/selective-reload.js","./world-tickets":"tools/forgejs/forge/world-tickets.js","./capabilities":"tools/forgejs/forge/capabilities.js","./items":"tools/forgejs/forge/items.js","./permissions":"tools/forgejs/forge/permissions.js","./fluid-handlers":"tools/forgejs/forge/fluid-handlers.js","./fluids":"tools/forgejs/forge/fluids.js","./arrays":"tools/forgejs/forge/arrays.js","./jdk":"tools/forgejs/forge/jdk.js","./minecraft":"tools/forgejs/forge/minecraft.js","./reflect":"tools/forgejs/forge/reflect.js","./jar-reflection":"tools/forgejs/forge/jar-reflection.js","./bigmath":"tools/forgejs/forge/bigmath.js","./nio":"tools/forgejs/forge/nio.js","./gson":"tools/forgejs/forge/gson.js","./keybinds":"tools/forgejs/forge/keybinds.js","./vecmath":"tools/forgejs/forge/vecmath.js","./java-lang":"tools/forgejs/forge/java-lang.js","./scanner":"tools/forgejs/forge/scanner.js","./files":"tools/forgejs/forge/files.js","./shims":"tools/forgejs/forge/shims.js","./client":"tools/forgejs/forge/client.js","../eventbus":"tools/forgejs/eventbus.js","./file":"tools/forgejs/forge/file.js","./gameplay-events":"tools/forgejs/forge/gameplay-events.js","./immutable-collections":"tools/forgejs/forge/immutable-collections.js","./hash-bimap":"tools/forgejs/forge/hash-bimap.js","./hash-table":"tools/forgejs/forge/hash-table.js","./immutable-table":"tools/forgejs/forge/immutable-table.js","./gui/hover-checker":"tools/forgejs/forge/gui/hover-checker.js","./energy":"tools/forgejs/forge/energy.js","./versioning":"tools/forgejs/forge/versioning.js","./loader-api":"tools/forgejs/forge/loader-api.js","./dummy-mod-container":"tools/forgejs/forge/dummy-mod-container.js"}, function (module, exports, require) {
+  def("tools/forgejs/forge/runtime.js", {"./config":"tools/forgejs/forge/config.js","./network":"tools/forgejs/forge/network.js","./runtime-network":"tools/forgejs/forge/runtime-network.js","./progress":"tools/forgejs/forge/progress.js","./stopwatch":"tools/forgejs/forge/stopwatch.js","./fml-lifecycle-bus":"tools/forgejs/forge/fml-lifecycle-bus.js","./asm-data":"tools/forgejs/forge/asm-data.js","./inter-mod-comms":"tools/forgejs/forge/inter-mod-comms.js","./abstract-collections":"tools/forgejs/forge/abstract-collections.js","./registry-view":"tools/forgejs/forge/registry-view.js","./collection-defaults":"tools/forgejs/forge/collection-defaults.js","./ore-dictionary":"tools/forgejs/forge/ore-dictionary.js","./brewing":"tools/forgejs/forge/brewing.js","./comparators":"tools/forgejs/forge/comparators.js","./objects":"tools/forgejs/forge/objects.js","./int-maps":"tools/forgejs/forge/int-maps.js","./fastutil-collections":"tools/forgejs/forge/fastutil-collections.js","./furnace-recipes":"tools/forgejs/forge/furnace-recipes.js","./pairs":"tools/forgejs/forge/pairs.js","./ingredients":"tools/forgejs/forge/ingredients.js","./preconditions":"tools/forgejs/forge/preconditions.js","./recipe-matcher":"tools/forgejs/forge/recipe-matcher.js","./animation-values":"tools/forgejs/forge/animation-values.js","./regex":"tools/forgejs/forge/regex.js","./model-state":"tools/forgejs/forge/model-state.js","./property-api":"tools/forgejs/forge/property-api.js","./world-data":"tools/forgejs/forge/world-data.js","./registrations":"tools/forgejs/forge/registrations.js","./graph-timings":"tools/forgejs/forge/graph-timings.js","./gdiff":"tools/forgejs/forge/gdiff.js","./recipe-container":"tools/forgejs/forge/recipe-container.js","./event-contracts":"tools/forgejs/forge/event-contracts.js","./plant-types":"tools/forgejs/forge/plant-types.js","../loader-context":"tools/forgejs/loader-context.js","./teleporter":"tools/forgejs/forge/teleporter.js","./message-context":"tools/forgejs/forge/message-context.js","./simple-message":"tools/forgejs/forge/simple-message.js","./fml-file-resource-pack":"tools/forgejs/forge/fml-file-resource-pack.js","./package-contracts":"tools/forgejs/forge/package-contracts.js","./fml-folder-resource-pack":"tools/forgejs/forge/fml-folder-resource-pack.js","./fml-client-handler":"tools/forgejs/forge/fml-client-handler.js","./fml-common-handler":"tools/forgejs/forge/fml-common-handler.js","./network-check-handler":"tools/forgejs/forge/network-check-handler.js","./sided-handler":"tools/forgejs/forge/sided-handler.js","./fml-world-data":"tools/forgejs/forge/fml-world-data.js","./forge-mod-container":"tools/forgejs/forge/forge-mod-container.js","./proxy-injector":"tools/forgejs/forge/proxy-injector.js","./fml-security-manager":"tools/forgejs/forge/fml-security-manager.js","./fml-mod-container":"tools/forgejs/forge/fml-mod-container.js","./fml-outbound-handler":"tools/forgejs/forge/fml-outbound-handler.js","./automatic-event-subscriber":"tools/forgejs/forge/automatic-event-subscriber.js","./fml-network-handler":"tools/forgejs/forge/fml-network-handler.js","./embedded-network":"tools/forgejs/forge/embedded-network.js","./entity-spawn-handler":"tools/forgejs/forge/entity-spawn-handler.js","./library-manager":"tools/forgejs/forge/library-manager.js","./language-adapters":"tools/forgejs/forge/language-adapters.js","./config-changed-event":"tools/forgejs/forge/config-changed-event.js","./server-lifecycle":"tools/forgejs/forge/server-lifecycle.js","./game-data":"tools/forgejs/forge/game-data.js","./launch-lifecycle":"tools/forgejs/forge/launch-lifecycle.js","./yggdrasil":"tools/forgejs/forge/yggdrasil.js","./browser-launch":"tools/forgejs/forge/browser-launch.js","./mod-containers":"tools/forgejs/forge/mod-containers.js","./startup-services":"tools/forgejs/forge/startup-services.js","./world-backup":"tools/forgejs/forge/world-backup.js","../jvm/forge-transformers":"tools/forgejs/jvm/forge-transformers.js","./block-lighting":"tools/forgejs/forge/block-lighting.js","./client-render-services":"tools/forgejs/forge/client-render-services.js","./handshake":"tools/forgejs/forge/handshake.js","./mod-discovery":"tools/forgejs/forge/mod-discovery.js","./chunk-io":"tools/forgejs/forge/chunk-io.js","./blockstate-models":"tools/forgejs/forge/blockstate-models.js","./server-console":"tools/forgejs/forge/server-console.js","./fluid-blocks":"tools/forgejs/forge/fluid-blocks.js","./config-screens":"tools/forgejs/forge/config-screens.js","./animation-render":"tools/forgejs/forge/animation-render.js","./item-mesh":"tools/forgejs/forge/item-mesh.js","./geometry-models":"tools/forgejs/forge/geometry-models.js","./special-models":"tools/forgejs/forge/special-models.js","./class-patches":"tools/forgejs/forge/class-patches.js","./server-commands":"tools/forgejs/forge/server-commands.js","./library-repository":"tools/forgejs/forge/library-repository.js","./terminal-format":"tools/forgejs/forge/terminal-format.js","./gui/startup-screens":"tools/forgejs/forge/gui/startup-screens.js","./network-support":"tools/forgejs/forge/network-support.js","./world-host-adapters":"tools/forgejs/forge/world-host-adapters.js","./vanilla-inventory":"tools/forgejs/forge/vanilla-inventory.js","./gui/loading-support":"tools/forgejs/forge/gui/loading-support.js","./loader-diagnostics":"tools/forgejs/forge/loader-diagnostics.js","./game-host-extras":"tools/forgejs/forge/game-host-extras.js","./fluid-host-extras":"tools/forgejs/forge/fluid-host-extras.js","./state-host-extras":"tools/forgejs/forge/state-host-extras.js","./loader-host-extras":"tools/forgejs/forge/loader-host-extras.js","./lifecycle-host-extras":"tools/forgejs/forge/lifecycle-host-extras.js","./registry-extras":"tools/forgejs/forge/registry-extras.js","../jvm/forge-remapping":"tools/forgejs/jvm/forge-remapping.js","./extension-api":"tools/forgejs/forge/extension-api.js","./forge-helpers":"tools/forgejs/forge/forge-helpers.js","./config-widgets":"tools/forgejs/forge/config-widgets.js","./config-reflection":"tools/forgejs/forge/config-reflection.js","./model-loaders":"tools/forgejs/forge/model-loaders.js","./forge-constants":"tools/forgejs/forge/forge-constants.js","./custom-registries":"tools/forgejs/forge/custom-registries.js","./game-registry":"tools/forgejs/forge/game-registry.js","./file-utilities":"tools/forgejs/forge/file-utilities.js","./item-predicates":"tools/forgejs/forge/item-predicates.js","./vertex-pipeline":"tools/forgejs/forge/vertex-pipeline.js","./config-elements":"tools/forgejs/forge/config-elements.js","./crafting-api":"tools/forgejs/forge/crafting-api.js","./selective-reload":"tools/forgejs/forge/selective-reload.js","./world-tickets":"tools/forgejs/forge/world-tickets.js","./capabilities":"tools/forgejs/forge/capabilities.js","./items":"tools/forgejs/forge/items.js","./permissions":"tools/forgejs/forge/permissions.js","./fluid-handlers":"tools/forgejs/forge/fluid-handlers.js","./fluids":"tools/forgejs/forge/fluids.js","./arrays":"tools/forgejs/forge/arrays.js","./jdk":"tools/forgejs/forge/jdk.js","./minecraft":"tools/forgejs/forge/minecraft.js","./reflect":"tools/forgejs/forge/reflect.js","./jar-reflection":"tools/forgejs/forge/jar-reflection.js","./bigmath":"tools/forgejs/forge/bigmath.js","./nio":"tools/forgejs/forge/nio.js","./gson":"tools/forgejs/forge/gson.js","./keybinds":"tools/forgejs/forge/keybinds.js","./vecmath":"tools/forgejs/forge/vecmath.js","./java-lang":"tools/forgejs/forge/java-lang.js","./scanner":"tools/forgejs/forge/scanner.js","./files":"tools/forgejs/forge/files.js","./shims":"tools/forgejs/forge/shims.js","./client":"tools/forgejs/forge/client.js","../eventbus":"tools/forgejs/eventbus.js","./file":"tools/forgejs/forge/file.js","./gameplay-events":"tools/forgejs/forge/gameplay-events.js","./immutable-collections":"tools/forgejs/forge/immutable-collections.js","./hash-bimap":"tools/forgejs/forge/hash-bimap.js","./hash-table":"tools/forgejs/forge/hash-table.js","./immutable-table":"tools/forgejs/forge/immutable-table.js","./gui/hover-checker":"tools/forgejs/forge/gui/hover-checker.js","./energy":"tools/forgejs/forge/energy.js","./versioning":"tools/forgejs/forge/versioning.js","./loader-api":"tools/forgejs/forge/loader-api.js","./dummy-mod-container":"tools/forgejs/forge/dummy-mod-container.js"}, function (module, exports, require) {
   /* The Forge side of the port: the objects a mod's bytecode asks for by name.
    *
    * The interpreter asks this module for every symbol the jar does not implement
@@ -21677,6 +21719,7 @@
 
   const { Configuration, ConfigCategory, Property } = require('./config');
   const { NetworkRegistry, SimpleNetworkWrapper, FMLEventChannel, TargetPoint } = require('./network');
+  const { encodeFml, decodeFml } = require('./runtime-network');
   const { OWNER: PROGRESS_OWNER, BAR: PROGRESS_BAR, createProgressManager } = require('./progress');
   const { Stopwatch, TIME_UNIT } = require('./stopwatch');
   const { BUS: FML_GUAVA_BUS, connectLifecycleContainer } = require('./fml-lifecycle-bus');
@@ -22326,11 +22369,13 @@
       physicalSide === SIDE.CLIENT && typeof opts.sendToServer === 'function'
         ? (channel, message, writer) => opts.sendToServer(channel, encodeMessage(message, writer)) : null,
       physicalSide === SIDE.SERVER && typeof opts.broadcastPayload === 'function'
-        ? (channel, route, target, message, writer) => opts.broadcastPayload(channel, route, target, encodeMessage(message, writer)) : null);
+        ? (channel, route, target, message, writer) => opts.broadcastPayload(channel, route, target, encodeMessage(message, writer)) : null,
+      mod => typeof mod === 'string' ? modContainers.get(mod) ?? null : modInstances.get(mod) ?? null);
     function receivePayload(channel, bytes, netHandler) {
       const registered = registry.getChannel(channel);
       if (!registered) return false;
       if (registered instanceof FMLEventChannel) return registered.receivePacket(bytes, netHandler, makeEvent, physicalSide.name);
+      if (registered && registered.$fmlRuntime) return registered.receiveRaw(bytes, physicalSide);
       if (!jarModule) return false;
       return registered.receive(bytes, physicalSide, (registration, buffer) => {
         const create = type => {
@@ -22356,6 +22401,90 @@
         }
       });
     }
+    /* Forge's EntityPlayer.openGui stack: EntityPlayer.openGui delegates to
+     * FMLNetworkHandler.openGui, which (server player, not FakePlayer) takes the
+     * handler's server container, advances the window id, ships FMLMessage.OpenGui
+     * and sets openContainer; the client half — OpenGuiHandler.process — re-enters
+     * player.openGui with the modId and shows the screen, then copies the window
+     * id across. FakePlayer answers through its own no-op stub (the generic
+     * receiver-method check in invoke() runs first). */
+    /* A headless runtime (a test, a server-only embed) has no Minecraft to show
+     * a screen on, and asking misses rather than answering null. */
+    function clientGameOrNull() {
+      try { return minecraft(); } catch (error) { return null; }
+    }
+    function guiOpen(player, mod, modGuiId, world, x, y, z) {
+      const mc = registry.containerFor(mod);
+      if (!mc) {
+        log.warn('[forgejs] openGui: no mod container for ' + mod);
+        return;
+      }
+      const modid = mc.modid;
+      if (world && !world.$isRemote && typeof player.$getNextWindowId === 'function') {
+        const remote = registry.getRemoteGuiContainer(modid, player, modGuiId, world, x, y, z);
+        if (remote == null) return;
+        invoke({ kind: 'invokevirtual', owner: 'net.minecraft.entity.player.EntityPlayerMP',
+          name: 'getNextWindowId', desc: '()V', receiver: player, args: [] });
+        invoke({ kind: 'invokevirtual', owner: 'net.minecraft.entity.player.EntityPlayerMP',
+          name: 'closeContainer', desc: '()V', receiver: player, args: [] });
+        const windowId = player.$currentWindowId | 0;
+        if (typeof opts.sendOpenGui === 'function') {
+          opts.sendOpenGui(player, encodeFml({ kind: 'openGui', windowId, modId: modid,
+            modGuiId: modGuiId | 0, x: x | 0, y: y | 0, z: z | 0 }));
+        } else {
+          log.warn('[forgejs] openGui: no transport for the OpenGui message');
+        }
+        player.$openContainer = remote;
+        remote.$windowId = windowId;
+        invoke({ kind: 'invokevirtual', owner: 'net.minecraft.inventory.Container',
+          name: 'addListener', desc: '(Lnet/minecraft/entity/player/EntityPlayer;)V',
+          receiver: remote, args: [player] });
+        try {
+          bus.postFromClient(makeEvent('net.minecraftforge.event.entity.player.PlayerContainerEvent$Open',
+            { player, container: remote }));
+        } catch (error) {
+          log.warn('[forgejs] PlayerContainerEvent.Open: ' + (error && error.message));
+        }
+        return;
+      }
+      if (world && world.$isRemote) {
+        const game = clientGameOrNull();
+        if (!game) return;
+        const local = registry.getLocalGuiContainer(modid, player, modGuiId, world, x, y, z);
+        if (local == null) return;
+        invoke({ kind: 'invokevirtual', owner: 'net.minecraft.client.Minecraft',
+          name: 'displayGuiScreen', desc: '(Lnet/minecraft/client/gui/GuiScreen;)V',
+          receiver: game, args: [local] });
+      }
+      /* A dedicated server opening a GUI for a non-MP player: Forge logs debug
+       * and does nothing, and so does this. */
+    }
+    /* OpenGui arrives on the FML runtime channel as a one-byte discriminator
+     * packet (runtime-network.js codec); the client half is the same re-entry
+     * Forge's OpenGuiHandler.process performs. */
+    function receiveOpenGui(message) {
+      const game = clientGameOrNull();
+      if (!game) return;
+      const player = client.field('net.minecraft.client.Minecraft', game, 'field_71439_g').value || null;
+      if (!player) return;
+      const world = client.field('net.minecraft.client.Minecraft', game, 'field_71441_e').value || null;
+      invoke({ kind: 'invokevirtual', owner: 'net.minecraft.entity.player.EntityPlayer',
+        name: 'openGui', desc: '(Ljava/lang/Object;ILnet/minecraft/world/World;III)V', receiver: player,
+        args: [String(message.modId), message.modGuiId | 0, world, message.x | 0, message.y | 0, message.z | 0] });
+      if (player.$openContainer) player.$openContainer.$windowId = message.windowId | 0;
+    }
+    registry.channels.set('FML', {
+      $fmlRuntime: true,
+      receiveRaw(bytes) {
+        try {
+          const message = decodeFml(bytes, null);
+          if (message && message.kind === 'openGui') { receiveOpenGui(message); return true; }
+          return message != null;
+        } catch (error) {
+          return false;
+        }
+      }
+    });
     const messageHandlers = new WeakMap();
     const minecraft = () => invoke({ owner: 'net.minecraft.client.Minecraft', name: 'getMinecraft',
       desc: '()Lnet/minecraft/client/Minecraft;', kind: 'invokestatic', args: [] });
@@ -24903,6 +25032,16 @@
           if (typeof receiver[name] === 'function') return receiver[name](...args);
           if (typeof receiver['$' + name] === 'function') return receiver['$' + name](...args);
         }
+      }
+
+      /* Forge's EntityPlayer.openGui (EntityPlayer.java.patch: one line to
+       * FMLNetworkHandler.openGui). It lands here, after the JS-method checks,
+       * so FakePlayer's no-op openGui(){} stub still answers first; a payload
+       * player has no openGui of its own — the method is Forge's, not vanilla's.
+       * The descriptor is Forge's exact openGui(Object, int, World, int, int, int). */
+      if (spec.kind !== 'invokestatic' && spec.name === 'openGui' &&
+          spec.desc === '(Ljava/lang/Object;ILnet/minecraft/world/World;III)V' && receiver != null) {
+        return guiOpen(receiver, args[0], args[1] | 0, args[2], args[3] | 0, args[4] | 0, args[5] | 0);
       }
 
       if (owner === 'net.minecraft.item.Item' && receiver && spec.name === 'getFontRenderer' &&

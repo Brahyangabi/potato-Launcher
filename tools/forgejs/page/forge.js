@@ -1802,7 +1802,8 @@
         var server = runtimeModule.createRuntime({ srg: srg, side: 'SERVER',
           forgeLightPipelineEnabled: cfg.forgeLightPipelineEnabled !== false,
           systemProperties: startupProperties(),
-          sendToPlayer: bridge.queuePlayerPayload, broadcastPayload: bridge.queueBroadcastPayload });
+          sendToPlayer: bridge.queuePlayerPayload, broadcastPayload: bridge.queueBroadcastPayload,
+          sendOpenGui: bridge.sendOpenGui });
         var serverJar = new bindModule.JarModule({ files: files, runtime: server });
         server.useJar(serverJar, { deferDiscovery: true });
         mountClient(server);
