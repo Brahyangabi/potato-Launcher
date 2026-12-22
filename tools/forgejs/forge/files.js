@@ -159,6 +159,7 @@ function createFileSystem(opts = {}) {
     toAbsolutePath() { return makePath(this.path.startsWith('/') ? this.path : '/' + this.path); }
     normalize() { return makePath(this.path); }
     toFile() { return new File(this.path); }
+    getFileSystem() { return fileSystem; }
     startsWith(other) {
       const text = other instanceof Path || (other && other.$path !== undefined) ? other.path : String(other);
       return this.path === text || this.path.startsWith(text.replace(/\/$/, '') + '/');
@@ -444,6 +445,7 @@ function createFileSystem(opts = {}) {
       const source = reader(undefined);
       const text = String(args[0] === undefined || args[0] === null ? '' : args[0]);
       let at = 0;
+      source.$javaClass = 'java.io.StringReader';
       source.readLine = () => {
         if (at >= text.length) return null;
         const end = text.indexOf('\n', at);
@@ -452,7 +454,18 @@ function createFileSystem(opts = {}) {
         at = end < 0 ? text.length : end + 1;
         return line;
       };
+      source.read = (buffer, off, len) => {
+        if (buffer === undefined) return at < text.length ? text.charCodeAt(at++) : -1;
+        const count = Math.min(len === undefined ? buffer.length : len, text.length - at);
+        for (let i = 0; i < count; i++) buffer[(off || 0) + i] = text.charCodeAt(at + i);
+        at += count;
+        return count > 0 ? count : -1;
+      };
+      source.ready = () => at < text.length;
+      source.skip = n => { const step = Math.min(Number(n) || 0, text.length - at); at += step; return step; };
       source.getText = () => text;
+      source.readString = () => text;
+      source.readAll = () => text;
       return source;
     },
     'java.io.FileReader': (args) => reader(args[0]),

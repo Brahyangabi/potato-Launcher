@@ -147,6 +147,44 @@ const check = (label, cond, extra) => {
   });
   check('an element the instance does not name answers its default', excluded === 0 || excluded === false, excluded);
 
+  /* ---------- a JsonObject is a Map, and a Gson writes through a JsonWriter ----------
+   * ConfigLib builds a whole config file out of `JsonObject.add` and `Gson.toJson`,
+   * reads it back through `newJsonReader`, and juggles `LinkedTreeMap` (the class
+   * Gson's own factory names) with `put`/`containsKey`/`keySet().toArray`. */
+  const mapObject = make('com.google.gson.JsonObject');
+  check('JsonObject.put adds a key and answers java\'s null for a new one',
+    call('java.util.Map', 'put', '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;',
+      ['flag', call('com.google.gson.JsonParser', 'parseString', '(Ljava/lang/String;)Lcom/google/gson/JsonElement;', ['true'])], mapObject) === null
+    && call('com.google.gson.JsonObject', 'has', '(Ljava/lang/String;)Z', ['flag'], mapObject) === true);
+  const firstEntry = call('com.google.gson.JsonParser', 'parseString', '(Ljava/lang/String;)Lcom/google/gson/JsonElement;', ['1']);
+  check('containsKey is true for a stored key and false for another',
+    call('java.util.Map', 'containsKey', '(Ljava/lang/Object;)Z', ['flag'], mapObject) === true
+    && call('java.util.Map', 'containsKey', '(Ljava/lang/Object;)Z', ['missing'], mapObject) === false);
+  call('java.util.Map', 'put', '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;', ['flag', firstEntry], mapObject);
+  check('put with an existing key answers the previous value',
+    call('java.util.Map', 'put', '(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;', ['flag', firstEntry], mapObject) === firstEntry);
+  const keys = call('java.util.Map', 'keySet', '()Ljava/util/Set;', [], mapObject);
+  const names = call('java.util.Set', 'toArray', '([Ljava/lang/Object;)[Ljava/lang/Object;', [[null]], keys);
+  check('keySet().toArray fills the array java was given',
+    Array.isArray(names) && names[0] === 'flag', JSON.stringify(names));
+
+  const builder2 = make('com.google.gson.GsonBuilder');
+  const gson2 = call('com.google.gson.GsonBuilder', 'create', '()Lcom/google/gson/Gson;', [], builder2);
+  const sink = make('java.io.StringWriter');
+  const jsonWriter = call('com.google.gson.Gson', 'newJsonWriter', '(Ljava/io/Writer;)Lcom/google/gson/stream/JsonWriter;', [sink], gson2);
+  check('newJsonWriter hands back a JsonWriter over the stream', !!jsonWriter && jsonWriter.$javaClass === 'com.google.gson.stream.JsonWriter');
+  call('com.google.gson.Gson', 'toJson', '(Lcom/google/gson/JsonElement;Lcom/google/gson/stream/JsonWriter;)V', [mapObject, jsonWriter], gson2);
+  check('toJson(JsonElement, JsonWriter) writes the element into the sink',
+    call('java.io.StringWriter', 'toString', '()Ljava/lang/String;', [], sink) === '{"flag":1}',
+    call('java.io.StringWriter', 'toString', '()Ljava/lang/String;', [], sink));
+
+  const sourceText = make('java.io.StringReader', ['{"a":1}']);
+  const jsonReader = call('com.google.gson.Gson', 'newJsonReader', '(Ljava/io/Reader;)Lcom/google/gson/stream/JsonReader;', [sourceText], gson2);
+  const readBack = call('com.google.gson.Gson', 'fromJson', '(Lcom/google/gson/stream/JsonReader;Ljava/lang/Class;)Ljava/lang/Object;',
+    [jsonReader, { $class: 'com.google.gson.JsonObject' }], gson2);
+  check('fromJson(JsonReader, JsonObject) reads the object the reader holds',
+    !!readBack && readBack.toString() === '{"a":1}', readBack && readBack.toString());
+
   console.log('');
   if (failures.length) {
     for (const failure of failures) console.log('  FAIL ' + failure);

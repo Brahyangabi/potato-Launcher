@@ -102,6 +102,7 @@ function createJavaLang(opts = {}) {
   const readField = typeof opts.readField === 'function' ? opts.readField : null;
   const writeField = typeof opts.writeField === 'function' ? opts.writeField : null;
   const isInstance = typeof opts.isInstance === 'function' ? opts.isInstance : null;
+  const enumConstants = typeof opts.enumConstants === 'function' ? opts.enumConstants : null;
 
   const token = name => ({ $class: dotted(name) });
   const classOfToken = value => {
@@ -130,7 +131,10 @@ function createJavaLang(opts = {}) {
       case 'isInterface': return false;
       case 'isArray': return false;
       case 'isPrimitive': return /^(int|long|float|double|boolean|byte|char|short|void)$/.test(name);
-      case 'isEnum': return false;
+      case 'isEnum': {
+        if (enumConstants && enumConstants(name)) return true;
+        return false;
+      }
       case 'isAnnotation': return false;
       case 'isInstance':
         return isInstance ? !!isInstance(args[0], name) : false;
@@ -142,7 +146,11 @@ function createJavaLang(opts = {}) {
       case 'getSuperclass': return token('java.lang.Object');
       case 'getInterfaces': return [];
       case 'getDeclaredClasses': return [];
-      case 'getEnumConstants': return null;
+      case 'getEnumConstants': {
+        if (!enumConstants) return null;
+        const values = enumConstants(name);
+        return Array.isArray(values) ? values.slice() : null;
+      }
       case 'getComponentType': return null;
       case 'newInstance': {
         if (!construct) throw new JavaThrowable('java.lang.InstantiationException', name);

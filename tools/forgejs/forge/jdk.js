@@ -578,6 +578,15 @@ class JavaStringBuilder {
     return this;
   }
   reverse() { this.parts = [[...this.toString()].reverse().join('')]; return this; }
+  /* static `StringBuilder.valueOf(Object)` is `String.valueOf(Object)` — a jar
+   * that builds a key from an arbitrary value calls it through the holder class */
+  static valueOf(value) {
+    if (value === null || value === undefined) return 'null';
+    if (typeof value === 'string') return value;
+    if (value.$enumName !== undefined) return String(value.$enumName);
+    if (typeof value.toString === 'function') return String(value.toString());
+    return String(value);
+  }
   length() { return this.toString().length; }
   charAt(index) { return this.toString().charAt(index); }
   setLength(n) { this.parts = [this.toString().slice(0, n)]; }
@@ -939,6 +948,10 @@ const STATIC_METHODS = {
       });
     },
     valueOf: value => String(value),
+    /* char overloads: a `char` is a code unit here, so `String.valueOf(ch)`
+     * must be the character, not the number's decimal text */
+    'valueOf(C)Ljava/lang/String;': value => String.fromCharCode(Number(value) & 0xffff),
+    'valueOf([C)Ljava/lang/String;': value => (value ? Array.from(value, item => String.fromCharCode(Number(item) & 0xffff)).join('') : ''),
     join: (separator, values) => (values ? [...(values.items || values)].join(String(separator)) : '')
   },
   'java.lang.Integer': {
@@ -1016,6 +1029,12 @@ const STATIC_METHODS = {
     'valueOf(Ljava/lang/String;)Ljava/lang/Boolean;': text => typeof text === 'string' && text.toLowerCase() === 'true',
     toString: value => String(!!value),
     compare: (a, b) => (a === b ? 0 : (a ? 1 : -1))
+  },
+  'java.lang.StringBuilder': {
+    valueOf: value => (value === null || value === undefined ? 'null' : String(value))
+  },
+  'java.lang.StringBuffer': {
+    valueOf: value => (value === null || value === undefined ? 'null' : String(value))
   },
   'java.lang.Number': {
     parseInt: text => parseInt(String(text), 10)
@@ -1141,6 +1160,53 @@ const GUAVA_STATIC_METHODS = {
     newArrayList: (...args) => new JavaList(guavaItems(args)),
     newArrayListWithCapacity: () => new JavaList(),
     newLinkedList: (...args) => new JavaList(guavaItems(args))
+  },
+  /* `Strings` is the one Guava base class config writers reach for: `repeat`
+   * builds the indentation a TOML serializer writes, `nullToEmpty` guards a
+   * comment that may be absent */
+  'com.google.common.base.Strings': {
+    repeat: (text, count) => {
+      const value = text == null ? '' : String(text);
+      const times = Math.trunc(Number(count) || 0);
+      if (times < 0) throw new JavaThrowable('java.lang.IllegalArgumentException', 'invalid count: ' + times);
+      if (times === 0 || value.length === 0) return '';
+      if (value.length * times > 0x7fffffff) throw new JavaThrowable('java.lang.ArrayIndexOutOfBoundsException');
+      return value.repeat(times);
+    },
+    isNullOrEmpty: text => text == null || String(text).length === 0,
+    nullToEmpty: text => (text == null ? '' : String(text)),
+    emptyToNull: text => (text == null || String(text).length === 0 ? null : String(text)),
+    isNotNullOrEmpty: text => text != null && String(text).length > 0,
+    padStart: (text, minLength, pad) => {
+      const value = text == null ? '' : String(text);
+      const width = Math.trunc(Number(minLength) || 0);
+      if (width < 0) throw new JavaThrowable('java.lang.IllegalArgumentException');
+      const ch = typeof pad === 'number' ? String.fromCharCode(pad) : (pad == null ? '' : String(pad));
+      if (!ch.length) throw new JavaThrowable('java.lang.IllegalArgumentException', 'padChar must be a single char');
+      return value.length >= width ? value : ch.repeat(width - value.length) + value;
+    },
+    padEnd: (text, minLength, pad) => {
+      const value = text == null ? '' : String(text);
+      const width = Math.trunc(Number(minLength) || 0);
+      if (width < 0) throw new JavaThrowable('java.lang.IllegalArgumentException');
+      const ch = typeof pad === 'number' ? String.fromCharCode(pad) : (pad == null ? '' : String(pad));
+      if (!ch.length) throw new JavaThrowable('java.lang.IllegalArgumentException', 'padChar must be a single char');
+      return value.length >= width ? value : value + ch.repeat(width - value.length);
+    },
+    commonPrefix: (a, b) => {
+      if (a == null || b == null) throw new JavaThrowable('java.lang.NullPointerException');
+      const left = String(a), right = String(b);
+      let at = 0;
+      while (at < left.length && at < right.length && left[at] === right[at]) at++;
+      return left.slice(0, at);
+    },
+    commonSuffix: (a, b) => {
+      if (a == null || b == null) throw new JavaThrowable('java.lang.NullPointerException');
+      const left = String(a), right = String(b);
+      let at = 0;
+      while (at < left.length && at < right.length && left[left.length - 1 - at] === right[right.length - 1 - at]) at++;
+      return at ? left.slice(left.length - at) : '';
+    }
   }
 };
 

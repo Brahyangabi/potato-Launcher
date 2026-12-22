@@ -229,6 +229,77 @@ catch (e) { check('stream cannot be reused', e.$throwable === 'java.lang.Illegal
   check('a StringBuilder appends chars as characters and ints as digits',
     builder.toString() === 'zoo12', builder.toString());
 
+  /* ---------- a jar's enum: `Class.getEnumConstants` and the constants it returns ----------
+   * ConfigLib's `EnumConfigEntry` validates a setting by walking
+   * `enumClass.getEnumConstants()` and taking `value.name().getBytes(UTF_8)`. The class
+   * arrives as a `Class` token named by a config's field type, not from a static
+   * field, so the token has to answer the constants and each constant its `name()`,
+   * `ordinal()`, `getDeclaringClass()` and `Enum.valueOf(Class, String)`. */
+  const { classFile, Assembler, ACCESS } = require('../tools/fabricjs/loader/assemble.js');
+  const ENUM_ACC = 0x4000;
+  const ENUM_FIELD = ACCESS.PUBLIC | ACCESS.STATIC | ACCESS.FINAL | ENUM_ACC;
+  const ENUM_DESC = 'Ldemo/TooltipStyle;';
+  const enumClinit = new Assembler({ maxLocals: 2, maxStack: 4 });
+  enumClinit.newOp('demo/TooltipStyle'); enumClinit.dup(); enumClinit.ldc('RED'); enumClinit.iconst(0);
+  enumClinit.op('invokespecial', { owner: 'demo/TooltipStyle', name: '<init>', desc: '(Ljava/lang/String;I)V' });
+  enumClinit.putstatic('demo/TooltipStyle', 'RED', ENUM_DESC);
+  enumClinit.newOp('demo/TooltipStyle'); enumClinit.dup(); enumClinit.ldc('BLUE'); enumClinit.iconst(1);
+  enumClinit.op('invokespecial', { owner: 'demo/TooltipStyle', name: '<init>', desc: '(Ljava/lang/String;I)V' });
+  enumClinit.putstatic('demo/TooltipStyle', 'BLUE', ENUM_DESC);
+  enumClinit.returnVoid();
+  const enumInit = new Assembler({ maxLocals: 3, maxStack: 3 });
+  enumInit.aload(0); enumInit.aload(1); enumInit.iload(2);
+  enumInit.op('invokespecial', { owner: 'java/lang/Enum', name: '<init>', desc: '(Ljava/lang/String;I)V' });
+  enumInit.returnVoid();
+  const enumBytes = classFile({
+    name: 'demo/TooltipStyle', superName: 'java/lang/Enum',
+    access: ACCESS.PUBLIC | ACCESS.FINAL | ENUM_ACC | 0x4000,
+    fields: [{ name: 'RED', desc: ENUM_DESC, access: ENUM_FIELD }, { name: 'BLUE', desc: ENUM_DESC, access: ENUM_FIELD }],
+    methods: [
+      { name: '<clinit>', desc: '()V', access: ACCESS.STATIC, code: enumClinit },
+      { name: '<init>', desc: '(Ljava/lang/String;I)V', access: 0, code: enumInit }
+    ]
+  });
+  const enumJar = new JarModule({ files: new Map([['demo/TooltipStyle.class', new Uint8Array(enumBytes)]]), runtime });
+  runtime.useJar(enumJar);
+  enumJar.ensureInitialized('demo.TooltipStyle');
+  const enumHost = enumJar.host();
+  const red = enumHost.getStatic('demo.TooltipStyle', 'RED', ENUM_DESC);
+  const declaring = runtime.invoke({ kind: 'invokevirtual', owner: 'java/lang/Enum', name: 'getDeclaringClass',
+    desc: '()Ljava/lang/Class;', args: [], receiver: red });
+  check('a jar enum constant answers getDeclaringClass with its own class',
+    !!declaring && declaring.$class === 'demo.TooltipStyle', declaring && declaring.$class);
+  const constants = runtime.invoke({ kind: 'invokevirtual', owner: 'java/lang/Class', name: 'getEnumConstants',
+    desc: '()[Ljava/lang/Object;', args: [], receiver: declaring });
+  check('Class.getEnumConstants walks the enum\'s constants in declaration order',
+    Array.isArray(constants) && constants.length === 2
+      && constants[0].$enumName === 'RED' && constants[1].$enumName === 'BLUE',
+    JSON.stringify(constants && constants.map(c => c && c.$enumName)));
+  const plainToken = { $class: 'demo.TooltipStyle' };
+  const plainConstants = runtime.invoke({ kind: 'invokevirtual', owner: 'java/lang/Class', name: 'getEnumConstants',
+    desc: '()[Ljava/lang/Object;', args: [], receiver: plainToken });
+  check('and a Class token named by a config field type answers them too',
+    Array.isArray(plainConstants) && plainConstants.length === 2,
+    JSON.stringify(plainConstants && plainConstants.length));
+  const redName = runtime.invoke({ kind: 'invokevirtual', owner: 'java/lang/Enum', name: 'name',
+    desc: '()Ljava/lang/String;', args: [], receiver: red });
+  const redOrdinal = runtime.invoke({ kind: 'invokevirtual', owner: 'java/lang/Enum', name: 'ordinal',
+    desc: '()I', args: [], receiver: red });
+  check('name and ordinal are the constant\'s own', redName === 'RED' && redOrdinal === 0, redName + '/' + redOrdinal);
+  const blue = runtime.invoke({ kind: 'invokestatic', owner: 'java/lang/Enum', name: 'valueOf',
+    desc: '(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum;', args: [declaring, 'BLUE'] });
+  check('Enum.valueOf(Class, String) finds the jar constant', blue && blue.$enumName === 'BLUE');
+  const isEnum = runtime.invoke({ kind: 'invokevirtual', owner: 'java/lang/Class', name: 'isEnum',
+    desc: '()Z', args: [], receiver: declaring });
+  check('isEnum is true for an enum class and false for a plain one',
+    isEnum === true
+      && runtime.invoke({ kind: 'invokevirtual', owner: 'java/lang/Class', name: 'isEnum',
+        desc: '()Z', args: [], receiver: { $class: 'java.lang.String' } }) === false);
+  const encode = name => runtime.invoke({ kind: 'invokevirtual', owner: 'java/lang/String', name: 'getBytes',
+    desc: '(Ljava/nio/charset/Charset;)[B', args: [{ $javaClass: 'java.nio.charset.Charset', name: 'UTF-8' }], receiver: name });
+  check('and the config validator encodes the name as UTF-8 bytes',
+    JSON.stringify(encode(redName)) === '[82,69,68]', JSON.stringify(encode(redName)));
+
   if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));
     console.log('\njava lang: ' + pass + ' passed, ' + failures.length + ' failed');

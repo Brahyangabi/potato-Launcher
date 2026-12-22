@@ -842,6 +842,73 @@ function createRuntime(opts = {}) {
   }
   const canonicalClassResult = value => value?.$class ? classToken(value.$class) : value;
 
+  /* ---------- enum reflection ----------
+   * `Enum.getDeclaringClass()` and `Class.getEnumConstants()` are how a config
+   * library validates and serialises an enum-valued option. Enums live in four
+   * places — jar classes with their own static constant fields, Forge tables in
+   * `ENUMS`/`GAMEPLAY_EVENTS.enums`, the loader's and capability ports' enums,
+   * and the client's own compiled enums — and a constant's shape differs by
+   * source, so the declaring class is read from whichever marker it carries and
+   * the constants are read from the table or class file that owns it. */
+  const enumTables = () => [ENUMS, GAMEPLAY_EVENTS.enums, loaderApi.enums, capabilityEnums];
+  function enumDeclaringName(receiver) {
+    if (!receiver) return null;
+    if (receiver.$javaClass) return String(receiver.$javaClass).replace(/\//g, '.');
+    if (receiver.$jar) return String(receiver.$jar).replace(/\//g, '.');
+    const meta = receiver.constructor?.$meta;
+    if (meta?.name) return String(meta.name).replace(/\//g, '.');
+    for (const table of enumTables()) {
+      for (const [key, group] of Object.entries(table || {})) {
+        if (group && typeof group === 'object' && Object.values(group).includes(receiver)) return key;
+      }
+    }
+    if (receiver.$enum) {
+      const short = String(receiver.$enum);
+      for (const table of enumTables()) {
+        for (const key of Object.keys(table || {})) {
+          if (key === short || key.endsWith('$' + short) || key.endsWith('.' + short)) return key;
+        }
+      }
+      const known = {
+        KeyConflictContext: 'net.minecraftforge.client.settings.KeyConflictContext',
+        KeyModifier: 'net.minecraftforge.client.settings.KeyModifier'
+      }[short];
+      if (known) return known;
+      return short;
+    }
+    return null;
+  }
+  function enumConstantsOf(className) {
+    const type = String(className || '').replace(/\//g, '.');
+    if (!type) return null;
+    for (const table of enumTables()) {
+      const group = table && table[type];
+      if (group && typeof group === 'object') {
+        return Object.values(group).sort((a, b) => Number(a?.ordinal ?? a?.$ordinal ?? 0) - Number(b?.ordinal ?? b?.$ordinal ?? 0));
+      }
+    }
+    if (jarModule && typeof jarModule.classes?.get === 'function') {
+      const model = jarModule.classes.get(type);
+      if (model && (model.access & 0x4000)) {
+        if (typeof jarModule.ensureInitialized === 'function') jarModule.ensureInitialized(type);
+        const host = jarModule.host ? jarModule.host() : null;
+        const fields = (model.fields || []).filter(field => (field.access & 0x4000) && (field.access & 0x0008));
+        if (fields.length && host && typeof host.getStatic === 'function') {
+          return fields.map(field => host.getStatic(type, field.name, field.desc));
+        }
+        const values = host && typeof host.getStatic === 'function' ? host.getStatic(type, '$VALUES', '[L' + type.replace(/\./g, '/') + ';') : null;
+        if (Array.isArray(values)) return values.slice();
+      }
+    }
+    if (nativeEnumValues) {
+      try {
+        const values = nativeEnumValues(type);
+        if (Array.isArray(values)) return values.slice();
+      } catch (e) { /* a client table that cannot answer is not an enum */ }
+    }
+    return null;
+  }
+
   /* the client symbols: mounted by the page, empty in Node */
   const client = opts.client || createClientBindings({ srg: opts.srg });
   /* the keyboard, which a browser does not have as org.lwjgl.input.Keyboard:
@@ -1021,6 +1088,7 @@ function createRuntime(opts = {}) {
     readField: (owner, receiver, name) => readFieldOf(receiver, name, owner),
     writeField: (owner, receiver, name, value) => writeFieldOf(receiver, name, value),
     isInstance: (value, name) => isInstanceOf(value, name),
+    enumConstants: name => enumConstantsOf(name),
     note: typeof opts.note === 'function' ? opts.note : null
   });
   /* told every time the mod reads a field off a client object: the page uses it
@@ -1173,6 +1241,7 @@ function createRuntime(opts = {}) {
     thread.getThreadGroup = () => group;
     return thread;
   });
+  let currentThread = null;
   function makeThread(runnable, name) {
     const thread = {
       $javaClass: 'java.lang.Thread',
@@ -2306,6 +2375,20 @@ function createRuntime(opts = {}) {
       return classOf(receiver);
     }
 
+    /* `java.lang.Thread`: the JVM's static surface. There is one thread here —
+     * `currentThread()` names it, and `sleep`/`yield` do not block the only
+     * thread the port has. */
+    if (owner === 'java.lang.Thread' && spec.kind === 'invokestatic') {
+      if (spec.name === 'currentThread' && spec.desc === '()Ljava/lang/Thread;') {
+        currentThread ??= makeThread(null, 'main');
+        return currentThread;
+      }
+      if (spec.name === 'sleep' && ['(J)V', '(JI)V'].includes(spec.desc)) return undefined;
+      if (spec.name === 'yield' && spec.desc === '()V') return undefined;
+      if (spec.name === 'interrupted' && spec.desc === '()Z') return false;
+      if (spec.name === 'holdsLock' && spec.desc === '(Ljava/lang/Object;)Z') return false;
+    }
+
     /* `System.getProperty`, answered from the table above */
     if (owner === 'java.lang.System') {
       if (spec.name === 'getProperty') {
@@ -2391,10 +2474,12 @@ function createRuntime(opts = {}) {
     /* `java.lang.Enum`'s own methods: a jar enum's `name()`/`ordinal()` are
      * inherited from a class the jar does not ship. */
     if (owner === 'java.lang.Enum' && receiver) {
-      const name = receiver.$enumName !== undefined ? receiver.$enumName
+      let name = receiver.$enumName !== undefined ? receiver.$enumName
         : (receiver.$fields && receiver.$fields.get('name'));
-      const ordinal = receiver.$ordinal !== undefined ? receiver.$ordinal
+      if (name === undefined && !receiver.constructor?.$meta && typeof receiver.name === 'string') name = receiver.name;
+      let ordinal = receiver.$ordinal !== undefined ? receiver.$ordinal
         : (receiver.$fields && receiver.$fields.get('ordinal'));
+      if (ordinal === undefined && typeof receiver.ordinal === 'number') ordinal = receiver.ordinal;
       if (spec.name === 'name') {
         if (name !== undefined || !receiver.constructor?.$meta) return name;
         const native = client.call(owner, spec.name, args, receiver, spec.desc);
@@ -2407,7 +2492,10 @@ function createRuntime(opts = {}) {
       if (spec.name === 'compareTo') return Number(ordinal || 0) - Number((args[0] && (args[0].$ordinal !== undefined ? args[0].$ordinal : (args[0].$fields && args[0].$fields.get('ordinal')))) || 0);
       if (spec.name === 'equals') return receiver === args[0];
       if (spec.name === 'hashCode') return (typeof name === 'string' ? name.length : 0) + Number(ordinal || 0);
-      if (spec.name === 'getDeclaringClass') return { $enumClass: receiver.$jar || null, getName: () => receiver.$jar || '' };
+      if (spec.name === 'getDeclaringClass') {
+        const declared = enumDeclaringName(receiver, name);
+        return declared ? classToken(declared) : null;
+      }
     }
 
     /* An array is a JS array here, and the only methods `[Lfoo;` has are Object's.
@@ -2420,6 +2508,19 @@ function createRuntime(opts = {}) {
       if (spec.name === 'hashCode') return objects.identity(receiver);
       if (spec.name === 'toString') return '[' + owner + '@' + receiver.length;
       throw miss(owner, spec.name, spec.desc, 'array method');
+    }
+
+    /* A bare JS array standing in for a java collection — a shim that returns
+     * `[...keys]` where java returns a Set — still has to answer the collection
+     * methods (`toArray`, `iterator`, `contains`, `stream`). Treat it as the view
+     * of its elements rather than failing the call outright. */
+    if (Array.isArray(receiver) && spec.kind !== 'invokestatic' &&
+        ['java.util.Collection', 'java.util.List', 'java.util.Set', 'java.util.ArrayList',
+         'java.util.AbstractCollection', 'java.util.AbstractList', 'java.util.AbstractSet',
+         'java.lang.Iterable'].includes(owner)) {
+      const isSet = /Set$/.test(owner);
+      const view = isSet ? new JDK_COLLECTIONS.JavaSet(receiver.slice()) : new JavaList(receiver.slice());
+      return invoke({ ...spec, receiver: view });
     }
 
     /* The event bus is the one call that has to understand a jar's objects: a
@@ -2525,7 +2626,15 @@ function createRuntime(opts = {}) {
         return classToken(({ Z: 'boolean', B: 'byte', C: 'char', S: 'short', I: 'int', J: 'long', F: 'float', D: 'double' })[component]
           || component.replace(/^L(.*);$/, '$1'));
       }
-      if (native && spec.name === 'isEnum') return !!native.enum;
+      if (spec.name === 'isEnum' && spec.desc === '()Z') {
+        if (native) return !!native.enum;
+        const known = enumConstantsOf(self);
+        if (known) return true;
+      }
+      if (spec.name === 'getEnumConstants' && (spec.desc === '()[Ljava/lang/Object;' || spec.desc === '()[Ljava/lang/Enum;')) {
+        const values = enumConstantsOf(self);
+        return values ? values.slice() : null;
+      }
       if (native && spec.name === 'getSuperclass') return native.superclass?.$meta?.name ? classToken(native.superclass.$meta.name) : null;
       if (native && spec.name === 'getInterfaces') return (native.supertypes || []).filter(type => type !== native.superclass && type.$meta?.name)
         .map(type => classToken(type.$meta.name));
@@ -3384,18 +3493,38 @@ function createRuntime(opts = {}) {
      * a name the enum does not have is java's `IllegalArgumentException`. */
     if (owner === 'java.lang.Enum' && spec.name === 'valueOf') {
       const asked = args[0] || {};
-      const className = String(asked.$class || asked.$name || asked.name || '');
+      const className = String(asked.$class || asked.$name || asked.name || '').replace(/\//g, '.');
       const wanted = String(args[1]);
-      const known = ENUMS[className] || capabilityEnums[className];
+      const known = ENUMS[className] || GAMEPLAY_EVENTS.enums[className] || loaderApi.enums[className] || capabilityEnums[className];
       if (known && Object.prototype.hasOwnProperty.call(known, wanted)) return known[wanted];
-      let found = null;
-      if (jarModule && typeof jarModule.staticsOf === 'function' && className) {
-        jarModule.staticsOf(className).forEach(value => {
-          if (found) return;
-          if (value && value.$enumName === wanted) found = value;
-        });
+      if (jarModule && typeof jarModule.classes?.get === 'function' && className) {
+        const model = jarModule.classes.get(className);
+        if (model && (model.access & 0x4000)) {
+          if (typeof jarModule.ensureInitialized === 'function') jarModule.ensureInitialized(className);
+          const field = (model.fields || []).find(f => f.name === wanted && (f.access & 0x4000) && (f.access & 0x0008));
+          if (field) {
+            const host = jarModule.host ? jarModule.host() : null;
+            if (host && typeof host.getStatic === 'function') return host.getStatic(className, field.name, field.desc);
+          }
+        }
+        if (typeof jarModule.staticsOf === 'function') {
+          let found = null;
+          jarModule.staticsOf(className).forEach(value => {
+            if (found) return;
+            if (value && value.$enumName === wanted) found = value;
+          });
+          if (found) return found;
+        }
       }
-      if (found) return found;
+      if (nativeEnumValues) {
+        try {
+          const values = nativeEnumValues(className);
+          if (Array.isArray(values)) {
+            const match = values.find(value => value && (value.$enumName === wanted || value.name === wanted));
+            if (match) return match;
+          }
+        } catch (e) { /* not a client enum */ }
+      }
       throw new JavaThrowable('java.lang.IllegalArgumentException',
         'no enum constant ' + className + '.' + wanted);
     }
@@ -3617,6 +3746,15 @@ function createRuntime(opts = {}) {
     if (owner === 'net.minecraftforge.fml.common.thread.SidedThreadGroups' && Object.hasOwn(sidedThreadGroups, name)) return sidedThreadGroups[name];
     if (owner === 'net.minecraftforge.client.ClientCommandHandler' && name === 'instance' && physicalSide === SIDE.CLIENT) return commandSingleton;
     if (owner === 'java.lang.System' && desc === 'Ljava/io/PrintStream;' && Object.hasOwn(systemStreams, name)) return systemStreams[name];
+    if (owner === 'java.io.File' && desc === 'Ljava/lang/String;') {
+      if (name === 'separator') return '/';
+      if (name === 'separatorChar') return 47;
+      if (name === 'pathSeparator') return ':';
+      if (name === 'pathSeparatorChar') return 58;
+    }
+    if (owner === 'java.lang.System' && desc === 'Ljava/lang/String;') {
+      if (name === 'lineSeparator') return '\n';
+    }
     if (owner === 'com.google.common.base.Charsets' && desc === 'Ljava/nio/charset/Charset;') owner = 'java.nio.charset.StandardCharsets';
     if (owner === 'java.nio.charset.StandardCharsets' && desc === 'Ljava/nio/charset/Charset;') {
       const charset = { UTF_8: 'UTF-8', US_ASCII: 'US-ASCII', ISO_8859_1: 'ISO-8859-1', UTF_16: 'UTF-16', UTF_16BE: 'UTF-16BE', UTF_16LE: 'UTF-16LE' }[name];
