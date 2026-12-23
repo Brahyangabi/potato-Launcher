@@ -319,7 +319,15 @@ try {
     // The headless harness never calls main(), which eagerly initializes these
     // TeaVM classes before native texture constructors can use the logger.
     const earlyJavaStatics = jei ? '\nju_GregorianCalendar__clinit_(); otcit_DateTimeZoneProvider__clinit_();\n' : '';
-    vm.runInContext(client.slice(0, at) + localGateRig + lifecycleRig + epilogue + rig + localStart + earlyJavaStatics + client.slice(at), sb, { timeout: 180000 });
+    /* a stand-in for the fork's renderer, spliced in before the epilogue so the
+     * frame-tick capture wraps *this*: the real one needs WebGL, and the wrap's
+     * job is only to forward what it is handed */
+    const frameRig = '\n;window.__frameProbe = {};\n'
+        + 'nmcr_EntityRenderer_updateCameraAndRender = function ($this, $partialTicks, $nanoTime) {\n'
+        + '      window.__frameProbe.args = [$this, $partialTicks, $nanoTime];\n'
+        + '      return $partialTicks;\n'
+        + '    };\n';
+    vm.runInContext(client.slice(0, at) + localGateRig + lifecycleRig + frameRig + epilogue + rig + localStart + earlyJavaStatics + client.slice(at), sb, { timeout: 180000 });
     if (jei) {
         // Use the compiled texture manager and its real maps. Only the outer
         // Minecraft instance is skeletal: headless tests do not start WebGL.
@@ -564,6 +572,30 @@ const waitFor = async (predicate, ms) => {
     check('ITooltipFlag.isAdvanced answers through the interface',
         flagError === null && flagReceiver != null && (flagAnswer === true || flagAnswer === 1),
         flagError || String(flagAnswer));
+
+    /* the frame-tick capture must forward the fork's nanoTime argument:
+     * dropping it put undefined into Long_sub and crashed the first in-world
+     * frame with "Cannot mix BigInt and other types" */
+    const frameFn = bridge.lookup('nmcr_EntityRenderer_updateCameraAndRender');
+    const frameProbeReceiver = { probe: true };
+    let frameResult = null, frameError = null;
+    try {
+        frameResult = typeof frameFn === 'function'
+            ? frameFn(frameProbeReceiver, 0.5, 123n) : null;
+    } catch (error) { frameError = String(error && error.message || error); }
+    const forwarded = sb.__frameProbe && sb.__frameProbe.args;
+    check('the wrapped renderer forwards every argument (nanoTime reaches Long_sub)',
+        frameError === null && !!forwarded && forwarded.length === 3
+        && forwarded[0] === frameProbeReceiver && forwarded[1] === 0.5 && forwarded[2] === 123n
+        && frameResult === 0.5,
+        frameError || JSON.stringify({ forwarded: !!forwarded, len: forwarded && forwarded.length,
+            partial: forwarded && forwarded[1], nano: forwarded && String(forwarded && forwarded[2]),
+            frameResult: String(frameResult) }));
+    /* the capture is what the fallback mount and any page-side consumer read —
+     * the GuiContainer-gated render-clock mount answers in production, so the
+     * harness asserts the stored value rather than dispatching through it */
+    check('the captured partial tick is stored for getRenderPartialTicks consumers',
+        bridge.partialTicks === 0.5, String(bridge.partialTicks));
     const listOwner = 'net.minecraft.util.NonNullList', objectDesc = 'Ljava/lang/Object;';
     const listCall = (name,desc,receiver,args=[]) => liveRuntime.invoke({owner:listOwner,name,desc,receiver,args,
         kind:receiver===undefined?'invokestatic':'invokevirtual'});
