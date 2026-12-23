@@ -958,6 +958,12 @@
           }, 'native texture binding with JAR assets');
         }
         var translations = new Map();
+        /* Stored as the chat component parser will read it: `TextComponentTranslation`
+         * parses the row itself and accepts only `%s`, so a row saying `%1$d`
+         * (DurabilityTooltip did) would die with "Unsupported format" inside the
+         * listener that is drawing the tooltip. The tokens are rewritten the way
+         * Mojang rewrites them when lang files become JSON. */
+        var rewriteFormat = window.ForgeJS.require('tools/forgejs/forge/lang-format.js').rewriteComponentFormats;
         jarFiles.forEach(function (bytes, key) {
           var match = /^assets\/[^/]+\/lang\/([^/]+)\.lang$/.exec(key);
           if (!match) return;
@@ -966,7 +972,7 @@
           if (!rows) translations.set(lang, rows = new Map());
           new TextDecoder().decode(bytes).split(/\r?\n/).forEach(function (line) {
             var equal = line.indexOf('=');
-            if (equal > 0 && !line.startsWith('#')) rows.set(line.slice(0, equal), line.slice(equal + 1));
+            if (equal > 0 && !line.startsWith('#')) rows.set(line.slice(0, equal), rewriteFormat(line.slice(equal + 1)));
           });
         });
         ['canTranslate', 'translateToLocal', 'translateToFallback'].forEach(function (name) {

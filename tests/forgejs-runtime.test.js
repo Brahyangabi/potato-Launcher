@@ -1922,6 +1922,21 @@ check('a bare array standing in for a Set answers toArray and iterator',
         && tooltipEvent.getToolTip() === 'lines' && tooltipEvent.getFlags() === 'advanced');
 }
 
+/* A jar's .lang row reaches TextComponentTranslation, which parses the format
+ * itself and accepts only `%s`: a row that says `%1$d` (DurabilityTooltip did,
+ * until issue #40) died with "Unsupported format" inside the tooltip listener.
+ * The rewrite is Mojang's own, applied when lang files became JSON. */
+const { rewriteComponentFormats } = require('../tools/forgejs/forge/lang-format.js');
+check('an integer or float placeholder becomes the one the component parser supports',
+    rewriteComponentFormats('%1$d / %2$d') === '%1$s / %2$s'
+    && rewriteComponentFormats('%d') === '%s'
+    && rewriteComponentFormats('%2$f') === '%2$s'
+    && rewriteComponentFormats('%1$05d') === '%1$s');
+check('a placeholder the parser already accepts, and plain text, are left alone',
+    rewriteComponentFormats('%1$s / %2$s') === '%1$s / %2$s'
+    && rewriteComponentFormats('Durability: %s') === 'Durability: %s'
+    && rewriteComponentFormats('no tokens 100%') === 'no tokens 100%');
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));

@@ -56,6 +56,8 @@ const ENTRIES = [
   'tools/forgejs/forge/mixins.js',
   'tools/forgejs/forge/file.js',
   'tools/forgejs/forge/textures.js',
+  /* a jar's .lang rows, rewritten to the format the chat component parser accepts */
+  'tools/forgejs/forge/lang-format.js',
   /* the pack list and the sky reader: what a resource pack ships, asked the way the
    * client's own resource manager asks it */
   'tools/forgejs/forge/packs.js',
