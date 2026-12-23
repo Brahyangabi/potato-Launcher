@@ -5202,9 +5202,12 @@
   if (typeof C.lookup('nmcr_EntityRenderer_updateCameraAndRender') === 'function') {
     C.partialTicks = 0;
     C.wrap('nmcr_EntityRenderer_updateCameraAndRender', function (original) {
-      return function (renderer, partialTicks) {
-        C.partialTicks = partialTicks;
-        return original(renderer, partialTicks);
+      /* the fork renders with a nanoTime argument beside the partial tick and
+       * subtracts Longs with it — forward every argument, or the frame's timing
+       * math receives undefined and dies mixing BigInt with other types */
+      return function () {
+        C.partialTicks = arguments[1];
+        return original.apply(null, arguments);
       };
     });
   }
