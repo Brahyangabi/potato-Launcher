@@ -106,7 +106,11 @@ function globals(overrides) {
 
 function decodeClient() {
     const html = fs.readFileSync(PAGE, 'utf8');
-    const decoder = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
+    /* The closing tag has to be searched from the opening one: the page ships a
+     * `<script src=...></script>` in its head, and its `</script>` sits before the
+     * inline decoder this slice is after. */
+    const decoderAt = html.indexOf('<script>');
+    const decoder = html.slice(decoderAt + 8, html.indexOf('</script>', decoderAt));
     const at = html.indexOf('id="eagler-js-0"');
     const from = html.indexOf('>', at) + 1;
     const payload = html.slice(from, html.indexOf('</script>', from));

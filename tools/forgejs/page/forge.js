@@ -983,6 +983,36 @@
             return name === 'canTranslate' ? !!result : decodeNativeString(result);
           }, 'JAR language entries');
         });
+        /* The client's own TextComponentTranslation never reads the deprecated
+         * I18n mounted above — it goes through LanguageMap.tryTranslateKey and
+         * the live $languageList, which a resource reload clears and refills
+         * from the vanilla packs alone. Answer the jar's keys at that read: the
+         * reload can then drop them with everything else and the next lookup
+         * still finds them; every other key falls through untouched. */
+        if (translations.size > 0) {
+          var jarLangResuming = bridge.lookup('$rt_resuming');
+          var jarTranslate = function (key) {
+            if (key == null) return undefined;
+            var text = typeof key === 'string' ? key : decodeNativeString(key);
+            var lang = clientInstance()?.$gameSettings?.$language;
+            lang = lang ? (typeof lang === 'string' ? lang : decodeNativeString(lang)).toLowerCase() : 'en_us';
+            var translated = translations.get(lang)?.get(text);
+            if (translated === undefined) translated = translations.get('en_us')?.get(text);
+            return translated;
+          };
+          bridge.wrap('nmutt_LanguageMap_tryTranslateKey', function (nativeTry) {
+            return function (map, key) {
+              /* A resume re-enters here with the native call's own state on the
+               * stack; the jar's answer needs no state, so only fresh calls take
+               * it and resumes go straight through to the original. */
+              if (!(typeof jarLangResuming === 'function' && jarLangResuming())) {
+                var jarText = jarTranslate(key);
+                if (jarText !== undefined) return javaString(jarText);
+              }
+              return nativeTry.apply(this, arguments);
+            };
+          });
+        }
       }
       var FontRenderer = bridge.lookup('nmcg_FontRenderer');
       var fontWidth = bridge.lookup('nmcg_FontRenderer_getStringWidth');
@@ -5196,8 +5226,12 @@
           stack: stack, lines: lines, x: x, y: y, width: width, height: height, font: font || null
         }));
         run.tooltips = (run.tooltips || 0) + 1;
-        if (!run.tooltipOk) note('tooltip', 'the mod drew on a tooltip (' + x + ',' + y + ' ' + width + 'x' + height + ')');
-        run.tooltipOk = true;
+        /* A box nobody's lines changed is the client's own tooltip: the note
+         * belongs to a listener that actually edited the list. */
+        var changed = false;
+        try { changed = !!(bridge.tooltipState && bridge.tooltipState().changed); } catch (e) { /* no state yet */ }
+        if (!run.tooltipOk && changed) note('tooltip', 'the mod drew on a tooltip (' + x + ',' + y + ' ' + width + 'x' + height + ')');
+        if (changed) run.tooltipOk = true;
         run.tooltipError = null;
       } catch (error) {
         if (error && error.nullReceiver) return;      /* the client has no such object yet */

@@ -1815,6 +1815,83 @@ check('a bare array standing in for a Set answers toArray and iterator',
     && !!collections.invoke({ kind: 'invokeinterface', owner: 'java.util.List', name: 'stream',
         desc: '()Ljava/util/stream/Stream;', args: [], receiver: bareSet }));
 
+/* ---------- the list a tooltip hands a jar, and the libraries it links against ---------- */
+{
+    /* The native ArrayList a listener walks: every List method the durability-style
+     * tooltip handlers use, answered on the client's own object. */
+    const made = [];
+    const list = {
+        $size: () => made.length,
+        $isEmpty: () => made.length === 0,
+        $get2: i => made[i],
+        $set: (i, v) => { const old = made[i]; made[i] = v; return old; },
+        $add3: (i, v) => { made.splice(i, 0, v); },
+        $remove0: i => made.splice(i, 1)[0]
+    };
+    const listCall = (name, desc, ...args) => runtime.invoke({
+        kind: 'invokeinterface', owner: 'java.util.List', name, desc, receiver: list, args
+    });
+    listCall('add', '(ILjava/lang/Object;)V', 0, 'First');
+    listCall('add', '(ILjava/lang/Object;)V', 1, 'Third');
+    listCall('add', '(ILjava/lang/Object;)V', 1, 'Second');
+    check('a jar inserts into a native list at an index',
+        listCall('size', '()I') === 3 && list.$get2(1) === 'Second');
+    check('and finds its own lines back by content',
+        listCall('indexOf', '(Ljava/lang/Object;)I', 'Second') === 1
+        && listCall('contains', '(Ljava/lang/Object;)Z', 'missing') === false
+        && listCall('isEmpty', '()Z') === false);
+    check('remove by index and by value answer the List contract',
+        listCall('remove', '(I)Ljava/lang/Object;', 1) === 'Second'
+        && listCall('remove', '(Ljava/lang/Object;)Z', 'missing') === false
+        && listCall('remove', '(Ljava/lang/Object;)Z', 'Third') === true
+        && listCall('size', '()I') === 1);
+    check('set replaces a line and returns the old one',
+        listCall('set', '(ILjava/lang/Object;)Ljava/lang/Object;', 0, 'Changed') === 'First'
+        && list.$get2(0) === 'Changed');
+    /* indexOf compares text, not identity: a translated line and the string a jar
+     * wrote are different values with the same characters. */
+    made.length = 0;
+    made.push({ $toString: () => 'Durability: 30' });
+    check('a translated line finds a plain-string needle across representations',
+        listCall('indexOf', '(Ljava/lang/Object;)I', 'Durability: 30') === 0);
+
+    /* ConfigLib: a jar's static block asks for a builder and reads every value
+     * back through Supplier.get — the mod's own defaults, until a config file in
+     * the session's storage says otherwise. */
+    const builder = call('com.supermartijn642.configlib.api.ConfigBuilders', 'newTomlConfig',
+        '(Ljava/lang/String;Ljava/lang/String;Z)Lcom/supermartijn642/configlib/api/IConfigBuilder;',
+        ['durabilitytooltip', null, false]);
+    check('the ConfigLib builder chains the way a jar writes it',
+        builder.push('Client') === builder && builder.pop() === builder
+        && builder.dontSync().comment('what') === builder && builder.build() === builder);
+    const supplier = builder.define('tooltipStyle', 'NUMBERS');
+    check('ConfigLib define reads the default back through Supplier.get',
+        runtime.invoke({ kind: 'invokeinterface', owner: 'java.util.function.Supplier', name: 'get',
+            desc: '()Ljava/lang/Object;', receiver: supplier, args: [] }) === 'NUMBERS'
+        && builder.define('blackListedMods', 'tconstruct', 0, 100).get() === 'tconstruct');
+
+    /* Arrays.stream with the jar's own array type, and the forEach a blacklist
+     * pipeline ends on. */
+    const stage = call('java.util.Arrays', 'stream', '([Ljava/lang/String;)Ljava/util/stream/Stream;',
+        [{ data: [' tconstruct ', 'supplementaries'] }]);
+    const mapped = runtime.invoke({ kind: 'invokeinterface', owner: 'java.util.stream.Stream', name: 'map',
+        desc: '(Ljava/util/function/Function;)Ljava/util/stream/Stream;', receiver: stage,
+        args: [{ apply: value => value.trim() }] });
+    const seen = [];
+    runtime.invoke({ kind: 'invokeinterface', owner: 'java.util.stream.Stream', name: 'forEach',
+        desc: '(Ljava/util/function/Consumer;)V', receiver: mapped,
+        args: [{ accept: value => seen.push(value) }] });
+    check('Arrays.stream(String[]) maps and forEach reaches a consumer',
+        JSON.stringify(seen) === JSON.stringify(['tconstruct', 'supplementaries']));
+
+    /* The event the tooltip path posts, with the getters a listener calls. */
+    const tooltipEvent = runtime.makeEvent('net.minecraftforge.event.entity.player.ItemTooltipEvent',
+        { itemStack: 'stack', entity: 'player', toolTip: 'lines', flags: 'advanced' });
+    check('ItemTooltipEvent exposes Forge getters over its fields',
+        tooltipEvent.getItemStack() === 'stack' && tooltipEvent.entity === 'player'
+        && tooltipEvent.getToolTip() === 'lines' && tooltipEvent.getFlags() === 'advanced');
+}
+
 console.log('');
 if (failures.length) {
     failures.forEach(f => console.log('  FAIL ' + f));
