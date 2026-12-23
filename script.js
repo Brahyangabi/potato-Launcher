@@ -3388,7 +3388,7 @@ async function forgejsMods() {
 
 /* Both page files, fetched once per launch so they can be carried inline: a
  * patched client must not depend on a second request from inside a blob page. */
-const FORGEJS_PAGE_REVISION = '?v=242';
+const FORGEJS_PAGE_REVISION = '?v=243';
 async function forgeJsPageSource() {
     const get = async function (path) {
         try {

@@ -337,6 +337,11 @@ try {
          * TextureManager, then hold loadComplete for the first texture stitch. */
         if (sb.forgejsClient && sb.forgejsClient.clientBoot) sb.forgejsClient.clientBoot.entered = true;
     }
+    /* The headless harness never runs main(), so the production wait for the
+     * boot marker would sit out its whole timeout before loading: declare that
+     * this sandbox's client never boots. The entered flip above still takes the
+     * production route — the marker is checked first. */
+    if (sb.forgejsClient && sb.forgejsClient.clientBoot) sb.forgejsClient.clientBoot.headless = true;
     vm.runInContext(jarMeta, sb, { timeout: 60000 });
     vm.runInContext(runtime, sb, { timeout: 60000 });
     vm.runInContext(starter, sb, { timeout: 60000 });

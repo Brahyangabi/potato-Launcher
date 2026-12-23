@@ -550,6 +550,10 @@ try {
       };
       var ctmMeshingChunk = null;`);
     vm.runInContext(client.slice(0, at) + '\n' + mountedFixture + '\n' + budgetFixture + rig + '\n' + client.slice(at), sb, { timeout: 180000 });
+    /* the harness never runs main(): declare that this sandbox's client never
+     * boots, so the loader does not wait out the production launch countdown
+     * for a game that is not coming */
+    if (sb.forgejsClient && sb.forgejsClient.clientBoot) sb.forgejsClient.clientBoot.headless = true;
     vm.runInContext(jarMeta, sb, { timeout: 60000 });
     vm.runInContext(runtime, sb, { timeout: 60000 });
     vm.runInContext(starter, sb, { timeout: 60000 });
