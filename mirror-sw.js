@@ -26,6 +26,15 @@
 const UPSTREAM = 'https://raw.githubusercontent.com/Brahyangabi/potato-Launcher/main/';
 const FOLDER = 'mirror/';
 
+/* A rewritten page needs a URL too, and a blob: URL is the worst one — it is not a location, a
+ * refresh of a blob tab can fail outright, and the address bar shows an opaque prefix for a page
+ * that is same-origin with the launcher anyway. So the launcher stores the finished HTML in Cache
+ * Storage (shared between this origin's windows and this worker) under the exact URL it is about
+ * to open, and marks the navigation with this query parameter. The worker answers that request
+ * from the stored document; every other request keeps the plain mirror behavior. */
+const PREPARED_CACHE = 'launcher-prepared';
+const PREPARED_PARAM = 'prepared';
+
 const TYPES = {
   html: 'text/html; charset=utf-8',
   htm: 'text/html; charset=utf-8',
@@ -107,6 +116,22 @@ async function fromUpstream(path, request) {
   return new Response(response.body, { status: response.status, headers });
 }
 
+/* `…/index.html?prepared=1` → the document the launcher assembled for this launch. A miss is not
+ * an error: the entry may already have been replaced by a newer launch, or never written in this
+ * profile, and the mirror still has the file. */
+async function servePrepared(request, scopePath) {
+  try {
+    const cache = await caches.open(PREPARED_CACHE);
+    const hit = await cache.match(request);
+    if (hit) return hit;
+  } catch (e) { /* no Cache Storage here: the plain mirror answers */ }
+  const path = upstreamPath(new URL(request.url).pathname, scopePath);
+  if (path) return fromUpstream(path, request);
+  /* not the worker's path at all — a local file in a dev deploy. This worker's own fetch is not
+   * intercepted by this worker, so it goes to the network with the query still on it. */
+  return fetch(request);
+}
+
 self.addEventListener('install', () => {
   /* take effect without waiting for every tab to close: the page that just registered this worker
    * is the one that wants to use it */
@@ -127,6 +152,12 @@ self.addEventListener('fetch', event => {
   if (url.origin !== self.location.origin) return;
 
   const scopePath = new URL(self.registration.scope).pathname;
+
+  if (url.searchParams.has(PREPARED_PARAM)) {
+    event.respondWith(servePrepared(request, scopePath));
+    return;
+  }
+
   const path = upstreamPath(url.pathname, scopePath);
   if (!path) return;
 
@@ -135,5 +166,5 @@ self.addEventListener('fetch', event => {
 
 /* the tests load this file without a service worker, so the bits they need are reachable */
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { upstreamPath, typeOf, caching, fromUpstream, UPSTREAM, FOLDER };
+  module.exports = { upstreamPath, typeOf, caching, fromUpstream, servePrepared, PREPARED_CACHE, PREPARED_PARAM, UPSTREAM, FOLDER };
 }

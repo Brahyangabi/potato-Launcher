@@ -58,6 +58,9 @@ vm.runInContext(fs.readFileSync(path.join(ROOT, 'mirror-sw.js'), 'utf8'), sandbo
 const sw = sandbox.module.exports;
 check('the worker exposes what it maps', typeof sw.upstreamPath === 'function' &&
   typeof sw.typeOf === 'function' && typeof sw.fromUpstream === 'function');
+check('and it knows the cache and marker a prepared launch is filed under',
+  typeof sw.servePrepared === 'function' && sw.PREPARED_CACHE === 'launcher-prepared' &&
+  sw.PREPARED_PARAM === 'prepared');
 
 /* ---------- which requests are its business ---------- */
 check('a mirrored client is mapped onto the repository path',
@@ -144,9 +147,49 @@ const request = new Request(SCOPE + 'mirror/game/x/index.html');
   });
   check('a POST is never answered from a cache of a GET', postAnswered === null);
 
+  /* ---------- a rewritten page travels at a real URL ---------- */
+  /* The launcher stores the finished HTML in Cache Storage — shared with this worker — under the
+   * exact URL it is about to open, marked with the parameter the fetch handler gates on. */
+  const preparedStore = new Map();
+  sandbox.caches = {
+    open: async () => ({ match: async req => preparedStore.get(typeof req === 'string' ? req : req && req.url) })
+  };
+
+  preparedStore.set(SCOPE + 'game/x/index.html?prepared=1',
+    new Response('<html>prepared</html>', { headers: { 'content-type': 'text/html; charset=utf-8' } }));
+  fetchCalls = [];
+  const preparedHit = await respond(SCOPE + 'game/x/index.html?prepared=1');
+  check('a prepared request is answered from the document the launcher stored',
+    !!preparedHit && (await preparedHit.text()) === '<html>prepared</html>');
+  check('and the upstream is not asked for it', fetchCalls.length === 0, fetchCalls.length);
+
+  preparedStore.clear();
+  fetchCalls = [];
+  sandbox.__answer = async () => new Response('mirror', { status: 200 });
+  const preparedMissMirror = await respond(SCOPE + 'mirror/game/x/index.html?prepared=1');
+  check('a prepared miss on a mirrored path falls through to the mirror',
+    !!preparedMissMirror && fetchCalls.length === 1 && /raw\.githubusercontent\.com/.test(String(fetchCalls[0][0])),
+    fetchCalls.length && String(fetchCalls[0][0]));
+
+  fetchCalls = [];
+  const preparedMissLocal = await respond(SCOPE + 'game/x/index.html?prepared=1');
+  check('a prepared miss on a local path goes to the network with the query still on it',
+    !!preparedMissLocal && fetchCalls.length === 1 && fetchCalls[0][0] &&
+    fetchCalls[0][0].url === SCOPE + 'game/x/index.html?prepared=1',
+    fetchCalls.length && fetchCalls[0][0] && fetchCalls[0][0].url);
+
+  check('a local page without the marker is still not the worker’s business',
+    (await respond(SCOPE + 'game/x/index.html')) === null);
+
   /* ---------- and the launcher prefers it ---------- */
   const script = fs.readFileSync(path.join(ROOT, 'script.js'), 'utf8');
-  check('the launcher registers the worker', /serviceWorker\.register\('mirror-sw\.js'\)/.test(script));
+  check('the launcher registers the worker', /serviceWorker\.register\('mirror-sw\.js(\?v=\d+)?'\)/.test(script));
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const pageVersion = (indexHtml.match(/script\.js\?v=(\d+)/) || [])[1];
+  const workerVersion = (script.match(/mirror-sw\.js\?v=(\d+)/) || [])[1];
+  check('the worker registration is versioned with the launcher script, so a deploy cannot leave an ' +
+    'HTTP-cached old worker answering prepared launches with the pristine file',
+    !!pageVersion && pageVersion === workerVersion, pageVersion + ' vs ' + workerVersion);
   check('and waits for it to control the page, not just for the file to parse',
     /controllerchange/.test(script) && /serviceWorker\.controller/.test(script));
   check('a browser without service workers falls back instead of failing',
@@ -158,6 +201,17 @@ const request = new Request(SCOPE + 'mirror/game/x/index.html');
     const body = script.slice(at, at + 2000);
     return body.indexOf("'mirror/game/'") > 0 && body.indexOf("'mirror/game/'") < body.indexOf('gxBuildUrl');
   })());
+
+  check('the launcher files the rewritten page under the URL it is about to open',
+    /searchParams\.set\('prepared', '1'\)/.test(script) && /caches\.open\('launcher-prepared'\)/.test(script));
+  check('worker and launcher agree on the cache name and the marker',
+    sw.PREPARED_CACHE === 'launcher-prepared' && sw.PREPARED_PARAM === 'prepared' &&
+    script.includes("searchParams.set('prepared', '1')") && script.includes("caches.open('launcher-prepared')"));
+  check('every rewritten launch is delivered through it, with the blob kept as the fallback',
+    (script.match(/deliverRewritten\(/g) || []).length === 5 && /kind: 'blob'/.test(script));
+  check('a popup launch of a patched instance rewrites too, instead of opening the raw URL',
+    (() => { const at = script.indexOf("if (method === 'popup')"); return at > 0 &&
+      script.slice(at, at + 400).indexOf('forgeJsPatchFor') > 0; })());
 
   const workflow = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'static.yml'), 'utf8');
   check('the deploy does not exclude the worker', !/--exclude '[^']*mirror-sw[^']*'/.test(workflow));
