@@ -3450,6 +3450,38 @@
     runPhase('preInit', 'FMLPreInitializationEvent', function (job) { return runtime.preInitEvent([job.file, job.metadata]); });
     if (!serverSide) runtime.bus.postFromClient(runtime.makeEvent('net.minecraftforge.client.event.ModelRegistryEvent'));
     }
+    /* Mod phases run mod bytecode — a constructor or preInit may call
+     * Minecraft.getTextureManager().loadTickableTexture(...) — so nothing loads
+     * before the client has installed that object (`$renderEngine`, set partway
+     * through startGame). `hard` fails when it never appears; the soft poll is
+     * for a page that fakes a client without ever booting one. */
+    function waitForTextureManager(hard) {
+      var attempts = 0;
+      function poll() {
+        var game = clientInstance();
+        if (game && game.$renderEngine) {
+          run.initAfterClientStartup = true;
+          run.textureManagerReady = true;
+          return Promise.resolve(null);
+        }
+        if (++attempts >= (hard ? 600 : 20)) {
+          run.textureManagerReady = false;
+          if (hard) {
+            fail('client startup', 'Minecraft.textureManager was not created after native startup');
+            return Promise.resolve(run);
+          }
+          note('client', 'Minecraft.textureManager never appeared; loading mods without it');
+          return Promise.resolve(null);
+        }
+        return new Promise(function (resolve) { setTimeout(resolve, 50); }).then(poll);
+      }
+      return poll();
+    }
+    function enterModPhases() {
+      var stopped = loadModPhases();
+      if (stopped) return stopped;
+      return finishPhases();
+    }
     if (startup) {
       startup.release();
       return startup.finished.then(function (ready) {
@@ -3458,29 +3490,29 @@
         // visible to a scheduled loader callback. A mod's init may dereference
         // Minecraft.textureManager (`$renderEngine`) directly, so do not enter
         // INIT until the native client has actually installed that object.
-        var attempts = 0;
-        function continueWhenTextureManagerExists() {
-          var game = clientInstance();
-          if (game && game.$renderEngine) {
-            run.initAfterClientStartup = true;
-            run.textureManagerReady = true;
-            var stopped = loadModPhases();
-            if (stopped) return stopped;
-            return finishPhases();
-          }
-          if (++attempts >= 600) {
-            run.textureManagerReady = false;
-            fail('client startup', 'Minecraft.textureManager was not created after native startup');
-            return run;
-          }
-          return new Promise(function (resolve) { setTimeout(resolve, 50); }).then(continueWhenTextureManagerExists);
-        }
-        return continueWhenTextureManagerExists();
+        return waitForTextureManager(true).then(function (abort) { return abort || enterModPhases(); });
       });
     }
-    var stoppedEarly = loadModPhases();
-    if (stoppedEarly) return stoppedEarly;
-    return finishPhases();
+    /* Server-side phases (the integrated worker, the same-thread server) have no
+     * client boot to wait for and their caller continues synchronously after this
+     * returns — keep them inline exactly as before. */
+    if (serverSide) return enterModPhases();
+    /* The native startup gate is opt-in and this page does not have it: the
+     * client boots on its own while the jar loads. The epilogue marks whether
+     * startGame has run — production starts the game before this script even
+     * runs, so an unentered marker means a sandbox that never boots: load the
+     * mods (a scheduled boot still gets one beat to show up first). Without the
+     * marker, only an actual client instance can produce a texture manager. */
+    if (!clientValue('nmc_Minecraft')) return enterModPhases();
+    var clientBoot = window.forgejsClient && window.forgejsClient.clientBoot;
+    if (clientBoot) {
+      if (clientBoot.entered) return waitForTextureManager(true).then(function (abort) { return abort || enterModPhases(); });
+      return new Promise(function (resolve) { setTimeout(resolve, 50); }).then(function () {
+        return clientBoot.entered ? waitForTextureManager(true) : null;
+      }).then(function (abort) { return abort || enterModPhases(); });
+    }
+    if (!clientInstance()) return enterModPhases();
+    return waitForTextureManager(false).then(function (abort) { return abort || enterModPhases(); });
 
     function finishPhases() {
       runtime.enterInit();

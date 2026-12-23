@@ -5171,6 +5171,30 @@
     });
   });
 
+  /* The startup gate below is opt-in, but the load order it protects is not: a
+   * mod's constructor or preInit calls
+   * Minecraft.getTextureManager().loadTickableTexture(...), and that object
+   * exists only once startGame has run. Track the boot without freezing
+   * anything, so the loader can wait for the object — or know that this
+   * sandbox never starts the game at all. */
+  if (window.__forgejsNativeStartupGate !== true &&
+      typeof C.lookup('nmc_Minecraft_startGame') === 'function') {
+    var clientBoot = C.clientBoot = { entered: false, finished: false };
+    C.wrap('nmc_Minecraft_startGame', function (original) {
+      return function (game) {
+        clientBoot.entered = true;
+        try {
+          var result = original(game);
+          if (!$rt_suspending()) clientBoot.finished = true;
+          return result;
+        } catch (error) {
+          clientBoot.finished = true;
+          throw error;
+        }
+      };
+    });
+  }
+
   // Opt-in while validating the native startup continuation with original JARs.
   if (window.__forgejsNativeStartupGate === true &&
       typeof C.lookup('nmc_Minecraft_startGame') === 'function' &&

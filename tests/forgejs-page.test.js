@@ -388,6 +388,16 @@ function makeSandbox(opts = {}) {
          * once the loader releases the frozen first resource reload — the state a
          * real client is in while a mod's preInit calls
          * Minecraft.getTextureManager().loadTickableTexture(...) */
+        if (opts.deferBoot) {
+            /* production's shape: no opt-in startup gate, the epilogue's boot
+             * marker says startGame ran, and the texture manager lands a beat
+             * after the loader starts reading the jar */
+            clientScope.nmc_Minecraft_theMinecraft.$renderEngine = null;
+            sb.forgejsClient.clientBoot = { entered: true, finished: false };
+            setTimeout(() => {
+                clientScope.nmc_Minecraft_theMinecraft.$renderEngine = sb.__textureManager;
+            }, 150);
+        }
         if (opts.deferTextureManager) {
             clientScope.nmc_Minecraft_theMinecraft.$renderEngine = null;
             let resolveFinished;
@@ -890,6 +900,42 @@ function waitFor(sb, predicate, ms) {
             released: !!(gated.sb.forgejsClient.startup || {}).released,
             state: [gatedRun.stage, gatedRun.ok, gatedRun.error, gatedRun.waitingFor, gatedRun.calls],
             phaseNotes: (gatedRun.log || []).filter(l => /^\[(instance|constructor|preInit|init|fingerprint)/.test(l))
+        }));
+
+    /* the production shape: no startup gate at all — only the epilogue's boot
+     * marker — with the texture manager appearing just after the jar starts */
+    const bootGated = makeSandbox({ withSymbols: true, deferBoot: true });
+    let renderEngineAtBootConstruction = null;
+    let bootPublished = null;
+    Object.defineProperty(bootGated.sb, '__forgejsRuntime', {
+        configurable: true,
+        get() { return bootPublished; },
+        set(value) {
+            bootPublished = value;
+            const original = value.postInjectedLifecycle.bind(value);
+            value.postInjectedLifecycle = name => {
+                if (name === 'FMLConstructionEvent') {
+                    renderEngineAtBootConstruction =
+                        !!bootGated.sb.__clientScope.nmc_Minecraft_theMinecraft.$renderEngine;
+                }
+                return original(name);
+            };
+        }
+    });
+    load(bootGated.sb, 'tools/forgejs/jar-meta.js');
+    load(bootGated.sb, 'tools/forgejs/page/runtime.js');
+    load(bootGated.sb, 'tools/forgejs/page/forge.js');
+    const bootFinished = await waitFor(bootGated.sb, () => {
+        const r = bootGated.sb.__forgejsRun;
+        return r && (r.ok === true || r.error !== null || !!r.waitingFor);
+    }, 8000);
+    const bootRun = bootGated.sb.__forgejsRun || {};
+    check('the boot-gated run reaches a verdict', bootFinished && !bootRun.error,
+        JSON.stringify([bootRun.stage, bootRun.error, bootRun.waitingFor]));
+    check('without the startup gate, construction still waits for the texture manager',
+        renderEngineAtBootConstruction === true, JSON.stringify({
+            renderEngineAtBootConstruction, hasMarker: !!(bootGated.sb.forgejsClient || {}).clientBoot,
+            state: [bootRun.stage, bootRun.ok, bootRun.error, bootRun.calls]
         }));
 
     console.log('');
