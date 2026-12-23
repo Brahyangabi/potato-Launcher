@@ -5195,6 +5195,20 @@
     });
   }
 
+  /* This build keeps the frame's partial tick as a local in runTick and hands
+   * it to the renderer, so Minecraft.getRenderPartialTicks() — which mods call
+   * (JEI's debug recipe animates with it) — has no field to read. Capture it
+   * where it flows. */
+  if (typeof C.lookup('nmcr_EntityRenderer_updateCameraAndRender') === 'function') {
+    C.partialTicks = 0;
+    C.wrap('nmcr_EntityRenderer_updateCameraAndRender', function (original) {
+      return function (renderer, partialTicks) {
+        C.partialTicks = partialTicks;
+        return original(renderer, partialTicks);
+      };
+    });
+  }
+
   // Opt-in while validating the native startup continuation with original JARs.
   if (window.__forgejsNativeStartupGate === true &&
       typeof C.lookup('nmc_Minecraft_startGame') === 'function' &&

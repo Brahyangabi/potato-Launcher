@@ -679,6 +679,78 @@
 
     /* every other static is found in the client itself, when it has it */
     var bridge = w.forgejsClient || null;
+    /* The 1.12.2 API methods on Minecraft and friends that this build does not
+     * carry: the client's fork dropped them, so jar bytecode reaching for one is
+     * told the client has no answer and the mod dies — JEI's loadComplete
+     * reports through Minecraft.isCallingFromMinecraftThread() and stopped on
+     * the miss. These answers are the port's: one thread runs the client, the
+     * loader, and mod code; the fields read are the client's own; realms do not
+     * exist here. */
+    if (!serverSide) {
+      mount('net.minecraft.client.Minecraft', 'isCallingFromMinecraftThread', function () {
+        return true;
+      }, 'single-threaded port');
+      mount('net.minecraft.server.MinecraftServer', 'isCallingFromMinecraftThread', function () {
+        return true;
+      }, 'single-threaded port');
+      mount('net.minecraft.client.Minecraft', 'getTextureMapBlocks', function (game) {
+        return (game && game.$textureMapBlocks) || null;
+      }, 'instance field');
+      mount('net.minecraft.client.Minecraft', 'getCurrentServerData', function (game) {
+        return (game && game.$currentServerData) || null;
+      }, 'instance field');
+      mount('net.minecraft.client.Minecraft', 'isConnectedToRealms', function () {
+        return false;
+      }, 'no realms in this port');
+      mount('net.minecraft.client.Minecraft', 'getRenderPartialTicks', function () {
+        return (bridge && bridge.partialTicks) || 0;
+      }, 'captured from the frame');
+      mount('net.minecraft.client.Minecraft', 'getFolderName', function (server) {
+        return (server && server.$folderName) || '';
+      }, 'instance field');
+      mount('net.minecraft.item.crafting.FurnaceRecipes', 'getSmeltingList', function (recipes) {
+        return (recipes && recipes.$smeltingList) || null;
+      }, 'instance field');
+      /* the vanilla walk: the smelting map's keys are ItemStacks, which compare
+       * by item and damage — not by identity — so map.get would miss them */
+      mount('net.minecraft.item.crafting.FurnaceRecipes', 'getSmeltingExperience', function (recipes, stack) {
+        var list = recipes && recipes.$smeltingList;
+        if (!list || !stack) return -1;
+        var buckets = (list.$elementData && list.$elementData.data) || [];
+        for (var i = 0; i < buckets.length; i++) {
+          for (var node = buckets[i]; node !== null; node = node.$next5) {
+            var key = node.$key;
+            if (!key || key.$item !== stack.$item) continue;
+            if (key.$itemDamage !== 32767 && stack.$itemDamage !== key.$itemDamage) continue;
+            return node.$value3;
+          }
+        }
+        return -1;
+      }, 'smelting list walk');
+      mount('net.minecraft.block.BlockShulkerBox', 'getColoredItemStack', function (_, color) {
+        var blockFor = bridge && bridge.lookup('nmb_BlockShulkerBox_func_190952_a');
+        var toItem = bridge && bridge.lookup('nmi_Item_getItemFromBlock');
+        var block = typeof blockFor === 'function' ? blockFor(color) : null;
+        var item = block && typeof toItem === 'function' ? toItem(block) : null;
+        if (!item) return null;
+        var stack = new (bridge.lookup('nmi_ItemStack'))();
+        bridge.lookup('nmi_ItemStack__init_0')(stack, item, 1, 0);
+        return stack;
+      }, 'static vanilla helper');
+      mount('net.minecraft.item.ItemStack', 'isItemEnchantable', function (stack) {
+        var item = stack && stack.$item;
+        if (!item) return false;
+        if ((item.$enchantability | 0) > 0) return true;
+        var material = item.$toolMaterial || item.$armorMaterial || item.$material;
+        return !!(material && (material.$enchantability | 0) > 0);
+      }, 'tool/armor material enchantability');
+      mount('net.minecraft.creativetab.CreativeTabs', 'getTranslationKey', function (tab) {
+        return 'itemGroup.' + ((tab && tab.$tabLabel) || '');
+      }, 'tab label key');
+      mount('net.minecraft.crash.CrashReportCategory', 'addDetail', function (category) {
+        return category;
+      }, 'details dropped; no crash reports in this port');
+    }
     if (bridge && typeof bridge.lookup === 'function') {
       if (!serverSide) ['getX', 'getY', 'getEventX', 'getEventY', 'getEventDX', 'getEventDY',
         'getEventDWheel', 'getEventButton', 'getEventButtonState', 'getEventNanoseconds'].forEach(function (name) {

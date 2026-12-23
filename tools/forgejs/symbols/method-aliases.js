@@ -18,7 +18,11 @@
  */
 
 const METHOD_ALIASES = new Map([
-  ['func_78480_b', 'updateCameraAndRender']
+  ['func_78480_b', 'updateCameraAndRender'],
+  /* ResourceLocation: the jar calls getNamespace (func_110624_b) — a name the
+   * generated table has — but this build's own code answers the same domain
+   * question as getResourceDomain, so the two spellings are one method here. */
+  ['func_110624_b', 'getResourceDomain']
 ]);
 
 /** the MCP name for an SRG name the table lacks, or null */
