@@ -3740,6 +3740,19 @@ function createRuntime(opts = {}) {
         }
         return attempt.value;
       }
+      /* The call can name an interface that carries no code of its own:
+       * `flag.isAdvanced()` is `invokeinterface ITooltipFlag`, and the method
+       * lives on the enum that implements it — the interface resolves to nothing
+       * above, but a JVM dispatches on the receiver, so the receiver's own class
+       * is asked next, same call, before this is called a miss. */
+      if (spec.kind !== 'invokestatic' && receiver != null) {
+        let receiverJava = null;
+        try { receiverJava = classOf(receiver)?.$class; } catch (e) { receiverJava = null; }
+        if (receiverJava && receiverJava !== owner) {
+          const viaReceiver = client.call(receiverJava, spec.name, args, receiver, spec.desc);
+          if (viaReceiver.called) return viaReceiver.value;
+        }
+      }
       /* The client's own code is asked first, and only then the methods this build
        * pruned but the 1.12.2 API has. A static method has no receiver to carry the
        * shim lookup above (`bindTexture` is an instance method and gets there), so

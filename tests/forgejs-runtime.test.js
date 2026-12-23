@@ -826,6 +826,36 @@ check('mounting the mcp name answers the srg call',
 check('and the wanted list is in the names a person can search for',
     client.wanted().some(w => /Minecraft#getMinecraft/.test(w.symbol)), JSON.stringify(client.wanted()));
 
+/* An interface call whose code lives in the class that implements it:
+ * DurabilityTooltip's `flag.isAdvanced()` is `invokeinterface ITooltipFlag`,
+ * and the answer is the enum constant's own method. The interface has no
+ * implementation to resolve against, so the runtime has to ask the receiver's
+ * class — the way a JVM dispatches — and with nothing behind either name it
+ * stays the named miss it was. */
+const flagRuntime = createRuntime({ srg, loadedMods: [] });
+flagRuntime.client.useStaticResolver((owner, member, spelled) => {
+    if (owner === 'net.minecraft.client.util.ITooltipFlag$TooltipFlags'
+        && (member === 'isAdvanced' || spelled === 'func_194127_a')) {
+        return self => (self && self.$field_194131_c ? 1 : 0);
+    }
+    return null;
+});
+const flagConstant = {
+    $field_194131_c: 1,
+    constructor: { $meta: { name: 'net.minecraft.client.util.ITooltipFlag$TooltipFlags' } }
+};
+check('an interface call answers from the receiver\'s own class',
+    flagRuntime.invoke({ kind: 'invokeinterface', owner: 'net.minecraft.client.util.ITooltipFlag',
+        name: 'func_194127_a', desc: '()Z', receiver: flagConstant, args: [] }) === 1);
+check('and with nothing behind either name it is still a named miss', (() => {
+    try {
+        createRuntime({ srg, loadedMods: [] }).invoke({ kind: 'invokeinterface',
+            owner: 'net.minecraft.client.util.ITooltipFlag', name: 'func_194127_a',
+            desc: '()Z', receiver: flagConstant, args: [] });
+        return false;
+    } catch (error) { return /is not bound/.test(error.message); }
+})(), 'expected a named miss');
+
 /* ---------- client fields, named the way the client names them ---------- */
 /* a TeaVM object: a field is a plain property, `$` + the java field name */
 /* a runtime with the mapping table, which is what the page builds */
