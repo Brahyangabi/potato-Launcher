@@ -485,6 +485,21 @@ const waitFor = async (predicate, ms) => {
     /* `instanceof`, which is what decides whether a food overlay draws at all: for a
      * client object the answer is the client's own prototype chain. */
     const liveRuntime = sb.__forgejsRuntime;
+    /* `flag.isAdvanced()` — invokeinterface ITooltipFlag, code on the enum that
+     * implements it: the call DurabilityTooltip's handler makes, against the
+     * page's real class table and the real client object. */
+    const flagClinit = bridge.lookup('nmcu_ITooltipFlag$TooltipFlags_$callClinit');
+    if (typeof flagClinit === 'function') flagClinit();
+    const flagReceiver = bridge.lookup('nmcu_ITooltipFlag$TooltipFlags_ADVANCED');
+    let flagAnswer = null, flagError = null;
+    try {
+        flagAnswer = liveRuntime.invoke({ kind: 'invokeinterface',
+            owner: 'net.minecraft.client.util.ITooltipFlag', name: 'func_194127_a',
+            desc: '()Z', receiver: flagReceiver, args: [] });
+    } catch (error) { flagError = String(error && error.message || error); }
+    check('ITooltipFlag.isAdvanced answers through the interface',
+        flagError === null && flagReceiver != null && (flagAnswer === true || flagAnswer === 1),
+        flagError || String(flagAnswer));
     const listOwner = 'net.minecraft.util.NonNullList', objectDesc = 'Ljava/lang/Object;';
     const listCall = (name,desc,receiver,args=[]) => liveRuntime.invoke({owner:listOwner,name,desc,receiver,args,
         kind:receiver===undefined?'invokestatic':'invokevirtual'});
