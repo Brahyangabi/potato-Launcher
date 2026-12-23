@@ -3482,6 +3482,17 @@
       if (stopped) return stopped;
       return finishPhases();
     }
+    function waitForBootEntry(ms) {
+      var waited = 0;
+      function poll() {
+        var boot = window.forgejsClient && window.forgejsClient.clientBoot;
+        if (boot && boot.entered) return Promise.resolve(true);
+        if (waited >= ms) return Promise.resolve(false);
+        waited += 50;
+        return new Promise(function (resolve) { setTimeout(resolve, 50); }).then(poll);
+      }
+      return poll();
+    }
     if (startup) {
       startup.release();
       return startup.finished.then(function (ready) {
@@ -3508,7 +3519,13 @@
     if (clientBoot) {
       if (clientBoot.entered) return waitForTextureManager(true).then(function (abort) { return abort || enterModPhases(); });
       return new Promise(function (resolve) { setTimeout(resolve, 50); }).then(function () {
-        return clientBoot.entered ? waitForTextureManager(true) : null;
+        if (clientBoot.entered) return waitForTextureManager(true);
+        if (clientInstance()) return null; /* a sandbox's own instance never boots further */
+        /* no instance yet: the real client boots right after its decode, so give
+         * that entry a beat before deciding this sandbox never starts the game */
+        return waitForBootEntry(1500).then(function (entered) {
+          return entered ? waitForTextureManager(true) : null;
+        });
       }).then(function (abort) { return abort || enterModPhases(); });
     }
     if (!clientInstance()) return enterModPhases();
@@ -4943,7 +4960,13 @@
         if (run.adaptiveScale === false) return;
         var stats = run.frameStats ? run.frameStats() : null;
         var ms = stats && stats.samples >= 60 ? stats.ms : null;
-        if (ms === null) { run.adaptiveTimer = setTimeout(step, 3000); return; }
+        if (ms === null) {
+          run.adaptiveTimer = setTimeout(step, 3000);
+          /* a sandbox that never draws keeps this poll alive forever: it must not
+           * hold the process open (the browser has no `unref`, so guard it) */
+          if (run.adaptiveTimer && run.adaptiveTimer.unref) run.adaptiveTimer.unref();
+          return;
+        }
         if (trial) {
           if (ms < trial.before * 0.9) {
             run.adaptiveWins = (run.adaptiveWins || 0) + 1;
