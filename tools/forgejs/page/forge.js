@@ -3354,6 +3354,9 @@
           note(name, report.mainClass + ': ' + jar.calls.length + ' calls so far');
         } catch (error) {
           report.error = name + ': ' + String(error && error.message || error);
+          /* the message alone ("java.lang.NullPointerException") hides which
+           * call NPE'd; keep the stack beside it for the mods menu and logs */
+          if (error && error.stack) report.errorStack = String(error.stack);
           if (mods.length === 1) fail('phase', error);
           else note('phases', report.mainClass + ' stopped in ' + name);
         } finally { report.calls += jar.calls.length - before; }
@@ -3551,6 +3554,33 @@
     }
 
     function completeLoading() {
+      /* Forge fires FMLLoadCompleteEvent after the initial resource load: a mod's
+       * loadComplete reads the stitched atlas (JEI builds its Textures on
+       * TextureStitchEvent.Pre and null-checks it here). These phases begin as
+       * soon as the TextureManager exists — before the client's first reload has
+       * stitched anything — so hold the loadComplete event until that first
+       * stitch has run. A client that never booted has no stitch to wait for,
+       * and a client that stalls cannot hold the phase chain forever. */
+      var boot = window.forgejsClient && window.forgejsClient.clientBoot;
+      if (!run.error && !serverSide && !run.stitchWaitDone && boot && boot.entered &&
+          !(run.textureStitches && run.textureStitches.Pre > 0)) {
+        var waited = 0;
+        note('loadComplete', 'waiting for the first texture stitch');
+        return (function poll() {
+          if (run.textureStitches && run.textureStitches.Pre > 0) {
+            run.stitchWaitDone = true;
+            note('loadComplete', 'first texture stitch after ' + waited + 'ms');
+            return completeLoading();
+          }
+          if (waited >= 20000) {
+            run.stitchWaitDone = true;
+            note('loadComplete', 'no texture stitch after 20s; firing FMLLoadCompleteEvent anyway');
+            return completeLoading();
+          }
+          waited += 50;
+          return new Promise(function (resolve) { setTimeout(resolve, 50); }).then(poll);
+        })();
+      }
       runtime.postInjectedLifecycle('FMLLoadCompleteEvent');
       runPhase('loadComplete', 'FMLLoadCompleteEvent', function (job) { return runtime.loadCompleteEvent([job.metadata]); });
       if (run.error) { run.unbound = runtime.unbound(); return run; }

@@ -152,6 +152,7 @@ function makeSandbox(opts = {}) {
         /* the client tick the loader posts on: 20 a second, the rate Forge uses */
         setInterval: (fn, ms) => setInterval(fn, Math.min(ms || 0, 25)),
         clearTimeout,
+        clearInterval,
         fetch: url => {
             if (/\.jar$/.test(String(url))) {
                 return Promise.resolve({
