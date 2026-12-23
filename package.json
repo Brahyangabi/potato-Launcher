@@ -11,6 +11,7 @@
     "test:live-mod": "node --max-old-space-size=3000 tools/forgejs/test/live-mod.test.js",
     "test:live-jei-preinit": "node --max-old-space-size=3000 tools/forgejs/test/live-mod.test.js --jei --preinit-only",
     "test:live-jei-init": "node --max-old-space-size=3000 tools/forgejs/test/live-mod.test.js --jei --through-init",
+  "test:live-jei-both": "FORGEJS_BOTH=1 node --max-old-space-size=3000 tools/forgejs/test/live-mod.test.js --jei --through-init",
     "test:live-jei": "node --max-old-space-size=3000 tools/forgejs/test/live-mod.test.js --jei",
     "test:live-client": "node --max-old-space-size=8192 tools/forgejs/test/live-client.test.js",
     "test:live-mixin": "node --max-old-space-size=3000 tools/forgejs/test/live-mixin.test.js"

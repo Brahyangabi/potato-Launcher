@@ -34,7 +34,9 @@ const jei = process.argv.includes('--jei');
 const jeiPreInit = jei && process.argv.includes('--preinit-only');
 const jeiThroughInit = jei && process.argv.includes('--through-init');
 let jeiTextures;
-const mod = jei ? { id:'jei',name:'Just Enough Items',jar:'jei_1.12.2-4.24.0.1043.jar',mainClass:'mezz.jei.JustEnoughItems' }
+const jeiMod = { id:'jei',name:'Just Enough Items',jar:'jei_1.12.2-4.24.0.1043.jar',mainClass:'mezz.jei.JustEnoughItems' };
+const appleMod = { id:'appleskin',name:'AppleSkin',jar:'AppleSkin-mc1.12-1.0.14.jar',mainClass:'squeek.appleskin.AppleSkin' };
+const mod = jei ? jeiMod
     : { id:'appleskin',name:'AppleSkin',jar:'AppleSkin-mc1.12-1.0.14.jar',mainClass:'squeek.appleskin.AppleSkin' };
 const JAR = path.join(ROOT, mod.jar);
 const JAR_BYTES = require('fs').statSync(JAR).size;
@@ -184,7 +186,9 @@ sb.__forgejsConfig = {
     srgUrl: 'http://localhost/tools/forgejs/data/mcp-1.12.2.json',
     modClass: mod.mainClass
 };
-sb.__forgejsMods = [mod];
+/* FORGEJS_BOTH loads the bundled pair together — the reported glitch only
+ * appeared with JEI alongside another mod (AppleSkin ships with the instance) */
+sb.__forgejsMods = process.env.FORGEJS_BOTH ? [appleMod, jeiMod] : [mod];
 
 /* the pause menu is not what this measures; the epilogue still publishes the
  * client bridge and the mod list does not need a DOM here */
