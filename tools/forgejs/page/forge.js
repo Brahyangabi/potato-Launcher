@@ -3513,22 +3513,36 @@
     if (serverSide) return enterModPhases();
     /* The native startup gate is opt-in and this page does not have it: the
      * client boots on its own while the jar loads. The epilogue marks whether
-     * startGame has run — production starts the game before this script even
-     * runs, so an unentered marker means a sandbox that never boots: load the
-     * mods (a scheduled boot still gets one beat to show up first). Without the
+     * startGame has run. In production that boot is still on its way when this
+     * runs: the page calls main() only after its launch countdown, and the
+     * constructor publishes Minecraft.theMinecraft before startGame enters —
+     * so an unentered marker (or a bare instance) is a client still on its way,
+     * and a mod phase entered ahead of it reads Minecraft.getMinecraft() as
+     * null or half-built and NPEs on renderEngine (loadTickableTexture on
+     * null). Wait the countdown out before any phase. A headless fixture
+     * declares `clientBoot.headless`: it never runs the client's main thread,
+     * so it gets the old short beat and then loads the mods. Without the
      * marker, only an actual client instance can produce a texture manager. */
     if (!clientValue('nmc_Minecraft')) return enterModPhases();
     var clientBoot = window.forgejsClient && window.forgejsClient.clientBoot;
     if (clientBoot) {
       if (clientBoot.entered) return waitForTextureManager(true).then(function (abort) { return abort || enterModPhases(); });
-      return new Promise(function (resolve) { setTimeout(resolve, 50); }).then(function () {
-        if (clientBoot.entered) return waitForTextureManager(true);
-        if (clientInstance()) return null; /* a sandbox's own instance never boots further */
-        /* no instance yet: the real client boots right after its decode, so give
-         * that entry a beat before deciding this sandbox never starts the game */
-        return waitForBootEntry(1500).then(function (entered) {
-          return entered ? waitForTextureManager(true) : null;
-        });
+      if (clientBoot.headless) {
+        return new Promise(function (resolve) { setTimeout(resolve, 50); }).then(function () {
+          if (clientBoot.entered) return waitForTextureManager(true);
+          if (clientInstance()) return null; /* a sandbox's own instance never boots further */
+          /* no instance yet: a scheduled boot still gets one beat to show up first */
+          return waitForBootEntry(1500).then(function (entered) {
+            return entered ? waitForTextureManager(true) : null;
+          });
+        }).then(function (abort) { return abort || enterModPhases(); });
+      }
+      /* production: the launch countdown always ends in main() — hold the mod
+       * phases until startGame has entered, then until its TextureManager */
+      return waitForBootEntry(30000).then(function (entered) {
+        if (entered) return waitForTextureManager(true);
+        note('client', 'startGame never entered; loading mods without a booted client');
+        return null;
       }).then(function (abort) { return abort || enterModPhases(); });
     }
     if (!clientInstance()) return enterModPhases();

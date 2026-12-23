@@ -415,6 +415,14 @@ function makeSandbox(opts = {}) {
                 }
             };
         }
+        /* production's launch-countdown shape: the instance already exists —
+           the constructor publishes it — but the page has not called main()
+           yet, so the boot marker is unentered. Mod phases must hold for the
+           marker instead of racing ahead (the loadTickableTexture-on-null
+           crash the live page reported). */
+        if (opts.bootRace) {
+            sb.forgejsClient.clientBoot = { entered: false, finished: false };
+        }
     }
 
     /* what the launch config hands over */
@@ -938,6 +946,50 @@ function waitFor(sb, predicate, ms) {
             renderEngineAtBootConstruction, hasMarker: !!(bootGated.sb.forgejsClient || {}).clientBoot,
             state: [bootRun.stage, bootRun.ok, bootRun.error, bootRun.calls]
         }));
+
+    /* the launch-countdown race: the constructor has already published the
+     * instance, but the page has not called main() yet — the marker is
+     * unentered. Mod phases must hold for the marker instead of racing into a
+     * client whose boot never ran (the live page's loadTickableTexture-on-null). */
+    const race = makeSandbox({ withSymbols: true, bootRace: true });
+    let racePublished = null;
+    let raceConstructedWithEngine = null;
+    Object.defineProperty(race.sb, '__forgejsRuntime', {
+        configurable: true,
+        get() { return racePublished; },
+        set(value) {
+            racePublished = value;
+            const original = value.postInjectedLifecycle.bind(value);
+            value.postInjectedLifecycle = name => {
+                if (name === 'FMLConstructionEvent') {
+                    raceConstructedWithEngine =
+                        !!race.sb.__clientScope.nmc_Minecraft_theMinecraft.$renderEngine;
+                }
+                return original(name);
+            };
+        }
+    });
+    load(race.sb, 'tools/forgejs/jar-meta.js');
+    load(race.sb, 'tools/forgejs/page/runtime.js');
+    load(race.sb, 'tools/forgejs/page/forge.js');
+    /* the old fixture shortcut released the bare instance within a beat — give
+     * it several and assert nothing has been constructed yet */
+    await new Promise(resolve => setTimeout(resolve, 700));
+    const raceHeld = race.sb.__forgejsRun || {};
+    check('with an unentered boot marker, mod phases hold instead of racing the client',
+        raceConstructedWithEngine === null && raceHeld.ok !== true,
+        JSON.stringify({ constructed: raceConstructedWithEngine, stage: raceHeld.stage, ok: raceHeld.ok, error: raceHeld.error }));
+    /* the countdown ends: main() runs, startGame enters — the marker releases */
+    race.sb.forgejsClient.clientBoot.entered = true;
+    const raceFinished = await waitFor(race.sb, () => {
+        const r = race.sb.__forgejsRun;
+        return r && (r.ok === true || r.error !== null || !!r.waitingFor);
+    }, 8000);
+    const raceRun = race.sb.__forgejsRun || {};
+    check('the boot marker releases the held phases', raceFinished && raceConstructedWithEngine !== null,
+        JSON.stringify({ constructed: raceConstructedWithEngine, stage: raceRun.stage, error: raceRun.error }));
+    check('and the released run loads its mods cleanly', raceFinished && !raceRun.error,
+        JSON.stringify([raceRun.stage, raceRun.ok, raceRun.error]));
 
     console.log('');
     if (run.log && process.env.FORGEJS_VERBOSE) run.log.forEach(l => console.log('  ' + l));
