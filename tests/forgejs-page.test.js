@@ -991,6 +991,29 @@ function waitFor(sb, predicate, ms) {
     check('and the released run loads its mods cleanly', raceFinished && !raceRun.error,
         JSON.stringify([raceRun.stage, raceRun.ok, raceRun.error]));
 
+    /* the 1.12.2 API methods this build pruned: JEI's loadComplete reports
+     * through Minecraft.isCallingFromMinecraftThread and stopped on the miss */
+    const apiBound = await waitFor(race.sb, () => {
+        const rt = race.sb.__forgejsRuntime;
+        return !!(rt && rt.client && rt.client.has('net.minecraft.client.Minecraft', 'isCallingFromMinecraftThread'));
+    }, 4000);
+    const bindings = race.sb.__forgejsRuntime.client;
+    const threadGate = bindings.call('net.minecraft.client.Minecraft', 'func_152345_ab', [], {}, '()Z');
+    check('the thread assertion JEI reports through answers for the single-threaded port',
+        apiBound && threadGate.called === true && threadGate.value === true,
+        JSON.stringify({ apiBound, threadGate }));
+
+    const domainSpelling = bindings.translate('func_110624_b');
+    const smeltingMarker = { marker: 'smelting-list' };
+    const smelting = bindings.call('net.minecraft.item.crafting.FurnaceRecipes', 'getSmeltingList',
+        [], { $smeltingList: smeltingMarker }, '()Ljava/util/Map;');
+    const realms = bindings.call('net.minecraft.client.Minecraft', 'func_181540_al', [], {}, '()Z');
+    check('the pruned accessors answer with the port\u2019s own values',
+        domainSpelling === 'getResourceDomain'
+        && smelting.called === true && smelting.value === smeltingMarker
+        && realms.called === true && realms.value === false,
+        JSON.stringify({ domainSpelling, smelting, realms }));
+
     console.log('');
     if (run.log && process.env.FORGEJS_VERBOSE) run.log.forEach(l => console.log('  ' + l));
     if (failures.length) {
