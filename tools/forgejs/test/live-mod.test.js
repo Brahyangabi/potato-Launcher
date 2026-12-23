@@ -295,7 +295,13 @@ try {
             if (manager.$texMap) nmcrt_TextureMap_loadTextureAtlas(manager.$texMap, resources);
         };
         nmcrt_TextureMap_loadTextureAtlas = function () {};
-        nmcrt_TextureMap_registerSprite = function (atlas, loc) { atlas.names.push($rt_ustr(loc.$toString())); };
+        var realTextureMapRegisterSprite = nmcrt_TextureMap_registerSprite;
+        nmcrt_TextureMap_registerSprite = function (atlas, loc) {
+            if (atlas && atlas.names) { atlas.names.push($rt_ustr(loc.$toString())); return; }
+            /* a mod's own atlas (JEI's JeiTextureMap) is a real TextureMap with no
+             * fixture names: run the client's own registration for it */
+            return realTextureMapRegisterSprite(atlas, loc);
+        };
         nmcrt_TextureMap_getAtlasSprite = function (atlas, name) { return $rt_ustr(name); };
         nmcr_ItemModelMesher_getItemModel = function (mesher) { return mesher.$modelManager2.$defaultModel; };
         nmcr_BlockModelShapes_getModelForState = function (shapes) { return shapes.$modelManager0.$defaultModel; };
@@ -324,6 +330,12 @@ try {
         minecraft.$renderEngine = textures;
         minecraft.$mcResourceManager = resources;
         sb.__rig.setMinecraft(minecraft);
+        /* The headless harness never runs startGame, so the boot marker the page
+         * sets would stay false and the loader would take its fixture path. The
+         * instance above is exactly what a booted client leaves behind — mark the
+         * boot entered so the phases take the production route: wait for the
+         * TextureManager, then hold loadComplete for the first texture stitch. */
+        if (sb.forgejsClient && sb.forgejsClient.clientBoot) sb.forgejsClient.clientBoot.entered = true;
     }
     vm.runInContext(jarMeta, sb, { timeout: 60000 });
     vm.runInContext(runtime, sb, { timeout: 60000 });
@@ -345,6 +357,28 @@ const waitFor = async (predicate, ms) => {
 
 (async () => {
     const run = () => sb.__forgejsRun || {};
+    /* loadComplete waits for the first TextureStitchEvent before it runs (that
+     * is what JEI's loadComplete reads). The harness has no native resource
+     * reload, so once the wait is visible, drive the rig's ModelManager seam:
+     * it reaches the wrapped TextureMap.loadTextureAtlas and fires Pre/Post. */
+    let droveStitch = false;
+    const stitchDriver = jei ? setInterval(() => {
+        const r = run();
+        const waiting = r && (r.log || []).some(line => line.indexOf('waiting for the first texture stitch') >= 0);
+        if (droveStitch || !waiting) return;
+        droveStitch = true;
+        clearInterval(stitchDriver);
+        /* the epilogue exposes the stitch seam the native TextureMap wrap calls:
+         * firing it here is exactly what a resource reload would do */
+        const stitchBridge = sb.forgejsClient || {};
+        if (typeof stitchBridge.fireTextureStitch === 'function') {
+            stitchBridge.fireTextureStitch('Pre', { names: [] });
+            stitchBridge.fireTextureStitch('Post', { names: [] });
+        } else {
+            console.log('driver: forgejsClient.fireTextureStitch is missing');
+        }
+    }, 100) : null;
+    if (stitchDriver && stitchDriver.unref) stitchDriver.unref();
     await waitFor(() => {
         const r = run();
         return r && (r.ok === true || r.error || r.stage === 'hud');
@@ -355,7 +389,11 @@ const waitFor = async (predicate, ms) => {
     if (jei) {
         const result = (R.mods || []).find(entry => entry.id === mod.id);
         const tickables = jeiTextures ? bridge.lookup('ju_ArrayList_size')(jeiTextures.$listTickables) : 0;
+        const busLast = sb.__forgejsRuntime?.bus?.lastFailure;
         console.log(JSON.stringify({ stage:R.stage, error:R.error, mod:result, nativeTickableTextures:tickables,
+            stitches:R.textureStitches || null,
+            busLast:busLast ? { event:busLast.event, error:String(busLast.error && busLast.error.message || busLast.error),
+                stack:String(busLast.error && busLast.error.stack || '').split('\n').slice(0, 6) } : null,
             recentCalls:sb.__forgejsJarModule?.calls.slice(-8), wanted:R.wanted?.slice(0,8), log:R.log?.slice(-12) },null,2));
         /* JEI ships lang files, so the page's jar-language pass runs for it: the
          * LanguageMap read has to be wrapped, and a key the jar holds has to
@@ -385,7 +423,24 @@ const waitFor = async (predicate, ms) => {
             if (loadError || !result?.completedPhases?.includes('preInit') || !result.completedPhases.includes('init') || tickables < 1) {
                 console.error('JEI initialization or native tickable-texture registration did not complete.');
                 process.exitCode = 1;
-            } else console.log('JEI preInit and init passed, with native texture registration; loadComplete and recipe UI are not covered.');
+            } else {
+                /* the reported regression: loadComplete NPE'd because it ran
+                 * before TextureStitchEvent.Pre had set JEI's Textures. The fix
+                 * holds the event for the stitch; JEI's own starter.start then
+                 * needs a fully initialised game, which this headless harness
+                 * does not have — anything but the NPE is out of this check. */
+                const waitedForStitch = (R.log || []).some(line => line.indexOf('waiting for the first texture stitch') >= 0);
+                const npe = !!result.error && /NullPointerException/.test(result.error);
+                if (!waitedForStitch || npe) {
+                    console.error('JEI loadComplete ordering regression: '
+                        + (waitedForStitch ? '' : 'the stitch wait never engaged; ')
+                        + (result.error || 'loadComplete missing from completed phases'));
+                    process.exitCode = 1;
+                } else if (result.error) {
+                    console.log('JEI loadComplete ran after the first texture stitch without the NullPointerException'
+                        + ' (its starter then needs a full game: ' + result.error + ').');
+                } else console.log('JEI preInit, init and loadComplete passed; loadComplete waited for the first texture stitch. Recipe UI not covered.');
+            }
             return;
         }
         if (jeiPreInit) {
