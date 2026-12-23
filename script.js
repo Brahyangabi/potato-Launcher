@@ -3619,7 +3619,10 @@ function ensureMirror() {
         // a registration that never takes control must not hold a launch open
         setTimeout(done, 4000);
     });
-    _mirror = navigator.serviceWorker.register('mirror-sw.js')
+    /* versioned with the launcher's own script version: a deploy that changes this worker has to
+     * change that number too, or an HTTP-cached copy of the old worker keeps answering prepared
+     * launches with the pristine file — stock Eagler, with no error anywhere */
+    _mirror = navigator.serviceWorker.register('mirror-sw.js?v=113')
         .then(() => Promise.race([
             navigator.serviceWorker.ready,
             new Promise((_, no) => setTimeout(() => no(new Error('the worker never became ready')), 8000))
@@ -3730,6 +3733,29 @@ function _launchDirect(absUrl, why) {
     return true;
 }
 
+/* The finished page needs a URL, and a blob is the worst one: it is not a location, a refresh of a
+ * blob tab can fail outright, and the address bar shows an opaque blob: prefix for a page that is
+ * same-origin with the launcher anyway. Cache Storage is shared between this window and the
+ * service worker, so the rewritten HTML is stored under the exact URL about to be opened — marked
+ * so the worker knows to answer that navigation with it — and the tab runs at a real location.
+ * Returns {url, kind}; kind 'blob' when the worker is not there to answer, which is the carrier
+ * this replaced and still works. */
+async function deliverRewritten(absUrl, html) {
+    try {
+        if (typeof caches !== 'undefined' && typeof ensureMirror === 'function'
+            && await ensureMirror() && navigator.serviceWorker.controller) {
+            const url = new URL(absUrl, location.href);
+            url.searchParams.set('prepared', '1');
+            const cache = await caches.open('launcher-prepared');
+            await cache.put(url.href, new Response(html, {
+                headers: { 'content-type': 'text/html; charset=utf-8' }
+            }));
+            return { url: url.href, kind: 'prepared' };
+        }
+    } catch (e) { /* a worker that cannot store the page falls back to the carrier that always worked */ }
+    return { url: URL.createObjectURL(new Blob([html], { type: 'text/html' })), kind: 'blob' };
+}
+
 // ===== LAUNCH LOGIC =====
 async function playGame() {
     if (window._customActive && (window._customHtml || window._customBuildId)) { return playCustom(); }
@@ -3748,7 +3774,7 @@ async function playGame() {
     /* A patched instance cannot be opened as a plain URL: the patch lives in the
      * rewritten HTML, so Regular mode would silently open an unpatched client. */
     if (method === 'regular' && forgeJsPatchFor(launchVersion)) {
-        showToast('ForgeJS loads through the patched page — launching as a blob instead of opening the URL directly.', false, 6000);
+        showToast('ForgeJS loads through the patched page — rewriting it for this launch instead of opening the URL directly.', false, 6000);
         method = 'blob';
     }
 
@@ -3837,10 +3863,9 @@ async function playGame() {
 
     if (wispOn && method === 'popup') {
         setStatus('WISP: INJECTING...');
-        _fetchWithProgress(absUrl).then(html => injectWispIntoHtml(html)).then(html => injectServersIntoHtml(html)).then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion, forgePage)).then(html => {
-            const blob = new Blob([html], { type: 'text/html' });
-            const blobUrl = URL.createObjectURL(blob);
-            const w = focusGameWindow(window.open(blobUrl, '_blank', popupFeatures));
+        _fetchWithProgress(absUrl).then(html => injectWispIntoHtml(html)).then(html => injectServersIntoHtml(html)).then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion, forgePage)).then(async html => {
+            const delivered = await deliverRewritten(absUrl, html);
+            const w = focusGameWindow(window.open(delivered.url, '_blank', popupFeatures));
             if (!w) showToast('Popup blocked — allow popups for this site.', true);
             setStatus('LAUNCHED WITH <span class="hl">WISP + POPUP</span>');
         }).catch(err => {
@@ -3857,6 +3882,24 @@ async function playGame() {
 
 
     if (method === 'popup') {
+        if (forgeJsPatchFor(launchVersion)) {
+            /* The patch lives in the rewritten HTML: a plain popup would open an unpatched client,
+             * exactly as Regular mode would — so this popup carries the rewrite too. */
+            _fetchWithProgress(absUrl)
+                .then(html => injectServersIntoHtml(html))
+                .then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion, forgePage))
+                .then(async html => {
+                    const delivered = await deliverRewritten(absUrl, html);
+                    const w = focusGameWindow(window.open(delivered.url, '_blank', popupFeatures));
+                    if (!w) showToast('Popup blocked — allow popups for this site.', true);
+                    setStatus('LAUNCHED');
+                }).catch(err => {
+                    if (_launchDirect(absUrl, err.message)) return;
+                    showToast('Fetch failed: ' + err.message, true);
+                    setStatus('FETCH ERROR');
+                });
+            return;
+        }
         const w = focusGameWindow(window.open(absUrl, '_blank', popupFeatures));
         if (!w) showToast('Popup blocked — allow popups for this site.', true);
 
@@ -3902,22 +3945,20 @@ async function playGame() {
             return wispOn ? injectWispIntoHtml(html) : html;
         }).then(html => {
             return injectForgeJsIntoHtml(injectProfileIntoHtml(injectServersIntoHtml(html), launchVersion), launchVersion, forgePage);
-        }).then(html => {
-            const blob    = new Blob([html], { type: 'text/html' });
-            const blobUrl = URL.createObjectURL(blob);
-            window.open(blobUrl, '_blank');
-            setStatus(wispOn
-                ? 'LAUNCHED AS <span class="hl">BLOB + WISP</span>'
-                : 'LAUNCHED AS <span class="hl">BLOB URL</span>');
+        }).then(async html => {
+            const delivered = await deliverRewritten(absUrl, html);
+            window.open(delivered.url, '_blank');
+            setStatus(delivered.kind !== 'prepared'
+                ? (wispOn ? 'LAUNCHED AS <span class="hl">BLOB + WISP</span>' : 'LAUNCHED AS <span class="hl">BLOB URL</span>')
+                : (wispOn ? 'LAUNCHED WITH <span class="hl">WISP</span>' : 'LAUNCHED'));
         }).catch(err => {
             if (wispOn) {
                 showToast('WISP failed (' + err.message + ') — launching without WISP.', true);
                 setStatus('WISP ERROR — LAUNCHING WITHOUT WISP');
-                _fetchWithProgress(absUrl).then(html => injectServersIntoHtml(html)).then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion, forgePage)).then(html => {
-                    const blob = new Blob([html], { type: 'text/html' });
-                    const blobUrl = URL.createObjectURL(blob);
-                    window.open(blobUrl, '_blank');
-                    setStatus('LAUNCHED AS <span class="hl">BLOB URL</span>');
+                _fetchWithProgress(absUrl).then(html => injectServersIntoHtml(html)).then(html => injectForgeJsIntoHtml(injectProfileIntoHtml(html, launchVersion), launchVersion, forgePage)).then(async html => {
+                    const delivered = await deliverRewritten(absUrl, html);
+                    window.open(delivered.url, '_blank');
+                    setStatus(delivered.kind === 'prepared' ? 'LAUNCHED' : 'LAUNCHED AS <span class="hl">BLOB URL</span>');
                 }).catch(err2 => {
                     if (_launchDirect(absUrl, err2.message)) return;
                     showToast('Fetch failed: ' + err2.message, true);
