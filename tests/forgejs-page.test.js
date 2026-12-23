@@ -384,6 +384,26 @@ function makeSandbox(opts = {}) {
             wrap: () => 'not in this sandbox',
             hookFrame: () => 'not in this sandbox'
         };
+        /* the game's own startup gate: the client's texture manager appears only
+         * once the loader releases the frozen first resource reload — the state a
+         * real client is in while a mod's preInit calls
+         * Minecraft.getTextureManager().loadTickableTexture(...) */
+        if (opts.deferTextureManager) {
+            clientScope.nmc_Minecraft_theMinecraft.$renderEngine = null;
+            let resolveFinished;
+            sb.forgejsClient.startup = {
+                entered: true, released: false, error: null, clientThread: null,
+                beforeResources: Promise.resolve(true),
+                finished: new Promise(resolve => { resolveFinished = resolve; }),
+                resourcesReady: () => {},
+                release: function () {
+                    if (this.released) return;
+                    this.released = true;
+                    clientScope.nmc_Minecraft_theMinecraft.$renderEngine = sb.__textureManager;
+                    resolveFinished(true);
+                }
+            };
+        }
     }
 
     /* what the launch config hands over */
@@ -825,6 +845,52 @@ function waitFor(sb, predicate, ms) {
     check('without a client instance the run waits instead of pretending', bareFinished, bareRun.stage);
     check('and it says what it is waiting for', bareRun.ok !== true
         && (bareRun.stage === 'waiting' || !!bareRun.error), JSON.stringify([bareRun.stage, bareRun.error]));
+
+    /* the load-order gate: with the client's texture manager installed only on
+     * release, construction must run after it — a mod's preInit calls
+     * Minecraft.getTextureManager().loadTickableTexture(...) and a null receiver
+     * there is the crash this order exists to prevent */
+    const gated = makeSandbox({ withSymbols: true, deferTextureManager: true });
+    /* the page's whole load pipeline runs in microtasks — a wrap installed after
+     * `load` would land after the phases — so the runtime is caught at the moment
+     * the starter publishes it, before any phase can run */
+    let renderEngineAtConstruction = null;
+    const lifecycleCalls = [];
+    let publishedRuntime = null;
+    Object.defineProperty(gated.sb, '__forgejsRuntime', {
+        configurable: true,
+        get() { return publishedRuntime; },
+        set(value) {
+            publishedRuntime = value;
+            const original = value.postInjectedLifecycle.bind(value);
+            value.postInjectedLifecycle = name => {
+                lifecycleCalls.push(name);
+                if (name === 'FMLConstructionEvent') {
+                    renderEngineAtConstruction =
+                        !!gated.sb.__clientScope.nmc_Minecraft_theMinecraft.$renderEngine;
+                }
+                return original(name);
+            };
+        }
+    });
+    load(gated.sb, 'tools/forgejs/jar-meta.js');
+    load(gated.sb, 'tools/forgejs/page/runtime.js');
+    load(gated.sb, 'tools/forgejs/page/forge.js');
+    const gatedFinished = await waitFor(gated.sb, () => {
+        const r = gated.sb.__forgejsRun;
+        return r && (r.ok === true || r.error !== null || !!r.waitingFor);
+    }, 8000);
+    const gatedRun = gated.sb.__forgejsRun || {};
+    check('the gated run reaches a verdict', gatedFinished, JSON.stringify([gatedRun.stage, gatedRun.error]));
+    check('mod construction waits for the client\'s texture manager',
+        renderEngineAtConstruction === true, JSON.stringify({
+            renderEngineAtConstruction, lifecycleCalls, hasRuntime: !!publishedRuntime,
+            preInitBeforeAtlas: gatedRun.preInitBeforeInitialAtlas,
+            hasStartup: !!(gated.sb.forgejsClient && gated.sb.forgejsClient.startup),
+            released: !!(gated.sb.forgejsClient.startup || {}).released,
+            state: [gatedRun.stage, gatedRun.ok, gatedRun.error, gatedRun.waitingFor, gatedRun.calls],
+            phaseNotes: (gatedRun.log || []).filter(l => /^\[(instance|constructor|preInit|init|fingerprint)/.test(l))
+        }));
 
     console.log('');
     if (run.log && process.env.FORGEJS_VERBOSE) run.log.forEach(l => console.log('  ' + l));

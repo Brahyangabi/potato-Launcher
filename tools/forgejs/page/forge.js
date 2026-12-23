@@ -3328,6 +3328,48 @@
       runtime.registerModResourcePack({ id: mod.id || mod.modid, name: mod.name,
         source: run.fileOwners.get(entry), logoFile: mod.logoFile }, archiveOwners.get(entry));
     });
+    function runPhase(name, eventName, event, fallback, eligible) {
+      jobs.forEach(function (job) {
+        var report = job.report;
+        var desc = '(Lnet/minecraftforge/fml/common/event/' + eventName + ';)V';
+        if (report.error || (eligible && !eligible(job))) return;
+        var model = jar.classes.get(report.mainClass);
+        var callbacks = Array.from(model.methods.values()).filter(function (method) {
+          return method.desc === desc && method.annotations.some(function (annotation) {
+            return annotation.type === 'net.minecraftforge.fml.common.Mod$EventHandler';
+          });
+        }).map(function (method) { return method.name; });
+        if (!callbacks.length && fallback !== false && jar.declaresMethod(report.mainClass, name, desc)) callbacks.push(name);
+        if (!callbacks.length) {
+          if (fallback !== false) report.missing = (report.missing || []).concat(name);
+          return;
+        }
+        var before = jar.calls.length;
+        try {
+          var payload = event(job);
+          callbacks.forEach(function (callback) {
+            jar.invokeJar(report.mainClass, callback, desc, [payload], job.instance);
+          });
+          report.completedPhases.push(name);
+          note(name, report.mainClass + ': ' + jar.calls.length + ' calls so far');
+        } catch (error) {
+          report.error = name + ': ' + String(error && error.message || error);
+          if (mods.length === 1) fail('phase', error);
+          else note('phases', report.mainClass + ' stopped in ' + name);
+        } finally { report.calls += jar.calls.length - before; }
+      });
+    }
+    if (serverSide) runtime.installServerLifecycle(function (name, server) {
+      runPhase(name, name, function () { return runtime.serverLifecycleEvent(name, server); }, false);
+    });
+    /* Construction through ModelRegistryEvent run only once the native client is
+     * up: a mod's constructor or preInit may call
+     * Minecraft.getTextureManager().loadTickableTexture(...), and `$renderEngine`
+     * is not installed until `startGame` has resumed past the first resource
+     * reload — the reload this page freezes until the mod resource packs above
+     * are registered. */
+    var file; /* the config file of the last constructed mod; completeLoading reports it */
+    function loadModPhases() {
     runtime.postInjectedLifecycle('FMLConstructionEvent');
 
     for (var m = 0; m < mods.length; m++) {
@@ -3376,7 +3418,7 @@
         continue;
       }
 
-      var file = storedFile(fileModule, mod.id || mod.name || 'mod');
+      file = storedFile(fileModule, mod.id || mod.name || 'mod');
       var annotation = jar.classes.get(modClass)?.annotations?.find(function (a) { return a.type === 'net.minecraftforge.fml.common.Mod'; });
       var expected = annotation?.values?.certificateFingerprint;
       var sourceName = run.fileOwners?.get(modClass.replace(/\./g, '/') + '.class') || mod.jar || mod.name || 'mod.jar';
@@ -3401,46 +3443,13 @@
       run.automaticSubscribers = Array.from(subscribers, function (entry) { return { modId: entry[0], count: entry[1].length }; });
     }
 
-    function runPhase(name, eventName, event, fallback, eligible) {
-      jobs.forEach(function (job) {
-        var report = job.report;
-        var desc = '(Lnet/minecraftforge/fml/common/event/' + eventName + ';)V';
-        if (report.error || (eligible && !eligible(job))) return;
-        var model = jar.classes.get(report.mainClass);
-        var callbacks = Array.from(model.methods.values()).filter(function (method) {
-          return method.desc === desc && method.annotations.some(function (annotation) {
-            return annotation.type === 'net.minecraftforge.fml.common.Mod$EventHandler';
-          });
-        }).map(function (method) { return method.name; });
-        if (!callbacks.length && fallback !== false && jar.declaresMethod(report.mainClass, name, desc)) callbacks.push(name);
-        if (!callbacks.length) {
-          if (fallback !== false) report.missing = (report.missing || []).concat(name);
-          return;
-        }
-        var before = jar.calls.length;
-        try {
-          var payload = event(job);
-          callbacks.forEach(function (callback) {
-            jar.invokeJar(report.mainClass, callback, desc, [payload], job.instance);
-          });
-          report.completedPhases.push(name);
-          note(name, report.mainClass + ': ' + jar.calls.length + ' calls so far');
-        } catch (error) {
-          report.error = name + ': ' + String(error && error.message || error);
-          if (mods.length === 1) fail('phase', error);
-          else note('phases', report.mainClass + ' stopped in ' + name);
-        } finally { report.calls += jar.calls.length - before; }
-      });
-    }
-    if (serverSide) runtime.installServerLifecycle(function (name, server) {
-      runPhase(name, name, function () { return runtime.serverLifecycleEvent(name, server); }, false);
-    });
     runPhase('fingerprintViolation', 'FMLFingerprintViolationEvent', function (job) {
       return runtime.fingerprintViolationEvent(job.fingerprint.source, job.fingerprint.expected);
     }, false, function (job) { return !!job.fingerprint; });
     runtime.postInjectedLifecycle('FMLPreInitializationEvent');
     runPhase('preInit', 'FMLPreInitializationEvent', function (job) { return runtime.preInitEvent([job.file, job.metadata]); });
     if (!serverSide) runtime.bus.postFromClient(runtime.makeEvent('net.minecraftforge.client.event.ModelRegistryEvent'));
+    }
     if (startup) {
       startup.release();
       return startup.finished.then(function (ready) {
@@ -3455,6 +3464,8 @@
           if (game && game.$renderEngine) {
             run.initAfterClientStartup = true;
             run.textureManagerReady = true;
+            var stopped = loadModPhases();
+            if (stopped) return stopped;
             return finishPhases();
           }
           if (++attempts >= 600) {
@@ -3467,6 +3478,8 @@
         return continueWhenTextureManagerExists();
       });
     }
+    var stoppedEarly = loadModPhases();
+    if (stoppedEarly) return stoppedEarly;
     return finishPhases();
 
     function finishPhases() {
