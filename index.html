@@ -68,7 +68,7 @@
   <script src="forge-friends-bridge.js?v=9" defer></script>
   <script src="account-auth.js?v=2" defer></script>
   <script src="account.js?v=6" defer></script>
-  <script src="settings.js?v=6" defer></script>
+  <script src="settings.js?v=7" defer></script>
   <script src="shell.js?v=1" defer></script>
 </head>
 <body>
@@ -861,6 +861,25 @@
             <div class="srow-control">
               <button class="set-btn set-keycap" type="button" id="sprint-key-btn" aria-label="Sprint key: CTRL">CTRL</button>
               <button class="set-btn" type="button" onclick="SprintToggle.setKey(SprintToggle.DEFAULT_KEY)">Reset</button>
+            </div>
+          </div>
+          </div>
+        </div>
+
+        <div class="sgroup">
+          <div class="sgroup-label">Visuals</div>
+          <div class="srows">
+          <div class="srow">
+            <span class="srow-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.6"/><path d="M12 2.6v2.8M12 18.6v2.8M2.6 12h2.8M18.6 12h2.8M5.4 5.4l2 2M16.6 16.6l2 2M18.6 5.4l-2 2M7.4 16.6l-2 2"/></svg></span>
+            <div class="srow-text">
+              <div class="srow-title">Godrays</div>
+              <div class="srow-desc">Light streams around whatever stands between you and the sun — mountains, trees and your own hand cut the shafts the same way the scene already cuts the sky. Built on the sun's real position, above the horizon only; flipping this takes effect right away, even mid-game.</div>
+            </div>
+            <div class="srow-control">
+              <label class="sw-toggle">
+                <input type="checkbox" id="godrays-toggle">
+                <span class="sw-track"></span>
+              </label>
             </div>
           </div>
           </div>
