@@ -1048,6 +1048,41 @@
         saveTweaks();
         return tweakState.customSky;
       }
+    },
+    {
+      id: 'godrays',
+      name: 'potato Godrays',
+      blurb: 'Sunlight streaming around whatever is in the way',
+      desc: 'Light shafts from the sun\u2019s real position in the sky: each shaft samples the'
+        + ' rendered frame itself, so mountains, trees and your own hand cut the light the same'
+        + ' way they already cut the sky \u2014 bright sky pours around whatever stands between'
+        + ' you and the sun. Only while the sun is up and in front of you, and flipping it lands'
+        + ' right away, even mid-game.',
+      /* The same key the launcher's In-game row writes and the client polls every ~30
+       * frames (tools/forgejs/page/epilogue.js) — both switches are one switch. */
+      get: function () {
+        try { return global.localStorage.getItem('godrays') === '1'; } catch (e) { return false; }
+      },
+      set: function (value) {
+        try {
+          if (value) global.localStorage.setItem('godrays', '1');
+          else global.localStorage.removeItem('godrays');
+        } catch (e) { /* private mode: the choice holds for this session */ }
+        var seam = global.forgejsClient || null;
+        if (seam && seam.godrays && typeof seam.godrays.poll === 'function') {
+          try { seam.godrays.poll(); } catch (e) { /* the next frame polls anyway */ }
+        }
+        var on = false;
+        try { on = global.localStorage.getItem('godrays') === '1'; } catch (e) {}
+        return on;
+      },
+      status: function () {
+        var seam = global.forgejsClient || null;
+        if (!seam || !seam.godrays || typeof seam.godrays.status !== 'function') {
+          return 'the client is still starting';
+        }
+        return seam.godrays.status();
+      }
     }
   ];
 

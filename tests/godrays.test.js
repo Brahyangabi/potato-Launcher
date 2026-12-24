@@ -32,7 +32,7 @@ check('the wrap waits out a suspended frame before touching the finished scene',
     wrapBlock.includes('$rt_suspending') && wrapBlock.includes('if (!busy)'),
     wrapBlock.slice(0, 120));
 check('the wrap can never break the frame it decorates',
-    wrapBlock.includes('never gets to break the frame'));
+    wrapBlock.includes('never break the frame'));
 
 /* ---- the draw: every guard, cheapest first, read-back last ---- */
 const drawAt = epilogue.indexOf('function draw(renderer, partialTicks)');
@@ -48,7 +48,7 @@ check('every guard precedes the call that reads the frame back',
     drawAt >= 0 && drawBlock.indexOf('renderTaps(screen') > drawBlock.indexOf('$isSurfaceWorld')
     && drawBlock.indexOf('renderTaps(screen') > drawBlock.indexOf('!(sun.y > 0.002)'));
 check('the read-back happens in exactly one place',
-    (epilogue.match(/glReadPixels/g) || []).length === 1);
+    (epilogue.match(/glReadPixels\(/g) || []).length === 1);
 const tapsAt = epilogue.indexOf('function renderTaps');
 check('and capture() is called only from the guarded draw path',
     (epilogue.match(/capture\(w, h\);/g) || []).length === 1
@@ -89,8 +89,30 @@ check('the row is wired at boot', settings.includes('initGodraysSettings();'));
 check('reset restores the default (off)', /'sprintKey', 'godrays'\]/.test(settings));
 check('the page revision moved with the epilogue', (() => {
     const m = script.match(/FORGEJS_PAGE_REVISION = '\?v=(\d+)'/);
-    return !!m && Number(m[1]) >= 246;
+    return !!m && Number(m[1]) >= 247;
 })());
+
+/* ---- the in-game panel row (Right Shift → Tweaks) ---- */
+const boot = read('tools/forgejs/page/boot.js');
+check('the ForgeJS tweaks panel carries a godrays row', /id:\s*'godrays'/.test(boot));
+check('the row reads the same key the launcher writes', boot.includes("localStorage.getItem('godrays')"));
+check('switching it on pokes the client seam', boot.includes('seam.godrays.poll()'));
+check('the row shows the live status line', boot.includes('seam.godrays.status()'));
+
+/* ---- the module says why it is not drawing, instead of nothing ---- */
+check('the module tracks a status sentence', epilogue.includes('var lastStatus'));
+check('and exposes it to the panel', epilogue.includes('function status()'));
+check('failures become a status, not silence', epilogue.includes('function fail(e)'));
+check('the wrap reports through fail()', /godrays\.fail\(/.test(epilogue));
+for (const why of ['first person only', 'anaglyph3D is on', 'not in this dimension',
+    'the sun is below the horizon', 'the sun is behind you', 'too faint',
+    'waiting for a frame', 'drawing']) {
+    check('the draw can say ' + why, epilogue.includes("lastStatus = '" + why));
+}
+
+/* ---- the read-back buffer is staged for the upload that follows it ---- */
+check('the frame read back is staged through an int view for texSubImage2D',
+    epilogue.includes('nleib_EaglerArrayIntBuffer__init_'));
 
 if (failures.length) {
     console.error('\ngodrays: ' + failures.length + ' failed');

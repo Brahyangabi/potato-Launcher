@@ -638,6 +638,11 @@ const waitFor = async (predicate, ms) => {
         bridge.godrays.poll();
     }
 
+    /* the wrap itself: without it the module exists and nothing ever draws */
+    check('the world pass is wrapped so the draw can run at all',
+        !!(bridge.wrapped && bridge.wrapped['nmcr_EntityRenderer_renderWorld']),
+        Object.keys(bridge.wrapped || {}).join(','));
+
     const listOwner = 'net.minecraft.util.NonNullList', objectDesc = 'Ljava/lang/Object;';
     const listCall = (name,desc,receiver,args=[]) => liveRuntime.invoke({owner:listOwner,name,desc,receiver,args,
         kind:receiver===undefined?'invokestatic':'invokevirtual'});
@@ -1630,6 +1635,159 @@ const waitFor = async (predicate, ms) => {
         check('the same-thread startup fixture completes', false, String(error && error.stack || error));
     }
     sb.__rig && typeof sb.__rig.setMinecraft === 'function' && sb.__rig.setMinecraft(null);
+
+    /* one full draw with the platform GL stubbed to a recorder: the guards say
+     * why in words, the readback and the taps actually run, and every
+     * GlStateManager flag is back where the draw found it */
+    if (bridge.godrays && typeof bridge.lookup === 'function' && typeof bridge.wrap === 'function') {
+        const readState = () => ({
+            blend: bridge.lookup('nleo_GlStateManager_stateBlend'),
+            depth: bridge.lookup('nleo_GlStateManager_stateDepthTest'),
+            depthMask: bridge.lookup('nleo_GlStateManager_stateDepthMask'),
+            alpha: bridge.lookup('nleo_GlStateManager_stateAlphaTest'),
+            alphaRef: bridge.lookup('nleo_GlStateManager_stateAlphaTestRef'),
+            lighting: bridge.lookup('nleo_GlStateManager_stateLighting'),
+            fog: bridge.lookup('nleo_GlStateManager_stateFog'),
+            cull: bridge.lookup('nleo_GlStateManager_stateCull'),
+            texture: bridge.lookup('nleo_GlStateManager_stateTexture'),
+            colorR: bridge.lookup('nleo_GlStateManager_stateColorR'),
+            colorA: bridge.lookup('nleo_GlStateManager_stateColorA')
+        });
+        const stub = (name, value) => bridge.wrap(name, () => value);
+        const realCelestial = bridge.lookup('nmw_World_getCelestialAngle');
+        const realRain = bridge.lookup('nmw_World_getRainStrength');
+        const realFov = bridge.lookup('nmcr_EntityRenderer_getFOVModifier');
+        const realMc = bridge.lookup('nmc_Minecraft_getMinecraft');
+        const realRes = bridge.lookup('nle_EagRuntime_getRequiredResourceString');
+        const prevCtx = bridge.lookup('nlei_PlatformOpenGL_ctx');
+        const grCalls = [];
+        let grSeq = 1;
+        const grCtx = new Proxy({ canvas: { width: 320, height: 240, style: {} },
+            drawingBufferWidth: 320, drawingBufferHeight: 240 }, {
+            get(target, prop) {
+                if (prop in target) return target[prop];
+                if (typeof prop !== 'string') return undefined;
+                if (/^[A-Z0-9_]+$/.test(prop)) return prop;
+                const rec = function () {
+                    grCalls.push(prop);
+                    if (prop === 'getError') return 0;
+                    if (prop === 'isContextLost') return false;
+                    if (prop === 'getShaderParameter' || prop === 'getProgramParameter') return true;
+                    if (prop === 'getAttribLocation') return 0;
+                    if (prop === 'getUniformLocation') return null;
+                    if (prop === 'getParameter') return 4096;
+                    if (/InfoLog$/.test(prop)) return '';
+                    if (prop === 'getSupportedExtensions') return [];
+                    if (/^create/.test(prop)) return { __gr: grSeq++ };
+                    return undefined;
+                };
+                target[prop] = rec;
+                return rec;
+            }
+        });
+        const world = { $provider: { $isSurfaceWorld: () => true } };
+        const renderer = {
+            $mc0: {
+                $world: world,
+                $renderViewEntity: { $rotationYaw: 90, $rotationPitch: 0 },
+                $gameSettings: { $thirdPersonView: 0, $anaglyph: false },
+                $displayWidth: 320, $displayHeight: 240
+            }
+        };
+        try {
+            stub('nmw_World_getCelestialAngle', () => 0.24); /* the sun just above the western horizon */
+            stub('nmw_World_getRainStrength', () => 0);
+            stub('nmcr_EntityRenderer_getFOVModifier', () => 70);
+            stub('nmc_Minecraft_getMinecraft', () => ({ $gameSettings: { $anaglyph: false } }));
+            /* the harness has no EPK archive; an empty shader source still goes
+             * through the real compile/link path against the recorder — and it
+             * has to be a real jl_String, the shader builder appends it as one */
+            const emptyJlStr = bridge.lookup('(function(){ var sb = new jl_StringBuilder();'
+                + ' jl_AbstractStringBuilder__init_(sb); return jl_StringBuilder_toString(sb); })()');
+            stub('nle_EagRuntime_getRequiredResourceString', () => emptyJlStr);
+            /* and the GL bootstrap that fills the shader headers never ran */
+            bridge.lookup('nleo_GLSLHeader_$callClinit()');
+            bridge.lookup('(function(){ var sb = new jl_StringBuilder();'
+                + ' jl_AbstractStringBuilder__init_(sb); var s = jl_StringBuilder_toString(sb);'
+                + ' nleo_GLSLHeader_header = s; nleo_GLSLHeader_gles2CompatFile = s; })()');
+            configs.set('godrays', '1');
+            bridge.godrays.poll();
+
+            stub('nmw_World_getCelestialAngle', () => 0.5); /* midnight */
+            check('at midnight the draw stops at the horizon and says so',
+                bridge.godrays.draw(renderer, 0.5) === false
+                && bridge.godrays.status() === 'the sun is below the horizon',
+                bridge.godrays.status());
+            stub('nmw_World_getCelestialAngle', () => 0.24);
+            renderer.$mc0.$renderViewEntity.$rotationYaw = -90; /* facing east, sun in the west */
+            check('facing away from the sun it stops and says so',
+                bridge.godrays.draw(renderer, 0.5) === false
+                && bridge.godrays.status() === 'the sun is behind you',
+                bridge.godrays.status());
+            renderer.$mc0.$renderViewEntity.$rotationYaw = 90;
+            renderer.$mc0.$gameSettings.$thirdPersonView = 1;
+            check('in third person it stays out of the way',
+                bridge.godrays.draw(renderer, 0.5) === false
+                && bridge.godrays.status() === 'first person only',
+                bridge.godrays.status());
+            renderer.$mc0.$gameSettings.$thirdPersonView = 0;
+            renderer.$mc0.$gameSettings.$anaglyph = true;
+            check('with anaglyph3D on it stands down',
+                bridge.godrays.draw(renderer, 0.5) === false
+                && bridge.godrays.status() === 'anaglyph3D is on',
+                bridge.godrays.status());
+            renderer.$mc0.$gameSettings.$anaglyph = false;
+            world.$provider.$isSurfaceWorld = () => false;
+            check('outside the surface world it does not run',
+                bridge.godrays.draw(renderer, 0.5) === false
+                && bridge.godrays.status() === 'not in this dimension',
+                bridge.godrays.status());
+            world.$provider.$isSurfaceWorld = () => true;
+
+            const before = readState();
+            sb.__grCtx = grCtx;
+            bridge.lookup('nlei_PlatformOpenGL_$callClinit()');
+            /* extension detection never ran here; claim the native VAO path */
+            bridge.lookup('nlei_PlatformOpenGL_vertexArrayImpl = 0');
+            bridge.lookup('nlei_PlatformOpenGL_ctx = __grCtx');
+            let drew = null, drawErr = null;
+            try { drew = bridge.godrays.draw(renderer, 0.5); }
+            catch (e) { drawErr = e; }
+            const after = readState();
+            check('facing the sun, the draw runs the whole pipeline',
+                drew === true && !drawErr && bridge.godrays.status() === 'drawing',
+                drawErr ? String(drawErr && drawErr.stack || drawErr)
+                        : JSON.stringify({ drew, status: bridge.godrays.status() }));
+            check('the frame was read back and the taps were drawn',
+                grCalls.includes('readPixels')
+                && (grCalls.includes('drawArrays') || grCalls.includes('drawElements')),
+                JSON.stringify([...new Set(grCalls)]));
+            const safe = obj => Object.entries(obj).map(([k, v]) => {
+                if (v === null || typeof v !== 'object') return k + '=' + (v === true ? 1 : v === false ? 0 : v);
+                try { return k + '=' + JSON.stringify(Array.from(v.data || v)); }
+                catch (e) { return k + '=OBJ(' + Object.keys(v).join('/') + ')'; }
+            }).join(' ');
+            check('every GlStateManager flag is back where the draw found it',
+                safe(before) === safe(after), safe(before) + ' vs ' + safe(after));
+        } finally {
+            /* the rest of the suite runs on the real client — put it all back */
+            try { bridge.wrap('nmw_World_getCelestialAngle', () => realCelestial); } catch (e) {}
+            try { bridge.wrap('nmw_World_getRainStrength', () => realRain); } catch (e) {}
+            try { bridge.wrap('nmcr_EntityRenderer_getFOVModifier', () => realFov); } catch (e) {}
+            try { bridge.wrap('nmc_Minecraft_getMinecraft', () => realMc); } catch (e) {}
+            try { bridge.wrap('nle_EagRuntime_getRequiredResourceString', () => realRes); } catch (e) {}
+            try { bridge.lookup('nleo_GLSLHeader_header = null; nleo_GLSLHeader_gles2CompatFile = null'); } catch (e) {}
+            try {
+                sb.__grPrevCtx = prevCtx;
+                bridge.lookup('nlei_PlatformOpenGL_ctx = __grPrevCtx');
+            } catch (e) {}
+            configs.delete('godrays');
+            bridge.godrays.poll();
+        }
+        check('switched off, the status says off again',
+            bridge.godrays.status() === 'off' && bridge.godrays.isEnabled() === false,
+            bridge.godrays.status());
+    }
 
     if (failures.length) {
         failures.forEach(f => console.log('  FAIL ' + f));
