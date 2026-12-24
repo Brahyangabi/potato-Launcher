@@ -5227,12 +5227,26 @@
     var GAIN = 0.5;      /* overall additive weight — the sky brightens, not blows out */
     var enabled = false;
     var frames = 0;
-    var texId = 0, texW = 0, texH = 0, pixels = null;
+    var texId = 0, texW = 0, texH = 0, pixels = null, pixelBytes = null;
+    /* What the effect did on the last frame, in words: the panel's Tweaks row
+     * shows it live, so "nothing is happening" always says why — off, night,
+     * behind you, or the error that stopped it. */
+    var lastStatus = 'off';
 
     function poll() {
       try { enabled = window.localStorage.getItem(STORE) === '1'; }
       catch (e) { enabled = false; }
+      if (!enabled) lastStatus = 'off';
+      else if (lastStatus === 'off') lastStatus = 'waiting for a world';
       return enabled;
+    }
+
+    function status() { return lastStatus; }
+
+    /* The frame wrapper calls this instead of letting a draw error vanish:
+     * the effect may never break the frame, but it has to be able to say so. */
+    function fail(e) {
+      lastStatus = 'error: ' + (e && e.message ? e.message : String(e));
     }
 
     /* Where the sun hangs in the sky: angle 0 is noon straight up, a quarter
@@ -5283,10 +5297,17 @@
         nleo_EaglercraftGPU_glTexParameteri(3553, 10243, 33071); /* wrap T: clamp */
         nleo_EaglercraftGPU_glTexParameteri(3553, 10241, 9729);  /* min: linear */
         nleo_EaglercraftGPU_glTexParameteri(3553, 10240, 9729);  /* mag: linear */
-        texW = w; texH = h; pixels = null;
+        texW = w; texH = h; pixels = null; pixelBytes = null;
       }
-      if (!pixels) pixels = nlei_PlatformRuntime_allocateByteBuffer(w * h * 4);
-      nleo_EaglercraftGPU_glReadPixels(0, 0, w, h, 6408, 521, pixels);
+      if (!pixels) {
+        /* glReadPixels takes a byte buffer, glTexSubImage2D an int buffer —
+         * two views of one allocation, so the frame that was read is exactly
+         * the frame that gets staged. */
+        pixelBytes = nlei_PlatformRuntime_allocateByteBuffer(w * h * 4);
+        pixels = nleib_EaglerArrayIntBuffer__init_(new Int32Array(
+            pixelBytes.$typedArray.buffer, pixelBytes.$typedArray.byteOffset, w * h));
+      }
+      nleo_EaglercraftGPU_glReadPixels(0, 0, w, h, 6408, 521, pixelBytes);
       nleo_GlStateManager_bindTexture(texId);
       nleo_EaglercraftGPU_glTexSubImage2D(3553, 0, 0, 0, w, h, 6408, 521, pixels);
     }
@@ -5390,28 +5411,34 @@
     }
 
     /* Every guard, cheapest first: nothing below costs a frame read-back until
-     * the sun is up, in front of the camera, and the world is the surface world. */
+     * the sun is up, in front of the camera, and the world is the surface world.
+     * Each exit leaves a sentence behind for status(). */
     function draw(renderer, partialTicks) {
-      if (!enabled || !renderer) return false;
+      if (!enabled) { lastStatus = 'off'; return false; }
+      if (!renderer) { lastStatus = 'waiting for a world'; return false; }
       var mc = renderer.$mc0;
       var world = mc && mc.$world;
-      if (!world || !mc.$renderViewEntity || !mc.$gameSettings || !mc.$displayWidth) return false;
-      if (mc.$gameSettings.$thirdPersonView !== 0) return false;
-      if (mc.$gameSettings.$anaglyph) return false;
+      if (!world || !mc.$renderViewEntity || !mc.$gameSettings || !mc.$displayWidth) {
+        lastStatus = 'waiting for a world';
+        return false;
+      }
+      if (mc.$gameSettings.$thirdPersonView !== 0) { lastStatus = 'first person only'; return false; }
+      if (mc.$gameSettings.$anaglyph) { lastStatus = 'anaglyph3D is on'; return false; }
       var provider = world.$provider;
-      if (!provider || !provider.$isSurfaceWorld()) return false;
+      if (!provider || !provider.$isSurfaceWorld()) { lastStatus = 'not in this dimension'; return false; }
       var sun = sunDirection(nmw_World_getCelestialAngle(world, partialTicks));
-      if (!(sun.y > 0.002)) return false;              /* night: no readback */
+      if (!(sun.y > 0.002)) { lastStatus = 'the sun is below the horizon'; return false; }
       var w = mc.$displayWidth, h = mc.$displayHeight;
-      if (!w || !h) return false;
+      if (!w || !h) { lastStatus = 'waiting for a frame'; return false; }
       var view = mc.$renderViewEntity;
       var screen = projectSun(sun, view.$rotationYaw, view.$rotationPitch,
           nmcr_EntityRenderer_getFOVModifier(renderer, partialTicks, true), w, h);
-      if (!screen) return false;                       /* behind the camera */
+      if (!screen) { lastStatus = 'the sun is behind you'; return false; }
       var intensity = GAIN * Math.min(1, sun.y / 0.15); /* fade the first ~9° above the horizon */
       intensity *= 1 - nmw_World_getRainStrength(world, partialTicks) * 0.85;
-      if (intensity <= 0.01) return false;
+      if (intensity <= 0.01) { lastStatus = 'too faint — low sun or heavy rain'; return false; }
       renderTaps(screen, w, h, intensity);
+      lastStatus = 'drawing';
       return true;
     }
 
@@ -5421,7 +5448,8 @@
 
     poll();
     return { sunDirection: sunDirection, projectSun: projectSun, poll: poll, tick: tick,
-             draw: draw, isEnabled: function () { return enabled; } };
+             draw: draw, status: status, fail: fail,
+             isEnabled: function () { return enabled; } };
   })();
 
   C.godrays = godrays;
@@ -5437,7 +5465,7 @@
         if (!busy) {
           godrays.tick();
           try { godrays.draw(arguments[0], arguments[1]); }
-          catch (e) { /* a visual effect never gets to break the frame */ }
+          catch (e) { godrays.fail(e); } /* never break the frame — but say why it stopped */
         }
         return out;
       };
