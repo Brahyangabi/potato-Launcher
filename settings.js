@@ -156,7 +156,7 @@ function refreshStorageRow() {
 /* ---------- reset ---------- */
 function resetLauncherSettings() {
     if (!window.confirm('Reset theme, style, UI scale, launch mode, network and in-game settings to their defaults?')) return;
-    ['uiScale', 'launcherTheme', 'launcherStyle', 'launchMethod', 'wispEnabled', 'wispUrl', 'sprintToggle', 'sprintKey'].forEach(key => {
+    ['uiScale', 'launcherTheme', 'launcherStyle', 'launchMethod', 'wispEnabled', 'wispUrl', 'sprintToggle', 'sprintKey', 'godrays'].forEach(key => {
         try { localStorage.removeItem(key); } catch (e) {}
     });
     showToast('Launcher settings reset.');
@@ -223,6 +223,26 @@ async function applyIngameSettings() {
     }
 }
 
+/* ---------- godrays ----------
+ * The running game polls this key every ~30 frames (tools/forgejs/page/epilogue.js),
+ * so a flip here lands mid-game — no relaunch, no in-game menu. */
+function initGodraysSettings() {
+    const box = document.getElementById('godrays-toggle');
+    if (!box) return;
+    try { box.checked = localStorage.getItem('godrays') === '1'; } catch (e) {}
+    box.addEventListener('change', () => {
+        try {
+            if (box.checked) localStorage.setItem('godrays', '1');
+            else localStorage.removeItem('godrays');
+        } catch (e) {}
+        if (typeof showToast === 'function') {
+            showToast(box.checked
+                ? 'Godrays on — watch the sun pour light around whatever stands in the way.'
+                : 'Godrays off');
+        }
+    });
+}
+
 /* ---------- boot ---------- */
 document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.snav-item').forEach(btn => {
@@ -243,6 +263,7 @@ document.addEventListener('DOMContentLoaded', () => {
     openSettingsTab(SETTINGS_TABS[fromHash] ? fromHash : 'launcher');
 
     initLaunchModeSelect();
+    initGodraysSettings();
     refreshStorageRow();
     fillRailFooter();
 

@@ -596,6 +596,48 @@ const waitFor = async (predicate, ms) => {
      * harness asserts the stored value rather than dispatching through it */
     check('the captured partial tick is stored for getRenderPartialTicks consumers',
         bridge.partialTicks === 0.5, String(bridge.partialTicks));
+
+    /* godrays: the sun's position relative to where the player faces, and the
+     * guards that keep the frame read-back off the critical path */
+    check('the godrays module rides along for the settings row and the tests',
+        !!bridge.godrays && typeof bridge.godrays.sunDirection === 'function'
+        && typeof bridge.godrays.projectSun === 'function'
+        && typeof bridge.godrays.draw === 'function');
+    if (bridge.godrays) {
+        const near = (a, b) => Math.abs(a - b) < 1e-9;
+        const up = bridge.godrays.sunDirection(0);
+        const west = bridge.godrays.sunDirection(0.25);
+        const down = bridge.godrays.sunDirection(0.5);
+        const east = bridge.godrays.sunDirection(0.75);
+        check('noon hangs straight up, sunset slides west, midnight sits below, sunrise answers east',
+            near(up.y, 1) && near(west.x, -1) && near(down.y, -1) && near(east.x, 1),
+            JSON.stringify({ up, west, down, east }));
+        const facing = bridge.godrays.projectSun(east, -90, 0, 70, 1280, 720);
+        const away = bridge.godrays.projectSun(east, 90, 0, 70, 1280, 720);
+        check('facing the sunrise puts it dead ahead and turning away culls it',
+            !!facing && near(facing.x, 640) && near(facing.y, 360) && away === null,
+            JSON.stringify({ facing, away }));
+        /* looking up 60°: the zenith sits 30° off the view axis — inside a 70°
+         * FOV, so it lands high in frame instead of past the top edge */
+        const zenith = bridge.godrays.projectSun(up, 0, -60, 70, 1280, 720);
+        check('the noon sun rides the upper frame when you look up toward it',
+            !!zenith && Math.abs(zenith.x - 640) < 5 && zenith.y > 0 && zenith.y < 360,
+            JSON.stringify(zenith));
+        configs.set('godrays', '1');
+        const on = bridge.godrays.poll();
+        configs.delete('godrays');
+        const off = bridge.godrays.poll();
+        check('the toggle flips through localStorage the way the settings row writes it',
+            on === true && off === false && bridge.godrays.isEnabled() === false,
+            JSON.stringify({ on, off }));
+        configs.set('godrays', '1');
+        bridge.godrays.poll();
+        check('with the toggle on, the draw still refuses without a world behind the renderer',
+            bridge.godrays.draw(null) === false && bridge.godrays.draw({ $mc0: {} }) === false);
+        configs.delete('godrays');
+        bridge.godrays.poll();
+    }
+
     const listOwner = 'net.minecraft.util.NonNullList', objectDesc = 'Ljava/lang/Object;';
     const listCall = (name,desc,receiver,args=[]) => liveRuntime.invoke({owner:listOwner,name,desc,receiver,args,
         kind:receiver===undefined?'invokestatic':'invokevirtual'});

@@ -5212,6 +5212,238 @@
     });
   }
 
+  /* ===== Godrays =====
+   * The sun's screen position comes from the world's celestial angle and the
+   * camera's yaw/pitch; the frame is read back — only while the sun is up and
+   * actually in front of the camera, so the cost lands exactly where the effect
+   * does — uploaded as a texture, and a stack of radial taps is drawn additively
+   * toward it. The taps sample the scene itself, so mountains, trees and your
+   * own hand cut the light the same way they already cut the sky: bright sky
+   * flows around whatever stands between you and the sun. */
+  var godrays = (function () {
+    var STORE = 'godrays';
+    var TAPS = 16;
+    var DECAY = 0.96;    /* how fast each step away from the fragment weighs less */
+    var GAIN = 0.5;      /* overall additive weight — the sky brightens, not blows out */
+    var enabled = false;
+    var frames = 0;
+    var texId = 0, texW = 0, texH = 0, pixels = null;
+
+    function poll() {
+      try { enabled = window.localStorage.getItem(STORE) === '1'; }
+      catch (e) { enabled = false; }
+      return enabled;
+    }
+
+    /* Where the sun hangs in the sky: angle 0 is noon straight up, a quarter
+     * turn is the western horizon, half is midnight below. Derived from the sky
+     * pass — it lays the sun quad flat at +Y, rotates by celestialAngle*360 about
+     * X, after a -90 about Y — and cross-checked against the sunrise-color
+     * timing, which peaks exactly where this puts the horizon. */
+    function sunDirection(angle) {
+      var phi = angle * Math.PI * 2;
+      return { x: -Math.sin(phi), y: Math.cos(phi), z: 0 };
+    }
+
+    /* A world direction to screen pixels (origin top-left); null when the sun is
+     * behind the camera or grazing the view plane. Pitch is clamped so the view
+     * basis never collapses looking straight up or down. */
+    function projectSun(dir, yawDeg, pitchDeg, fovDeg, w, h) {
+      var yaw = yawDeg * Math.PI / 180;
+      var pitch = Math.max(-89, Math.min(89, pitchDeg)) * Math.PI / 180;
+      var cp = Math.cos(pitch);
+      /* the look vector: yaw 0 faces +Z, pitch positive looks down */
+      var fx = -Math.sin(yaw) * cp, fy = -Math.sin(pitch), fz = Math.cos(yaw) * cp;
+      var rl = Math.sqrt(fx * fx + fz * fz);
+      if (rl < 1e-6) return null;
+      var rx = -fz / rl, rz = fx / rl;                 /* right = look × worldUp */
+      var ux = -rz * fy, uy = rz * fx - rx * fz, uz = rx * fy; /* up = right × look */
+      var df = dir.x * fx + dir.y * fy + dir.z * fz;
+      if (!(df > 0.005)) return null;                 /* behind, or edge-on */
+      var dr = dir.x * rx + dir.z * rz;
+      var du = dir.x * ux + dir.y * uy + dir.z * uz;
+      var fov = fovDeg > 1 && fovDeg < 179 ? fovDeg : 70;
+      var tanHalf = Math.tan(fov * Math.PI / 360);
+      var ndcX = (dr / df) / (tanHalf * (w / h));
+      var ndcY = (du / df) / tanHalf;
+      var x = (ndcX * 0.5 + 0.5) * w, y = (0.5 - ndcY * 0.5) * h;
+      if (!isFinite(x) || !isFinite(y)) return null;
+      return { x: x, y: y };
+    }
+
+    /* Read the frame back and stage it as a texture. Runs only behind every
+     * guard in draw(), so the stall happens when the sun is in view — and never
+     * at all when it is not. */
+    function capture(w, h) {
+      if (!texId || texW !== w || texH !== h) {
+        if (texId) { try { nleo_GlStateManager_deleteTexture(texId); } catch (e) {} }
+        texId = nleo_GlStateManager_generateTexture();
+        nmcrt_TextureUtil_allocateTexture(texId, w, h);
+        nleo_EaglercraftGPU_glTexParameteri(3553, 10242, 33071); /* wrap S: clamp */
+        nleo_EaglercraftGPU_glTexParameteri(3553, 10243, 33071); /* wrap T: clamp */
+        nleo_EaglercraftGPU_glTexParameteri(3553, 10241, 9729);  /* min: linear */
+        nleo_EaglercraftGPU_glTexParameteri(3553, 10240, 9729);  /* mag: linear */
+        texW = w; texH = h; pixels = null;
+      }
+      if (!pixels) pixels = nlei_PlatformRuntime_allocateByteBuffer(w * h * 4);
+      nleo_EaglercraftGPU_glReadPixels(0, 0, w, h, 6408, 521, pixels);
+      nleo_GlStateManager_bindTexture(texId);
+      nleo_EaglercraftGPU_glTexSubImage2D(3553, 0, 0, 0, w, h, 6408, 521, pixels);
+    }
+
+    /* The draw itself: every piece of state it touches is taken from the
+     * GlStateManager caches before and put back after, so the hand, the HUD and
+     * the next frame never see a trace of it. */
+    function renderTaps(screen, w, h, intensity) {
+      var prev = {
+        blend: nleo_GlStateManager_stateBlend,
+        blendSRC: nleo_GlStateManager_stateBlendSRC,
+        blendDST: nleo_GlStateManager_stateBlendDST,
+        depthTest: nleo_GlStateManager_stateDepthTest,
+        depthMask: nleo_GlStateManager_stateDepthMask,
+        alpha: nleo_GlStateManager_stateAlphaTest,
+        alphaRef: nleo_GlStateManager_stateAlphaTestRef,
+        lighting: nleo_GlStateManager_stateLighting,
+        fog: nleo_GlStateManager_stateFog,
+        cull: nleo_GlStateManager_stateCull,
+        texture: nleo_GlStateManager_stateTexture,
+        colorR: nleo_GlStateManager_stateColorR,
+        colorG: nleo_GlStateManager_stateColorG,
+        colorB: nleo_GlStateManager_stateColorB,
+        colorA: nleo_GlStateManager_stateColorA,
+        textureId: nleo_GlStateManager_boundTexture.data[nleo_GlStateManager_activeTexture]
+      };
+      var pushed = 0;
+      try {
+        capture(w, h);
+        nleo_GlStateManager_disableAlpha();
+        nleo_GlStateManager_disableDepth();
+        nleo_GlStateManager_depthMask(false);
+        nleo_GlStateManager_disableLighting();
+        nleo_GlStateManager_disableFog();
+        nleo_GlStateManager_disableCull();
+        nleo_GlStateManager_enableTexture2D();
+        nleo_GlStateManager_enableBlend();
+        nleo_GlStateManager_tryBlendFuncSeparate(1, 1, 1, 1); /* additive */
+        /* the taps live in pixel space: an ortho over the display, no matrices
+         * of the world's touching the projection */
+        nleo_GlStateManager_matrixMode(5889);
+        nleo_GlStateManager_pushMatrix();
+        nleo_GlStateManager_loadIdentity();
+        nleo_GlStateManager_ortho(0, w, h, 0, -1, 1);
+        nleo_GlStateManager_matrixMode(5888);
+        nleo_GlStateManager_pushMatrix();
+        nleo_GlStateManager_loadIdentity();
+        pushed = 2;
+        nleo_GlStateManager_bindTexture(texId);
+
+        var sunU = screen.x / w, sunV = 1 - screen.y / h;
+        var tess = nmcr_Tessellator_getInstance();
+        var wr = tess.$worldRenderer;
+        nmcrv_DefaultVertexFormats_$callClinit();
+        nleo_WorldRenderer_begin(wr, 7, nmcrv_DefaultVertexFormats_POSITION_TEX);
+        var sumW = 0, i;
+        for (i = 0; i < TAPS; i++) sumW += Math.pow(DECAY, i);
+        var corners = [[0, 0], [w, 0], [w, h], [0, h]];
+        for (i = 0; i < TAPS; i++) {
+          var a = (i + 1) / TAPS;
+          var g = Math.pow(DECAY, i) / sumW * intensity;
+          nleo_GlStateManager_color(g, g * 0.94, g * 0.82, 1);
+          for (var c = 0; c < 4; c++) {
+            var px = corners[c][0], py = corners[c][1];
+            /* each tap samples along the line from its corner toward the sun */
+            wr = nleo_WorldRenderer_pos(wr, px, py, 0);
+            wr = nleo_WorldRenderer_tex(wr,
+                (1 - a) * (px / w) + a * sunU,
+                (1 - a) * (1 - py / h) + a * sunV);
+            nleo_WorldRenderer_endVertex(wr);
+          }
+        }
+        nmcr_Tessellator_draw(tess);
+      } finally {
+        if (pushed === 2) {
+          nleo_GlStateManager_matrixMode(5888);
+          nleo_GlStateManager_popMatrix();
+          nleo_GlStateManager_matrixMode(5889);
+          nleo_GlStateManager_popMatrix();
+          nleo_GlStateManager_matrixMode(5888);
+        }
+        nleo_GlStateManager_color(prev.colorR, prev.colorG, prev.colorB, prev.colorA);
+        if (prev.texture) nleo_GlStateManager_enableTexture2D();
+        else nleo_GlStateManager_disableTexture2D();
+        if (prev.blend) {
+          nleo_GlStateManager_enableBlend();
+          nleo_GlStateManager_tryBlendFuncSeparate(prev.blendSRC & 0xFFFF, prev.blendDST & 0xFFFF,
+              (prev.blendSRC >>> 16) & 0xFFFF, (prev.blendDST >>> 16) & 0xFFFF);
+        } else {
+          nleo_GlStateManager_disableBlend();
+        }
+        if (prev.cull) nleo_GlStateManager_enableCull(); else nleo_GlStateManager_disableCull();
+        if (prev.fog) nleo_GlStateManager_enableFog(); else nleo_GlStateManager_disableFog();
+        if (prev.lighting) nleo_GlStateManager_enableLighting(); else nleo_GlStateManager_disableLighting();
+        nleo_GlStateManager_depthMask(prev.depthMask == null ? true : !!prev.depthMask);
+        if (prev.depthTest) nleo_GlStateManager_enableDepth(); else nleo_GlStateManager_disableDepth();
+        if (prev.alpha) nleo_GlStateManager_enableAlpha(); else nleo_GlStateManager_disableAlpha();
+        nleo_GlStateManager_alphaFunc(516, prev.alphaRef != null ? prev.alphaRef : 0.1);
+        if (prev.textureId) nleo_GlStateManager_bindTexture(prev.textureId);
+      }
+    }
+
+    /* Every guard, cheapest first: nothing below costs a frame read-back until
+     * the sun is up, in front of the camera, and the world is the surface world. */
+    function draw(renderer, partialTicks) {
+      if (!enabled || !renderer) return false;
+      var mc = renderer.$mc0;
+      var world = mc && mc.$world;
+      if (!world || !mc.$renderViewEntity || !mc.$gameSettings || !mc.$displayWidth) return false;
+      if (mc.$gameSettings.$thirdPersonView !== 0) return false;
+      if (mc.$gameSettings.$anaglyph) return false;
+      var provider = world.$provider;
+      if (!provider || !provider.$isSurfaceWorld()) return false;
+      var sun = sunDirection(nmw_World_getCelestialAngle(world, partialTicks));
+      if (!(sun.y > 0.002)) return false;              /* night: no readback */
+      var w = mc.$displayWidth, h = mc.$displayHeight;
+      if (!w || !h) return false;
+      var view = mc.$renderViewEntity;
+      var screen = projectSun(sun, view.$rotationYaw, view.$rotationPitch,
+          nmcr_EntityRenderer_getFOVModifier(renderer, partialTicks, true), w, h);
+      if (!screen) return false;                       /* behind the camera */
+      var intensity = GAIN * Math.min(1, sun.y / 0.15); /* fade the first ~9° above the horizon */
+      intensity *= 1 - nmw_World_getRainStrength(world, partialTicks) * 0.85;
+      if (intensity <= 0.01) return false;
+      renderTaps(screen, w, h, intensity);
+      return true;
+    }
+
+    function tick() {
+      if ((frames++ % 30) === 0) poll(); /* a toggle in the launcher lands mid-game too */
+    }
+
+    poll();
+    return { sunDirection: sunDirection, projectSun: projectSun, poll: poll, tick: tick,
+             draw: draw, isEnabled: function () { return enabled; } };
+  })();
+
+  C.godrays = godrays;
+
+  if (typeof C.lookup('nmcr_EntityRenderer_renderWorld') === 'function') {
+    C.wrap('nmcr_EntityRenderer_renderWorld', function (original) {
+      return function () {
+        var out = original.apply(null, arguments);
+        /* a suspended frame is only half rendered — wait for the resume that
+         * finishes it, or the taps would sample a frame still being drawn */
+        var busy = false;
+        try { busy = typeof $rt_suspending === 'function' && $rt_suspending(); } catch (e) { busy = true; }
+        if (!busy) {
+          godrays.tick();
+          try { godrays.draw(arguments[0], arguments[1]); }
+          catch (e) { /* a visual effect never gets to break the frame */ }
+        }
+        return out;
+      };
+    });
+  }
+
   // Opt-in while validating the native startup continuation with original JARs.
   if (window.__forgejsNativeStartupGate === true &&
       typeof C.lookup('nmc_Minecraft_startGame') === 'function' &&
