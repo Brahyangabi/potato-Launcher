@@ -121,6 +121,60 @@
         });
     }
 
+    /* A jar too large to inline into the patched page is staged instead: stored in
+     * Cache Storage under its SHA-256 digest, and read by the game window from
+     * there. Cache Storage is per origin, so any document of this site can read it
+     * with no network request, and the page does not carry megabytes of base64.
+     * The name is the digest, so the same bytes are stored once and a renamed file
+     * changes nothing. The game page reads the same cache name (forge.js
+     * STAGED_JAR_CACHE): change both together. */
+    var STAGE_CACHE = 'launcher-jars';
+    var STAGE_DIR = 'forgejs-jars/';
+
+    function cacheStore() {
+        if (typeof caches === 'undefined' || !caches) return null;
+        return caches;
+    }
+
+    function hexOf(buffer) {
+        var view = new Uint8Array(buffer), out = '';
+        for (var i = 0; i < view.length; i++) out += (view[i] < 16 ? '0' : '') + view[i].toString(16);
+        return out;
+    }
+
+    /** Stage bytes; resolves to the absolute URL the game window fetches them from. */
+    function stage(bytes, baseHref) {
+        var store = cacheStore();
+        if (!store) return Promise.reject(new Error('this page cannot keep a jar this large (it needs a secure page: https or localhost)'));
+        var view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        return crypto.subtle.digest('SHA-256', view).then(function (digest) {
+            var url = new URL(STAGE_DIR + hexOf(digest) + '.jar', baseHref).href;
+            return store.open(STAGE_CACHE).then(function (cache) {
+                return cache.match(url).then(function (hit) {
+                    if (hit) return url;
+                    var reply = new Response(new Blob([view]), { headers: { 'Content-Type': 'application/java-archive' } });
+                    return cache.put(url, reply).then(function () { return url; });
+                });
+            });
+        });
+    }
+
+    /** Drop every staged jar not in `keep` (the URLs this launch staged). A jar that
+     * left the store is no longer offered, so its copy is only space. */
+    function pruneStaged(keep) {
+        var store = cacheStore();
+        if (!store) return Promise.resolve(0);
+        var kept = {};
+        (keep || []).forEach(function (url) { kept[url] = true; });
+        return store.open(STAGE_CACHE).then(function (cache) {
+            return cache.keys().then(function (requests) {
+                var gone = requests.filter(function (request) { return !kept[request.url]; });
+                return Promise.all(gone.map(function (request) { return cache.delete(request); }))
+                    .then(function (flags) { return flags.filter(Boolean).length; });
+            });
+        });
+    }
+
     function remove(name) {
         return run('readwrite', function (store) { return store.delete(String(name)); }).then(function () { return true; });
     }
@@ -138,6 +192,8 @@
         get: get,
         remove: remove,
         clear: clear,
+        stage: stage,
+        pruneStaged: pruneStaged,
         useIndexedDB: useIndexedDB,
         /* the page passes its own bytes around as base64 data URLs: that is what
          * survives being carried into a blob page, where a relative URL cannot */

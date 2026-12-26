@@ -3224,10 +3224,11 @@ const FORGEJS_SAMPLE_JARS = [
 ];
 const FORGEJS_JAR_MANIFEST = 'tools/forgejs/jars.json';
 const FORGEJS_MOD_STORE = 'potato.forgejs.mods';
-/* A jar the user adds is carried into the patched page as a data URL, because the
- * client runs in a different document and cannot read this origin's storage. Big
- * jars are kept but not inlined: hiding a jar behind a silent limit is worse than
- * saying it is too large to launch. */
+/* A jar the user adds reaches the game window one of two ways. A small one is
+ * carried into the patched page as a data URL. A big one (the client runs in a
+ * different document and cannot read this origin's IndexedDB, and a 44 MB base64
+ * string does not belong in a page) is staged in Cache Storage under its digest,
+ * which every document of this site can read. See ForgeJarStore.stage. */
 const FORGEJS_MAX_INLINE_JAR = 6 * 1024 * 1024;
 
 /**
@@ -3321,10 +3322,13 @@ async function forgejsMods() {
     }
 
     /* the jars added from the launcher itself: bytes, so a launch can carry them */
+    const staged = [];
     if (typeof ForgeJarStore !== 'undefined' && ForgeJarStore) {
         let rows = [];
+        let rowsRead = false;
         try {
             rows = await ForgeJarStore.all();
+            rowsRead = true;
         } catch (e) {
             notes.push('the jars added in this browser could not be read: '
                 + (e && e.message ? e.message : e));
@@ -3339,12 +3343,19 @@ async function forgejsMods() {
                 entry.note = read.note || null;
                 entry.mixin = (read.mods || []).some(m => m.mixin);
                 if (read.note) notes.push(row.name + ': ' + read.note);
-                const carry = bytes.length <= FORGEJS_MAX_INLINE_JAR
-                    ? 'data:application/java-archive;base64,' + ForgeJarStore.toBase64(bytes)
-                    : null;
-                if (!carry) {
-                    entry.note = 'too large to carry into the page (' + Math.round(bytes.length / 1048576) + ' MB)';
-                    notes.push(row.name + ': ' + entry.note);
+                /* the URL the game window fetches this jar from: a data URL when it is
+                 * small, a staged same-site URL when it is not */
+                let carry = null;
+                if (bytes.length <= FORGEJS_MAX_INLINE_JAR) {
+                    carry = 'data:application/java-archive;base64,' + ForgeJarStore.toBase64(bytes);
+                } else {
+                    try {
+                        carry = await ForgeJarStore.stage(bytes, location.href);
+                        staged.push(carry);
+                    } catch (e) {
+                        entry.note = 'could not be readied for the game (' + (e && e.message ? e.message : e) + ')';
+                        notes.push(row.name + ': ' + entry.note);
+                    }
                 }
                 /* Carried whether or not mcmod.info named a mod: a library jar's
                  * value is its classes, and a jar with no mod entry never reaches
@@ -3359,6 +3370,12 @@ async function forgejsMods() {
                 entry.note = e && e.message ? e.message : String(e);
                 notes.push(row.name + ': ' + entry.note);
             }
+        }
+        /* staged copies of jars that have left the store are only space: drop them.
+         * Only when the store was read in full: an unreadable store is not an empty
+         * one, and a game still booting from a copy must keep its jar. */
+        if (rowsRead) {
+            try { await ForgeJarStore.pruneStaged(staged); } catch (e) { /* not fatal */ }
         }
     } else if (typeof ForgeJarStore === 'undefined') {
         notes.push('the jar store did not load, so jars added here cannot be listed');
@@ -3388,7 +3405,7 @@ async function forgejsMods() {
 
 /* Both page files, fetched once per launch so they can be carried inline: a
  * patched client must not depend on a second request from inside a blob page. */
-const FORGEJS_PAGE_REVISION = '?v=247';
+const FORGEJS_PAGE_REVISION = '?v=248';
 async function forgeJsPageSource() {
     const get = async function (path) {
         try {
@@ -3495,10 +3512,10 @@ function injectForgeJsIntoHtml(html, versionId, page) {
             return;
         }
         /* Only a jar that is actually in the repository may be carried as a URL
-         * to it. A jar added in this browser travels as its bytes; one too large
-         * to inline, or a name remembered from before the store existed, has no
-         * bytes to carry and is not launched — the notes say so. Guessing a repo
-         * URL for it would fetch a file that is not there and 404. */
+         * to it. A jar added in this browser travels as its bytes (a data URL, or
+         * a staged URL when it is too big to inline); a name remembered from before
+         * the store existed has no bytes and is not launched — the notes say so.
+         * Guessing a repo URL for it would fetch a file that is not there and 404. */
         let url = null;
         if (m.jarData) url = m.jarData;
         else if (m.sample) url = abs(encodeURI(name).replace(/%2F/g, '/'));
