@@ -162,7 +162,7 @@ vm.runInContext(script, sandbox);
 
   const pinned = 'ab'.repeat(32);
   const pinnedHtml = sandbox.injectForgeJsIntoHtml(html, '1.12.2-forgejs', {
-    mods: { list: [{ jar: 'fixture.jar' }, { jar: 'fixture.jar', sha256: pinned }] }, requireJarSha256: true
+    mods: { list: [{ jar: 'fixture.jar', sample: true }, { jar: 'fixture.jar', sample: true, sha256: pinned }] }, requireJarSha256: true
   });
   const pinConfig = JSON.parse(/window\.__forgejsConfig = (\{.*?\});/.exec(pinnedHtml)[1]);
   check('launch carries the trusted pin once per JAR and preserves the strict policy',
