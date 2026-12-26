@@ -3468,7 +3468,9 @@
       var mod = mods[m];
       var modClass = mod.mainClass;
       if (!modClass) {
-        run.mods.push({ id: mod.id || mod.modid, name: mod.name || mod.jar, error: 'no @Mod class found in this jar' });
+        /* the reader says why there is no class (several @Mod classes, none for this modid):
+         * that is what the player needs to see, not a bare "no @Mod class" */
+        run.mods.push({ id: mod.id || mod.modid, name: mod.name || mod.jar, error: mod.modClassNote || 'no @Mod class found in this jar' });
         continue;
       }
       var report = { id: mod.id || mod.modid, name: mod.name || mod.jar, mainClass: modClass, calls: 0, completedPhases: [], error: null };
