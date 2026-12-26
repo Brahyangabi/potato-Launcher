@@ -72,7 +72,24 @@
     }
   }
 
+  /* A jar the launcher staged because it is too big to inline (ForgeJarStore.stage
+   * in jar-store.js) is read from Cache Storage, which this origin's documents share.
+   * The name is the SHA-256 of the bytes, so it can be recognised by its path alone.
+   * The cache name is the one jar-store.js uses: change both together. */
+  var STAGED_JAR = /\/forgejs-jars\/[0-9a-f]{64}\.jar$/;
+  var STAGED_JAR_CACHE = 'launcher-jars';
+
   function fetchBytes(url) {
+    if (STAGED_JAR.test(String(url).split('?')[0]) && typeof caches !== 'undefined') {
+      return caches.open(STAGED_JAR_CACHE).then(function (cache) {
+        return cache.match(url);
+      }).then(function (hit) {
+        if (!hit) throw new Error('the jar for this launch is no longer kept (' + url + '); launch again');
+        return hit.arrayBuffer();
+      }).then(function (buffer) {
+        return new Uint8Array(buffer);
+      });
+    }
     return fetch(url, { cache: 'no-cache' }).then(function (res) {
       if (!res.ok) throw new Error('HTTP ' + res.status + ' for ' + url);
       return res.arrayBuffer();
