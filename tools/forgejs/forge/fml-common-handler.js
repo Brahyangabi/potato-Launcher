@@ -45,6 +45,13 @@ class FMLCommonHandler {
   onPlayerPostTick(player) { return this.tick('PLAYER','END',{ player }); }
   onRenderTickStart(renderTickTime) { this.host.setRenderTime(renderTickTime); return this.tick('RENDER','START',{ renderTickTime }); }
   onRenderTickEnd(renderTickTime) { return this.tick('RENDER','END',{ renderTickTime }); }
+  /* Forge runs the task on the game thread. This port has one thread, so the
+   * task runs now; its failure is kept on the task, as a FutureTask keeps it. */
+  callFuture(task) {
+    if (task == null) throw new JavaThrowable('java.lang.NullPointerException');
+    task.run();
+    return task;
+  }
   registerCrashCallable(detail) {
     if (detail == null) throw new JavaThrowable('java.lang.NullPointerException');
     this.#crashCallables.push(detail);

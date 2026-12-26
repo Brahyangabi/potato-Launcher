@@ -692,6 +692,53 @@ class JavaSemaphore {
   toString() { return 'Semaphore[' + this.permits + ']'; }
 }
 
+/* A FutureTask wraps a Runnable or a Callable so a thread can run it. A mod that
+ * hands one to `FMLCommonHandler.callFuture` (GeckoLib does, in preInit) expects
+ * the body to have run once the call returns. This port has one thread, so the
+ * body runs when `run` is called, and the value or failure is kept for `get`. */
+function runFutureBody(task) {
+  if (typeof task === 'function') return task();
+  const iface = String(task.$lambda || '');
+  if (/Callable$/.test(iface) || (!/Runnable$/.test(iface) && typeof task.call === 'function')) return task.call();
+  return task.run();
+}
+
+class JavaFutureTask {
+  constructor(task, result) {
+    if (task == null) throw new Error('java.lang.NullPointerException');
+    this.task = task;
+    this.result = result === undefined ? null : result;
+    this.state = 'NEW';
+    this.value = null;
+    this.failure = null;
+  }
+  run() {
+    if (this.state !== 'NEW') return;
+    this.state = 'RUNNING';
+    try {
+      const returned = runFutureBody(this.task);
+      this.value = returned === undefined ? this.result : returned;
+      this.state = 'DONE';
+    } catch (error) {
+      this.failure = error;
+      this.state = 'DONE';
+    }
+  }
+  get() {
+    if (this.state === 'NEW') this.run();
+    if (this.failure) {
+      const wrapped = new JavaThrowable('java.util.concurrent.ExecutionException', this.failure.message);
+      wrapped.$cause = this.failure;
+      throw wrapped;
+    }
+    return this.value;
+  }
+  isDone() { return this.state === 'DONE'; }
+  isCancelled() { return false; }
+  cancel() { return false; }
+  toString() { return 'FutureTask[' + this.state.toLowerCase() + ']'; }
+}
+
 class JavaAtomic {
   constructor(value) { this.value = value === undefined || value === null ? 0 : value; }
   get() { return this.value; }
@@ -905,6 +952,7 @@ const CLASSES = {
   'java.awt.Rectangle': JavaRectangle,
   'java.awt.Color': JavaColor,
   'java.util.concurrent.Semaphore': JavaSemaphore,
+  'java.util.concurrent.FutureTask': JavaFutureTask,
   'java.util.concurrent.locks.ReentrantLock': JavaLock,
   'java.util.concurrent.locks.ReentrantReadWriteLock': JavaLock,
   'java.util.concurrent.locks.Lock': JavaLock,
@@ -1224,5 +1272,5 @@ const GUAVA_STATIC_METHODS = {
 module.exports = {
   CLASSES, STATICS, STATIC_METHODS, GUAVA_STATIC_METHODS, STRING_METHODS, NUMBER_METHODS, BOOLEAN_METHODS, javaStringHash,
   JavaMap, JavaList, JavaSet, JavaEnumSet, JavaIterator, ImmutableListView, ImmutableSetView, ImmutableJavaMap, sameMapKey,
-  JavaDecimalFormat, JavaStringBuilder, JavaSemaphore, JavaAtomic, JavaLock
+  JavaDecimalFormat, JavaStringBuilder, JavaSemaphore, JavaFutureTask, JavaAtomic, JavaLock
 };
