@@ -180,7 +180,7 @@ const PATCHED_FULL = injectForgeJsIntoHtml(CLIENT_HTML, '1.12.2-forgejs', {
   forge: '/*forge starter*/',
   runtime: 'window.ForgeJS = {};',
   jarMeta: 'window.ForgeJarMeta = { unzip: function () {} };',
-  mods: { list: [{ id: 'appleskin', name: 'AppleSkin', jar: 'AppleSkin-mc1.12-1.0.14.jar',
+  mods: { list: [{ id: 'appleskin', name: 'AppleSkin', jar: 'AppleSkin-mc1.12-1.0.14.jar', sample: true,
     mainClass: 'squeek.appleskin.AppleSkin' }], notes: [] }
 });
 

@@ -3494,10 +3494,16 @@ function injectForgeJsIntoHtml(html, versionId, page) {
             }
             return;
         }
-        const entry = {
-            name: name,
-            url: m.jarData ? m.jarData : abs(encodeURI(name).replace(/%2F/g, '/'))
-        };
+        /* Only a jar that is actually in the repository may be carried as a URL
+         * to it. A jar added in this browser travels as its bytes; one too large
+         * to inline, or a name remembered from before the store existed, has no
+         * bytes to carry and is not launched — the notes say so. Guessing a repo
+         * URL for it would fetch a file that is not there and 404. */
+        let url = null;
+        if (m.jarData) url = m.jarData;
+        else if (m.sample) url = abs(encodeURI(name).replace(/%2F/g, '/'));
+        else return;
+        const entry = { name: name, url: url };
         if (m.sha256 != null) entry.sha256 = m.sha256;
         seenJars.set(name, entry);
         carriedJars.push(entry);
