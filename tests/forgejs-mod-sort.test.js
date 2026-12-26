@@ -151,7 +151,7 @@ check('the classpath build walks mods.jars before the mod entries',
 check('the item-glitch early-out falls back when there is no world-events bridge',
   scriptSrc.includes('if ($empty === undefined) $empty = ju_AbstractCollection_isEmpty($p_191504_4_);'));
 check('the page revision moved so no client keeps the old forge.js',
-  scriptSrc.includes("const FORGEJS_PAGE_REVISION = '?v=248';"));
+  scriptSrc.includes("const FORGEJS_PAGE_REVISION = '?v=249';"));
 
 if (failures.length) {
   failures.forEach(f => console.log('  FAIL ' + f));

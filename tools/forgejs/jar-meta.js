@@ -216,24 +216,8 @@
    * one small entry.
    */
   function mainClassFrom(files) {
-    var cacheName = find(files, 'META-INF/fml_cache_annotation.json');
-    if (!cacheName) return null;
-    var raw = files.get ? files.get(cacheName) : files[cacheName];
-    var json;
-    try { json = JSON.parse(text(raw)); } catch (e) { return null; }
-    var found = null;
-    Object.keys(json || {}).forEach(function (className) {
-      if (found) return;
-      var annotations = (json[className] && json[className].annotations) || [];
-      for (var i = 0; i < annotations.length; i++) {
-        var name = String(annotations[i].name || '');
-        if (name === 'Lnet/minecraftforge/fml/common/Mod;') {
-          found = String(className).replace(/\//g, '.');
-          break;
-        }
-      }
-    });
-    return found;
+    var first = cacheModClasses(files)[0];
+    return first ? first.name : null;
   }
 
   function metaFromFiles(files, jarName) {
@@ -308,26 +292,168 @@
     return false;
   }
 
+  /* The `@Mod` annotation's descriptor, as a class file's constant pool holds it.
+   * Class files are big-endian throughout; the zip around them is little-endian. */
+  var MOD_DESC = 'Lnet/minecraftforge/fml/common/Mod;';
+
+  /* Read one element_value from a class file's RuntimeVisibleAnnotations: returns the
+   * string it holds (for `s`), and where the next element starts. Every other tag
+   * is skipped by its size, so only the strings we need are decoded. */
+  function readElementValue(dv, data, at, utf) {
+    var tag = String.fromCharCode(dv.getUint8(at));
+    if (tag === 's') return { value: utf[dv.getUint16(at + 1)] || null, next: at + 3 };
+    if (tag === 'e') return { value: null, next: at + 5 };
+    if (tag === '@') return { value: null, next: skipAnnotation(dv, data, at + 1, utf) };
+    if (tag === '[') {
+      var n = dv.getUint16(at + 1), p = at + 3;
+      for (var i = 0; i < n; i++) p = readElementValue(dv, data, p, utf).next;
+      return { value: null, next: p };
+    }
+    return { value: null, next: at + 3 };   /* B C D F I J S Z c: a constant index */
+  }
+
+  function skipAnnotation(dv, data, at, utf) {
+    var pairs = dv.getUint16(at + 2), p = at + 4;
+    for (var i = 0; i < pairs; i++) p = readElementValue(dv, data, p + 2, utf).next;
+    return p;
+  }
+
+  /* The modid of a class's `@Mod` annotation, read from the class file itself.
+   * Returns null when the class has no `@Mod` annotation (it only names the
+   * descriptor, as a reference does), and { modid: null } when the bytes are not a
+   * class file this reader understands: such a class may still be the mod. */
+  function modAnnotationOf(data) {
+    try {
+      var dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+      if (dv.getUint32(0, false) !== 0xCAFEBABE) return { modid: null };
+      var count = dv.getUint16(8), at = 10;
+      var utf = new Array(count);
+      for (var i = 1; i < count; i++) {
+        var tag = dv.getUint8(at); at += 1;
+        if (tag === 1) { var len = dv.getUint16(at); utf[i] = text(data.subarray(at + 2, at + 2 + len)); at += 2 + len; }
+        else if (tag === 3 || tag === 4 || tag === 9 || tag === 10 || tag === 11 || tag === 12 || tag === 17 || tag === 18) at += 4;
+        else if (tag === 5 || tag === 6) { at += 8; i++; }
+        else if (tag === 7 || tag === 8 || tag === 16 || tag === 19 || tag === 20) at += 2;
+        else if (tag === 15) at += 3;
+        else return { modid: null };
+      }
+      at += 6;                                       /* access, this, super */
+      at += 2 + 2 * dv.getUint16(at);          /* interfaces */
+      for (var part = 0; part < 2; part++) {         /* fields, then methods */
+        var members = dv.getUint16(at); at += 2;
+        for (var m = 0; m < members; m++) {
+          at += 6;
+          var attrs = dv.getUint16(at); at += 2;
+          for (var a = 0; a < attrs; a++) at += 6 + dv.getUint32(at + 2);
+        }
+      }
+      var classAttrs = dv.getUint16(at); at += 2;
+      for (var k = 0; k < classAttrs; k++) {
+        var nameIdx = dv.getUint16(at), size = dv.getUint32(at + 2), body = at + 6;
+        if (utf[nameIdx] === 'RuntimeVisibleAnnotations') {
+          var n = dv.getUint16(body), p = body + 2;
+          for (var j = 0; j < n; j++) {
+            var type = utf[dv.getUint16(p)];
+            if (type === MOD_DESC) {
+              var pairs = dv.getUint16(p + 2), q = p + 4, modid = null;
+              for (var x = 0; x < pairs; x++) {
+                var name = utf[dv.getUint16(q)];
+                var v = readElementValue(dv, data, q + 2, utf);
+                if (name === 'modid') modid = v.value;
+                q = v.next;
+              }
+              return { modid: modid };
+            }
+            p = skipAnnotation(dv, data, p, utf);
+          }
+          return null;
+        }
+        at = body + size;
+      }
+      return null;
+    } catch (e) {
+      return { modid: null };
+    }
+  }
+
   /**
-   * The classes in a jar that carry `@Mod`, by reading their class files.
-   *
-   * Only reached when the annotation cache is missing, and it stops after a handful
-   * of hits: a jar with four `@Mod` classes is not a jar with one answer, and the
-   * caller must say so rather than pick one.
+   * The `@Mod` classes in a jar, read from their class files: [{ name, modid }].
+   * Only classes that carry the annotation count. A class that merely names the
+   * descriptor (a reference) is not a mod, and used to be counted as one.
+   * `unreadable` lists the classes that name the descriptor but could not be read,
+   * so a caller can say that rather than "no @Mod class".
    */
-  async function modClasses(bytes, records, readEntry, limit) {
-    var found = [];
-    var max = limit || 4;
+  async function modClassEntries(bytes, records, readEntry) {
+    var classes = [], unreadable = [];
     for (var i = 0; i < records.length; i++) {
       var r = records[i];
       if (!/\.class$/i.test(r.name) || /(^|\/)module-info\.class$/i.test(r.name)) continue;
       var data;
-      try { data = await readEntry(bytes, records, r); } catch (e) { continue; }
+      try { data = await readEntry(bytes, records, r); } catch (e) { data = null; }
+      if (!data) { unreadable.push(r.name); continue; }
       if (!containsBytes(data, MOD_ANNOTATION)) continue;
-      found.push(r.name.replace(/\.class$/i, '').replace(/\//g, '.'));
-      if (found.length >= max) break;
+      var ann = modAnnotationOf(data);
+      if (!ann) continue;
+      classes.push({ name: r.name.replace(/\.class$/i, '').replace(/\//g, '.'), modid: ann.modid });
     }
-    return found;
+    return { classes: classes, unreadable: unreadable };
+  }
+
+  /** The names of the `@Mod` classes in a jar (the shape this module has always had). */
+  async function modClasses(bytes, records, readEntry) {
+    return (await modClassEntries(bytes, records, readEntry)).classes.map(function (c) { return c.name; });
+  }
+
+  /* The `@Mod` classes the annotation cache names, with their modids. */
+  function cacheModClasses(files) {
+    var cacheName = find(files, 'META-INF/fml_cache_annotation.json');
+    if (!cacheName) return [];
+    var raw = files.get ? files.get(cacheName) : files[cacheName];
+    var json;
+    try { json = JSON.parse(text(raw)); } catch (e) { return []; }
+    var out = [];
+    Object.keys(json || {}).forEach(function (className) {
+      var annotations = (json[className] && json[className].annotations) || [];
+      for (var i = 0; i < annotations.length; i++) {
+        if (String(annotations[i].name || '') === MOD_DESC) {
+          var id = annotations[i].values && annotations[i].values.modid;
+          out.push({ name: String(className).replace(/\//g, '.'), modid: id && id.value != null ? String(id.value) : null });
+          break;
+        }
+      }
+    });
+    return out;
+  }
+
+  /**
+   * Which `@Mod` class is which mod. FML pairs them by modid: a jar can carry more
+   * than one `@Mod` class (a mod that bundles another, or a class that is annotated
+   * in a helper), and the class whose modid is the mod's is that mod's class. A jar
+   * with a single `@Mod` class is that mod, as it always was. Anything left over is
+   * not guessed: the mod says why it has no class, and the game shows that reason.
+   */
+  function assignMainClasses(mods, found) {
+    var listed = found.map(function (c) { return c.name; }).join(', ');
+    mods.forEach(function (m) {
+      var id = m.id == null ? null : String(m.id);
+      if (id == null) return;
+      var exact = found.filter(function (c) { return c.modid === id; });
+      var loose = exact.length ? exact : found.filter(function (c) {
+        return c.modid != null && c.modid.toLowerCase() === id.toLowerCase();
+      });
+      if (loose.length === 1) m.mainClass = loose[0].name;
+      else if (loose.length > 1) m.modClassNote = 'more than one @Mod class has modid "' + id + '" (' + loose.map(function (c) { return c.name; }).join(', ') + '), so none is chosen';
+    });
+    if (found.length === 1 && !mods.some(function (m) { return m.mainClass; }) && mods.length) {
+      mods[0].mainClass = found[0].name;
+    }
+    mods.forEach(function (m) {
+      if (m.mainClass || m.modClassNote) return;
+      m.modClassNote = found.length
+        ? 'this jar has ' + found.length + ' @Mod class' + (found.length === 1 ? '' : 'es') + ' (' + listed + '), none with modid "' + m.id + '"'
+        : 'no @Mod class found in this jar';
+    });
+    return mods;
   }
 
   async function readBytes(bytes, jarName) {
@@ -370,30 +496,37 @@
       m.resources = resourceCounts(entryNames, m.id || jarName.replace(/\.jar$/i, ''));
     });
 
-    /* the annotation cache is a few KB and names the @Mod class */
+    /* the annotation cache is a few KB and names every @Mod class with its modid */
+    var found = [];
     var cacheEntry = pick('META-INF/fml_cache_annotation.json');
-    var named = null;
     if (cacheEntry) {
       try {
         var cacheMap = new Map([['META-INF/fml_cache_annotation.json',
           await entryBytes(bytes, records, cacheEntry)]]);
-        named = mainClassFrom(cacheMap);
+        found = cacheModClasses(cacheMap);
       } catch (e) { /* a broken cache is not worth failing the mod over */ }
     }
 
-    /* no cache, or a cache that does not name it: read the class files instead */
-    if (!named) {
+    /* no cache, or a cache that names none: read the class files instead */
+    var unreadable = [];
+    if (!found.length) {
       try {
-        var candidates = await modClasses(bytes, records, entryBytes);
-        if (candidates.length === 1) named = candidates[0];
-        else if (candidates.length > 1) {
-          parsed.modClasses = candidates;
-          parsed.note = 'more than one @Mod class (' + candidates.join(', ')
-            + '), so none is chosen';
-        }
-      } catch (e) { /* a scan that fails leaves mainClass unset, as before */ }
+        var scanned = await modClassEntries(bytes, records, entryBytes);
+        found = scanned.classes;
+        unreadable = scanned.unreadable;
+      } catch (e) { /* a scan that fails leaves mainClass unset */ }
     }
-    if (named) parsed.mods.forEach(function (m) { m.mainClass = named; });
+
+    assignMainClasses(parsed.mods, found);
+    if (found.length > 1) parsed.modClasses = found.map(function (c) { return c.name; });
+    /* a jar whose @Mod classes cannot be told apart is said so, once, in the notes;
+     * a library with no @Mod class at all is not a problem and says nothing here */
+    var stuck = parsed.mods.filter(function (m) { return !m.mainClass && m.modClassNote; });
+    if (stuck.length && found.length > 1 && !parsed.note) parsed.note = stuck[0].modClassNote;
+    if (!found.length && unreadable.length && !parsed.note) {
+      parsed.note = unreadable.length + ' class file' + (unreadable.length === 1 ? ' names' : 's name')
+        + ' the @Mod annotation but cannot be read, so no @Mod class is known';
+    }
 
     /* A Mixin mod injects into the game's own bytecode at class-load time. This port
      * hands a jar the Forge events it asks for; it does not rewrite the client's
@@ -431,6 +564,7 @@
     metaFromFiles: metaFromFiles,
     readBytes: readBytes,
     directory: directory,
-    modClasses: modClasses
+    modClasses: modClasses,
+    modClassEntries: modClassEntries
   };
 })(typeof window !== 'undefined' ? window : globalThis);
